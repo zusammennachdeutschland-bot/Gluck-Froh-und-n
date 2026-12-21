@@ -33,6 +33,7 @@ import {
   readWifiOnlyUpdateSetting,
   shouldWaitForWifi,
   watchWifiOnlyDuringDownload,
+  WIFI_ONLY_CHANGED_EVENT,
 } from './appUpdateInstallerPlugin';
 import { confirmOtaReadyAfterFirstRender } from './otaReady';
 
@@ -117,7 +118,13 @@ export function nextOtaRollbackState(
   if (!pendingVersion || pendingVersion === runningVersion) {
     return { attempts: null, failedVersion: null, rolledBack: false };
   }
-  const count = (prev && prev.version === pendingVersion ? prev.count : 0) + 1;
+  // Review23 round7: a NaN/Infinity/fractional prev.count (the pure
+  // decision's own input, not just the stored copy the caller
+  // sanitizes) made count NaN — the cap check never fired and a
+  // crashing bundle was re-offered forever.
+  const prevCount = prev && prev.version === pendingVersion
+    && Number.isSafeInteger(prev.count) && prev.count > 0 ? prev.count : 0;
+  const count = prevCount + 1;
   return {
     attempts: { version: pendingVersion, count },
     failedVersion: count >= OTA_MAX_ROLLBACK_ATTEMPTS ? pendingVersion : null,
@@ -156,7 +163,16 @@ async function noteOtaRollbackIfAny(running: string, manual: boolean): Promise<v
     counted: true,
   });
   let prevAttempts: { version: string; count: number } | null = null;
-  try { prevAttempts = JSON.parse(storageGet(ROLLBACK_ATTEMPTS_KEY) || 'null'); } catch {}
+  try {
+    const parsed = JSON.parse(storageGet(ROLLBACK_ATTEMPTS_KEY) || 'null');
+    // Round2-D: corrupt count ('x' / Infinity via 1e999) made
+    // count+1 a string/Infinity that never reached the cap check
+    // cleanly — a crashing bundle could be re-offered forever.
+    if (parsed && typeof parsed.version === 'string'
+      && typeof parsed.count === 'number' && Number.isFinite(parsed.count) && parsed.count >= 0) {
+      prevAttempts = { version: parsed.version, count: Math.floor(parsed.count) };
+    }
+  } catch {}
   const rollback = nextOtaRollbackState(prevAttempts, pendingMarker, running);
   if (rollback.attempts) storageSet(ROLLBACK_ATTEMPTS_KEY, JSON.stringify(rollback.attempts));
   if (rollback.failedVersion) {
@@ -228,9 +244,25 @@ export interface OtaDownloadState {
   downloadedBytes: number | null;
 }
 let otaState: OtaDownloadState = { phase: 'idle', version: null, percent: null, sizeBytes: null, downloadedBytes: null };
-export function getOtaDownloadState(): OtaDownloadState { return otaState; }
+export function getOtaDownloadState(): OtaDownloadState {
+  // Round7: the live object let any consumer mutate phase/percent
+  // for every other reader (a stale banner could paint "ready").
+  return { ...otaState };
+}
+/** Team23: download progress events carry bundle.version — a timed-out
+ * attempt still emitting natively must not paint its percent (or its
+ * 100% reconcile) onto the next version's download. Events without a
+ * version (older plugin) still count. */
+export function isOtaProgressForVersion(ev: any, version: string): boolean {
+  const v = ev?.bundle?.version;
+  return typeof v !== 'string' || !v || v === version;
+}
 export function clampOtaPercent(v: unknown): number | null {
-  const n = typeof v === 'number' ? v : Number(v);
+  // Round7: Number(null)/Number('')/Number([]) are 0 and Number([50])
+  // is 50 — a progress event with no percent painted 0%/50% instead
+  // of "unknown". Only a real number or numeric string counts.
+  const n = typeof v === 'number' ? v
+    : typeof v === 'string' && v.trim() ? Number(v) : NaN;
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.min(100, Math.round(n));
 }
@@ -245,7 +277,8 @@ export function clampOtaPercent(v: unknown): number | null {
  */
 export type OtaProgressStage = 'downloading' | 'downloading-tail' | 'unpacking' | 'finishing';
 export function otaProgressStage(percent: number | null): OtaProgressStage {
-  if (percent === null || percent < 70) return 'downloading';
+  // Round7: NaN fell through every comparison to 'finishing'.
+  if (percent === null || !Number.isFinite(percent) || percent < 70) return 'downloading';
   if (percent < 75) return 'downloading-tail';
   if (percent <= 90) return 'unpacking';
   return 'finishing';
@@ -268,11 +301,30 @@ export function currentOtaVersion(): string {
  * ready bundle, then the manifest was ignored anyway. */
 export function isOtaManifestShapeValid(
   manifest: Partial<OtaManifest> | null | undefined
-): boolean {
+): manifest is OtaManifest {
+  // Team23: 'bundled' is the no-SHA build fallback, never a real OTA
+  // version — a manifest naming it (Vercel deploy without a git SHA)
+  // downloaded, applied, then read as up-to-date forever. Slash /
+  // whitespace / control versions are not bundle-folder names either.
   return !!manifest
-    && typeof manifest.version === 'string' && !!manifest.version
+    && typeof manifest.version === 'string'
+    // Review23 round2: unbounded version strings became bundle
+    // folder names / storage keys; real versions are 40-char SHAs.
+    && manifest.version.length <= 128
+    && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(manifest.version)
+    && manifest.version !== 'bundled'
     && typeof manifest.checksum === 'string'
     && /^[a-f0-9]{64}$/i.test(manifest.checksum);
+}
+
+/** Manifest size is display/progress only, but Infinity/NaN from a
+ * crafted manifest (JSON 1e999) poisoned otaState bytes. Finite
+ * positive or null. */
+export function otaManifestSizeBytes(size: unknown): number | null {
+  const n = typeof size === 'number' ? size : Number(size);
+  // Review23 round6: a finite-but-absurd size (1e308) passed and
+  // poisoned progress bytes; the bundle is ~5 MB, cap far above it.
+  return Number.isFinite(n) && n > 0 && n <= 512 * 1024 * 1024 ? Math.floor(n) : null;
 }
 export function shouldPrunePendingOtaForManifest(
   manifest: Partial<OtaManifest> | null | undefined,
@@ -286,8 +338,7 @@ export function shouldApplyOta(
   runningVersion: string,
   failedVersion: string | null,
 ): manifest is OtaManifest {
-  if (!manifest || typeof manifest.version !== 'string' || !manifest.version) return false;
-  if (typeof manifest.checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(manifest.checksum)) return false;
+  if (!isOtaManifestShapeValid(manifest)) return false;
   if (manifest.version === runningVersion) return false;
   if (failedVersion && manifest.version === failedVersion) return false;
   return true;
@@ -296,10 +347,22 @@ export function shouldApplyOta(
 
 export type OtaManifestSource = 'github' | 'vercel';
 
-/** Parse a manifest builtAt to epoch ms; null when absent/unparseable. */
+/** Parse a manifest builtAt to epoch ms; null when absent/unparseable.
+ * Round8: bare Date.parse accepted "Jan 5 2026" / "2026/01/05" and
+ * rolled 2026-02-31 over to Mar 3 — a mangled builtAt could outrank
+ * the running build and pass the downgrade guard. Only the real
+ * ISO-8601 shape the publisher emits (toISOString) counts. */
 export function parseOtaBuiltAt(value: unknown): number | null {
   if (typeof value !== 'string' || !value) return null;
-  const ms = Date.parse(value);
+  const trimmed = value.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})$/.exec(trimmed);
+  if (!m) return null;
+  const [, y, mo, d, hh, mi, ss] = m;
+  const probe = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (probe.getUTCFullYear() !== Number(y) || probe.getUTCMonth() !== Number(mo) - 1
+    || probe.getUTCDate() !== Number(d)) return null;
+  if (Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59) return null;
+  const ms = Date.parse(trimmed);
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -322,6 +385,12 @@ export function isOtaDowngrade(
   if (!manifest?.version) return false;
   const builtAtMs = parseOtaBuiltAt(manifest.builtAt);
   if (builtAtMs === null) return source === 'vercel';
+  // Round8: a Vercel manifest stamped far in the future outranked
+  // every floor and passed as fresh — a lagging/poisoned fallback
+  // naming an OLD version was offered as an update (silent
+  // downgrade). Future builtAt from the fallback proves nothing.
+  // GitHub stays authoritative (its publish clock is the source).
+  if (source === 'vercel' && builtAtMs > Date.now() + OTA_BUILT_AT_MAX_FUTURE_MS) return true;
   if (knownNewestBuiltAtMs !== null && builtAtMs < knownNewestBuiltAtMs) return true;
   // P2-26: an APK newer than the manifest (md-only push skipped OTA
   // publish, or publish failed) — the manifest is an older commit than
@@ -416,15 +485,25 @@ export function isOtaUpToDateVerdictTrusted(
  * ota-latest release) instead of always fetching the rolling
  * bundle.zip. Anything else falls back to the rolling asset.
  */
-export function resolveOtaBundleUrl(manifest: Partial<OtaManifest> | null | undefined): string {
-  const url = typeof manifest?.url === 'string' ? manifest.url : '';
+export function isValidOtaBundleUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
   const prefix = 'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/ota-latest/';
-  if (url.startsWith(prefix) && url.endsWith('.zip') && !url.slice(prefix.length).includes('/')) return url;
-  return OTA_GITHUB_BUNDLE_URL;
+  const rest = url.startsWith(prefix) ? url.slice(prefix.length) : '';
+  // Round7: '.zip' alone and control characters in the asset name
+  // passed; a real bundle asset is a plain bounded file name.
+  return rest.length > 4 && rest.length <= 128
+    && /^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$/.test(rest) && !rest.includes('..');
+}
+export function resolveOtaBundleUrl(manifest: Partial<OtaManifest> | null | undefined): string {
+  const url = manifest?.url;
+  return isValidOtaBundleUrl(url) ? url : OTA_GITHUB_BUNDLE_URL;
 }
 function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
-  if (!manifest?.version || !manifest?.checksum) return null;
-  return { manifest, bundleUrl: resolveOtaBundleUrl(manifest), sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'github' as OtaManifestSource };
+  // Team23: a malformed manifest is NO hit at all — it used to shadow
+  // a valid fallback source and end the check as manifest-error.
+  if (!isOtaManifestShapeValid(manifest)) return null;
+  const normalized = { ...manifest, checksum: manifest.checksum.toLowerCase() };
+  return { manifest: normalized, bundleUrl: resolveOtaBundleUrl(normalized), sizeBytes: otaManifestSizeBytes(normalized.size), source: 'github' as OtaManifestSource };
 }
 
 export interface OtaManifestHit {
@@ -440,7 +519,14 @@ export interface OtaManifestHit {
  * check report "up to date" minutes after a new OTA published
  * (2026-12-19: online bfcd9e6a, device on e70ba4a9 said latest). */
 export function otaManifestCacheBustUrl(url: string, now: number): string {
-  return `${url}${url.includes('?') ? '&' : '?'}t=${now}`;
+  // Round13: `?t=` appended after a `#fragment` never reaches the
+  // server (the cached manifest wins again), and a NaN stamp is a
+  // constant cache key. Insert before the fragment, sanitize stamp.
+  const stamp = Number.isFinite(now) && now > 0 ? Math.floor(now) : Date.now();
+  const hashAt = url.indexOf('#');
+  const base = hashAt >= 0 ? url.slice(0, hashAt) : url;
+  const frag = hashAt >= 0 ? url.slice(hashAt) : '';
+  return `${base}${base.includes('?') ? '&' : '?'}t=${stamp}${frag}`;
 }
 
 /**
@@ -456,23 +542,30 @@ export function otaManifestCacheBustUrl(url: string, now: number): string {
 export function chooseOtaManifestHit(
   hits: Array<OtaManifestHit | null | undefined>,
   runningVersion: string,
+  nowMs: number = Date.now(),
 ): OtaManifestHit | null {
-  const valid = hits.filter((h): h is OtaManifestHit => !!h?.manifest?.version && !!h?.manifest?.checksum);
+  const valid = hits.filter((h): h is OtaManifestHit => isOtaManifestShapeValid(h?.manifest));
   if (!valid.length) return null;
   const githubDifferent = valid.find((h) => h.source === 'github' && h.manifest.version !== runningVersion);
   if (githubDifferent) return githubDifferent;
+  // Team23: a future builtAt is poison, not freshness — it must not
+  // raise the running floor nor let a different-version hit win.
+  const saneBuiltAt = (h: OtaManifestHit): number | null => {
+    const ms = parseOtaBuiltAt(h.manifest.builtAt);
+    return ms !== null && ms <= nowMs + OTA_BUILT_AT_MAX_FUTURE_MS ? ms : null;
+  };
   const runningBuiltAts = valid
     .filter((h) => h.manifest.version === runningVersion)
-    .map((h) => parseOtaBuiltAt(h.manifest.builtAt))
+    .map(saneBuiltAt)
     .filter((ms): ms is number => ms !== null);
   const runningFloor = runningBuiltAts.length ? Math.max(...runningBuiltAts) : null;
   const fresherDifferent = valid
     .filter((h) => h.manifest.version !== runningVersion)
     .filter((h) => {
-      const builtAt = parseOtaBuiltAt(h.manifest.builtAt);
+      const builtAt = saneBuiltAt(h);
       return builtAt !== null && (runningFloor === null || builtAt > runningFloor);
     })
-    .sort((a, b) => (parseOtaBuiltAt(b.manifest.builtAt) ?? 0) - (parseOtaBuiltAt(a.manifest.builtAt) ?? 0))[0];
+    .sort((a, b) => (saneBuiltAt(b) ?? 0) - (saneBuiltAt(a) ?? 0))[0];
   if (fresherDifferent) return fresherDifferent;
   return valid.find((h) => h.source === 'github') ?? valid[0];
 }
@@ -483,11 +576,14 @@ export function chooseOtaManifestHit(
 export const OTA_MANIFEST_TIMEOUT_MS = 10000;
 
 export function withOtaTimeout<T>(promise: Promise<T>, ms: number, message = 'ota manifest fetch timeout'): Promise<T> {
+  // Round7: NaN/Infinity/negative ms made setTimeout fire ~immediately
+  // (or overflow to 1ms) — every fetch "timed out" instantly.
+  const safeMs = Number.isFinite(ms) && ms > 0 ? Math.min(ms, 10 * 60 * 1000) : OTA_MANIFEST_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
     new Promise<T>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer = setTimeout(() => reject(new Error(message)), safeMs);
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -586,8 +682,9 @@ export async function fetchOtaManifest(): Promise<OtaManifestHit | null> {
       const manifest = JSON.parse(String(rel?.body || '')) as Partial<OtaManifest>;
       const wantedName = resolveOtaBundleUrl(manifest).split('/').pop();
       const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === wantedName) : null;
-      if (manifest?.version && manifest?.checksum) {
-        hits.push({ manifest, bundleUrl: asset?.browser_download_url || resolveOtaBundleUrl(manifest), sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null), source: 'github' as OtaManifestSource });
+      if (isOtaManifestShapeValid(manifest)) {
+        const normalized = { ...manifest, checksum: manifest.checksum.toLowerCase() };
+        hits.push({ manifest: normalized, bundleUrl: isValidOtaBundleUrl(asset?.browser_download_url) ? asset.browser_download_url : resolveOtaBundleUrl(normalized), sizeBytes: otaManifestSizeBytes(asset?.size) ?? otaManifestSizeBytes(normalized.size), source: 'github' as OtaManifestSource });
       }
     }
   } catch { /* fall through to Vercel */ }
@@ -599,7 +696,7 @@ export async function fetchOtaManifest(): Promise<OtaManifestHit | null> {
     // Vercel manifest's url field names the GitHub rolling asset, whose
     // bytes/checksum may differ from this manifest — always download
     // the Vercel bundle that was built alongside it.
-    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; if (manifest?.version && manifest?.checksum) hits.push({ manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'vercel' as OtaManifestSource }); }
+    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; if (isOtaManifestShapeValid(manifest)) hits.push({ manifest: { ...manifest, checksum: manifest.checksum.toLowerCase() }, bundleUrl: OTA_BUNDLE_URL, sizeBytes: otaManifestSizeBytes(manifest.size), source: 'vercel' as OtaManifestSource }); }
   } catch { /* offline */ }
   return chooseOtaManifestHit(hits, running);
 }
@@ -684,7 +781,10 @@ function readPendingOtaRaw(): PendingOta | null {
     if (!raw) return null;
     const j = JSON.parse(raw);
     if (!j?.id || !j?.version) return null;
-    pendingMemory = { id: String(j.id), version: String(j.version), sizeBytes: Number(j.sizeBytes) > 0 ? Number(j.sizeBytes) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null, verified: j.verified === true || (j.verified === undefined && typeof j.builtAt === 'string' && !!j.builtAt) };
+    // Round2-D: sizeBytes 1e999 parsed to Infinity and poisoned
+    // progress bytes; non-string id/version stringified objects.
+    if (typeof j.id !== 'string' || typeof j.version !== 'string') return null;
+    pendingMemory = { id: j.id, version: j.version, sizeBytes: Number.isFinite(Number(j.sizeBytes)) && Number(j.sizeBytes) > 0 ? Math.floor(Number(j.sizeBytes)) : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null, verified: j.verified === true || (j.verified === undefined && typeof j.builtAt === 'string' && !!j.builtAt) };
     return pendingMemory;
   } catch { return null; }
 }
@@ -832,6 +932,10 @@ export function isParkedOtaSuperseded(
   if (source === 'github') return true;
   const manifestBuiltAt = parseOtaBuiltAt(manifest.builtAt);
   const pendingBuiltAt = parseOtaBuiltAt(pending.builtAt);
+  // Round8: same future-poison as isOtaDowngrade — a fallback
+  // manifest stamped next year superseded (deleted) a good parked
+  // bundle, then the downgrade guard ignored that same manifest.
+  if (manifestBuiltAt !== null && manifestBuiltAt > Date.now() + OTA_BUILT_AT_MAX_FUTURE_MS) return false;
   return manifestBuiltAt !== null && pendingBuiltAt !== null && manifestBuiltAt > pendingBuiltAt;
 }
 
@@ -1041,7 +1145,7 @@ export async function applyPendingOta(): Promise<boolean> {
   const wifiOnlyWait = shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType());
   if (!pending.verified && wifiOnlyWait) {
     recordStatus('الحزمة الجاهزة محتاجة تأكيد من النت قبل التطبيق — مستني واي فاي (إعداد الواي فاي فقط شغال)');
-    void onWifiConnected(() => { void initOtaUpdates(true); });
+    ensureWifiOnlyOffResume(); void onWifiConnected(() => { void initOtaUpdates(false, true); });
     setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
     announcePendingOta();
     return false;
@@ -1157,7 +1261,17 @@ function recordStatus(status: string): void {
 }
 export function getOtaDiagnostic(): OtaDiagnostic {
   let status = 'لم يتم الفحص بعد'; let at: string | null = null;
-  try { const raw = storageGet(STATUS_KEY); if (raw) { const j = JSON.parse(raw); status = j.status || status; at = j.at || null; } } catch {}
+  try {
+    const raw = storageGet(STATUS_KEY);
+    if (raw) {
+      const j = JSON.parse(raw);
+      // Review23 round6: a corrupt/poisoned status record handed a
+      // non-string status/at to React, which crashes rendering an
+      // object child — the About card took the whole screen down.
+      if (typeof j?.status === 'string' && j.status) status = j.status.slice(0, 300);
+      if (typeof j?.at === 'string' && j.at) at = j.at.slice(0, 64);
+    }
+  } catch {}
   return { version: currentOtaVersion().slice(0, 8), status, at };
 }
 
@@ -1166,28 +1280,52 @@ export function getOtaDiagnostic(): OtaDiagnostic {
  * this is what prevents rollback — then checks GitHub (Vercel fallback) for a newer web
  * bundle in the background. Never throws.
  */
-export async function initOtaUpdates(manual = false): Promise<string> {
+export async function initOtaUpdates(manual = false, wifiResume = false): Promise<string> {
   // Problem 14: in-flight guard — boot check + manual tap + Wi-Fi
   // resume used to run concurrent checks/downloads. Join the running
   // one instead — EXCEPT a manual tap joining a non-manual boot check:
   // that check may return 'throttled'/'wifi-wait' without ever
   // checking, swallowing Abdo's tap. A manual tap then queues a fresh
   // manual check behind the running one (and behind any apply).
+  // Team23: a Wi-Fi resume is NOT a manual tap. It bypasses only the
+  // throttle; it must not clear the failed-version memory or the
+  // download cooldown (a reconnect used to resurrect a bundle that
+  // had rolled back twice). It queues behind a plain boot check for
+  // the same reason a manual tap does.
   if (initOtaInFlight) {
-    if (!manual || initOtaInFlightManual) return initOtaInFlight;
-    return initOtaInFlight.catch(() => '').then(() => initOtaUpdates(true));
+    if (!manual && !wifiResume) return initOtaInFlight;
+    if (manual && initOtaInFlightManual) return initOtaInFlight;
+    if (!manual && wifiResume && (initOtaInFlightManual || initOtaInFlightResume)) return initOtaInFlight;
+    return initOtaInFlight.catch(() => '').then(() => initOtaUpdates(manual, wifiResume));
   }
   initOtaInFlightManual = manual;
-  initOtaInFlight = enqueueOta(() => initOtaUpdatesInner(manual)).finally(() => {
+  initOtaInFlightResume = wifiResume;
+  initOtaInFlight = enqueueOta(() => initOtaUpdatesInner(manual, wifiResume)).finally(() => {
     initOtaInFlight = null;
     initOtaInFlightManual = false;
+    initOtaInFlightResume = false;
   });
   return initOtaInFlight;
 }
 let initOtaInFlight: Promise<string> | null = null;
 let initOtaInFlightManual = false;
+let initOtaInFlightResume = false;
 
-async function initOtaUpdatesInner(manual = false): Promise<string> {
+/** Team23: turning Wi-Fi-only OFF (card toggle or Boody) while a check
+ * sits in wifi-wait resumes it — before, nothing re-ran until the next
+ * boot/manual tap even though the gate no longer applied. */
+let wifiOnlyOffResumeRegistered = false;
+function ensureWifiOnlyOffResume(): void {
+  if (wifiOnlyOffResumeRegistered || typeof window === 'undefined') return;
+  wifiOnlyOffResumeRegistered = true;
+  window.addEventListener(WIFI_ONLY_CHANGED_EVENT, () => {
+    if (!readWifiOnlyUpdateSetting() && otaState.phase === 'wifi-wait') {
+      void initOtaUpdates(false, true);
+    }
+  });
+}
+
+async function initOtaUpdatesInner(manual = false, wifiResume = false): Promise<string> {
   if (!Capacitor.isNativePlatform()) { recordStatus('مش تطبيق أندرويد'); return 'not-native'; }
   const running = currentOtaVersion();
   // Problem 4: readiness is confirmed after first render (otaReady.ts),
@@ -1229,9 +1367,9 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       recordStatus(`تحديث ${parkedReady.version.slice(0, 8)} جاهز ومستني موافقتك`);
       return 'awaiting-approval';
     }
-    if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); void onWifiConnected(() => { void initOtaUpdates(true); }); return 'wifi-wait'; }
+    if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) { setOtaState({ phase: 'wifi-wait', percent: null }); recordStatus('مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)'); ensureWifiOnlyOffResume(); void onWifiConnected(() => { void initOtaUpdates(false, true); }); return 'wifi-wait'; }
     const lastCheckAt = Number(storageGet(LAST_CHECK_KEY)) || null;
-    if (shouldThrottleOtaCheck(manual, lastCheckAt, Date.now())) {
+    if (shouldThrottleOtaCheck(manual || wifiResume, lastCheckAt, Date.now())) {
       const unverifiedParked = getPendingOta();
       if (unverifiedParked) {
         setOtaState({ phase: 'ready', version: unverifiedParked.version, percent: 100, sizeBytes: unverifiedParked.sizeBytes ?? null, downloadedBytes: unverifiedParked.sizeBytes ?? null });
@@ -1240,10 +1378,25 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       }
       return 'throttled';
     }
-    storageSet(LAST_CHECK_KEY, String(Date.now()));
     setOtaState({ phase: 'checking', percent: null, downloadedBytes: null });
     const fetched = await fetchOtaManifest();
-    if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
+    if (!fetched) {
+      setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel');
+      // Team23: a failed manifest fetch must not consume the auto-check
+      // throttle (stamp below only on success), and if we are off
+      // Wi-Fi, reconnecting resumes the check instead of stranding it
+      // until the next boot. (Registering while already on Wi-Fi
+      // would fire at once and loop, hence the connection check.)
+      try {
+        const type = await getNativeConnectionType();
+        if (type !== 'wifi' && type !== 'ethernet') {
+          ensureWifiOnlyOffResume();
+          void onWifiConnected(() => { void initOtaUpdates(false, true); });
+        }
+      } catch { /* next boot/manual retries */ }
+      return 'manifest-error';
+    }
+    storageSet(LAST_CHECK_KEY, String(Date.now()));
     const manifest = fetched.manifest;
     const bundleUrl = fetched.bundleUrl;
     // Problem 6 downgrade guard: a manifest older than the newest
@@ -1374,6 +1527,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     let reconciledAt100 = false;
     try {
       progressHandle = await CapacitorUpdater.addListener('download', (ev: any) => {
+        if (!isOtaProgressForVersion(ev, manifest.version)) return;
         const percent = clampOtaPercent(ev?.percent);
         if (percent === null) return;
         setOtaState({ phase: 'downloading', version: manifest.version, percent, sizeBytes: fetched.sizeBytes, downloadedBytes: fetched.sizeBytes ? Math.round((percent / 100) * fetched.sizeBytes) : null });
@@ -1416,13 +1570,22 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           // drops mid-download on Abdo's connection (~70%, repeatedly)
           // while Vercel's CDN serves the same version (own checksum).
           let url = bundleUrl;
-          let checksum = manifest.checksum;
+          let checksum = manifest.checksum.toLowerCase();
           if (attempt === 2 && fetched.source === 'github') {
+            // Team23: re-check Wi-Fi before this fetch too — the retry
+            // sleep above is unwatched, and the fetch itself burned
+            // cellular after a drop (the post-fetch recheck only saved
+            // the bundle). A malformed Vercel manifest must not switch
+            // the checksum either.
+            if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) {
+              wifiWaitDuringDownload = true;
+              break;
+            }
             try {
               const res = await withOtaTimeout(fetch(otaManifestCacheBustUrl(OTA_MANIFEST_URL, Date.now()), { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
               if (res.ok) {
                 const vm = (await res.json()) as Partial<OtaManifest>;
-                if (vm?.version === manifest.version && vm?.checksum) { url = OTA_BUNDLE_URL; checksum = vm.checksum; }
+                if (isOtaManifestShapeValid(vm) && vm.version === manifest.version) { url = OTA_BUNDLE_URL; checksum = vm.checksum.toLowerCase(); }
               }
             } catch { /* keep GitHub */ }
           }
@@ -1493,7 +1656,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     if (wifiWaitDuringDownload) {
       setOtaState({ phase: 'wifi-wait', percent: null, downloadedBytes: null });
       recordStatus('وقف تنزيل التحديث — مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)');
-      void onWifiConnected(() => { void initOtaUpdates(true); });
+      ensureWifiOnlyOffResume(); void onWifiConnected(() => { void initOtaUpdates(false, true); });
       return 'wifi-wait';
     }
     // R12-13: same orphan guard as the reuse path — a different

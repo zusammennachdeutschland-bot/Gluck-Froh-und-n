@@ -16,6 +16,8 @@
  * server always passes its own Admin-SDK reader explicitly.
  */
 
+import { normalizeRecordingStartDatetime } from './recordingStartTime.js';
+
 /**
  * Grain -> YouTube / Dailymotion recording mirrors (2026-12-05).
  *
@@ -79,6 +81,40 @@
  */
 
 /** One provider's mirror inside a v2 `recording_mirrors` doc. */
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
+
+// Round32: mirror docs are written by three runners + the server and
+// seeded/imported by hand — the `removed` tombstone arrives as
+// 'true'/1/'yes' too. ===true re-uploaded a retracted recording to
+// parents; Python truthy deleted a live one's artifacts on 'false'.
+// Same flag semantics as grainService.isRemovedFlag (R31).
+const isRemovedFlag = (v: unknown): boolean =>
+  v === true || v === 1 ||
+  (typeof v === 'string' && ['true', 'yes', '1'].includes(v.trim().toLowerCase()));
+
+// Round32: numeric mirror fields (durationSeconds/part/attempts/
+// telegram ids) round-trip as numeric/Arabic-digit strings through
+// seeded/imported docs; typeof-number dropped them (attempts reset
+// = re-upload forever). Boolean is never a number (true != 1s/part1).
+const numShape = (v: unknown): number | undefined => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+  const t = v.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+  });
+  if (!/^-?\d+(\.\d+)?$/.test(t)) return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : undefined;
+};
+
 export interface ProviderMirror {
   videoId?: string;
   url: string;
@@ -141,8 +177,9 @@ export interface RecordingMirror {
   /** Legacy flat status (pre-v2 docs) — 'complete' when the flat / v2
    * YouTube mirror is complete. Absent on DM-only v2 docs. */
   status?: string;
-  /** 1 | 2 — which part of the lesson this recording is (v2 docs). */
-  part?: 1 | 2;
+  /** Which part of the lesson this recording is (v2 docs; 3+ for
+   * multi-segment lessons — Team27: parse dropped part 3+). */
+  part?: number;
   ownerUid?: string;
   /** Per-provider mirrors (v2 docs). A provider entry is present only
    * when that provider has a COMPLETE mirror — parseRecordingMirrorDoc
@@ -173,7 +210,7 @@ export interface RecordingMirror {
 export function isCompleteRecordingMirror(data: unknown): data is RecordingMirror {
   if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;
-  if (typeof d.status !== 'string' || d.status.trim() !== 'complete') return false;
+  if (normStatusTok(d.status) !== 'complete') return false;
   const url = typeof d.youtubeUrl === 'string' ? d.youtubeUrl.trim() : '';
   if (!url || !/^https:\/\//i.test(url)) return false;
   if (!isYouTubeWatchUrl(url)) return false;
@@ -184,7 +221,7 @@ export function isCompleteRecordingMirror(data: unknown): data is RecordingMirro
  * (`removed: true`) — distinct from a missing doc, which parses the
  * same (null) but must NOT strip a snapshot entry's links. */
 export function isRemovedRecordingMirrorDoc(data: unknown): boolean {
-  return !!data && typeof data === 'object' && (data as Record<string, unknown>).removed === true;
+  return !!data && typeof data === 'object' && isRemovedFlag((data as Record<string, unknown>).removed);
 }
 
 export type RecordingMirrorState =
@@ -251,7 +288,7 @@ export function parseRecordingMirrorDoc(
   // DTO live overlay — may use its provider URLs anymore, even in the
   // window before the runners delete the artifacts. The `removed` flag
   // stays on the doc (the runners need it); only the parsed view drops.
-  if (d.removed === true) return null;
+  if (isRemovedFlag(d.removed)) return null;
 
   // Nested v2 providers (Dailymotion mirror, 2026-12-05): only a
   // provider with status === 'complete' AND a real watch URL counts.
@@ -323,7 +360,7 @@ export function parseRecordingMirrorDoc(
       ? (rawProviders.telegram as Record<string, unknown>)
       : null;
   if (rawTelegram) {
-    const rawStatus = typeof rawTelegram.status === 'string' ? rawTelegram.status.trim() : '';
+    const rawStatus = normStatusTok(rawTelegram.status);
     if (
       rawStatus === 'complete' ||
       rawStatus === 'uploading' ||
@@ -352,7 +389,7 @@ export function parseRecordingMirrorDoc(
   ): ProviderMirrorStatus | undefined => {
     if (!raw || typeof raw !== 'object') return undefined;
     const entry = raw as Record<string, unknown>;
-    const rawStatus = typeof entry.status === 'string' ? entry.status.trim() : '';
+    const rawStatus = normStatusTok(entry.status);
     if (
       rawStatus === 'complete' ||
       rawStatus === 'uploading' ||
@@ -368,10 +405,9 @@ export function parseRecordingMirrorDoc(
         ...(typeof entry.reason === 'string' && entry.reason.trim()
           ? { reason: entry.reason.trim() }
           : {}),
-        ...(typeof entry.processingAttempts === 'number' &&
-        Number.isFinite(entry.processingAttempts) &&
-        entry.processingAttempts >= 0
-          ? { processingAttempts: entry.processingAttempts }
+        ...(numShape(entry.processingAttempts) !== undefined &&
+        numShape(entry.processingAttempts)! >= 0
+          ? { processingAttempts: Math.floor(numShape(entry.processingAttempts)!) }
           : {})
       };
     }
@@ -379,7 +415,7 @@ export function parseRecordingMirrorDoc(
   };
   const youtubeStatus =
     parseProviderStatus(rawProviders?.youtube) ||
-    (typeof d.status === 'string' && d.status.trim() !== 'complete'
+    (typeof d.status === 'string' && normStatusTok(d.status) !== 'complete'
       ? parseProviderStatus({ status: d.status, reason: d.reason })
       : undefined);
   const dailymotionStatus = parseProviderStatus(rawProviders?.dailymotion);
@@ -396,11 +432,20 @@ export function parseRecordingMirrorDoc(
     ...(youtubeVideoId ? { youtubeVideoId } : {}),
     ...(youtubeUrl ? { youtubeUrl } : {}),
     ...(typeof d.title === 'string' && d.title.trim() ? { title: d.title.trim() } : {}),
-    ...(typeof d.startDatetime === 'string' ? { startDatetime: d.startDatetime } : {}),
-    ...(typeof d.durationSeconds === 'number' ? { durationSeconds: d.durationSeconds } : {}),
-    ...(typeof d.mediaType === 'string' ? { mediaType: d.mediaType } : {}),
-    ...(typeof d.part === 'number' && (d.part === 1 || d.part === 2)
-      ? { part: d.part as 1 | 2 }
+    // Round31: epoch/Firestore/Arabic starts dropped, junk/secret-shaped
+    // strings passed through to portal/library readers.
+    ...(normalizeRecordingStartDatetime(d.startDatetime)
+      ? { startDatetime: normalizeRecordingStartDatetime(d.startDatetime) }
+      : {}),
+    // Team27: NaN/negative/huge durations poisoned budget + display math.
+    ...(numShape(d.durationSeconds) !== undefined && numShape(d.durationSeconds)! >= 0
+      ? { durationSeconds: Math.min(numShape(d.durationSeconds)!, 48 * 3600) }
+      : {}),
+    ...(typeof d.mediaType === 'string' && d.mediaType.trim()
+      ? { mediaType: d.mediaType.trim().toLowerCase() }
+      : {}),
+    ...(numShape(d.part) !== undefined && Number.isInteger(numShape(d.part)) && numShape(d.part)! >= 1 && numShape(d.part)! <= 99
+      ? { part: numShape(d.part)! }
       : {}),
     ...(typeof d.ownerUid === 'string' && d.ownerUid.trim()
       ? { ownerUid: d.ownerUid.trim() }
@@ -419,7 +464,7 @@ export function isDailymotionVideoUrl(rawUrl?: string | null): boolean {
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
     if (host !== 'dailymotion.com' && !host.endsWith('.dailymotion.com')) return false;
     return /^\/video\/k[A-Za-z0-9_-]+\/?$/.test(u.pathname);
   } catch {
@@ -430,7 +475,11 @@ export function isDailymotionVideoUrl(rawUrl?: string | null): boolean {
 /** True for https://t.me/c/<channel-id>/<message-id> links (private channels). */
 export function isTelegramMessageLink(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
-  return /^https:\/\/t\.me\/c\/\d+\/\d+$/.test(rawUrl.trim());
+  // Review23 round4: channel/message ids start at 1 — t.me/c/0/0
+  // counted as a complete mirror and the dead link replaced the
+  // Grain fallback in parent reports.
+  const m = /^https:\/\/t\.me\/c\/(\d+)\/(\d+)$/.exec(rawUrl.trim());
+  return !!m && Number(m[1]) > 0 && Number(m[2]) > 0;
 }
 
 /**
@@ -444,7 +493,7 @@ export function isCompleteProviderMirror(
 ): data is ProviderMirror {
   if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;
-  if (typeof d.status !== 'string' || d.status.trim() !== 'complete') return false;
+  if (normStatusTok(d.status) !== 'complete') return false;
   const url = typeof d.url === 'string' ? d.url.trim() : '';
   if (!url || !/^https:\/\//i.test(url)) return false;
   if (provider === 'youtube') return isYouTubeWatchUrl(url);
@@ -459,8 +508,13 @@ function toProviderMirror(raw: Record<string, unknown>): ProviderMirror {
     ...(typeof raw.videoId === 'string' && raw.videoId.trim()
       ? { videoId: raw.videoId.trim() }
       : {}),
-    ...(typeof raw.messageId === 'number' ? { messageId: raw.messageId } : {}),
-    ...(typeof raw.channelId === 'number' ? { channelId: raw.channelId } : {}),
+    // Team27: NaN/fractional ids are not Telegram ids.
+    ...(numShape(raw.messageId) !== undefined && Number.isInteger(numShape(raw.messageId)) && numShape(raw.messageId)! > 0
+      ? { messageId: numShape(raw.messageId)! }
+      : {}),
+    ...(numShape(raw.channelId) !== undefined && Number.isInteger(numShape(raw.channelId)) && numShape(raw.channelId)! !== 0
+      ? { channelId: numShape(raw.channelId)! }
+      : {}),
     url,
     ...(typeof raw.privateId === 'string' && raw.privateId.trim()
       ? { privateId: raw.privateId.trim() }
@@ -471,9 +525,7 @@ function toProviderMirror(raw: Record<string, unknown>): ProviderMirror {
     ...(typeof raw.playlistId === 'string' && raw.playlistId.trim()
       ? { playlistId: raw.playlistId.trim() }
       : {}),
-    ...(typeof raw.status === 'string' && raw.status.trim()
-      ? { status: raw.status.trim() }
-      : {})
+    ...(normStatusTok(raw.status) ? { status: normStatusTok(raw.status) } : {})
   };
 }
 
@@ -541,6 +593,15 @@ export function buildDailymotionEmbedUrl(
   return `https://geo.dailymotion.com/player/${player}.html?video=${priv}`;
 }
 
+// Review23 round3: reserved path segments are never video ids, in
+// any URL shape (round2 covered youtu.be/playlist only — the embed
+// builder embedded `playlist`, and shorts/embed/clip shapes counted
+// a reserved segment as a complete mirror).
+const YOUTUBE_RESERVED_SEGMENTS = new Set([
+  'playlist', 'watch', 'channel', 'shorts', 'live', 'embed', 'v',
+  'clip', 'results', 'feed', 'gaming', 'music', 'premium', 'account',
+]);
+
 /**
  * In-app YouTube player embed URL (2026-12-09) for a complete mirror's
  * watch URL. Only real YouTube hosts with a well-formed video id
@@ -553,7 +614,7 @@ export function buildYoutubeEmbedUrl(rawUrl?: string | null): string {
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
     const isYoutuBe = host === 'youtu.be' || host.endsWith('.youtu.be');
     const isYoutube = host === 'youtube.com' || host.endsWith('.youtube.com');
     if (!isYoutuBe && !isYoutube) return '';
@@ -564,30 +625,47 @@ export function buildYoutubeEmbedUrl(rawUrl?: string | null): string {
       videoId = u.searchParams.get('v') || '';
     } else {
       const parts = u.pathname.split('/').filter(Boolean);
-      if (['embed', 'shorts', 'live', 'v'].includes(parts[0] || '')) {
+      if (['embed', 'shorts', 'live', 'v', 'clip'].includes(parts[0] || '')) {
         videoId = parts[1] || '';
       }
     }
-    if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) return '';
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId) || YOUTUBE_RESERVED_SEGMENTS.has(videoId)) return '';
     return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1`;
   } catch {
     return '';
   }
 }
 
-/** True for https youtube.com / youtu.be watch URLs (any subdomain). */
+/**
+ * True only for a YouTube VIDEO url (watch?v= / youtu.be/<id> /
+ * shorts|live|embed|v/<id>, any subdomain). Team E1 2026-12-21: the
+ * old host-only check counted a playlist/channel/home URL as a
+ * "complete" mirror, so resolveRecordingUrlWithMirror swapped the
+ * Grain link for a page that is not the recording. The id token is
+ * not length-pinned (runner ids are 11 chars; short tokens in stored
+ * docs still name a video slot, unlike a playlist/channel path).
+ */
 export function isYouTubeWatchUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
-    return (
-      host === 'youtu.be' ||
-      host.endsWith('.youtu.be') ||
-      host === 'youtube.com' ||
-      host.endsWith('.youtube.com')
-    );
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    const isYoutuBe = host === 'youtu.be' || host.endsWith('.youtu.be');
+    const isYoutube = host === 'youtube.com' || host.endsWith('.youtube.com');
+    if (!isYoutuBe && !isYoutube) return false;
+    const parts = u.pathname.split('/').filter(Boolean);
+    let videoId = '';
+    if (isYoutuBe) {
+      // Review23 round2: youtu.be/playlist?list=… / youtu.be/watch?v=…
+      // named a reserved segment, not a video id, and counted complete.
+      videoId = YOUTUBE_RESERVED_SEGMENTS.has(parts[0] || '') ? '' : parts[0] || '';
+    } else if (u.pathname === '/watch') {
+      videoId = u.searchParams.get('v') || '';
+    } else if (['embed', 'shorts', 'live', 'v', 'clip'].includes(parts[0] || '')) {
+      videoId = parts[1] || '';
+    }
+    return /^[A-Za-z0-9_-]+$/.test(videoId) && !YOUTUBE_RESERVED_SEGMENTS.has(videoId);
   } catch {
     return false;
   }
@@ -605,7 +683,7 @@ export function isGrainHostUrl(rawUrl?: string | null): boolean {
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
     if (host === 'api.grain.com' || host === 'api.grain.co') return false;
     return (
       host === 'grain.com' ||
@@ -633,12 +711,16 @@ export function isRecordingHostUrl(rawUrl?: string | null): boolean {
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
     if (host === 'api.grain.com' || host === 'api.grain.co') return false;
     return [
       'grain.com',
       'grain.co',
       'zoom.us',
+      // Round23: zoom.com is a real Zoom host everywhere else in the
+      // app (canonicalizer, platform detection) — a zoom.com/rec
+      // recording was dropped here as "not a recording host".
+      'zoom.com',
       'youtube.com',
       'youtu.be',
       'loom.com',
@@ -806,7 +888,7 @@ export function getLessonSnapshotRecordingGrainIds(
 export function resolveMirrorPrimaryProvider(
   provider: string | null | undefined
 ): 'youtube' | 'dailymotion' {
-  return provider === 'dailymotion' ? 'dailymotion' : 'youtube';
+  return normStatusTok(provider) === 'dailymotion' ? 'dailymotion' : 'youtube';
 }
 
 /**
@@ -822,7 +904,26 @@ export function resolveMirrorPrimaryProvider(
  */
 /** True for a Zoom meeting JOIN url (never a recording link). */
 export function isZoomJoinUrl(url: string): boolean {
-  return /^https:\/\/([\w-]+\.)?zoom(gov)?\.us\/(j|my|w)\//i.test(String(url || '').trim());
+  // Team27: /s/ is the HOST start link (zak= host token) and /wc/ the
+  // web-client join — both sat in recording fields unpublished-checked
+  // and could reach parents. http shape counts too.
+  // Round23: the regex knew only zoom.us with ONE subdomain label —
+  // a zoom.com host-start link (zak=…) in the recording field was
+  // not recognised as a join, so it never yielded to the stored
+  // Grain recording and could reach parents. Parse the URL and
+  // accept every Zoom host the canonicalizer accepts.
+  try {
+    const u = new URL(String(url || '').trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    const isZoomHost = host === 'zoom.us' || host.endsWith('.zoom.us')
+      || host === 'zoomgov.us' || host.endsWith('.zoomgov.us')
+      || host === 'zoom.com' || host.endsWith('.zoom.com');
+    if (!isZoomHost) return false;
+    return /^\/(j|my|w|s|wc)\//i.test(u.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** Group YouTube playlist URL from the first mirror carrying a
@@ -836,7 +937,7 @@ export function resolveYoutubePlaylistUrl(
     const key = String(id || '').trim();
     if (!key) continue;
     const pid = mirrors.get(key)?.providers?.youtube?.playlistId?.trim() || '';
-    if (/^[A-Za-z0-9_-]{10,}$/.test(pid)) {
+    if (/^[A-Za-z0-9_-]{10,64}$/.test(pid)) {
       return `https://www.youtube.com/playlist?list=${pid}`;
     }
   }
@@ -851,8 +952,12 @@ export function formatReportChannelLinks(args: {
   youtubeUrl?: string | null;
   lang: 'ar' | 'en' | 'de';
 }): string {
-  const tg = String(args.telegramUrl || '').trim();
-  const yt = String(args.youtubeUrl || '').trim();
+  // Team27: internal whitespace/newlines injected extra report lines
+  // after a valid-looking prefix; a real channel URL has none.
+  const tgRaw = String(args.telegramUrl || '').trim();
+  const ytRaw = String(args.youtubeUrl || '').trim();
+  const tg = /\s/.test(tgRaw) ? '' : tgRaw;
+  const yt = /\s/.test(ytRaw) ? '' : ytRaw;
   const lines: string[] = [];
   if (/^https:\/\/t\.me\//i.test(tg)) {
     lines.push(
@@ -956,6 +1061,8 @@ export function collectLessonGrainRecordingIds(
   lessons: readonly (LessonRecordingLinkSource | null | undefined)[],
   maxIds = 5
 ): string[] {
+  // Team27: NaN cap never compared >=, so the read cap vanished.
+  maxIds = Number.isFinite(maxIds) ? Math.max(0, Math.floor(maxIds)) : 5;
   const out: string[] = [];
   const seen = new Set<string>();
   for (const lesson of lessons || []) {
@@ -1047,7 +1154,10 @@ export async function loadRecordingMirrorsForLessons(
     return ka < kb ? 1 : ka > kb ? -1 : 0;
   });
   return loadRecordingMirrors(
-    collectLessonGrainRecordingIds(newestFirst, Math.max(0, maxReads)),
+    collectLessonGrainRecordingIds(
+      newestFirst,
+      Number.isFinite(maxReads) ? Math.max(0, Math.floor(maxReads)) : 60
+    ),
     readDoc
   );
 }
@@ -1074,10 +1184,10 @@ export function getRecordingProviderStatus(
   // army20 #3: surface the runner's terminal/in-flight state instead
   // of calling everything "pending" forever.
   const raw = provider === 'youtube' ? mirror?.youtubeStatus : mirror?.dailymotionStatus;
-  if (raw?.status === 'ignored') {
+  if (normStatusTok(raw?.status) === 'ignored') {
     return { status: 'ignored', url: null, ...(raw.reason ? { reason: raw.reason } : {}) };
   }
-  if (raw?.status === 'failed') {
+  if (normStatusTok(raw?.status) === 'failed') {
     return {
       status: 'failed',
       url: null,
@@ -1089,7 +1199,7 @@ export function getRecordingProviderStatus(
       willRetry: !(typeof raw.processingAttempts === 'number' && raw.processingAttempts >= MIRROR_MAX_PROCESSING_ATTEMPTS)
     };
   }
-  if (raw?.status === 'uploading' || raw?.status === 'uploaded' || raw?.status === 'processing') {
+  if (normStatusTok(raw?.status) === 'uploading' || normStatusTok(raw?.status) === 'uploaded' || normStatusTok(raw?.status) === 'processing') {
     return { status: 'uploading', url: null };
   }
   return { status: 'pending', url: null };
@@ -1161,16 +1271,16 @@ export function getRecordingTelegramStatus(
   const mirror = id && mirrors ? mirrors.get(id) : undefined;
   const tg = mirror?.telegramStatus;
   if (!tg) return { status: 'pending', telegramUrl: null };
-  if (tg.status === 'complete') {
+  if (normStatusTok(tg.status) === 'complete') {
     const url = typeof tg.url === 'string' ? tg.url.trim() : '';
     if (url && isTelegramMessageLink(url)) return { status: 'uploaded', telegramUrl: url };
     return { status: 'pending', telegramUrl: null };
   }
-  if (tg.status === 'uploading') return { status: 'uploading', telegramUrl: null };
-  if (tg.status === 'failed') {
+  if (normStatusTok(tg.status) === 'uploading') return { status: 'uploading', telegramUrl: null };
+  if (normStatusTok(tg.status) === 'failed') {
     return { status: 'failed', telegramUrl: null, ...(tg.reason ? { reason: tg.reason } : {}) };
   }
-  if (tg.status === 'ignored') {
+  if (normStatusTok(tg.status) === 'ignored') {
     return { status: 'ignored', telegramUrl: null, ...(tg.reason ? { reason: tg.reason } : {}) };
   }
   // 'held' and 'blocked' (flood-wait): not uploaded yet, retried later.
@@ -1219,6 +1329,9 @@ export function isStandardizedMirrorTitle(title: string | null | undefined): boo
   const minute = Number(m[3]);
   const groupName = m[4].trim();
   if (hour > 23 || minute > 59 || !groupName) return false;
+  // Team27 parity with grainMirrorCommon: punctuation-only or
+  // control-char group segments are not real groups.
+  if (!/[\p{L}\p{N}]/u.test(groupName) || /[\u0000-\u001f\u007f]/.test(groupName)) return false;
   if (/الجزء/.test(groupName) || /\(Part \d+\)\s*$/i.test(groupName) || /\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/.test(groupName)) {
     return false;
   }

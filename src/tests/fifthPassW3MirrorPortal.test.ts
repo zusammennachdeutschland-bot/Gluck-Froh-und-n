@@ -368,7 +368,7 @@ check('P9: a removed mirror doc parses to null (retracted = no mirror)', () => {
 });
 
 // --- P9: retract endpoint ----------------------------------------------------
-// Forged teacher Bearer <redacted> (same pattern as portalPaymentNotice.test.ts).
+// Forged teacher Bearer token (same pattern as portalPaymentNotice.test.ts).
 const testRsaKeyPair = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
   publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -428,7 +428,7 @@ async function runRetractEndpointTests() {
   };
 
   try {
-    await check('P9 endpoint: 401 without a Bearer <redacted>', async () => {
+    await check('P9 endpoint: 401 without a Bearer token', async () => {
       const r = await post('rec_x', { removed: true });
       assert.equal(r.status, 401);
       assert.equal(r.json.success, false);
@@ -453,7 +453,7 @@ async function runRetractEndpointTests() {
       assert.equal(doc?.removed, true);
       assert.equal(doc?.ownerUid, 'teacher_1');
       assert.equal(doc?.title, 'Freitag - 09:00 - Kinda und Judy');
-      assert.equal(doc?.startDatetime, '2026-12-04T09:00:00Z');
+      assert.equal(doc?.startDatetime, '2026-12-04T09:00:00.000Z'); // Round31 canonical ISO
     });
 
     await check('P9 endpoint: sets removed on an existing doc, preserving providers', async () => {

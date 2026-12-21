@@ -3,6 +3,7 @@ import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from 
 import { generateMemoryCardsForSet, MemoryCard } from '../../../utils/lernstudioQuestionAdapter';
 import { createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
@@ -72,6 +73,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     return () => {
       timeoutsRef.current.forEach(clearTimeout);
       timeoutsRef.current = [];
+      void stopGermanSpeech();
     };
   }, []);
 
@@ -98,7 +100,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
       setIsGameCompleted(true);
       setIsTimerRunning(false);
       const pairs = Math.max(1, cards.length / 2);
-      const accuracy = Math.min(100, Math.round((pairs / Math.max(pairs, movesCount)) * 100));
+      const accuracy = Math.min(100, Math.floor((pairs / Math.max(pairs, movesCount)) * 100)); // F2: floor, 59.5% must not round into a >=60% pass
       const end = decideTemplateGameEnd(accuracy);
       setGamePassed(end.passed);
       if (end.showVictory) {
@@ -137,6 +139,11 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     }
 
     if (soundEnabled) playLernstudioSound('card_flip');
+    // Pronunciation (2026-12-21): flipping a German word card speaks
+    // it; a meaning card is never read in the German voice.
+    if ((gameConfig?.enableAudio ?? true) && liveCard.type === 'word' && liveCard.content) {
+      speakGermanText(liveCard.content);
+    }
 
     const updatedCards = cardsRef.current.map((c) =>
       c.id === card.id ? { ...c, isFlipped: true } : c

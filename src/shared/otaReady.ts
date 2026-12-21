@@ -28,9 +28,26 @@ export const OTA_READY_SETTLE_MS = 1000;
  * while hidden. */
 export const OTA_READY_PAINT_WAIT_MAX_MS = 2500;
 
-/** ErrorBoundary fallback heading (src/components/ErrorBoundary.tsx).
- * If that is what painted, the bundle is NOT ready. */
-const ERROR_FALLBACK_MARKER = 'حدث خطأ غير متوقع';
+/** ErrorBoundary fallback headings (src/components/ErrorBoundary.tsx),
+ * in every app language (Review21 localised the boundary; an
+ * Arabic-only marker let an en/de crash screen confirm itself ready
+ * and cancel rollback). If that is what painted, NOT ready. */
+export const OTA_ERROR_FALLBACK_MARKERS = [
+  'حدث خطأ غير متوقع',
+  'Something went wrong',
+  'Ein Fehler ist aufgetreten',
+  'Ein Fehler beim Laden der Daten',
+] as const;
+export function isOtaErrorFallbackText(text: string | null | undefined): boolean {
+  // Round19: substring-anywhere matching meant real content merely
+  // CONTAINING the phrase (a lesson/note titled "Something went
+  // wrong") terminally refused confirmation and rolled back a good
+  // bundle. The fallback heading is the first text painted in #root,
+  // so anchor at the start (after whitespace). Non-strings never throw.
+  if (typeof text !== 'string') return false;
+  const trimmed = text.trimStart();
+  return OTA_ERROR_FALLBACK_MARKERS.some((m) => trimmed.startsWith(m));
+}
 
 let confirmPromise: Promise<boolean> | null = null;
 
@@ -43,11 +60,27 @@ export function isOtaRootReady(root: {
   textContent: string | null;
   querySelector?: (sel: string) => unknown;
 } | null | undefined): boolean {
-  if (!root || root.childElementCount === 0) return false;
-  const text = (root.textContent || '').trim();
-  let onlyLoading = false;
-  try { onlyLoading = !!root.querySelector?.('[data-loading-screen]') && !text; } catch { onlyLoading = false; }
-  if (onlyLoading) return false;
+  // Round14: throwing childElementCount/textContent getters escaped
+  // the fail-closed querySelector guard and crashed the confirm
+  // loop into its fail-open catch — unreadable DOM is not ready.
+  let text: string;
+  try {
+    if (!root || root.childElementCount === 0) return false;
+    text = (root.textContent || '').trim();
+  } catch { return false; }
+  if (isOtaErrorFallbackText(text)) return false;
+  // Team23: ANY loading screen still up means not ready — the shell
+  // (header/nav text) around a Suspense skeleton used to satisfy the
+  // text check, so a bundle whose lazy chunk was missing from the
+  // OTA zip confirmed itself and rollback never fired. The confirm
+  // loop polls up to 20s, so a healthy chunk still lands in time.
+  let hasLoading = false;
+  // Round13: a throwing querySelector read as "no loading screen"
+  // and shell text confirmed a possibly-stuck bundle ready,
+  // cancelling rollback. Unknown loading state fails closed; the
+  // confirm loop keeps polling, so a transient DOM hiccup recovers.
+  try { hasLoading = !!root.querySelector?.('[data-loading-screen]'); } catch { return false; }
+  if (hasLoading) return false;
   if (text) return true;
   try { return !!root.querySelector?.('button, a, input, select, textarea, [role="button"]'); } catch { return false; }
 }
@@ -91,7 +124,7 @@ export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
       try {
         const root = typeof document !== 'undefined' ? document.getElementById('root') : null;
         const text = root?.textContent || '';
-        if (text.includes(ERROR_FALLBACK_MARKER)) {
+        if (isOtaErrorFallbackText(text)) {
           confirmPromise = null;
           return false;
         }
@@ -100,7 +133,16 @@ export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
           confirmPromise = null;
           return false;
         }
-      } catch { break; /* DOM unreadable: fall through and confirm */ }
+      } catch {
+        // Round14: DOM unreadable used to fall through and CONFIRM,
+        // cancelling rollback for a possibly-crashed bundle. Keep
+        // polling to the deadline instead; a transient hiccup
+        // recovers, a broken bundle rolls back.
+        if (Date.now() >= deadline) {
+          confirmPromise = null;
+          return false;
+        }
+      }
       await new Promise<void>((resolve) => setTimeout(resolve, 500));
     }
     try {

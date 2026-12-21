@@ -219,6 +219,7 @@ check('F16: editing money terms recomputes the remainder from original - down - 
   assert.equal(recomputeInstallmentRemainingAmount(24000, 4000, 0, 1000), 20000);
 });
 
+// Integrator finisher: dashboard pin updated to money21-sanitised installment amount.
 check('F16 wiring: last-payment booking, edit recompute, save-time warning, dashboard dues', () => {
   const inst = read('src/components/finance/FinanceInstallments.tsx');
   assert.ok(inst.includes('installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount && paidCount < totalCount)'), 'pay handler must book through the capped helper (review15 #3: extra payments past the count book one installment at a time)');
@@ -230,7 +231,7 @@ check('F16 wiring: last-payment booking, edit recompute, save-time warning, dash
   assert.ok(modal.includes('Adjust installment amount'), 'warning must offer adjusting the amount');
   assert.ok(modal.includes('Save anyway'), 'warning must offer saving as-is (last installment absorbs the difference)');
   const dash = read('src/components/finance/FinanceDashboard.tsx');
-  assert.ok(dash.includes('Math.min(inst.installmentAmount || 0, remaining)'), 'upcoming dues must show the remainder for the last installment');
+  assert.ok(dash.includes('installmentBookAmount(money21(inst.installmentAmount), remaining,'), 'upcoming dues must show the remainder for the last installment (Team14 helper)');
 });
 
 // ---------------------------------------------------------------- F17

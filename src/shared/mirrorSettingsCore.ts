@@ -73,8 +73,20 @@ export interface SaveMirrorProviderOverrides {
   updatedAt?: unknown;
 }
 
+function isCleanMirrorOwnerUid(value: string): boolean {
+  const clean = value.trim();
+  return clean.length > 0 && clean.length <= 128 && !/[\s\u0000-\u001f\u007f/]/.test(clean);
+}
+
 export function isMirrorProvider(value: unknown): value is MirrorProvider {
   return value === 'youtube' || value === 'dailymotion' || value === 'both';
+}
+
+// R23R16: case/whitespace variants ('Both', ' DAILYMOTION ') reset
+// the provider to youtube on read and on write.
+function normalizeMirrorProvider(value: unknown): MirrorProvider {
+  const t = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return isMirrorProvider(t) ? t : DEFAULT_MIRROR_PROVIDER;
 }
 
 /**
@@ -86,12 +98,17 @@ export function parseMirrorSettings(data: unknown): MirrorSettings {
   const fallback: MirrorSettings = { provider: DEFAULT_MIRROR_PROVIDER };
   if (!data || typeof data !== 'object') return fallback;
   const record = data as Record<string, unknown>;
-  const provider = isMirrorProvider(record.provider) ? record.provider : DEFAULT_MIRROR_PROVIDER;
+  const provider = normalizeMirrorProvider(record.provider);
   const out: MirrorSettings = { provider };
-  if (typeof record.dailymotionPlayerId === 'string' && record.dailymotionPlayerId.trim()) {
+  // Round8: an unbounded / path-shaped player id or owner uid from a
+  // corrupt doc rode into embed URLs and snapshot payloads verbatim.
+  // Player ids are the embed builder's charset; uids carry no
+  // whitespace/control/slash. Anything else is dropped, not trusted.
+  if (typeof record.dailymotionPlayerId === 'string'
+    && /^[A-Za-z0-9_-]{1,64}$/.test(record.dailymotionPlayerId.trim())) {
     out.dailymotionPlayerId = record.dailymotionPlayerId.trim();
   }
-  if (typeof record.ownerUid === 'string' && record.ownerUid.trim()) {
+  if (typeof record.ownerUid === 'string' && isCleanMirrorOwnerUid(record.ownerUid)) {
     out.ownerUid = record.ownerUid.trim();
   }
   if (record.updatedAt !== undefined) {
@@ -111,9 +128,12 @@ export function buildMirrorProviderSavePayload(
   ownerUid: string | null,
   updatedAt: unknown
 ): MirrorProviderSavePayload {
-  const cleanUid = typeof ownerUid === 'string' ? ownerUid.trim() : '';
+  const cleanUid = typeof ownerUid === 'string' && isCleanMirrorOwnerUid(ownerUid) ? ownerUid.trim() : '';
   return {
-    provider,
+    // Round8: a runtime-invalid provider was written to Firestore
+    // verbatim and every reader then fell back to youtube while the
+    // picker believed the write landed. Default it at the write.
+    provider: normalizeMirrorProvider(provider),
     ...(cleanUid ? { ownerUid: cleanUid } : {}),
     updatedAt
   };

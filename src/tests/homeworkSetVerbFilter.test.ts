@@ -290,11 +290,13 @@ assert.ok(ids(buildSelectableHomeworkSets(withArchived, 'grammar')).includes('se
 // Modal grammar/vocab lists carry the same guard (source pin: no DOM harness).
 {
   const modal = readFileSync('src/shared/components/LernstudioHomeworkModal.tsx', 'utf8');
-  assert.match(modal, /sets\.filter\(\(s\) => !s\.isArchived && \(isGrammarSet\(s\) \|\| hasGrammarContent\(s\)\)\)/,
+  // Integrator: isLiveLernstudioSet replaces the bare !isArchived
+  // check (archived AND deleted sets stay out of every picker).
+  assert.match(modal, /sets\.filter\(\(s\) => isLiveLernstudioSet\(s\) && \(isGrammarSet\(s\) \|\| hasGrammarContent\(s\)\)\)/,
     'Modal grammarSets excludes archived');
-  assert.match(modal, /sets\.filter\(\(s\) => !s\.isArchived && !isVerbGroupSet\(s\) && !isPureGrammarSet\(s\)\)/,
+  assert.match(modal, /sets\.filter\(\(s\) => isLiveLernstudioSet\(s\) && !isVerbGroupSet\(s\) && !isPureGrammarSet\(s\)\)/,
     'Modal vocabSets excludes archived');
-  assert.match(modal, /extractVerbGroupsFromLernstudioSets\(sets\.filter\(\(s\) => !s\.isArchived\)\)/,
+  assert.match(modal, /extractVerbGroupsFromLernstudioSets\(sets\.filter\(\(s\) => isLiveLernstudioSet\(s\)\)\)/,
     'Modal custom verb groups exclude archived verb sets');
   assert.doesNotMatch(modal, /\|\| sets\[0\]/,
     'Modal fallbacks must not resurrect an archived set via sets[0]');

@@ -123,7 +123,9 @@ check('card: rows are real toggle buttons with pressed state + check', () => {
 });
 
 check('card: same store + save + race-board push as WorshipView.applyRace', () => {
-  assert.match(card, /toggleRacePrayer\(loadRaceStore\(\), cairoDateKey\(\), prayerName\)/);
+  // Integrator: Team36 pins ONE now/dayKey across check+toggle (the
+  // old double cairoDateKey() marked the new day across midnight).
+  assert.match(card, /toggleRacePrayer\(\s*loadRaceStore\(\), dayKey, prayerName, \{ now, options: opts \}\)/);
   assert.match(card, /saveRaceStore\(nextStore\)/);
   assert.match(card, /pushRaceBoardMerged\(\(\) => loadRaceStore\(\), name/); // Fix165 K: fetch-merge, no stale overwrite
   assert.match(card, /raceStorageHealthy\(\)/, 'quota failure surfaced, not faked');
@@ -201,11 +203,12 @@ check('sky: light day/snow/sunny stops darkened, scrim strong + over clouds', ()
     'scene stacking context keeps the scrim under the card text');
 });
 
-// --- race name prefilled exact «بودا», 44px targets, widget corners -------
-check('race name prefilled بودا (editable), nav targets 44px, widget rounded', () => {
-  assert.match(view, /const \[draft, setDraft\] = useState\('بودا'\);/,
-    'join field prefilled with the exact board name, not placeholder-only');
-  assert.match(view, /placeholder="بودا"/);
+// --- race name FORCED exact «بودا», 44px targets, widget corners -------
+check('race name forced بودا (no editable field), nav targets 44px, widget rounded', () => {
+  assert.match(view, /saveRaceName\(RACE_NAME\)/,
+    'join uses the forced board name, no typed name');
+  assert.doesNotMatch(view, /placeholder="بودا"/,
+    'no editable race-name field remains');
   const bottomNav = readFileSync('src/components/BottomNav.tsx', 'utf8');
   assert.match(bottomNav, /w-full min-h-\[44px\] flex items-center gap-2\.5/,
     'dock long-press menu items are 44px targets');

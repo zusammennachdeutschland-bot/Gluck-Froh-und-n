@@ -72,9 +72,12 @@ check('S8-4 wipe clears refs and stops save effects', () => {
 // S8-11/12/13
 check('S8-11 group edit upcoming only; S8-12 groupId; S8-13 archive revoke', () => {
   has(ctx, 'S8-11: group edits sync UPCOMING lessons only', 'upcoming only');
-  has(ctx, 'groupId: assignedGroupId,', 'resolved id stored');
-  has(ctx, 'archivedStudentIds.forEach(studentId => {', 'archive revokes each');
-  has(ctx, 'void revokePortalAccessForArchivedStudent(studentId);', 'revoke call');
+  // Integrator: archived enrolment stores ungrouped + archivedGroupId;
+  // live enrolment still stores the resolved group id.
+  has(ctx, "groupId: isArchivedRecord(studentData) ? '' : assignedGroupId,", 'resolved id stored');
+  // Integrator: batch revoke (one server pass for all archived ids)
+  // replaced the per-student forEach.
+  has(ctx, 'void revokePortalAccessForArchivedStudents(archivedStudentIds);', 'archive revokes each');
 });
 
 // S8-14/15 App
@@ -114,7 +117,8 @@ check('S8-19 advance allocation inside updater from prev', () => {
 // replaces the per-record mint — collected-only now lives in the planner)
 check('S8-20 income from amountPaid only, defaults not resurrected', () => {
   has(ctx, 'planStartupIncomeReconcile(payments, financeTransactions)', 'reconcile planner wired');
-  has(read('src/utils/paymentUtils.ts'), '(Number(p.amountPaid) || 0) > 0', 'collected only');
+  // Pin updated: recordedMoney() also rejects Infinity/string junk — stronger.
+  has(read('src/utils/paymentUtils.ts'), 'recordedMoney(p.amountPaid) > 0', 'collected only');
   has(ctx, 'if (financeAccounts.length === 0) {', 'account tombstone guard');
   has(ctx, 'financeCategories.length === 0', 'category tombstone guard');
 });

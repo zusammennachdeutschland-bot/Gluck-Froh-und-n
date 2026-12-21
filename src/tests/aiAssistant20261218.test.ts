@@ -641,7 +641,7 @@ assert.equal(act2({type:'portal_link',op:'whatsapp',studentId:'judyH',label:'x'}
 assert.equal(act2({type:'portal_link',op:'create',studentId:'judyH',label:'x'},'ابعت رابط بوابة جودي حسام الدين واتساب').actions?.length,0,'5 create needs create verb');
 assert.equal(act2({type:'portal_link',op:'status',studentId:'judyH',label:'x'},'اعمل رابط بوابة جودي حسام الدين').actions?.length,0,'5 status needs status question');
 assert.equal(act2({type:'portal_link',op:'whatsapp',studentId:'judyH',label:'x'},'ابعت رابط البوابة واتساب').actions?.length,0,'5 guessed student no name stripped');
-assert.equal(loc2('احذف طالبة جودي حسام الدين وابعت رابط بوابتها واتساب')?.actions?.[0]?.op,'whatsapp','5 local delete-student+send-link is whatsapp');
+assert.equal(loc2('احذف طالبة جودي حسام الدين وابعت رابط بوابتها واتساب'),null,'5 delete+send-link: whole message to model (round-22/24 routing, supersedes local whatsapp)');
 assert.ok(portalVerbOk('revoke','احذف رابط بوابة جودي')&&!portalVerbOk('revoke','احذف طالبة جودي وابعت رابط'),'5 verb helper');
 // 6 ambiguity holes
 assert.equal(ambiguousNamesIn('لجودي حصة امتى',cross2).length,1,'6 لجودي clitic ambiguous');
@@ -952,7 +952,7 @@ const view3=readFileSync(new URL('../components/AiAssistantView.tsx',import.meta
 const css3=readFileSync(new URL('../index.css',import.meta.url),'utf8');
 assert.ok(view3.includes('canon(a)!==canon(todo[i])'),'stale card canonical payload compare');
 assert.ok(view3.includes('livePending')&&view3.includes('10*60*1000'),'pending in-session expiry in ask');
-assert.ok(view3.includes('bgAlerts.length+transfers.length')&&view3.includes('briefKept'),'badge read/dismiss + new transfer');
+assert.ok(view3.includes('(bgAlertsRead?0:bgAlerts.length)+transfers.length')&&view3.includes('briefKept'),'badge read/dismiss + new transfer');
 assert.ok(view3.includes("scrubMsgText(memDraft.trim())"),'memory editor scrubbed');
 assert.ok(view3.includes('useId')&&view3.includes('url(#${uid}-'),'unique SVG gradient ids');
 assert.ok(css3.includes('.boody-hands-mood-clap')&&css3.includes('GSAP-only'),'clap hands sync with body (GSAP)');

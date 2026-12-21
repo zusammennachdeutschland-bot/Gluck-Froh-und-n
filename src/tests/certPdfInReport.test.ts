@@ -80,8 +80,9 @@ check('send screen imports the certificate flow', () => {
 });
 check('send screen picks the latest certificate for the active student', () => {
   assert.ok(reportSrc.includes('latestStudentCertificate'), 'Latest-certificate lookup must exist');
-  assert.ok(reportSrc.includes('c.studentId === activeStudent.id'), 'Lookup must match the active student');
-  assert.ok(reportSrc.includes('b.createdAt'), 'Latest (not first) certificate must win');
+  // F2: lookup moved to pickLatestStudentCertificate (deleted
+  // certificates are never shared with a parent).
+  assert.ok(reportSrc.includes('pickLatestStudentCertificate(certificates, activeStudent?.id)'), 'Lookup must match the active student and skip deleted');
 });
 check('PDF share is an additional action, wa.me flow untouched', () => {
   assert.ok(reportSrc.includes('handleWhatsAppSend'), 'The wa.me send handler must still exist');

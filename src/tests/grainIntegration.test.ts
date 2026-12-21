@@ -2946,14 +2946,16 @@ async function runGrainIntegrationTests() {
     // itself requires type === 'online') — a mistyped 'online' lesson of an
     // offline group hides the picker too. The cancelled check is unchanged.
     assert.ok(
-      modalSrc.includes("isEffectivelyOnline && selectedLesson.status !== 'cancelled'"),
+      // Integrator: normalized status token.
+      modalSrc.includes("isEffectivelyOnline && normTok22(selectedLesson.status) !== 'cancelled'"),
       'GrainTitlePicker is only rendered for non-cancelled online lessons'
     );
     // N22 (third pass): the rule moved into the shared helper in
     // lessonUtils.ts — the modal calls it, the helper keeps the rule.
     assert.ok(
       modalSrc.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
-        fs.readFileSync(path.resolve(process.cwd(), 'src/utils/lessonUtils.ts'), 'utf8').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+        // Integrator: type tokens normalized (variant spellings).
+        fs.readFileSync(path.resolve(process.cwd(), 'src/utils/lessonUtils.ts'), 'utf8').includes("normToken(lesson.type) === 'online' && !(isUntargetedGroupLesson && normToken(targetGroup?.type) === 'offline')"),
       'isEffectivelyOnline still requires an online lesson type'
     );
     const pickerSrc = fs.readFileSync(
@@ -2961,7 +2963,7 @@ async function runGrainIntegrationTests() {
       'utf8'
     );
     assert.ok(
-      pickerSrc.includes("const isCancelledLesson = selectedLesson.status === 'cancelled';") &&
+      pickerSrc.includes("const isCancelledLesson = normalizeModeToken(selectedLesson.status) === 'cancelled';") &&
         pickerSrc.includes('if (isCancelledLesson) {') &&
         pickerSrc.includes('}, [selectedLesson.id, isCancelledLesson]);'),
       'GrainTitlePicker bails out for cancelled lessons and re-runs on un-cancel (P3-50)'

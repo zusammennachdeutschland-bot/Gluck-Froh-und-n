@@ -59,9 +59,15 @@ export function decideTicTacToeMatchPassed(args: {
   opponentMode: GameOpponent;
   accuracy: number;
 }): boolean {
+  // R23 R15: >100% is corrupt tally data, not a pass; in PvP only a
+  // real X/O/draw result counts (a junk winner string passed before).
   return (
+    Number.isFinite(args.accuracy) &&
     args.accuracy >= TEMPLATE_GAME_PASS_THRESHOLD &&
-    (args.matchWinner === 'X' || (args.opponentMode === 'pvp' && args.matchWinner !== null))
+    args.accuracy <= 100 &&
+    (args.matchWinner === 'X' ||
+      (args.opponentMode === 'pvp' &&
+        (args.matchWinner === 'O' || args.matchWinner === 'draw')))
   );
 }
 
@@ -120,6 +126,10 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
   const turnCounterRef = useRef(0);
   const correctAnswersRef = useRef(0);
   const totalAnswersRef = useRef(0);
+  // Team33 #5: synchronous locks — questionFeedback alone let a fast
+  // double-tap double-count and report the winning answer twice.
+  const answerLockRef = useRef(false);
+  const reportedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
 
   // Fix2 crossB P3-2: AI-move + advance timeouts defer while covered
@@ -147,9 +157,10 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
 
   const reportMatchComplete = useCallback(
     (matchWinner: Player | 'draw', updatedScores: { X: number; O: number; draws: number }) => {
-      if (!onGameComplete) return;
+      if (!onGameComplete || reportedRef.current) return;
+      reportedRef.current = true;
       const attempts = Math.max(1, totalAnswersRef.current);
-      const accuracy = Math.min(100, Math.round((correctAnswersRef.current / attempts) * 100));
+      const accuracy = Math.min(100, Math.floor((correctAnswersRef.current / attempts) * 100));
       onGameComplete({
         gameMode: 'tictactoe',
         score: (matchWinner === 'X' ? 100 : matchWinner === 'draw' ? 50 : 25) + correctAnswersRef.current * 25,
@@ -169,7 +180,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
     (matchWinner: Player | 'draw') => {
       const accuracy = Math.min(
         100,
-        Math.round((correctAnswersRef.current / Math.max(1, totalAnswersRef.current)) * 100)
+        Math.floor((correctAnswersRef.current / Math.max(1, totalAnswersRef.current)) * 100)
       );
       setShowVictory(
         matchWinner !== 'draw' &&
@@ -226,6 +237,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
     const target = items[(turnCounterRef.current + index) % items.length];
     const choices = getDistractorChoices(target, items, 2, rng);
 
+    answerLockRef.current = false;
     setActiveCellIndex(index);
     setActiveQuestion({ targetItem: target, choices });
     setQuestionFeedback(null);
@@ -277,7 +289,8 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
 
   // Submit answer for the active cell challenge
   const handleAnswerQuestion = (selectedItem: AdaptedVocabItem) => {
-    if (!activeQuestion || activeCellIndex === null || questionFeedback) return;
+    if (!activeQuestion || activeCellIndex === null || questionFeedback || answerLockRef.current) return;
+    answerLockRef.current = true;
 
     const isCorrect = selectedItem.id === activeQuestion.targetItem.id;
     totalAnswersRef.current += 1;
@@ -331,7 +344,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
             // The winning answer was already counted into the refs.
             const matchAccuracy = Math.min(
               100,
-              Math.round((correctAnswersRef.current / Math.max(1, totalAnswersRef.current)) * 100)
+              Math.floor((correctAnswersRef.current / Math.max(1, totalAnswersRef.current)) * 100)
             );
             if (
               decideTicTacToeMatchPassed({
@@ -389,6 +402,8 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
     turnCounterRef.current = 0;
     correctAnswersRef.current = 0;
     totalAnswersRef.current = 0;
+    answerLockRef.current = false;
+    reportedRef.current = false;
     startedAtRef.current = Date.now();
     setSessionSeed(Date.now());
     setBoard(Array(9).fill(null));

@@ -61,7 +61,9 @@ async function runTests() {
   );
   const metas = await readAutoBackupSnapshotIndex();
   assert.equal(metas.length, 2, 'H1-01: legacy blob migrates to 2 metadata entries');
-  assert.equal(metas[0].date, '2026-12-01', 'H1-01: newest-first order kept');
+  // Team25: the legacy fixture is oldest-first; the index read
+  // sorts newest-first (prune/save assume it), so 12-02 leads.
+  assert.equal(metas[0].date, '2026-12-02', 'H1-01: newest-first order kept');
   assert.ok(metas[0].byteSize > 0, 'H1-01: byteSize computed from the payload');
   assert.equal(
     await readAutoBackupSnapshotData('2026-12-01'),
@@ -85,7 +87,10 @@ async function runTests() {
   }));
   const keptByCount = pruneAutoBackupSnapshotMetas(many, 10);
   assert.equal(keptByCount.length, 10, 'H1-02: count cap keeps 10');
-  assert.equal(keptByCount[9].date, '2026-11-10', 'H1-02: the oldest snapshot drops first');
+  // Team25: fixture is oldest-first; sorted newest-first the
+  // count cap drops 2026-11-01 (oldest), keeping 11-11..11-02.
+  assert.equal(keptByCount[0].date, '2026-11-11', 'H1-02: newest snapshot kept');
+  assert.equal(keptByCount[9].date, '2026-11-02', 'H1-02: the oldest snapshot drops first');
   const big = [
     { date: '2026-12-02', timestamp: '2026-12-02T08:00:00.000Z', byteSize: 15 * 1024 * 1024 },
     { date: '2026-12-01', timestamp: '2026-12-01T08:00:00.000Z', byteSize: 15 * 1024 * 1024 }
@@ -132,10 +137,17 @@ async function runTests() {
     '{"version":"2.0.0","groups":[]}',
     'H1-05: a corrupt sibling snapshot does not take the good one down'
   );
+  // Team25: the corrupt payload stays in the index (accounting)
+  // but no longer LISTS as a restorable snapshot.
+  assert.deepEqual(
+    (await readAutoBackupSnapshotIndex()).map((m) => m.date).sort(),
+    ['2026-12-03', '2026-12-04'],
+    'H1-05: the index still records both snapshots'
+  );
   assert.deepEqual(
     (await listAutoBackupSnapshots()).map((m) => m.date),
-    ['2026-12-03', '2026-12-04'],
-    'H1-05: the index still lists both snapshots'
+    ['2026-12-03'],
+    'H1-05: only the usable snapshot lists as restorable'
   );
   console.log('✓ H1-05 per-key storage isolates a corrupt snapshot from the rest');
 

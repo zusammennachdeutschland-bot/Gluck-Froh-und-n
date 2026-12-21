@@ -78,7 +78,7 @@ assert.ok(prompt.includes('مسح كل البيانات'), 'exclusions stated ho
 // Execute dispatch against a fake app.
 const calls: any[] = [];
 const fakeApp: any = {
-  students: [{ id: 's1', name: 'Karma Amir', groupId: 'g1' }], groups: [], lessons: [], payments: [],
+  students: [{ id: 's1', name: 'Karma Amir', groupId: 'g1', status: 'active' }], groups: [{ id: 'g1', name: 'Karma', status: 'active' }], lessons: [], payments: [], // round-2: bulk_move executor prechecks live group/students
   moveStudentsBulk: (ids: string[], g: string) => { calls.push(['move', ids, g]); return true; },
   setHodComplaints: (fn: any) => { calls.push(['complaints', fn([])]); },
   updateProfile: (u: any) => calls.push(['profile', u]),

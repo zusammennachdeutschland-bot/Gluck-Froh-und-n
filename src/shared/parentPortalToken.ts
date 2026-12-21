@@ -25,6 +25,7 @@
 // which the Vercel smoke test compiles under NodeNext; extensionless
 // relative imports fail there (TS2835).
 import { formatWhatsAppPhone } from '../utils/phoneUtils.js';
+import { isLiveActiveRecord } from '../utils/studentGroupGuards.js'; // Round33
 
 export const PARENT_PORTAL_TOKEN_ALPHABET =
   'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -41,13 +42,95 @@ export function generateParentPortalToken(length: number = PARENT_PORTAL_TOKEN_L
   if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
     throw new Error('Secure random generation is unavailable in this context.');
   }
-  const bytes = new Uint8Array(length);
-  cryptoObj.getRandomValues(bytes);
+  // Team30 #9: length is pinned to the token contract (12) — a caller
+  // passing 0/negative/huge used to mint an unusable or giant token.
+  // Rejection sampling: 256 = 4*57 + 28, so plain `byte % 57`
+  // over-represented the first 28 alphabet chars. Bytes >= 228
+  // (4*57) are redrawn, making every char exactly equiprobable.
+  void length;
+  const alphabetSize = PARENT_PORTAL_TOKEN_ALPHABET.length;
+  const limit = Math.floor(256 / alphabetSize) * alphabetSize;
   let out = '';
-  for (let i = 0; i < length; i += 1) {
-    out += PARENT_PORTAL_TOKEN_ALPHABET[bytes[i] % PARENT_PORTAL_TOKEN_ALPHABET.length];
+  while (out.length < PARENT_PORTAL_TOKEN_LENGTH) {
+    const bytes = new Uint8Array(PARENT_PORTAL_TOKEN_LENGTH * 2);
+    cryptoObj.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte >= limit) continue;
+      out += PARENT_PORTAL_TOKEN_ALPHABET[byte % alphabetSize];
+      if (out.length >= PARENT_PORTAL_TOKEN_LENGTH) break;
+    }
   }
   return out;
+}
+
+/**
+ * Team30 #23: ONE normalization for student-id lists (merge ids, token
+ * doc studentIds, server list) — trim, drop blanks/non-strings, dedupe
+ * keeping first occurrence. `" id "` and `"id"` are the same student
+ * everywhere, never two entries reaching the rules.
+ */
+export function normalizePortalStudentIds(ids: unknown): string[] {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Team30 #23: normalize one raw token doc (client list, single read,
+ * server resolve) — trimmed ids, primary first, strict field types.
+ * Returns null when the doc cannot be a real token doc (empty
+ * token/student/owner, malformed stamp fields).
+ */
+export function normalizeParentPortalTokenDoc(raw: unknown): ParentPortalTokenDoc | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const v = raw as Record<string, unknown>;
+  const token = typeof v.token === 'string' ? v.token.trim() : '';
+  const studentId = typeof v.studentId === 'string' ? v.studentId.trim() : '';
+  const ownerUid = typeof v.ownerUid === 'string' ? v.ownerUid.trim() : '';
+  if (!isValidParentPortalTokenFormat(token) || !studentId || !ownerUid) return null;
+  // Round18: revoked must be a real boolean — a string 'true'/1 from a
+  // hand-edited or migrated doc used to normalize to revoked:false and
+  // RESURRECT the link on the server resolve path.
+  if (typeof v.revoked !== 'boolean') return null;
+  const createdAt = typeof v.createdAt === 'string' ? v.createdAt.trim() : '';
+  const ids = normalizePortalStudentIds(v.studentIds);
+  const familyIds = ids.length > 0
+    ? [studentId, ...ids.filter((id) => id !== studentId)]
+    : [];
+  const covered = new Set(familyIds.length > 0 ? familyIds : [studentId]);
+  const stamps: Record<string, string> = {};
+  if (v.lastSnapshotAtByStudent && typeof v.lastSnapshotAtByStudent === 'object' && !Array.isArray(v.lastSnapshotAtByStudent)) {
+    for (const [id, stamp] of Object.entries(v.lastSnapshotAtByStudent as Record<string, unknown>)) {
+      const cleanId = id.trim();
+      // Round18: only parseable stamps for covered students — junk or a
+      // stranger's stamp must not read as this child's freshness.
+      if (cleanId && covered.has(cleanId) && typeof stamp === 'string' && Number.isFinite(Date.parse(stamp))) {
+        stamps[cleanId] = stamp.trim();
+      }
+    }
+  }
+  const lastSnapshotAt =
+    typeof v.lastSnapshotAt === 'string' && Number.isFinite(Date.parse(v.lastSnapshotAt))
+      ? v.lastSnapshotAt.trim()
+      : null;
+  return {
+    token,
+    studentId,
+    ownerUid,
+    createdAt,
+    revoked: v.revoked,
+    lastSnapshotAt,
+    ...(familyIds.length > 0 ? { studentIds: familyIds } : {}),
+    ...(Object.keys(stamps).length > 0 ? { lastSnapshotAtByStudent: stamps } : {})
+  };
 }
 
 /** A token is exactly 12 chars from the 57-char alphabet. */
@@ -60,10 +143,40 @@ export function isValidParentPortalTokenFormat(token: unknown): token is string 
   return true;
 }
 
+
+/**
+ * Team30 #22: sessionStorage key for the remembered family choice —
+ * HASHED, so the raw portal token never sits in storage keys.
+ */
+export function familyChoiceStorageKey(tok: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < tok.length; i++) {
+    const ch = tok.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `parent-portal-family-choice:t${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`;
+}
+
 /** Portal link for a token, under the teacher's Vercel domain (hash fragment). */
 export function buildParentPortalLink(domain: string, token: string): string {
-  const base = String(domain || '').replace(/\/+$/, '');
-  return `${base}/#/parent/${token}`;
+  // Round18: only an http(s) origin + a well-formed token may mint a
+  // link — a javascript:/userinfo/path-carrying domain or a junk token
+  // used to produce a clickable broken/foreign URL sent to parents.
+  // '' signals "no link" to callers that already treat falsy as absent.
+  if (!isValidParentPortalTokenFormat(token)) return '';
+  let url: URL;
+  try {
+    url = new URL(String(domain || '').trim());
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+  if (url.username || url.password || !url.hostname) return '';
+  return `${url.origin}/#/parent/${token}`;
 }
 
 /** Portal sub-pages under one token: #/parent/<token>[/<page>]. */
@@ -89,18 +202,21 @@ export function extractParentPortalSubPage(
   pathname: string,
   hash: string
 ): ParentPortalSubPage {
-  if (!extractParentPortalTokenFromLocation(pathname, hash)) return 'home';
+  const token = extractParentPortalTokenFromLocation(pathname, hash);
+  if (!token) return 'home';
+  // Round18: the sub-page segment must sit behind the SAME token that
+  // resolved — a hash token with no page plus a pathname naming a
+  // different token's /grades used to route to that page.
   const hashPath = String(hash || '').replace(/^#/, '').split('?')[0];
-  const hashMatch = hashPath.match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
-  const segment = hashMatch ? hashMatch[1] : null;
-  if (segment && (PORTAL_SUB_PAGES as string[]).includes(segment)) {
-    return segment as ParentPortalSubPage;
+  const hashMatch = hashPath.match(/^\/parent\/([A-Za-z0-9]+)\/([A-Za-z0-9_-]+)\/?$/);
+  if (hashMatch && hashMatch[1] === token && (PORTAL_SUB_PAGES as string[]).includes(hashMatch[2])) {
+    return hashMatch[2] as ParentPortalSubPage;
   }
+  if (hashMatch && hashMatch[1] === token) return 'home';
   const pathNoQuery = String(pathname || '').split('?')[0];
-  const pathMatch = pathNoQuery.match(/^\/parent\/[A-Za-z0-9]+\/([A-Za-z0-9_-]+)\/?$/);
-  const pathSegment = pathMatch ? pathMatch[1] : null;
-  if (pathSegment && (PORTAL_SUB_PAGES as string[]).includes(pathSegment)) {
-    return pathSegment as ParentPortalSubPage;
+  const pathMatch = pathNoQuery.match(/^\/parent\/([A-Za-z0-9]+)\/([A-Za-z0-9_-]+)\/?$/);
+  if (pathMatch && pathMatch[1] === token && (PORTAL_SUB_PAGES as string[]).includes(pathMatch[2])) {
+    return pathMatch[2] as ParentPortalSubPage;
   }
   return 'home';
 }
@@ -142,6 +258,73 @@ export interface ParentPortalTokenDoc {
    * studentId as its first element.
    */
   studentIds?: string[];
+  /**
+   * Team30 #18: per-student publish stamps. A family token's shared
+   * lastSnapshotAt made every child look fresh when one sibling's
+   * publish succeeded and another's failed; management reads this map
+   * for the child's own stamp (falling back to lastSnapshotAt only
+   * for solo docs / pre-map docs).
+   */
+  lastSnapshotAtByStudent?: Record<string, string>;
+}
+
+/** Team30 #18: the publish stamp for ONE student on a token doc. */
+export function portalSnapshotStampForStudent(
+  doc: ParentPortalTokenDoc | null | undefined,
+  studentId: string
+): string | null {
+  if (!doc) return null;
+  const own = doc.lastSnapshotAtByStudent?.[String(studentId || '').trim()];
+  if (typeof own === 'string' && own.trim() && Number.isFinite(Date.parse(own))) return own.trim();
+  // Round18: a present-but-junk own stamp on a family doc is still not
+  // freshness, and the shared stamp may be a sibling's (below).
+  // Family doc with no per-student stamp: the shared stamp may be a
+  // sibling's publish — never present it as this child's freshness.
+  if (getFamilyStudentIds(doc).length > 1) return null;
+  return doc.lastSnapshotAt ?? null;
+}
+
+/**
+ * Team30 #6: every OTHER active doc covering this student — the
+ * cleanup set for create-reuse. Solo docs get revoked, family docs
+ * only lose this student (siblings keep theirs); the old code only
+ * revoked duplicate solo docs, so a leaked family link lived forever
+ * beside the current one.
+ */
+export function portalTokenDocsToDetach(
+  docs: ParentPortalTokenDoc[],
+  studentId: string,
+  keepToken: string
+): ParentPortalTokenDoc[] {
+  const cleanId = String(studentId || '').trim();
+  if (!cleanId) return [];
+  return (docs || []).filter(
+    (d) =>
+      d &&
+      !d.revoked &&
+      d.token !== keepToken &&
+      isValidParentPortalTokenFormat(d.token) &&
+      getFamilyStudentIds(d).includes(cleanId)
+  );
+}
+
+/** Team30 #23: parsed-date compare for token docs — a malformed or
+ * far-future createdAt must not win the duplicate pick forever.
+ * Malformed stamps sort oldest; future stamps clamp to now. */
+export function comparePortalTokenDocsByCreatedDesc(
+  a: ParentPortalTokenDoc,
+  b: ParentPortalTokenDoc,
+  nowMs: number = Date.now()
+): number {
+  const cap = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const stamp = (d: ParentPortalTokenDoc): number => {
+    const t = Date.parse(String(d?.createdAt || ''));
+    if (!Number.isFinite(t)) return -Infinity;
+    return Math.min(t, cap);
+  };
+  const diff = stamp(b) - stamp(a);
+  if (Number.isFinite(diff) && diff !== 0) return diff;
+  return String(a.token).localeCompare(String(b.token));
 }
 
 /** All students one token covers (family token or the single student). */
@@ -199,18 +382,43 @@ export function planArchivedStudentTokenCleanup(
 }
 
 export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTokenDoc {
-  if (!value || typeof value !== 'object') return false;
+  // Team30 #23: strict guard — empty token/student/owner, a malformed
+  // token, duplicate/blank studentIds, or a non-string stamp field
+  // are NOT a token doc (the old guard accepted all of those).
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
-  return (
-    typeof v.token === 'string' &&
-    typeof v.studentId === 'string' &&
-    typeof v.ownerUid === 'string' &&
-    typeof v.createdAt === 'string' &&
-    typeof v.revoked === 'boolean' &&
-    (v.studentIds === undefined ||
-      (Array.isArray(v.studentIds) &&
-        v.studentIds.every((id) => typeof id === 'string' && id.length >= 1)))
-  );
+  if (!isValidParentPortalTokenFormat(v.token)) return false;
+  if (typeof v.studentId !== 'string' || !v.studentId.trim() || v.studentId !== v.studentId.trim()) return false;
+  if (typeof v.ownerUid !== 'string' || !v.ownerUid.trim() || v.ownerUid !== v.ownerUid.trim()) return false;
+  if (typeof v.createdAt !== 'string' || !v.createdAt) return false;
+  if (typeof v.revoked !== 'boolean') return false;
+  if (
+    v.lastSnapshotAt !== undefined &&
+    v.lastSnapshotAt !== null &&
+    (typeof v.lastSnapshotAt !== 'string' || !Number.isFinite(Date.parse(v.lastSnapshotAt)))
+  ) {
+    return false;
+  }
+  if (v.studentIds !== undefined) {
+    if (!Array.isArray(v.studentIds)) return false;
+    const ids = normalizePortalStudentIds(v.studentIds);
+    if (ids.length !== v.studentIds.length) return false;
+    if (!ids.includes((v.studentId as string).trim())) return false;
+  }
+  if (v.lastSnapshotAtByStudent !== undefined) {
+    if (
+      !v.lastSnapshotAtByStudent ||
+      typeof v.lastSnapshotAtByStudent !== 'object' ||
+      Array.isArray(v.lastSnapshotAtByStudent)
+    ) {
+      return false;
+    }
+    for (const [id, stamp] of Object.entries(v.lastSnapshotAtByStudent as Record<string, unknown>)) {
+      if (!id.trim() || id !== id.trim()) return false;
+      if (typeof stamp !== 'string' || !Number.isFinite(Date.parse(stamp))) return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -228,8 +436,9 @@ export function isLivePortalTokenDocForStudent(
   doc: ParentPortalTokenDoc | null | undefined,
   studentId: string
 ): boolean {
+  const cleanId = String(studentId || '').trim();
   return Boolean(
-    doc && !doc.revoked && studentId && getFamilyStudentIds(doc).includes(studentId)
+    doc && doc.revoked === false && cleanId && getFamilyStudentIds(doc).includes(cleanId)
   );
 }
 
@@ -242,7 +451,7 @@ export function isPortalSnapshotStale(
   lastUpdatedAt: string | null | undefined,
   nowMs: number = Date.now()
 ): boolean {
-  if (!lastUpdatedAt) return true;
+  if (!lastUpdatedAt || !Number.isFinite(nowMs)) return true;
   const t = new Date(lastUpdatedAt).getTime();
   if (Number.isNaN(t)) return true;
   // Review20 army18: a far-future stamp (corrupt snapshot / wrong device
@@ -282,11 +491,7 @@ export function pickReusableParentPortalToken(
   // by Firestore return order — different devices could reuse (and
   // revoke) different duplicates. Token tie-break makes the pick
   // identical everywhere for the same doc set.
-  const byCreatedDesc = [...active].sort(
-    (a, b) =>
-      String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
-      String(a.token).localeCompare(String(b.token))
-  );
+  const byCreatedDesc = [...active].sort(comparePortalTokenDocsByCreatedDesc);
   const reuse =
     byCreatedDesc.find((d) => getFamilyStudentIds(d).length > 1) || byCreatedDesc[0];
   const revoke = active.filter(
@@ -319,11 +524,7 @@ export function buildTokensByStudentMap(
   }
   const revoked = valid
     .filter((d) => d.revoked)
-    .sort(
-      (a, b) =>
-        String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
-        String(a.token).localeCompare(String(b.token))
-    );
+    .sort(comparePortalTokenDocsByCreatedDesc);
   for (const d of revoked) {
     for (const id of getFamilyStudentIds(d)) {
       if (!map.has(id)) map.set(id, d);
@@ -362,13 +563,19 @@ export function applyPortalTokenMutation(
     });
   if (mutation.kind === 'revoked') return detach(docs || [], mutation.studentId);
   if (mutation.kind === 'merged') {
-    const ids = [...new Set(mutation.studentIds.filter(Boolean))];
+    const ids = normalizePortalStudentIds(mutation.studentIds);
+    // Round18: an empty merge changes nothing, a revoked keep doc is
+    // never resurrected, and keep===merge must not revoke the kept link.
+    if (ids.length === 0 || !isValidParentPortalTokenFormat(mutation.keepToken)) {
+      return [...(docs || [])];
+    }
     return (docs || []).map((d) => {
       if (!d) return d;
       if (d.token === mutation.keepToken) {
-        return { ...d, revoked: false, studentIds: ids, studentId: ids[0] || d.studentId };
+        if (d.revoked) return d;
+        return { ...d, studentIds: ids, studentId: ids[0] };
       }
-      if (mutation.mergeToken && d.token === mutation.mergeToken) {
+      if (mutation.mergeToken && mutation.mergeToken !== mutation.keepToken && d.token === mutation.mergeToken) {
         return { ...d, revoked: true };
       }
       return d;
@@ -377,9 +584,12 @@ export function applyPortalTokenMutation(
   // created / regenerated: a regenerated link detaches the old docs
   // first; a created link may be a reuse of an existing doc (then the
   // list already holds it and nothing is detached).
-  const alreadyKnown = (docs || []).some(
-    (d) => d && d.token === mutation.token && !d.revoked
-  );
+  // Round18: junk created/regenerated mutations add nothing, and a
+  // token already present (even revoked) is never duplicated/revived.
+  if (!isValidParentPortalTokenFormat(mutation.token) || !String(mutation.studentId || '').trim()) {
+    return [...(docs || [])];
+  }
+  const alreadyKnown = (docs || []).some((d) => d && d.token === mutation.token);
   const base =
     mutation.kind === 'regenerated' && !alreadyKnown
       ? detach(docs || [], mutation.studentId)
@@ -420,7 +630,7 @@ export function verifyFamilyMergeTokens(
   ownerUid: string,
   studentIds: string[]
 ): FamilyMergeVerification {
-  const ids = [...new Set((studentIds || []).filter(Boolean))];
+  const ids = normalizePortalStudentIds(studentIds);
   if (!keepDoc) {
     throw new Error('الرابط المحتفَظ به مش موجود — حدّث الصفحة وحاول مرة أخرى.');
   }
@@ -433,7 +643,17 @@ export function verifyFamilyMergeTokens(
   if (!getFamilyStudentIds(keepDoc).some((id) => ids.includes(id))) {
     throw new Error('الرابط المحتفَظ به مش بيغطي أي طالب من المجموعة دي.');
   }
+  // Team30 #23: the keep-doc outside-coverage check lives HERE, not
+  // only in the service caller — overwriting studentIds would
+  // silently drop that sibling from the family link.
+  if (!getFamilyStudentIds(keepDoc).every((id) => ids.includes(id))) {
+    throw new Error(
+      'الرابط المحتفَظ به بيغطي طالب برّه مجموعة الدمج دي — الدمج هيوقّع الطالب ده من الرابط، فمش هنكمل. حدّث الصفحة وراجع روابط الإخوات الأول.'
+    );
+  }
   if (!mergeDoc) return { revokeMerge: false };
+  // Round18: merging a link into itself revokes nothing.
+  if (mergeDoc.token === keepDoc.token) return { revokeMerge: false };
   if (mergeDoc.revoked) return { revokeMerge: false };
   if (mergeDoc.ownerUid !== ownerUid) {
     throw new Error('الرابط التاني مش بتاع حسابك — مش هنلغي رابط معلم تاني.');
@@ -474,22 +694,30 @@ export interface SiblingGroup {
  * management page and the tests share exactly this logic.
  */
 export function findSiblingGroups(
-  students: { id: string; name: string; parentPhone?: string | null; status?: string; deleted?: boolean }[]
+  students: { id: string; name: string; parentPhone?: string | null; status?: string; deleted?: boolean; archived?: boolean }[]
 ): SiblingGroup[] {
   const byPhone = new Map<string, SiblingGroup>();
   for (const s of students || []) {
-    if (!s || s.status === 'archived' || s.deleted) continue;
+    // Team30 #24: legacy archived:true with status:'active' is still
+    // archived (Boody's guard already checked both).
+    if (!s || typeof s.id !== 'string' || !s.id.trim()) continue;
+    if (!isLiveActiveRecord(s)) continue; // Round33 variant archived/deleted
     const phone = normalizeParentPhoneForFamily(s.parentPhone);
-    if (!phone) continue;
+    // Team30 #24: only a plausible phone groups siblings — a short/
+    // invalid number or a username form shared by two students is
+    // not evidence they are siblings (one-tap family link to
+    // unrelated parents). Plausible = 10-15 digits after
+    // normalization (Egyptian mobile 12, international up to 15).
+    if (!/^\d{10,15}$/.test(phone)) continue;
     const existing = byPhone.get(phone);
     if (existing) {
-      if (!existing.students.some((x) => x.id === s.id)) {
-        existing.students.push({ id: s.id, name: s.name || '', parentPhone: s.parentPhone });
+      if (!existing.students.some((x) => x.id === s.id.trim())) {
+        existing.students.push({ id: s.id.trim(), name: s.name || '', parentPhone: s.parentPhone });
       }
     } else {
       byPhone.set(phone, {
         phone,
-        students: [{ id: s.id, name: s.name || '', parentPhone: s.parentPhone }]
+        students: [{ id: s.id.trim(), name: s.name || '', parentPhone: s.parentPhone }]
       });
     }
   }

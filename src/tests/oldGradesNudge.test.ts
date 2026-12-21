@@ -492,12 +492,19 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
   // lessonUtils.ts — the modal calls it, the helper keeps the rule.
   assert.ok(
     modalSrc.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
-      src('../utils/lessonUtils.ts').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+      src('../utils/lessonUtils.ts').includes("normToken(lesson.type) === 'online' && !(isUntargetedGroupLesson && normToken(targetGroup?.type) === 'offline')"),
     'isEffectivelyOnline still requires an online lesson type'
   );
+  // Round30: the bail-out compares the NORMALIZED token (trim/case/
+  // separator/synonym spellings like ' Offline '/'in_person'), which is
+  // strictly stronger than the old exact compare this pin named.
   assert.ok(
-    panelSrc.includes("if (selectedLesson.type === 'offline') return null;"),
+    panelSrc.includes("if (normalizeModeToken(selectedLesson.type) === 'offline') return null;"),
     'panel bails out for offline lessons'
+  );
+  assert.ok(
+    panelSrc.includes("if (normalizeModeToken(selectedLesson.status) === 'cancelled') return null;"),
+    'panel bails out for cancelled lessons'
   );
   // The modal itself asks for no Zoom link: the canonical online link is
   // shown as an "open link" button (Zoom Manager / group profile) and as a

@@ -14,7 +14,7 @@ assert.equal(shouldApplyOta({}, 'bundled', null), false);
 // when isNative flipped, crashing Settings -> About on device.
 import { readFileSync } from 'node:fs';
 const card = readFileSync(new URL('../components/AppUpdateCard.tsx', import.meta.url), 'utf8');
-const earlyReturn = card.indexOf('if (!isNative) return null;');
+const earlyReturn = card.indexOf('if (isNative === null) return null;');
 assert.ok(earlyReturn > 0, 'early return present');
 const after = card.slice(earlyReturn);
 assert.ok(!/\buse(State|Effect|Memo|Ref|Callback)\s*\(/.test(after), 'no hooks after early return in AppUpdateCard');

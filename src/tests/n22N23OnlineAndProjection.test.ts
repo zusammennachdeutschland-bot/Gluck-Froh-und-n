@@ -91,8 +91,10 @@ function runN22N23Tests() {
   const dayBuilderAt = dqModalSrc.indexOf('occupiedSlotKeys');
   assert.ok(dayBuilderAt >= 0, 'N23: occupiedSlotKeys exists in the modal');
   const dayBuilder = dqModalSrc.slice(dayBuilderAt, dayBuilderAt + 1200);
+  // Pin updated: sessionTime is now derived via normalizeTime(rawTime)
+  // (and stored times via normalizeTime(text26(l.time))) — same/stronger.
   assert.ok(
-    dayBuilder.includes('normalizeTime(sessionTime)'),
+    dayBuilder.includes('normalizeTime(rawTime)') && dayBuilder.includes('normalizeTime(text26(l.time))'),
     'N23: the per-slot check must compare normalized times (12h/24h formats)'
   );
 

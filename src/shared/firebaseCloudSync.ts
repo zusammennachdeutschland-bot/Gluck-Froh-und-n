@@ -75,6 +75,52 @@ export function isBuiltinCurriculumSetId(setId: string): boolean {
   );
 }
 
+
+// R23 R35: homework tombstone readers below compared raw
+// deleted===true / isActive===false / status==='closed', so a synced
+// deleted:'نعم', isActive:'لا' or status:'مغلق' record stayed live —
+// revoked homework resurfaced and archived sets republished. One
+// variant-aware predicate for every reader/writer in this module.
+const hwDocKey = (v: unknown): string =>
+  typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_')
+    : '';
+const hwDocFlag = (v: unknown): boolean =>
+  v === true || v === 1 ||
+  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
+    .includes(hwDocKey(v));
+const hwDocActive = (v: unknown): boolean | null =>
+  hwDocFlag(v) ? true
+  : v === false || v === 0 ||
+    ['false', 'no', 'off', '0', '٠', 'لا'].includes(hwDocKey(v))
+    ? false : null;
+const hwDocStamp = (v: unknown): boolean =>
+  v === true || (typeof v === 'number' && Number.isFinite(v) && v > 0) ||
+  (typeof v === 'string' &&
+    !['', 'false', 'no', 'off', '0', 'null', 'undefined', 'لا']
+      .includes(hwDocKey(v)));
+const HW_DOC_DELETED_STATUSES = [
+  'deleted', 'is_deleted', 'archived', 'is_archived', 'revoked',
+  'محذوف', 'مؤرشف', 'gelöscht', 'archiviert',
+];
+const hwDocDeleted = (r: any): boolean =>
+  Boolean(r) && typeof r === 'object' && (
+    hwDocFlag(r.deleted) || hwDocFlag(r.isDeleted) ||
+    hwDocFlag(r.revoked) || hwDocFlag(r.archived) ||
+    hwDocFlag(r.isArchived) ||
+    hwDocStamp(r.deletedAt) || hwDocStamp(r.archivedAt) ||
+    HW_DOC_DELETED_STATUSES.includes(hwDocKey(r.status))
+  );
+/** Deleted/closed/inactive in any synced spelling — not playable. */
+export function isHomeworkDocGone(r: unknown): boolean {
+  if (!r || typeof r !== 'object') return false;
+  const rec = r as Record<string, unknown>;
+  return hwDocDeleted(rec) || hwDocActive(rec.isActive) === false ||
+    ['closed', 'inactive', 'مغلق', 'geschlossen']
+      .includes(hwDocKey(rec.status));
+}
+
 import { FIREBASE_CONFIG } from './firebaseConfig';
 export { FIREBASE_CONFIG };
 
@@ -180,15 +226,25 @@ if (typeof window !== 'undefined') {
 
 export function isQuotaErrorLike(error: unknown): boolean {
   if (!error) return false;
-  const code = typeof (error as any)?.code === 'string' ? (error as any).code.toLowerCase() : '';
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  // Round15: safe reads (throwing getters), prefixed codes
+  // ('firestore/resource-exhausted'), a numeric 429 status, and 429
+  // only as a standalone token — a doc id or byte count containing
+  // the digits (hw_4290, 14290 bytes) used to arm the cooldown.
+  let code = '';
+  let msg = '';
+  let status: unknown;
+  try { code = typeof (error as any)?.code === 'string' ? (error as any).code.toLowerCase() : ''; } catch { /* ignore */ }
+  try { status = (error as any)?.status ?? (error as any)?.httpStatus; } catch { /* ignore */ }
+  try { msg = (error instanceof Error ? error.message : String(error)).toLowerCase(); } catch { msg = ''; }
   return (
     code === 'resource-exhausted' ||
+    code.endsWith('/resource-exhausted') ||
+    status === 429 ||
     msg.includes('resource-exhausted') ||
     msg.includes('resource_exhausted') ||
     msg.includes('quota exceeded') ||
     msg.includes('free daily read') ||
-    msg.includes('429')
+    /\b429\b/.test(msg)
   );
 }
 
@@ -217,7 +273,14 @@ export function isFirestoreReadQuotaExhausted(): boolean {
 }
 
 export function markFirestoreReadQuotaExhausted(durationMs = 120 * 1000): void {
-  readQuotaCooldownUntilMs = Math.max(readQuotaCooldownUntilMs, Date.now() + durationMs);
+  // Round15: a NaN duration poisoned the cooldown to NaN forever
+  // (Math.max(NaN, x) is NaN) and Infinity locked reads out for
+  // good. Junk falls back to the default; real values clamp to a day.
+  const safeDuration = Number.isFinite(durationMs)
+    ? Math.min(Math.max(durationMs, 0), 24 * 60 * 60 * 1000)
+    : 120 * 1000;
+  const base = Number.isFinite(readQuotaCooldownUntilMs) ? readQuotaCooldownUntilMs : 0;
+  readQuotaCooldownUntilMs = Math.max(base, Date.now() + safeDuration);
 }
 
 export function clearFirestoreReadQuotaFlag(): void {
@@ -232,6 +295,11 @@ export async function executeSafeFirestoreWrite<T>(
     throw new Error('Quota exceeded: Firestore daily write quota is temporarily on cooldown.');
   }
 
+  // Round15: NaN/Infinity timeouts fired immediately (setTimeout
+  // overflow), failing slow-but-fine writes. Junk = the default.
+  const safeTimeoutMs = Number.isFinite(timeoutMs)
+    ? Math.min(Math.max(timeoutMs, 1), 120 * 1000)
+    : 20000;
   let timer: any = null;
   try {
     const currentPromise =
@@ -248,7 +316,7 @@ export async function executeSafeFirestoreWrite<T>(
     const timeoutPromise = new Promise<typeof timeoutSymbol>((resolve) => {
       timer = setTimeout(() => {
         resolve(timeoutSymbol);
-      }, timeoutMs);
+      }, safeTimeoutMs);
     });
 
     const res = await Promise.race([currentPromise, timeoutPromise]);
@@ -263,7 +331,7 @@ export async function executeSafeFirestoreWrite<T>(
       // ('quota exceeded', 'resource-exhausted', '429') or the catch
       // below would treat it as a quota error and arm the cooldown.
       throw new Error(
-        'Network slow: Firestore write timed out after ' + timeoutMs + 'ms (the write may still complete in the background).'
+        'Network slow: Firestore write timed out after ' + safeTimeoutMs + 'ms (the write may still complete in the background).'
       );
     }
     return res as T;
@@ -435,17 +503,41 @@ export async function testFirestoreConnection(): Promise<boolean> {
 const VERCEL_DOMAIN_STORAGE_KEY = 'gluck_vercel_public_domain';
 export const DEFAULT_VERCEL_DOMAIN = 'https://gluck-froh-und-n-br5l.vercel.app';
 
+/**
+ * Round15: a saved/set public domain is only ever an https origin
+ * (http allowed for localhost dev). Paths, queries, fragments and
+ * embedded credentials are stripped/rejected — the old startsWith
+ * ('http') check stored 'https://user:pass@host/path' verbatim for
+ * parent links, and the substring host checks let a lookalike like
+ * gluck-froh-und-n-br5l.vercel.app.evil.example.com through.
+ */
+function parseSafePublicOrigin(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  let candidate = value.trim();
+  if (!/^https?:\/\//i.test(candidate)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) return null; // javascript:, data:, …
+    candidate = `https://${candidate}`;
+  }
+  let url: URL;
+  try { url = new URL(candidate); } catch { return null; }
+  if (url.username || url.password) return null;
+  const host = url.hostname.toLowerCase();
+  if (!host) return null;
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host.endsWith('.local');
+  if (url.protocol === 'http:' && !isLocal) return null;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!isLocal && !host.includes('.')) return null;
+  if (host === 'gluck-froh-und-n-ex3u.vercel.app') return null; // retired deployment
+  if (host.includes('.vercel.app.')) return null; // lookalike: real host as a subdomain label
+  return url.origin;
+}
+
 export function getVercelPublicDomain(): string {
   if (typeof window === 'undefined') return DEFAULT_VERCEL_DOMAIN;
   try {
-    const saved = localStorage.getItem(VERCEL_DOMAIN_STORAGE_KEY);
-    if (
-      saved &&
-      saved.trim().startsWith('http') &&
-      !saved.includes('gluck-froh-und-n-ex3u.vercel.app') &&
-      !saved.includes('gluck-froh-und-n-br5l.vercel.app')
-    ) {
-      return saved.trim().replace(/\/+$/, '');
+    const saved = parseSafePublicOrigin(localStorage.getItem(VERCEL_DOMAIN_STORAGE_KEY));
+    if (saved && saved !== DEFAULT_VERCEL_DOMAIN) {
+      return saved;
     }
 
     let hostname = (window.location?.hostname || '').toLowerCase();
@@ -476,12 +568,8 @@ export function getVercelPublicDomain(): string {
       return window.location.origin.replace(/\/+$/, '');
     }
 
-    if (
-      saved &&
-      saved.trim().startsWith('http') &&
-      !saved.includes('gluck-froh-und-n-ex3u.vercel.app')
-    ) {
-      return saved.trim().replace(/\/+$/, '');
+    if (saved) {
+      return saved;
     }
   } catch {
     // Ignore storage errors
@@ -490,12 +578,7 @@ export function getVercelPublicDomain(): string {
 }
 
 export function setVercelPublicDomain(domainUrl: string): string {
-  let clean = (domainUrl || '').trim().replace(/\/+$/, '');
-  if (!clean) {
-    clean = DEFAULT_VERCEL_DOMAIN;
-  } else if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
-    clean = `https://${clean}`;
-  }
+  const clean = parseSafePublicOrigin(domainUrl) || DEFAULT_VERCEL_DOMAIN;
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(VERCEL_DOMAIN_STORAGE_KEY, clean);
@@ -513,7 +596,11 @@ export function setVercelPublicDomain(domainUrl: string): string {
  * Ignores accidental HTTP values or saved path/query fragments in local settings.
  */
 export function getHomeworkApiUrl(path: string): string {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  // Round15: '//evil.example.com/api' (or the backslash form) is a
+  // protocol-relative URL — fetch() would leave the origin with the
+  // teacher's auth header. Collapse to a single leading slash.
+  const rawPath = typeof path === 'string' ? path.replace(/\\/g, '/') : '';
+  const cleanPath = `/${rawPath.replace(/^\/+/, '')}`;
   if (typeof window === 'undefined') {
     return `${DEFAULT_VERCEL_DOMAIN}${cleanPath}`;
   }
@@ -936,6 +1023,16 @@ export async function createTeacherWithEmailPassword(email: string, pass: string
 
 export async function signOutTeacherFirebase(): Promise<void> {
   try {
+    // Team30 #10: the local portal token map is owner-scoped and
+    // must not survive logout into the next account.
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem('dl_parent_portal_tokens');
+        window.localStorage.removeItem('dl_parent_portal_tokens_owner');
+      }
+    } catch {
+      // Ignore storage errors.
+    }
     resetFirestoreSubscriptionMultiplexers();
     if (isAndroidNativePlatform()) {
       try {
@@ -1007,6 +1104,17 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
   } catch (err) {
     console.warn('Device wipe: notification cancel notice:', err);
   }
+  // Team6 2026-12-21: close the Dexie cache connection first — an
+  // open handle makes deleteDatabase fire onblocked, which this wipe
+  // treats as done, deferring the actual deletion past the reload
+  // where the fresh page can reopen the DB before the queued delete
+  // runs. Closing here lets the delete land in this pass.
+  try {
+    const { dexieCacheClose } = await import('../services/dexieCacheDb');
+    dexieCacheClose();
+  } catch {
+    // Best-effort: the blocked-delete + reload path still applies.
+  }
   // 2. IndexedDB (Firebase Auth persistence + any app databases)
   try {
     const idb: any = typeof indexedDB !== 'undefined' ? indexedDB : (globalThis as any)?.indexedDB;
@@ -1022,7 +1130,11 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
       }
       // Always attempt the known Firebase databases even when enumeration
       // is unavailable (e.g. Firefox private mode / older WebViews).
-      for (const known of ['firebaseLocalStorageDb', 'firebase-heartbeat-database']) {
+      // Review23 round2: include our own databases — when enumeration
+      // is unavailable the Dexie cache (Grain metadata/Boody vectors)
+      // and the localforage dataset survived the device wipe even
+      // though dexieCacheClose() above was added for exactly this.
+      for (const known of ['firebaseLocalStorageDb', 'firebase-heartbeat-database', 'gluck-cache-db', 'Glück_DB', 'glueck_lernstudio_page_images_v1', 'gluck-worship-quran']) {
         if (!dbNames.includes(known)) dbNames.push(known);
       }
       await Promise.all(
@@ -1043,6 +1155,17 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
     }
   } catch (err) {
     console.warn('Device wipe: IndexedDB clear notice:', err);
+  }
+  // Team24: Cache Storage survived the device wipe too — including
+  // the up-to-113 MB Boody semantic model ('transformers-cache') on a
+  // phone whose storage is essentially full. Best-effort per cache.
+  try {
+    if (typeof caches !== 'undefined') {
+      const cacheNames = await caches.keys();
+      await Promise.all(cacheNames.map((name) => caches.delete(name).catch(() => false)));
+    }
+  } catch (err) {
+    console.warn('Device wipe: Cache Storage clear notice:', err);
   }
   // 3. Reboot into a clean signed-out state. Without this the app keeps
   // running with the full workspace in memory, and any later state change
@@ -1189,7 +1312,12 @@ export async function executeConfirmedFirestoreWrite<T>(
 // FIRESTORE HOMEWORK ASSIGNMENTS (STRICTLY SCOPED BY TEACHER ownerUid)
 // ============================================================================
 export function sanitizeDocId(rawId: string): string {
-  return (rawId || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  // Round15: non-string ids (number from a synced record, junk
+  // object) crashed or produced '[object Object]' ids.
+  const raw = typeof rawId === 'string' || typeof rawId === 'number' || typeof rawId === 'bigint'
+    ? String(rawId)
+    : '';
+  return (raw || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
 }
 
 function getUtf8ByteLength(str: string): number {
@@ -1221,9 +1349,18 @@ function stripHeavyMediaFromItems(items: any[]): any[] {
 }
 
 export function serializeSafeFirestorePayload(record: any, maxUtf8Bytes = 440000): string {
+  // Round15: a NaN cap made every comparison false and returned the
+  // oversized payload; an undefined record crashed in byte-length.
+  const safeMaxBytes = Number.isFinite(maxUtf8Bytes) && maxUtf8Bytes > 0 ? maxUtf8Bytes : 440000;
   const initialJson = JSON.stringify(record);
-  if (getUtf8ByteLength(initialJson) <= maxUtf8Bytes) {
+  if (typeof initialJson !== 'string') {
+    throw new Error('Homework payload is empty — nothing to store');
+  }
+  if (getUtf8ByteLength(initialJson) <= safeMaxBytes) {
     return initialJson;
+  }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new Error('Homework payload exceeds the safe Firestore size limit');
   }
 
   // Stage 1: Strip inline base64 data URLs and redundant verbEntry/verbEntriesSnapshot duplicates
@@ -1265,19 +1402,19 @@ export function serializeSafeFirestorePayload(record: any, maxUtf8Bytes = 440000
     clone.items = stripHeavyMediaFromItems(clone.items);
   }
   const strippedJson = JSON.stringify(clone);
-  if (getUtf8ByteLength(strippedJson) <= maxUtf8Bytes) {
+  if (getUtf8ByteLength(strippedJson) <= safeMaxBytes) {
     return strippedJson;
   }
 
   // Stage 2: If still oversized (e.g. huge custom items list, large verb group, or responses), compact further
   if (clone.setKind === 'verb_group' && Array.isArray(clone.verbIds) && clone.verbIds.length > 0 && Array.isArray(clone.items)) {
-    clone.items = clone.items.slice(0, 120).map((it: any) => ({
+    clone.items = clone.items.slice(0, 120).map((it: any) => (it && typeof it === 'object' ? {
       id: it.id,
       verbId: it.verbId || it.id,
       german: it.german,
       arabic: it.arabic,
       wordType: 'verb'
-    }));
+    } : it));
   }
   if (
     clone.setSnapshot &&
@@ -1304,7 +1441,7 @@ export function serializeSafeFirestorePayload(record: any, maxUtf8Bytes = 440000
     });
   }
   const compactJson = JSON.stringify(clone);
-  if (getUtf8ByteLength(compactJson) > maxUtf8Bytes) {
+  if (getUtf8ByteLength(compactJson) > safeMaxBytes) {
     // Fail loudly (caller keeps the record pending) rather than storing a
     // silently truncated payload.
     throw new Error('Homework payload exceeds the safe Firestore size limit');
@@ -1603,7 +1740,7 @@ async function queryAssignmentsViaRest(
           (typeof fields.ownerUid === 'string' ? fields.ownerUid.trim() : '') ||
           (parsed.ownerUid?.trim() || '');
         if (docOwnerUid !== ownerUid) continue;
-        const isDeletedDoc = fields.deleted === true || (parsed as any).deleted === true;
+        const isDeletedDoc = hwDocDeleted(fields) || hwDocDeleted(parsed);
         if (!isDeletedDoc && parsed.shortId && parsed.id) {
           recordVerifiedShortLinkOwnership(parsed.shortId, parsed.id, ownerUid);
         }
@@ -1613,7 +1750,7 @@ async function queryAssignmentsViaRest(
           ...(typeof fields.ownerEmail === 'string' && fields.ownerEmail
             ? { ownerEmail: fields.ownerEmail }
             : {}),
-          ...(typeof fields.isActive === 'boolean' ? { isActive: fields.isActive } : {}),
+          ...(hwDocActive(fields.isActive) !== null ? { isActive: hwDocActive(fields.isActive) } : {}),
           ...(isDeletedDoc
             ? { deleted: true, isActive: false, status: 'deleted' }
             : {}),
@@ -1651,11 +1788,7 @@ export async function saveShortLinkToFirestore(
   }
   const ownerUid = rawOwnerUid.slice(0, 128);
   const safeAssignmentId = sanitizeDocId(assignment.id);
-  const isActive =
-    assignment.isActive !== false &&
-    (assignment as any).deleted !== true &&
-    assignment.status !== 'closed' &&
-    assignment.status !== 'deleted';
+  const isActive = !isHomeworkDocGone(assignment);
   const nowIso = new Date().toISOString().slice(0, 60);
   const createdAt = (assignment.createdAt || nowIso).slice(0, 60);
   // The shareToken is deliberately NOT written into the public short-link
@@ -1677,7 +1810,7 @@ export async function saveShortLinkToFirestore(
   );
   const payloadJson = isActive
     ? serializeSafeFirestorePayload(publicSafeSnapshot, 440000)
-    : JSON.stringify({ revoked: true, deleted: Boolean((assignment as any).deleted) });
+    : JSON.stringify({ revoked: true, deleted: hwDocDeleted(assignment) });
 
   const forceVerifyAndWrite = Boolean(options?.forceVerifyAndWrite);
   if (forceVerifyAndWrite) {
@@ -1685,7 +1818,7 @@ export async function saveShortLinkToFirestore(
     lastSavedAssignmentPayloadHashById.delete(safeAssignmentId);
   }
 
-  const shortDedupeSig = `${cleanShortId}::${ownerUid}::${isActive ? '1' : '0'}::${Boolean((assignment as any).deleted) ? '1' : '0'}::${payloadJson}`;
+  const shortDedupeSig = `${cleanShortId}::${ownerUid}::${isActive ? '1' : '0'}::${hwDocDeleted(assignment) ? '1' : '0'}::${payloadJson}`;
   const ownershipEstablished =
     !forceVerifyAndWrite && isShortLinkOwnershipVerified(cleanShortId, safeAssignmentId, ownerUid);
   if (ownershipEstablished && lastSavedShortLinkPayloadHashById.get(cleanShortId) === shortDedupeSig) {
@@ -1732,7 +1865,7 @@ export async function saveShortLinkToFirestore(
           if (
             (existingHwId === safeAssignmentId || existingHwId === assignment.id) &&
             existingOwner === ownerUid &&
-            existingData.deleted !== true
+            !hwDocDeleted(existingData)
           ) {
             recordVerifiedShortLinkOwnership(cleanShortId, safeAssignmentId, ownerUid);
           }
@@ -1755,7 +1888,7 @@ export async function saveShortLinkToFirestore(
     assignmentId: safeAssignmentId,
     ownerUid,
     isActive,
-    ...((assignment as any).deleted === true ? { deleted: true } : {}),
+    ...(hwDocDeleted(assignment) ? { deleted: true } : {}),
     createdAt,
     updatedAt: nowIso,
     payloadJson
@@ -1948,7 +2081,7 @@ export async function fetchShortLinkFromFirestore(
   }
 
   const targetAssignmentId = typeof rawData.assignmentId === 'string' ? rawData.assignmentId.trim() : undefined;
-  if (rawData.deleted === true || rawData.isActive === false) {
+  if (isHomeworkDocGone(rawData)) {
     lastSavedShortLinkPayloadHashById.delete(cleanShortId);
     return {
       status: 'revoked',
@@ -1961,13 +2094,7 @@ export async function fetchShortLinkFromFirestore(
   if (typeof rawData.payloadJson === 'string' && rawData.payloadJson.trim()) {
     try {
       const parsed = JSON.parse(rawData.payloadJson);
-      if (
-        parsed?.revoked === true ||
-        parsed?.deleted === true ||
-        parsed?.isActive === false ||
-        parsed?.status === 'closed' ||
-        parsed?.status === 'deleted'
-      ) {
+      if (isHomeworkDocGone(parsed)) {
         lastSavedShortLinkPayloadHashById.delete(cleanShortId);
         return {
           status: 'revoked',
@@ -2040,7 +2167,7 @@ export async function saveAssignmentToFirestore(
   const ownerUid = rawOwnerUid.slice(0, 128);
   const safeId = sanitizeDocId(assignment.id);
   const path = `homework_assignments/${safeId}`;
-  const isActive = assignment.isActive !== false && (assignment as any).deleted !== true && assignment.status !== 'closed';
+  const isActive = !isHomeworkDocGone(assignment);
   const createdAt = (assignment.createdAt || new Date().toISOString()).slice(0, 60);
   // Slice to 120 chars so multi-byte Arabic UTF-8 strings never exceed 300 bytes in firestore.rules
   const title = (assignment.title || 'واجب منزلي').slice(0, 120);
@@ -2076,8 +2203,8 @@ export async function saveAssignmentToFirestore(
         if (
           liveShortId &&
           /^[A-Za-z0-9]{6,10}$/.test(liveShortId) &&
-          parsedExisting?.deleted !== true &&
-          existingData.deleted !== true
+          !hwDocDeleted(parsedExisting) &&
+          !hwDocDeleted(existingData)
         ) {
           cleanShortId = liveShortId;
           const liveOriginal = String(parsedExisting?.originalShortId || '').trim();
@@ -2249,7 +2376,7 @@ function parseAssignmentDocData(
     if (requiredOwnerUid && docOwnerUid !== requiredOwnerUid.trim()) {
       return null;
     }
-    const isDeleted = data.deleted === true || (parsed as any).deleted === true || parsed.status === 'deleted';
+    const isDeleted = hwDocDeleted(data) || hwDocDeleted(parsed);
     if (!isDeleted && docOwnerUid && parsed.shortId && parsed.id) {
       recordVerifiedShortLinkOwnership(parsed.shortId, parsed.id, docOwnerUid);
     }
@@ -2259,9 +2386,8 @@ function parseAssignmentDocData(
       ...(docOwnerEmail ? { ownerEmail: docOwnerEmail } : {}),
       isActive: isDeleted
         ? false
-        : typeof data.isActive === 'boolean'
-        ? data.isActive
-        : parsed.isActive !== false,
+        : hwDocActive(data.isActive) ?? hwDocActive(parsed.isActive) ??
+          !isHomeworkDocGone(parsed),
       ...(isDeleted ? { deleted: true, status: 'deleted' } : {}),
       cloudSynced: true
     };
@@ -2288,7 +2414,7 @@ export async function fetchAssignmentFromFirestore(
     }
     if (snap.exists() && !snap.metadata?.hasPendingWrites && !snap.metadata?.fromCache) {
       const parsed = parseAssignmentDocData(snap.data(), options?.requireOwnerUid);
-      if (!parsed || (parsed as any).deleted) {
+      if (!parsed || hwDocDeleted(parsed)) { // R35 deleted:'false' is live
         lastSavedAssignmentPayloadHashById.delete(safeId);
       }
       return parsed;
@@ -2311,7 +2437,7 @@ export async function fetchAssignmentFromFirestore(
     const restRes = await readFirestoreDocStatusViaRest('homework_assignments', safeId, idToken);
     if (restRes.status === 'found') {
       const parsed = parseAssignmentDocData(restRes.data, options?.requireOwnerUid);
-      if (!parsed || (parsed as any).deleted) {
+      if (!parsed || hwDocDeleted(parsed)) { // R35 deleted:'false' is live
         lastSavedAssignmentPayloadHashById.delete(safeId);
       }
       return parsed;
@@ -2344,7 +2470,7 @@ export async function verifyAssignmentPresenceInCloud(
       if (snap.exists()) {
         const data = snap.data() || {};
         const parsed = parseAssignmentDocData(data, ownerUid);
-        if (data.deleted === true || (parsed as any)?.deleted === true) {
+        if (isHomeworkDocGone(data) || isHomeworkDocGone(parsed)) {
           return 'deleted_or_revoked';
         }
         return 'exists_active';
@@ -2365,7 +2491,7 @@ export async function verifyAssignmentPresenceInCloud(
   const restRes = await readFirestoreDocStatusViaRest('homework_assignments', safeId, idToken);
   if (restRes.status === 'found') {
     const parsed = parseAssignmentDocData(restRes.data, ownerUid);
-    if (restRes.data.deleted === true || (parsed as any)?.deleted === true) {
+    if (isHomeworkDocGone(restRes.data) || isHomeworkDocGone(parsed)) {
       return 'deleted_or_revoked';
     }
     return 'exists_active';
@@ -2379,7 +2505,7 @@ export async function verifyAssignmentPresenceInCloud(
     if (cleanShortId && /^[A-Za-z0-9]{6,10}$/.test(cleanShortId)) {
       const shortRes = await readFirestoreDocStatusViaRest('homework_short_links', cleanShortId, idToken);
       if (shortRes.status === 'found') {
-        if (shortRes.data.deleted === true || shortRes.data.isActive === false) {
+        if (isHomeworkDocGone(shortRes.data)) {
           return 'deleted_or_revoked';
         }
       }
@@ -2456,7 +2582,7 @@ export async function fetchAssignmentsPageFromFirestore(options?: {
       for (const docSnap of pageDocs) {
         if (docSnap.metadata?.hasPendingWrites) continue;
         const parsed = parseAssignmentDocData(docSnap.data(), ownerUid);
-        if (parsed && !(parsed as any).deleted) {
+        if (parsed && !hwDocDeleted(parsed)) { // R35 deleted:'false' is live
           list.push(parsed);
         }
       }
@@ -2911,7 +3037,7 @@ export async function deleteAssignmentFromFirestore(
       });
       if (response.ok) {
         const data = await response.json().catch(() => null);
-        apiDeleted = data?.success === true && data?.deleted === true;
+        apiDeleted = hwDocFlag(data?.success) && hwDocFlag(data?.deleted);
       }
     } catch {
       // Ignore server API unavailability
@@ -3610,7 +3736,7 @@ export async function publishCustomLernstudioSetOnce(
   if (!setItem || !setItem.id) {
     return { synced: false, deduplicated: false, wrote: false };
   }
-  if (isBuiltinCurriculumSetId(setItem.id) || setItem.isArchived === true || setItem.deleted === true) {
+  if (isBuiltinCurriculumSetId(setItem.id) || hwDocDeleted(setItem)) {
     return { synced: true, deduplicated: false, wrote: false, skippedBuiltinOrArchived: true };
   }
 
@@ -3621,7 +3747,7 @@ export async function publishCustomLernstudioSetOnce(
 
   const safeId = sanitizeDocId(setItem.id);
   const path = `lernstudio_sets/${safeId}`;
-  const isPublished = setItem.published !== false;
+  const isPublished = hwDocActive((setItem as any).published) !== false;
   const cleanSet: any = {
     ...setItem,
     id: safeId,
@@ -3746,8 +3872,9 @@ export async function fetchLernstudioSetFromFirestore(setId: string): Promise<Le
     const snap = await withFirestoreReadTimeout(getDoc(doc(db, 'lernstudio_sets', safeId)), 4000);
     if (snap.exists()) {
       const data = snap.data();
-      if (data?.payloadJson) {
-        return JSON.parse(data.payloadJson) as LernstudioSet;
+      if (data?.payloadJson && !hwDocDeleted(data)) {
+        const parsedSet = JSON.parse(data.payloadJson) as LernstudioSet;
+        return hwDocDeleted(parsedSet) ? null : parsedSet;
       }
       return null;
     }
@@ -3758,9 +3885,10 @@ export async function fetchLernstudioSetFromFirestore(setId: string): Promise<Le
     handleFirestoreError(error, OperationType.GET, path);
   }
   const restData = await readFirestoreDocViaRest('lernstudio_sets', safeId);
-  if (restData?.payloadJson) {
+  if (restData?.payloadJson && !hwDocDeleted(restData)) {
     try {
-      return JSON.parse(restData.payloadJson) as LernstudioSet;
+      const parsedSet = JSON.parse(restData.payloadJson) as LernstudioSet;
+      return hwDocDeleted(parsedSet) ? null : parsedSet;
     } catch {
       return null;
     }
@@ -3803,11 +3931,11 @@ export async function fetchPublishedCustomLernstudioSetsFromFirestore(options?: 
       const list: LernstudioSet[] = [];
       for (const docSnap of pageDocs) {
         const data = docSnap.data();
-        if (data?.deleted === true || !data?.payloadJson) continue;
+        if (hwDocDeleted(data) || !data?.payloadJson) continue;
         try {
           const parsed = JSON.parse(data.payloadJson) as LernstudioSet;
-          if (parsed && !parsed.deleted && !parsed.isArchived && !isBuiltinCurriculumSetId(parsed.id)) {
-            list.push({ ...parsed, published: parsed.published !== false });
+          if (parsed && !hwDocDeleted(parsed) && hwDocActive((parsed as any).published) !== false && !isBuiltinCurriculumSetId(parsed.id)) {
+            list.push({ ...parsed, published: true });
           }
         } catch {
           // Ignore malformed doc

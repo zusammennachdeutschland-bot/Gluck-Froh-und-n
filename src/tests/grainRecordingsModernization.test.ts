@@ -1160,7 +1160,7 @@ async function runTests() {
       'utf8'
     );
     assert.ok(
-      panelSrc.includes("if (selectedLesson.status === 'cancelled') return null;"),
+      panelSrc.includes("if (normalizeModeToken(selectedLesson.status) === 'cancelled') return null;"),
       'GrainLessonMatcherPanel must return null for a cancelled lesson'
     );
     const viewSrc = fs.readFileSync(
@@ -1268,7 +1268,7 @@ async function runTests() {
       zoomHistory
     });
     assert.equal(loneEntries.length, 13, '12 cancelled-tied sessions + Adam must yield 13 entries, not 1');
-    assert.equal(loneEntries[0].startDatetime, '2026-12-10T19:00:00+02:00', 'top entry must be Dec 10, not Dec 5');
+    assert.equal(loneEntries[0].startDatetime, '2026-12-10T17:00:00.000Z' /* Round31 canonical, same instant */, 'top entry must be Dec 10, not Dec 5');
     assert.equal(
       filterGrainLibraryEntries(loneEntries, { statusFilter: 'review_required' }).length,
       13,
@@ -1305,7 +1305,7 @@ async function runTests() {
       zoomHistory
     });
     assert.equal(pairEntries.length, 7, '6 cancelled-tied pairs + Adam must yield 7 entries');
-    assert.equal(pairEntries[0].startDatetime, '2026-12-10T20:00:00+02:00', 'top paired entry must be Dec 10');
+    assert.equal(pairEntries[0].startDatetime, '2026-12-10T18:00:00.000Z', 'top paired entry must be Dec 10');
     assert.equal(pairEntries[0].segmentCount, 2, 'top entry pairs Part 1 + Part 2 into one card');
     assert.equal(pairEntries[0].lifecycleStatus, 'review_required', 'paired cancelled-tied entries land in Prüfen');
     assert.equal(computeGrainLibraryStats(pairEntries).reviewRequired, 7, 'all 7 entries count as review-required');
@@ -1368,7 +1368,7 @@ async function runTests() {
       zoomHistory
     });
     assert.equal(cxEntries.length, 18, '17 cancelled-tied sessions + Adam must yield 18 entries on fixed code');
-    assert.equal(cxEntries[0].startDatetime, '2026-12-11T18:30:00+02:00', 'top entry must be Dec 11, not Dec 5');
+    assert.equal(cxEntries[0].startDatetime, '2026-12-11T16:30:00.000Z', 'top entry must be Dec 11, not Dec 5');
     assert.equal(
       computeGrainLibraryStats(cxEntries).reviewRequired,
       18,

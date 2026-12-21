@@ -6,6 +6,38 @@ import {
 } from './homeworkTypes';
 import { LernstudioSoundType } from './lernstudioAudioUtils';
 
+// R23 R25: 'false'-string booleans scored as correct/answered and
+// string snapshot numbers reset points/timer on restore.
+const gamFlag = (v: unknown): boolean =>
+  v === true || v === 1 ||
+  (typeof v === 'string' &&
+    ['true', 'yes', 'on', '1', 'نعم', 'أيوه', 'ايوه']
+      .includes(v.normalize('NFKC').trim().toLowerCase()));
+const gamNumber = (v: unknown): number =>
+  typeof v === 'number' ? v
+  // R23 R29: Arabic-Indic/Persian digit strings read as NaN, resetting
+  // timers/decks/scores that arrived as '٩٠'.
+  : typeof v === 'string' && v.trim()
+    ? Number(v.normalize('NFKC').trim()
+        .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+        .replace(',', '.'))
+    : NaN;
+// R23 R34: numeric ids dropped (question re-scored) and ZWSP twins
+// counted as distinct processed ids.
+const gamIdList = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? [...new Set(v
+        .filter((x) => typeof x === 'string' ||
+          (typeof x === 'number' && Number.isFinite(x)))
+        .map((x) => String(x).normalize('NFKC')
+          .replace(/[\u200b-\u200f\ufeff]/g, '').trim())
+        .filter(Boolean))]
+    : [];
+const gamHistory = (v: unknown): HomeworkAppliedBonusCard[] =>
+  Array.isArray(v)
+    ? v.filter((x): x is HomeworkAppliedBonusCard => Boolean(x) && typeof x === 'object')
+    : [];
+
 export const STREAK_TRIGGER_THRESHOLD = 10;
 export const POINTS_CORRECT_ANSWER = 10;
 export const POINTS_WRONG_ANSWER = 5;
@@ -169,11 +201,16 @@ export function computeDefaultQuizDurationSeconds(
   questionCount: number,
   timeLimitMinutes?: number
 ): number {
-  if (typeof timeLimitMinutes === 'number' && Number.isFinite(timeLimitMinutes) && timeLimitMinutes > 0) {
-    return Math.max(30, Math.round(timeLimitMinutes * 60));
+  // Review23 R6: Infinity questionCount / a huge synced time limit
+  // made an effectively never-ending quiz timer. Cap at 24h.
+  const limit = gamNumber(timeLimitMinutes);
+  if (Number.isFinite(limit) && limit > 0) {
+    return Math.min(86400, Math.max(30, Math.round(limit * 60)));
   }
-  const safeCount = Math.max(1, Math.round(questionCount || 1));
-  return Math.max(MIN_QUIZ_TIMER_SECONDS, safeCount * DEFAULT_SECONDS_PER_QUESTION);
+  const countNum = gamNumber(questionCount);
+  const safeCount = Number.isFinite(countNum)
+    ? Math.max(1, Math.round(countNum)) : 1;
+  return Math.min(86400, Math.max(MIN_QUIZ_TIMER_SECONDS, safeCount * DEFAULT_SECONDS_PER_QUESTION));
 }
 
 export function createInitialGamificationState(
@@ -201,19 +238,27 @@ export function createInitialGamificationState(
 export function toGamificationSnapshot(
   state: HomeworkGamificationState
 ): HomeworkGamificationSnapshot {
+  // R23 R29: a junk/restored state persisted verbatim — string points,
+  // doublePointsActive:'false', NaN/Infinity timers, and a bare-string
+  // id list spread into single characters.
+  const src: any = state && typeof state === 'object' ? state : {};
+  const num = (v: unknown, fallback = 0) => {
+    const n = gamNumber(v);
+    return Number.isFinite(n) ? Math.max(0, n) : fallback;
+  };
   return {
-    points: state.points,
-    streak: state.streak,
-    maxStreak: state.maxStreak,
-    doublePointsActive: state.doublePointsActive,
-    timeRemainingSeconds: state.timeRemainingSeconds,
-    initialTimerSeconds: state.initialTimerSeconds,
-    freezeRemainingSeconds: state.freezeRemainingSeconds,
-    slowMotionRemainingSeconds: state.slowMotionRemainingSeconds,
-    slowMotionTickParity: state.slowMotionTickParity,
-    processedQuestionIds: [...state.processedQuestionIds],
-    appliedBonusRoundIds: [...state.appliedBonusRoundIds],
-    bonusHistory: [...state.bonusHistory]
+    points: num(src.points),
+    streak: Math.floor(num(src.streak)),
+    maxStreak: Math.floor(num(src.maxStreak)),
+    doublePointsActive: gamFlag(src.doublePointsActive),
+    timeRemainingSeconds: Math.min(86400, num(src.timeRemainingSeconds)),
+    initialTimerSeconds: Math.min(86400, num(src.initialTimerSeconds, MIN_QUIZ_TIMER_SECONDS)),
+    freezeRemainingSeconds: Math.min(86400, num(src.freezeRemainingSeconds)),
+    slowMotionRemainingSeconds: Math.min(86400, num(src.slowMotionRemainingSeconds)),
+    slowMotionTickParity: Math.abs(Math.floor(num(src.slowMotionTickParity))) % 2,
+    processedQuestionIds: gamIdList(src.processedQuestionIds),
+    appliedBonusRoundIds: gamIdList(src.appliedBonusRoundIds),
+    bonusHistory: gamHistory(src.bonusHistory)
   };
 }
 
@@ -228,45 +273,69 @@ export function restoreGamificationStateFromSnapshot(
   // B7: the timer must not freeze while the app is closed — subtract the
   // real time elapsed since the session was saved (savedAtMs), so a child
   // who closes the app for hours does not resume with the same seconds left.
+  const savedAtNum = gamNumber(savedAtMs);
   const elapsedSeconds =
-    typeof savedAtMs === 'number' && Number.isFinite(savedAtMs) && savedAtMs > 0
-      ? Math.max(0, Math.floor((Date.now() - savedAtMs) / 1000))
+    Number.isFinite(savedAtNum) && savedAtNum > 0
+      ? Math.max(0, Math.floor((Date.now() - savedAtNum) / 1000))
       : 0;
+  // F1: closed-app time consumes freeze first, then slow-motion at
+  // half rate, then plain time (mirrors tickGamificationTimer) —
+  // deducting it all from the clock punished a frozen timer.
+  // R23 R7: finite-but-absurd snapshot values (1e12s timer/freeze,
+  // 1e15 points) restored verbatim — a never-ending quiz, and
+  // advanceGamificationTimerBySeconds looped ~forever on them.
+  // Cap timers at the same 24h as computeDefaultQuizDurationSeconds.
+  const capTimer = (v: unknown, fallback: number) => {
+    const n = gamNumber(v);
+    return Number.isFinite(n) ? Math.min(86400, Math.max(0, n)) : fallback;
+  };
+  const rawFreeze = capTimer(snapshot.freezeRemainingSeconds, 0);
+  const rawSlow = capTimer(snapshot.slowMotionRemainingSeconds, 0);
+  const rawTime = capTimer(snapshot.timeRemainingSeconds, base.timeRemainingSeconds);
+  let remainingElapsed = elapsedSeconds;
+  const freezeAfter = Math.max(0, rawFreeze - remainingElapsed);
+  remainingElapsed = Math.max(0, remainingElapsed - rawFreeze);
+  const slowConsumed = Math.min(rawSlow, remainingElapsed);
+  const slowAfter = rawSlow - slowConsumed;
+  remainingElapsed -= slowConsumed;
+  const timeAfter = Math.max(
+    0,
+    rawTime - Math.floor(slowConsumed / 2) - remainingElapsed
+  );
+  const streakNum = gamNumber(snapshot.streak);
+  const restoredStreak = Number.isFinite(streakNum)
+    ? Math.min(10000, Math.max(0, Math.floor(streakNum)))
+    : base.streak;
+  const pointsNum = gamNumber(snapshot.points);
+  const maxStreakNum = gamNumber(snapshot.maxStreak);
+  const initialNum = gamNumber(snapshot.initialTimerSeconds);
+  const parityNum = gamNumber(snapshot.slowMotionTickParity);
   return {
-    points: typeof snapshot.points === 'number' && Number.isFinite(snapshot.points) ? Math.max(0, snapshot.points) : base.points,
-    streak: typeof snapshot.streak === 'number' && Number.isFinite(snapshot.streak) ? Math.max(0, snapshot.streak) : base.streak,
-    maxStreak:
-      typeof snapshot.maxStreak === 'number' && Number.isFinite(snapshot.maxStreak)
-        ? Math.max(0, snapshot.maxStreak)
-        : base.maxStreak,
-    doublePointsActive: Boolean(snapshot.doublePointsActive),
-    timeRemainingSeconds:
-      typeof snapshot.timeRemainingSeconds === 'number' && Number.isFinite(snapshot.timeRemainingSeconds)
-        ? Math.max(0, snapshot.timeRemainingSeconds - elapsedSeconds)
-        : base.timeRemainingSeconds,
+    points: Number.isFinite(pointsNum) ? Math.min(1000000, Math.max(0, pointsNum)) : base.points,
+    streak: restoredStreak,
+    maxStreak: Math.max(
+      restoredStreak,
+      Number.isFinite(maxStreakNum)
+        ? Math.min(10000, Math.max(0, Math.floor(maxStreakNum)))
+        : base.maxStreak
+    ),
+    // Review23 R22: Boolean('false') restored a spent x2 card.
+    doublePointsActive: gamFlag(snapshot.doublePointsActive),
+    timeRemainingSeconds: timeAfter,
     initialTimerSeconds:
-      typeof snapshot.initialTimerSeconds === 'number' && Number.isFinite(snapshot.initialTimerSeconds)
-        ? Math.max(30, snapshot.initialTimerSeconds)
+      Number.isFinite(initialNum)
+        ? Math.min(86400, Math.max(30, initialNum))
         : base.initialTimerSeconds,
-    freezeRemainingSeconds:
-      typeof snapshot.freezeRemainingSeconds === 'number' && Number.isFinite(snapshot.freezeRemainingSeconds)
-        ? Math.max(0, snapshot.freezeRemainingSeconds)
-        : 0,
-    slowMotionRemainingSeconds:
-      typeof snapshot.slowMotionRemainingSeconds === 'number' &&
-      Number.isFinite(snapshot.slowMotionRemainingSeconds)
-        ? Math.max(0, snapshot.slowMotionRemainingSeconds)
-        : 0,
+    freezeRemainingSeconds: freezeAfter,
+    slowMotionRemainingSeconds: slowAfter,
     slowMotionTickParity:
-      typeof snapshot.slowMotionTickParity === 'number' ? snapshot.slowMotionTickParity % 2 : 0,
+      Number.isFinite(parityNum)
+        ? Math.abs(Math.floor(parityNum)) % 2
+        : 0,
     pendingBonusRound: null,
-    processedQuestionIds: Array.isArray(snapshot.processedQuestionIds)
-      ? snapshot.processedQuestionIds.filter((x): x is string => typeof x === 'string')
-      : [],
-    appliedBonusRoundIds: Array.isArray(snapshot.appliedBonusRoundIds)
-      ? snapshot.appliedBonusRoundIds.filter((x): x is string => typeof x === 'string')
-      : [],
-    bonusHistory: Array.isArray(snapshot.bonusHistory) ? snapshot.bonusHistory : []
+    processedQuestionIds: gamIdList(snapshot.processedQuestionIds),
+    appliedBonusRoundIds: gamIdList(snapshot.appliedBonusRoundIds),
+    bonusHistory: gamHistory(snapshot.bonusHistory)
   };
 }
 
@@ -282,12 +351,22 @@ export function generateBalancedBonusDeck(
   const chosen: BonusCardDefinition[] = [];
   // Review21: NaN cardCount made count NaN and returned an EMPTY deck
   // — a bonus round with no cards pauses the quiz timer forever.
-  const safeCount = Number.isFinite(cardCount) ? cardCount : BONUS_CARD_COUNT_PER_ROUND;
+  const countNum = gamNumber(cardCount);
+  const safeCount = Number.isFinite(countNum) ? Math.floor(countNum) : BONUS_CARD_COUNT_PER_ROUND;
   const count = Math.max(3, Math.min(safeCount, pool.length));
+  // Team7: a NaN/out-of-range rng corrupted the deck (shuffle index
+  // NaN -> undefined card -> crash on card.type). Clamp every draw.
+  const safeRng = () => {
+    // R23 R29: a throwing rng crashed the bonus round outright.
+    let v: unknown;
+    try { v = typeof rng === 'function' ? rng() : NaN; } catch { v = NaN; }
+    const n = gamNumber(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(0.999999, n)) : 0;
+  };
 
   while (chosen.length < count && pool.length > 0) {
     const totalWeight = pool.reduce((sum, c) => sum + Math.max(1, c.weight), 0);
-    let pick = Math.max(0, Math.min(0.999999, rng())) * totalWeight;
+    let pick = safeRng() * totalWeight;
     let pickedIdx = 0;
     for (let i = 0; i < pool.length; i++) {
       pick -= Math.max(1, pool[i].weight);
@@ -307,7 +386,7 @@ export function generateBalancedBonusDeck(
 
   // Fisher-Yates shuffle
   for (let i = chosen.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.max(0, Math.min(0.999999, rng())) * (i + 1));
+    const j = Math.floor(safeRng() * (i + 1));
     const tmp = chosen[i];
     chosen[i] = chosen[j];
     chosen[j] = tmp;
@@ -345,7 +424,14 @@ export function applyAnswerGamification(
     rng?: () => number;
   }
 ): AnswerGamificationTransition {
-  const { questionId, questionIndex, isCorrect, isAnswered = true, rng = Math.random } = params;
+  const { questionIndex, rng = Math.random } = params;
+  // R23 R25: 'false'-string flags; junk id lists spread into chars.
+  const isCorrect = gamFlag(params.isCorrect);
+  const isAnswered = params.isAnswered === undefined ? true : gamFlag(params.isAnswered);
+  const processedIds = gamIdList(state.processedQuestionIds);
+  const appliedIds = gamIdList(state.appliedBonusRoundIds);
+  // R18: ' q1 ' then 'q1' scored twice — ids compare trimmed.
+  const questionId = typeof params.questionId === 'string' ? params.questionId.trim() : '';
 
   if (!isAnswered || !questionId) {
     return {
@@ -357,7 +443,7 @@ export function applyAnswerGamification(
     };
   }
 
-  if (state.processedQuestionIds.includes(questionId)) {
+  if (processedIds.includes(questionId)) {
     return {
       nextState: state,
       pointsDelta: 0,
@@ -367,7 +453,7 @@ export function applyAnswerGamification(
     };
   }
 
-  const nextProcessedIds = [...state.processedQuestionIds, questionId];
+  const nextProcessedIds = [...processedIds, questionId];
 
   if (!isCorrect) {
     const nextPoints = Math.max(0, state.points - POINTS_WRONG_ANSWER);
@@ -389,17 +475,17 @@ export function applyAnswerGamification(
     };
   }
 
-  const doubledApplied = Boolean(state.doublePointsActive);
+  const doubledApplied = gamFlag(state.doublePointsActive);
   const earned = doubledApplied ? POINTS_CORRECT_ANSWER * 2 : POINTS_CORRECT_ANSWER;
   const nextPoints = state.points + earned;
   const nextStreak = state.streak + 1;
   const nextMaxStreak = Math.max(state.maxStreak, nextStreak);
 
-  const bonusRoundId = `bonus_${questionId}_${state.appliedBonusRoundIds.length + 1}`;
+  const bonusRoundId = `bonus_${questionId}_${appliedIds.length + 1}`;
   const shouldTriggerBonus =
     nextStreak >= STREAK_TRIGGER_THRESHOLD &&
     !state.pendingBonusRound &&
-    !state.appliedBonusRoundIds.includes(bonusRoundId);
+    !appliedIds.includes(bonusRoundId);
 
   const nextPendingRound: PendingBonusRound | null = shouldTriggerBonus
     ? {
@@ -443,8 +529,12 @@ export function applyBonusCardSelection(
   cardInstanceId: string,
   nowIso = new Date().toISOString()
 ): BonusCardSelectionResult {
-  const round = state.pendingBonusRound;
-  if (!round || state.appliedBonusRoundIds.includes(round.roundId)) {
+  const round = state?.pendingBonusRound;
+  const appliedIds = gamIdList(state?.appliedBonusRoundIds);
+  // R23 R29: applied ids are trimmed by gamIdList but roundId was not —
+  // a padded roundId re-applied its bonus (double points) every tap.
+  const roundId = typeof round?.roundId === 'string' ? round.roundId.trim() : '';
+  if (!round || !roundId || appliedIds.includes(roundId)) {
     return {
       nextState: state,
       selectedCard: null,
@@ -452,7 +542,9 @@ export function applyBonusCardSelection(
     };
   }
 
-  const card = round.cards.find((c) => c.instanceId === cardInstanceId);
+  const wantedCard = typeof cardInstanceId === 'string' ? cardInstanceId.trim() : '';
+  const card = (Array.isArray(round.cards) ? round.cards : [])
+    .find((c) => c && typeof c.instanceId === 'string' && c.instanceId.trim() === wantedCard);
   if (!card) {
     return {
       nextState: state,
@@ -461,26 +553,32 @@ export function applyBonusCardSelection(
     };
   }
 
-  const nextPoints = Math.max(0, state.points + card.pointsDelta);
-  const nextTime = Math.max(0, state.timeRemainingSeconds + card.timeDeltaSeconds);
-  const nextDoublePoints = card.doubleNextCorrect ? true : state.doublePointsActive;
-  const nextFreeze =
-    card.freezeSeconds && card.freezeSeconds > 0
-      ? state.freezeRemainingSeconds + card.freezeSeconds
-      : state.freezeRemainingSeconds;
-  const nextSlowMotion =
-    card.slowMotionSeconds && card.slowMotionSeconds > 0
-      ? state.slowMotionRemainingSeconds + card.slowMotionSeconds
-      : state.slowMotionRemainingSeconds;
+  // R18: NaN card deltas poisoned points/timer to NaN forever.
+  const finiteOr0 = (n: unknown) => {
+    const v = gamNumber(n);
+    return Number.isFinite(v) ? v : 0;
+  };
+  const nextPoints = Math.max(0, finiteOr0(state.points) + finiteOr0(card.pointsDelta));
+  const nextTime = Math.max(0, finiteOr0(state.timeRemainingSeconds) + finiteOr0(card.timeDeltaSeconds));
+  // R23 R29: doubleNextCorrect:'false' granted the x2 card.
+  const nextDoublePoints = gamFlag(card.doubleNextCorrect) ? true : gamFlag(state.doublePointsActive);
+  const freezeSecs = finiteOr0(card.freezeSeconds);
+  const nextFreeze = freezeSecs > 0
+    ? finiteOr0(state.freezeRemainingSeconds) + freezeSecs
+    : state.freezeRemainingSeconds;
+  const slowSecs = finiteOr0(card.slowMotionSeconds);
+  const nextSlowMotion = slowSecs > 0
+    ? finiteOr0(state.slowMotionRemainingSeconds) + slowSecs
+    : state.slowMotionRemainingSeconds;
 
   const historyRecord: HomeworkAppliedBonusCard = {
-    roundId: round.roundId,
+    roundId,
     cardType: card.type,
     titleEn: card.titleEn,
     titleAr: card.titleAr,
     effectSummaryAr: card.effectBadgeAr,
-    pointsDelta: nextPoints - state.points,
-    timeDeltaSeconds: nextTime - state.timeRemainingSeconds,
+    pointsDelta: nextPoints - finiteOr0(state.points),
+    timeDeltaSeconds: nextTime - finiteOr0(state.timeRemainingSeconds),
     appliedAt: nowIso,
     triggerQuestionId: round.triggerQuestionId
   };
@@ -495,8 +593,8 @@ export function applyBonusCardSelection(
       freezeRemainingSeconds: nextFreeze,
       slowMotionRemainingSeconds: nextSlowMotion,
       pendingBonusRound: null,
-      appliedBonusRoundIds: [...state.appliedBonusRoundIds, round.roundId],
-      bonusHistory: [...state.bonusHistory, historyRecord]
+      appliedBonusRoundIds: [...appliedIds, roundId],
+      bonusHistory: [...gamHistory(state.bonusHistory), historyRecord]
     },
     selectedCard: card,
     alreadyApplied: false
@@ -512,15 +610,17 @@ export function applyBonusCardSelection(
 export function dismissPendingBonusRound(
   state: HomeworkGamificationState
 ): HomeworkGamificationState {
-  const round = state.pendingBonusRound;
+  const round = state?.pendingBonusRound;
   if (!round) return state;
+  const appliedIds = gamIdList(state.appliedBonusRoundIds);
+  const roundId = typeof round.roundId === 'string' ? round.roundId.trim() : '';
   return {
     ...state,
     streak: 0,
     pendingBonusRound: null,
-    appliedBonusRoundIds: state.appliedBonusRoundIds.includes(round.roundId)
-      ? state.appliedBonusRoundIds
-      : [...state.appliedBonusRoundIds, round.roundId]
+    appliedBonusRoundIds: !roundId || appliedIds.includes(roundId)
+      ? appliedIds
+      : [...appliedIds, roundId]
   };
 }
 
@@ -542,15 +642,52 @@ export function computeHomeworkContentFingerprint(
     'promptSubText', 'article', 'wordOnly', 'chars', 'missingIndex',
     'missingChar', 'missingIndices', 'expectedChars', 'expectedSyllables',
     'tileChoices', 'audioPromptText', 'verbId', 'infinitive', 'subject',
-    'sentence', 'exerciseId', 'grammarType', 'acceptedAnswers'
+    'sentence', 'exerciseId', 'grammarType', 'acceptedAnswers',
+    // F1: visibility/spacing/verb-ness change what is seen/graded.
+    'hideGermanText', 'spaceBeforeIndices', 'isVerbQuestion'
   ];
-  const material = (questions || [])
+  // Review23 R5: raw id/answer/options joined with |/;/= delimiters
+  // collided — options ['a|b','c'] and ['a','b|c'] fingerprinted
+  // identically, so a session resumed against edited options; a
+  // null question entry also threw on q.id. JSON-encode every piece
+  // (unambiguous) and tolerate junk entries.
+  const material = JSON.stringify(
+    (Array.isArray(questions) ? questions : []).map((q) => [
+      q?.id ?? null,
+      q?.correctAnswer ?? null,
+      Array.isArray(q?.options) ? q.options : null,
+      FIELDS.map((f) => (q?.[f] === undefined ? null : q[f]))
+    ])
+  );
+  let hash = 5381;
+  for (let i = 0; i < material.length; i++) {
+    hash = ((hash << 5) + hash + material.charCodeAt(i)) >>> 0;
+  }
+  return `fp_${material.length}_${hash.toString(36)}`;
+}
+
+const FINGERPRINT_FIELDS = [
+  'type', 'itemId', 'germanWord', 'arabicMeaning', 'promptMainText',
+  'promptSubText', 'article', 'wordOnly', 'chars', 'missingIndex',
+  'missingChar', 'missingIndices', 'expectedChars', 'expectedSyllables',
+  'tileChoices', 'audioPromptText', 'verbId', 'infinitive', 'subject',
+  'sentence', 'exerciseId', 'grammarType', 'acceptedAnswers',
+  'hideGermanText', 'spaceBeforeIndices', 'isVerbQuestion'
+];
+
+function legacyFingerprint(
+  questions: Array<Record<string, any> & { id: string; correctAnswer?: string; options?: string[] }>,
+  full: boolean
+): string {
+  const material = (Array.isArray(questions) ? questions : [])
     .map((q) => {
-      const parts = FIELDS.map((f) => {
+      const base = `${q?.id}=${q?.correctAnswer || ''}[${(q?.options || []).join('|')}]`;
+      if (!full) return base;
+      const parts = FINGERPRINT_FIELDS.map((f) => {
         const v = q?.[f];
         return v === undefined ? '' : JSON.stringify(v);
       });
-      return `${q.id}=${q.correctAnswer || ''}[${(q.options || []).join('|')}](${parts.join(',')})`;
+      return `${base}(${parts.join(',')})`;
     })
     .join(';');
   let hash = 5381;
@@ -572,14 +709,11 @@ export function matchesHomeworkContentFingerprint(
 ): boolean {
   if (!savedFingerprint) return false;
   if (savedFingerprint === computeHomeworkContentFingerprint(questions)) return true;
-  const legacyMaterial = (questions || [])
-    .map((q) => `${q.id}=${q.correctAnswer || ''}[${(q.options || []).join('|')}]`)
-    .join(';');
-  let hash = 5381;
-  for (let i = 0; i < legacyMaterial.length; i++) {
-    hash = ((hash << 5) + hash + legacyMaterial.charCodeAt(i)) >>> 0;
-  }
-  return savedFingerprint === `fp_${legacyMaterial.length}_${hash.toString(36)}`;
+  // Accept both pre-R5 materials (full-field and pre-army19) once.
+  return (
+    savedFingerprint === legacyFingerprint(questions, true) ||
+    savedFingerprint === legacyFingerprint(questions, false)
+  );
 }
 
 /**
@@ -592,7 +726,22 @@ export function tickGamificationTimer(
   state: HomeworkGamificationState,
   isPausedForOverlay = false
 ): HomeworkGamificationState {
-  if (isPausedForOverlay || state.pendingBonusRound || state.timeRemainingSeconds <= 0) {
+  // R18: direct tick on a NaN timer/parity kept NaN forever (only the
+  // advance-by-seconds path sanitized). Finite-or-0, parity 0/1.
+  const finiteOr0 = (n: number) => (Number.isFinite(n) ? Math.max(0, n) : 0);
+  if (![state.timeRemainingSeconds, state.freezeRemainingSeconds,
+        state.slowMotionRemainingSeconds, state.slowMotionTickParity].every(Number.isFinite)) {
+    state = {
+      ...state,
+      timeRemainingSeconds: finiteOr0(state.timeRemainingSeconds),
+      freezeRemainingSeconds: finiteOr0(state.freezeRemainingSeconds),
+      slowMotionRemainingSeconds: finiteOr0(state.slowMotionRemainingSeconds),
+      slowMotionTickParity: Number.isFinite(state.slowMotionTickParity)
+        ? Math.abs(Math.floor(state.slowMotionTickParity)) % 2 : 0
+    };
+  }
+  // R23 R29: isPausedForOverlay:'false' (truthy string) froze the timer.
+  if (gamFlag(isPausedForOverlay) || state.pendingBonusRound || state.timeRemainingSeconds <= 0) {
     return state;
   }
 
@@ -669,7 +818,7 @@ export function advanceGamificationTimerBySeconds(
     0,
     Math.min(
       maxUsefulSteps,
-      Number.isFinite(elapsedSeconds) ? Math.floor(elapsedSeconds) : 0
+      Number.isFinite(gamNumber(elapsedSeconds)) ? Math.floor(gamNumber(elapsedSeconds)) : 0
     )
   );
   for (let i = 0; i < steps; i += 1) {
@@ -682,7 +831,10 @@ export function advanceGamificationTimerBySeconds(
 }
 
 export function formatHudTimer(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds || 0));
+  // R23 R7: Infinity rendered 'Infinity:NaN' on the quiz HUD.
+  const totalNum = gamNumber(totalSeconds);
+  const safe = Number.isFinite(totalNum)
+    ? Math.min(86400, Math.max(0, Math.floor(totalNum))) : 0;
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
@@ -723,9 +875,14 @@ function getActiveSessionStorageKey(assignmentId: string): string {
 }
 
 export function saveActiveHomeworkSession(session: ActiveHomeworkSessionState): void {
-  if (typeof window === 'undefined' || !session?.assignmentId) return;
+  if (typeof window === 'undefined' || typeof session?.assignmentId !== 'string'
+    || !session.assignmentId.trim()) return;
   try {
-    localStorage.setItem(getActiveSessionStorageKey(session.assignmentId), JSON.stringify(session));
+    // R23 R27: the key was trimmed but the stored assignmentId was
+    // not — load's exact compare then rejected the session it had
+    // just saved under a padded id, losing the resume.
+    const clean = { ...session, assignmentId: session.assignmentId.trim() };
+    localStorage.setItem(getActiveSessionStorageKey(clean.assignmentId), JSON.stringify(clean));
   } catch {
     // Ignore storage quota errors
   }
@@ -737,11 +894,23 @@ export function loadActiveHomeworkSession(assignmentId: string): ActiveHomeworkS
     const raw = localStorage.getItem(getActiveSessionStorageKey(assignmentId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as ActiveHomeworkSessionState;
-    if (!parsed || parsed.version !== 1 || parsed.assignmentId !== assignmentId) {
+    if (!parsed || parsed.version !== 1
+      || typeof parsed.assignmentId !== 'string'
+      || parsed.assignmentId.trim() !== assignmentId.trim()) {
       return null;
     }
-    // Expire stale active sessions older than 24 hours
-    if (parsed.updatedAtMs && Date.now() - parsed.updatedAtMs > 24 * 60 * 60 * 1000) {
+    parsed.assignmentId = parsed.assignmentId.trim();
+    // Expire stale active sessions older than 24 hours. Review23 R5:
+    // a future/junk updatedAtMs (clock skew, hand-edited storage)
+    // made the age negative/NaN, so the session NEVER expired and a
+    // days-old attempt kept resuming. Small clock skew is tolerated.
+    const ageMs = Date.now() - parsed.updatedAtMs;
+    if (
+      typeof parsed.updatedAtMs !== 'number' ||
+      !Number.isFinite(parsed.updatedAtMs) ||
+      ageMs > 24 * 60 * 60 * 1000 ||
+      ageMs < -5 * 60 * 1000
+    ) {
       localStorage.removeItem(getActiveSessionStorageKey(assignmentId));
       return null;
     }

@@ -13,7 +13,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { buildTeamScoresMap, decideTemplateGameEnd, scheduleWhenGameUncovered, stripLeadingGermanArticle } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, computeTemplateGameAccuracy, decideTemplateGameEnd, scheduleWhenGameUncovered, stripLeadingGermanArticle } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -52,12 +52,16 @@ export function tugOfWarAnswerCountsTowardAccuracy(
   gameMode: 'teams' | 'vs_bot',
   answeringTeam: 1 | 2
 ): boolean {
-  return gameMode !== 'vs_bot' || answeringTeam === 1;
+  // R23 R16: a junk mode counted the bot's answers; only explicit
+  // teams mode counts both sides, and only teams 1/2 exist.
+  if (answeringTeam !== 1 && answeringTeam !== 2) return false;
+  return gameMode === 'teams' || answeringTeam === 1;
 }
 
 export function computeTugOfWarAccuracy(correct: number, total: number): number {
-  if (!total || total <= 0) return 0;
-  return Math.min(100, Math.round((correct / total) * 100));
+  // R2-F: NaN correct stored NaN accuracy; delegate to the shared
+  // fail-closed helper (floor, clamp, non-finite -> 0).
+  return computeTemplateGameAccuracy(correct, total);
 }
 
 export const LernstudioTugOfWarGame: React.FC<Props> = ({

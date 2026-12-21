@@ -8,6 +8,8 @@ import type { HomeworkLinkedRecording } from './homeworkTypes.js';
 import type { PaymentStatus } from '../types/index.js';
 import { DEFAULT_PAYMENT_DUE_TIMING } from './paymentDueTiming.js';
 import type { PaymentDueTiming } from './paymentDueTiming.js';
+import { isZoomJoinUrl } from './recordingMirrorCore.js';
+import { normalizeRecordingStartDatetime } from './recordingStartTime.js';
 // Payment timing vocabulary lives in ./paymentDueTiming (single source of
 // truth, shared with the teacher UI and the publisher). Re-exported here
 // so snapshot/DTO shapes keep using the same names.
@@ -409,9 +411,62 @@ export function normalizeParentPortalDto(
   const d = raw as Record<string, any>;
   const str = (v: unknown, max = 2000): string =>
     typeof v === 'string' ? v.slice(0, max) : '';
-  const num = (v: unknown): number => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : 0;
+  // Round33: Number(true)=1 invented grades/counts, Arabic/grouped
+  // amounts read 0 (due hidden). One shape reader, boolean never 1.
+  const numShape = (v: unknown): number | undefined => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+    if (typeof v !== 'string' || !v.trim()) return undefined;
+    const t = v.trim()
+      .replace(/[٠-٩۰-۹０-９]/g, (d) => {
+        const c = d.charCodeAt(0);
+        return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+      })
+      .replace(/,/g, '');
+    if (!/^-?\d+(\.\d+)?$/.test(t)) return undefined;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const num = (v: unknown): number => numShape(v) ?? 0;
+  const boolish = (v: unknown): boolean =>
+    v === true || v === 1 ||
+    (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+  const boolishOrUndef = (v: unknown): boolean | undefined =>
+    boolish(v) ? true
+      : v === false || v === 0 ||
+          (typeof v === 'string' && ['false', 'no', 'off', 'n', '0', 'لا'].includes(v.trim().toLowerCase()))
+        ? false
+        : undefined;
+  // Round33: zak never parents — same guard as the server sanitize
+  // (R32), re-applied at DTO normalize so a cached/foreign DTO cannot
+  // resurrect a host-start/join link the server would have stripped.
+  const safeRecUrl = (v: unknown): string => {
+    const url = typeof v === 'string' ? v.trim().slice(0, 2048) : '';
+    if (!/^https?:\/\//i.test(url) || /\s/.test(url) || isZoomJoinUrl(url)) return '';
+    try {
+      if (new URL(url).searchParams.has('zak')) return '';
+    } catch {
+      return '';
+    }
+    return url;
+  };
+  const linkedRecording = (v: unknown): HomeworkLinkedRecording | undefined => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    const rec = v as Record<string, unknown>;
+    const url = safeRecUrl(rec.url);
+    if (!url) return undefined;
+    const out: HomeworkLinkedRecording = {
+      id: typeof rec.id === 'string' ? rec.id.trim().slice(0, 256) : '',
+      url
+    };
+    if (typeof rec.title === 'string' && rec.title.trim()) {
+      out.title = rec.title.trim().slice(0, 512);
+    }
+    const recordedAt = normalizeRecordingStartDatetime(rec.recordedAt);
+    if (recordedAt) out.recordedAt = recordedAt;
+    if (typeof rec.sourcePlatform === 'string' && rec.sourcePlatform.trim()) {
+      out.sourcePlatform = rec.sourcePlatform.trim().toLowerCase().slice(0, 64);
+    }
+    return out;
   };
   const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
   const obj = (v: unknown): Record<string, any> =>
@@ -448,15 +503,16 @@ export function normalizeParentPortalDto(
       writtenText: str(r.writtenText, 4000),
       date: typeof r.date === 'string' ? r.date : null,
       deadline: typeof r.deadline === 'string' ? r.deadline : null,
-      done: r.done === true,
-      upcoming: r.upcoming === true,
-      grade: Number.isFinite(Number(r.grade)) && r.grade !== null && r.grade !== undefined ? Number(r.grade) : null,
-      scorePercent: Number.isFinite(Number(r.scorePercent)) && r.scorePercent !== null && r.scorePercent !== undefined ? Number(r.scorePercent) : null,
+      done: boolish(r.done),
+      upcoming: boolish(r.upcoming),
+      grade: numShape(r.grade) ?? null,
+      scorePercent: numShape(r.scorePercent) ?? null,
       attempts: Math.max(0, num(r.attempts)),
       completedAt: typeof r.completedAt === 'string' ? r.completedAt : null,
       shortId: typeof r.shortId === 'string' ? r.shortId : null,
-      ...(r.linkedRecording && typeof r.linkedRecording === 'object'
-        ? { linkedRecording: r.linkedRecording }
+      // Round33 lead: was raw passthrough of the whole object.
+      ...(linkedRecording(r.linkedRecording)
+        ? { linkedRecording: linkedRecording(r.linkedRecording) }
         : {})
     })),
     attendance: {
@@ -471,7 +527,7 @@ export function normalizeParentPortalDto(
           ? {
               date: str(r.date, 40),
               ...(str(r.title, 300) ? { title: str(r.title, 300) } : {}),
-              status: (['present', 'absent', 'late'].includes(r.status) ? r.status : 'present') as
+              status: (['present', 'absent', 'late'].includes(String(r.status || '').trim().toLowerCase()) ? String(r.status).trim().toLowerCase() : 'present') as
                 | 'present'
                 | 'absent'
                 | 'late'
@@ -494,17 +550,20 @@ export function normalizeParentPortalDto(
     payment: {
       status: str(payment.status, 40) || 'pending',
       amountDue: Math.max(0, num(payment.amountDue)),
-      ...(payment.dueTiming === 'upfront' || payment.dueTiming === 'on_completion'
-        ? { dueTiming: payment.dueTiming }
+      ...(String(payment.dueTiming || '').trim().toLowerCase() === 'upfront' ||
+      String(payment.dueTiming || '').trim().toLowerCase() === 'on_completion'
+        ? { dueTiming: String(payment.dueTiming).trim().toLowerCase() as PaymentDueTiming }
         : {}),
-      ...(typeof payment.cycleDue === 'boolean' ? { cycleDue: payment.cycleDue } : {}),
-      ...(Number.isFinite(Number(payment.cycleTotal)) && payment.cycleTotal !== undefined
+      ...(boolishOrUndef(payment.cycleDue) !== undefined
+        ? { cycleDue: boolishOrUndef(payment.cycleDue) }
+        : {}),
+      ...(numShape(payment.cycleTotal) !== undefined
         ? { cycleTotal: num(payment.cycleTotal) }
         : {}),
-      ...(Number.isFinite(Number(payment.cyclePaid)) && payment.cyclePaid !== undefined
+      ...(numShape(payment.cyclePaid) !== undefined
         ? { cyclePaid: num(payment.cyclePaid) }
         : {}),
-      ...(Number.isFinite(Number(payment.cycleDiscount)) && payment.cycleDiscount !== undefined
+      ...(numShape(payment.cycleDiscount) !== undefined
         ? { cycleDiscount: num(payment.cycleDiscount) }
         : {})
     },
@@ -548,7 +607,7 @@ export function normalizeParentPortalDto(
         ? {
             date: str(r.date, 40),
             amount: num(r.amount),
-            ...(r.status === 'partial' || r.status === 'paid' ? { status: r.status } : {})
+            ...(['partial', 'paid'].includes(String(r.status || '').trim().toLowerCase()) ? { status: String(r.status).trim().toLowerCase() as 'partial' | 'paid' } : {})
           }
         : null
     ),
@@ -560,18 +619,18 @@ export function normalizeParentPortalDto(
           }
         : null,
     recordings: rows(d.recordings, (r) =>
-      str(r.url, 2048)
+      safeRecUrl(r.url)
         ? {
             date: str(r.date, 40),
             title: str(r.title, 500),
-            url: str(r.url, 2048),
-            ...(str(r.grainUrl, 2048) ? { grainUrl: str(r.grainUrl, 2048) } : {}),
-            ...(str(r.youtubeUrl, 2048) ? { youtubeUrl: str(r.youtubeUrl, 2048) } : {}),
-            ...(str(r.dailymotionUrl, 2048) ? { dailymotionUrl: str(r.dailymotionUrl, 2048) } : {}),
-            ...(str(r.dailymotionEmbedUrl, 2048)
-              ? { dailymotionEmbedUrl: str(r.dailymotionEmbedUrl, 2048) }
+            url: safeRecUrl(r.url),
+            ...(safeRecUrl(r.grainUrl) ? { grainUrl: safeRecUrl(r.grainUrl) } : {}),
+            ...(safeRecUrl(r.youtubeUrl) ? { youtubeUrl: safeRecUrl(r.youtubeUrl) } : {}),
+            ...(safeRecUrl(r.dailymotionUrl) ? { dailymotionUrl: safeRecUrl(r.dailymotionUrl) } : {}),
+            ...(safeRecUrl(r.dailymotionEmbedUrl)
+              ? { dailymotionEmbedUrl: safeRecUrl(r.dailymotionEmbedUrl) }
               : {}),
-            ...(str(r.telegramUrl, 2048) ? { telegramUrl: str(r.telegramUrl, 2048) } : {})
+            ...(safeRecUrl(r.telegramUrl) ? { telegramUrl: safeRecUrl(r.telegramUrl) } : {})
           }
         : null
     ),
@@ -593,8 +652,11 @@ export function normalizeParentPortalDto(
       typeof d.telegramInviteLink === 'string' && /^https?:\/\//i.test(d.telegramInviteLink)
         ? str(d.telegramInviteLink, 2048)
         : null,
-    // Guest key: opaque, never the raw portal token (standing rule).
-    ...(guestKey && guestKey !== String(portalToken || '').trim()
+    // Guest key: opaque, never the raw portal token (standing rule) —
+    // not even embedded inside a longer string, which would still leak
+    // the token into the course URL.
+    ...(guestKey &&
+    !(String(portalToken || '').trim() && guestKey.includes(String(portalToken).trim()))
       ? { courseGuestKey: guestKey }
       : {})
   };
@@ -613,6 +675,15 @@ export function normalizeParentPortalFamilyList(
     const r = entry as Record<string, any>;
     const studentId = typeof r.studentId === 'string' ? r.studentId.trim() : '';
     if (!studentId || seen.has(studentId)) continue;
+    // A child with no published snapshot yet (or whose snapshot was
+    // deleted when they were archived while the family token cleanup
+    // is still pending) arrives nameless — a blank picker row that
+    // resolves to "no data". Drop it until a snapshot names them;
+    // the siblings with data stay pickable.
+    const hasName = [r.name, r.nameAr, r.nameEn].some(
+      (v) => typeof v === 'string' && v.trim()
+    );
+    if (!hasName) continue;
     seen.add(studentId);
     out.push({
       studentId,

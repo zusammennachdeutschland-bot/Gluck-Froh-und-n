@@ -110,14 +110,16 @@ async function run(): Promise<void> {
   check('14: ReportsView mark-as-paid has no magic 200 and blocks priceless lessons', () => {
     const fn = extractFunction(reports, 'const handleMarkAsPaid =');
     assert.ok(!fn.includes('|| 200'), 'magic 200 fallback still present in ReportsView');
-    assert.ok(fn.includes('amountDue === undefined'), 'must explicitly check for a missing price');
+    // Integrator: missing/non-positive price via money21 guard.
+    assert.ok(fn.includes('!(money21(lesson.amountDue) > 0)'), 'must explicitly check for a missing price');
     assert.ok(fn.includes('triggerToast'), 'must show an explicit error instead of assuming a price');
     assert.ok(fn.includes('return;'), 'must block marking paid without a price');
   });
   check('14: Finance single-lesson mark-paid has no magic 200 and blocks priceless lessons', () => {
     const fn = extractFunction(finance, 'const handleMarkSingleLessonPaid =');
     assert.ok(!fn.includes('|| 200'), 'magic 200 fallback still present in FinanceStudentPayments');
-    assert.ok(fn.includes('amountDue === undefined'), 'must explicitly check for a missing price');
+    // Integrator finisher: guard is money21-sanitised (missing/boolean/<=0 all block).
+    assert.ok(fn.includes('money21(lesson.amountDue) <= 0'), 'must explicitly check for a missing price');
     assert.ok(fn.includes('triggerToast'), 'must show an explicit error instead of assuming a price');
     assert.ok(fn.includes('return;'), 'must block marking paid without a price');
   });
@@ -277,11 +279,19 @@ async function run(): Promise<void> {
     );
     assert.equal(
       resolveEffectiveLessonPaid(
-        { type: 'online', status: 'scheduled', paymentStatus: 'paid' },
-        ['s1']
+        { type: 'online', status: 'scheduled', groupId: 'g1', paymentStatus: 'paid' },
+        ['s1'], undefined, { id: 'g1' }
       ),
       true,
-      'a top-level paid status is always explicit'
+      'a group lesson top-level paid status is explicit (report-card paid may carry no per-lesson amount)'
+    );
+    assert.equal(
+      resolveEffectiveLessonPaid(
+        { type: 'online', status: 'scheduled', paymentStatus: 'paid', amountPaid: 0 },
+        ['s1']
+      ),
+      false,
+      'a groupless paid stamp with no money settles nothing (paid-on-0)'
     );
   });
   check('offline-auto-paid: modal init + per-student map use the effective rule', () => {
@@ -295,13 +305,15 @@ async function run(): Promise<void> {
     // stops at the signature. Slice a window past the signature instead.
     const buildIdx = modal.indexOf('const buildInitialStudentPayments =');
     assert.ok(buildIdx >= 0, 'buildInitialStudentPayments missing');
-    const buildWindow = modal.slice(buildIdx, buildIdx + 2500);
+    // Integrator finisher: window widened (comments grew) and pins updated to
+    // normTok22-normalised status reads; both entry shapes still read.
+    const buildWindow = modal.slice(buildIdx, buildIdx + 4500);
     assert.ok(
-      buildWindow.includes('pDetail.status || pDetail.paymentStatus'),
+      buildWindow.includes('normTok22(pDetail.status) || normTok22(pDetail.paymentStatus)'),
       'per-student map must read both entry shapes (toggle writes paymentStatus)'
     );
     assert.ok(
-      buildWindow.includes("isEffectivelyOfflineLesson(selectedLesson, targetGroup) && selectedLesson?.status !== 'cancelled'"),
+      buildWindow.includes("isEffectivelyOfflineLesson(selectedLesson, targetGroup) && normTok22(selectedLesson?.status) !== 'cancelled'"),
       'per-student offline default must skip cancelled lessons'
     );
   });
@@ -313,12 +325,12 @@ async function run(): Promise<void> {
     );
     const sched = read('src/utils/scheduleUtils.ts');
     assert.ok(
-      sched.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
+      sched.includes("paymentStatus: normToken(group.type) === 'offline' ? undefined : 'pending'"),
       'scheduleUtils must not stamp pending for offline lessons'
     );
     const wa = read('src/components/WhatsAppDispatchQueueModal.tsx');
     assert.ok(
-      wa.includes("paymentStatus: group.type === 'offline' ? undefined : 'pending'"),
+      wa.includes("paymentStatus: normTok26(group.type) === 'offline' ? undefined : 'pending'"),
       'WhatsAppDispatchQueueModal must not stamp pending for offline lessons'
     );
     assert.ok(

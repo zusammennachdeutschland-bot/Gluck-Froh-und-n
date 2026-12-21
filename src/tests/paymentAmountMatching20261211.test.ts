@@ -224,6 +224,7 @@ await check('ingest + learn-only: nothing due, card still stores the transfer an
 });
 
 // ------------------------------------------------------- card pins
+// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 check('card: siblings checkboxes, learn-only button, day filter, multi-cycle confirm', () => {
   const card = read('src/components/finance/AutoPaymentDetectionCard.tsx');
   assert.ok(card.includes('الدورات التي يغطيها التحويل'), 'cycle checkboxes heading');
@@ -233,7 +234,7 @@ check('card: siblings checkboxes, learn-only button, day filter, multi-cycle con
   assert.ok(card.includes('splitAmountAcrossCycles'), 'confirm splits across cycles');
   assert.ok(card.includes('يغطي دورتي الأخوين'), 'siblings explanation');
   assert.ok(
-    card.includes('if (transfer.amount <= 0 || cycle.amountDue <= 0) return;'),
+    card.includes('if (money21(transfer.amount) <= 0 || money21(cycle.amountDue) <= 0) return;'),
     '0-amount guard pin kept'
   );
   assert.ok(card.includes('type="date"'), 'day filter is a date input');

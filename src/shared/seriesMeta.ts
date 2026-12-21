@@ -28,6 +28,21 @@ export const SERIES_IDS: SeriesId[] = [
   'general'
 ];
 
+// R23 R29: Arabic-Indic/Persian digits in editions/folder ids
+// ('grade٣', 'a١.١', 'grade_٣') orphaned sets from their stage folder.
+const foldDigits = (v: string): string =>
+  v.replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+// 'grade 3' / 'Grade-10' / 'klasse_11' -> canonical folder id.
+const normalizeFolderId = (v: unknown): string => {
+  if (typeof v !== 'string' && typeof v !== 'number') return '';
+  // R23 R32: separator-less 'grade5'/'klasse11' resolved to no
+  // folder, so the expected-book row vanished for that grade.
+  return foldDigits(String(v)).normalize('NFKC').trim().toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/^(?:grade|klasse)_?(\d+)$/, (m, n) =>
+      n === '11' ? 'klasse_11' : `grade_${n}`);
+};
+
 /** Pseudo-series for the teacher's own sets ("مجموعاتي"). */
 export const MINE_FOLDER_ID = 'mine';
 
@@ -165,7 +180,22 @@ export const SERIES_META: Record<SeriesId, SeriesMeta> = {
 export const SERIES_LIST: SeriesMeta[] = SERIES_IDS.map((id) => SERIES_META[id]);
 
 export function isSeriesId(value: unknown): value is SeriesId {
-  return typeof value === 'string' && (SERIES_IDS as string[]).includes(value);
+  // R23 R26: padded/cased id failed here while getSetSeriesKey
+  // canonicalised it — callers disagreed on the same set.
+  return normalizeSeriesId(value) !== undefined;
+}
+
+/** R23 R17: imported/synced series ids arrive padded/cased (' Schritte ')
+ * and orphaned the set into 'mine'. Canonicalise before lookup. */
+function normalizeSeriesId(value: unknown): SeriesId | undefined {
+  if (typeof value !== 'string') return undefined;
+  // R23 R34: display names ('Beste Freunde'/'Dabei!'/'Ping Pong'),
+  // fullwidth and ZWSP ids orphaned the set into 'mine'.
+  const clean = value.normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '')
+    .trim().toLowerCase().replace(/[!！.]+$/g, '')
+    .replace(/[\s-]+/g, '_');
+  return (SERIES_IDS as string[]).includes(clean) ? (clean as SeriesId) : undefined;
 }
 
 /**
@@ -174,17 +204,23 @@ export function isSeriesId(value: unknown): value is SeriesId {
  */
 export function getSetSeriesKey(set: Partial<LernstudioSet> | null | undefined): string {
   if (!set) return 'general';
-  if (isSeriesId(set.series)) return set.series;
-  const id = String(set.id || '');
-  if (set.contentOrigin === 'builtin' || id.startsWith('curric_') || id.startsWith('set_def_')) {
+  const series = normalizeSeriesId(set.series);
+  if (series) return series;
+  const id = String(set.id || '').trim().toLowerCase();
+  const origin = typeof set.contentOrigin === 'string'
+    ? set.contentOrigin.trim().toLowerCase().replace(/[-_\s]+/g, '') : '';
+  if (origin === 'builtin' || id.startsWith('curric_') || id.startsWith('set_def_')) {
     return 'general';
   }
   return MINE_FOLDER_ID;
 }
 
 export function getSetEdition(set: Partial<LernstudioSet> | null | undefined): string | undefined {
-  if (!set || typeof set.edition !== 'string') return undefined;
-  const ed = set.edition.trim();
+  if (!set) return undefined;
+  // R23 R29: a numeric edition (2) read as no edition at all.
+  const raw = typeof set.edition === 'string' ? set.edition
+    : typeof set.edition === 'number' && Number.isFinite(set.edition) ? String(set.edition) : '';
+  const ed = foldDigits(raw).trim();
   return ed ? ed : undefined;
 }
 
@@ -209,12 +245,22 @@ export const GRADE_FOLDERS: GradeFolder[] = [
 ];
 
 function gradeText(set: Partial<LernstudioSet>): string {
-  return `${set.grade || ''} ${set.title || ''} ${set.topic || ''}`.toLowerCase();
+  // Team7: fold Arabic-Indic digits (١٠/١١) to ASCII so 'جريد ١٠'
+  // folders match like 'جريد 10'.
+  return `${set.grade || ''} ${set.title || ''} ${set.topic || ''}`
+    .toLowerCase()
+    // R23 R17: fold Persian digits (۱۰/۱۱) too, like matchesGradeFilter.
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
 }
 
 /** Does this set belong in the given grade folder? */
 export function matchesGradeFolder(set: Partial<LernstudioSet>, gradeFolderId: string): boolean {
-  if (!set || !gradeFolderId) return true;
+  gradeFolderId = normalizeFolderId(gradeFolderId);
+  if (!gradeFolderId) return true;
+  // R23 R17: an unknown folder id ('grade_7'/'junk') fell through to
+  // matchesGradeFilter, whose PROGRAM_GRADES lookup could still match.
+  if (!GRADE_FOLDERS.some((f) => f.id === gradeFolderId)) return false;
+  if (!set || typeof set !== 'object') return false;
   if (gradeFolderId === 'general') {
     // Catch-all: sets that match no specific grade folder.
     return !['grade_1', 'grade_2', 'grade_3', 'grade_4', 'grade_5', 'grade_6', 'grade_10', 'klasse_11'].some((id) =>
@@ -222,10 +268,19 @@ export function matchesGradeFolder(set: Partial<LernstudioSet>, gradeFolderId: s
     );
   }
   if (gradeFolderId === 'grade_10') {
-    return getSetSeriesKey(set) === 'schritte' || /جريد 10|grade 10|klasse 10/.test(gradeText(set));
+    // Team7: digit boundary — 'Klasse 100' is not grade 10 (the
+    // grade_1..6 path already guards this; 10/11 did not).
+    return (
+      getSetSeriesKey(set) === 'schritte' ||
+      /(?:جريد|grade|klasse)[\s-]*10(?!\d)/.test(gradeText(set)) ||
+      /(?<!\d)10\s*\.\s*(?:klasse|grade|جريد)/.test(gradeText(set))
+    );
   }
   if (gradeFolderId === 'klasse_11') {
-    return /klasse 11/.test(gradeText(set));
+    return (
+      /(?:klasse|grade|جريد)[\s-]*11(?!\d)/.test(gradeText(set)) ||
+      /(?<!\d)11\s*\.\s*(?:klasse|grade|جريد)/.test(gradeText(set))
+    );
   }
   // grade_1 .. grade_6 reuse the existing grade-filter logic.
   return matchesGradeFilter(set, gradeFolderId);
@@ -237,24 +292,30 @@ export function matchesGradeFolder(set: Partial<LernstudioSet>, gradeFolderId: s
  * show all their stages (their stages are not grade-bound).
  */
 export function stagesForBookInGrade(seriesId: string, gradeFolderId: string): SeriesStage[] {
-  const meta = isSeriesId(seriesId) ? SERIES_META[seriesId] : undefined;
+  const cleanSeries = normalizeSeriesId(seriesId);
+  const meta = cleanSeries ? SERIES_META[cleanSeries] : undefined;
   if (!meta) return [];
-  if (seriesId === 'sonnenschein') {
-    const n = Number(String(gradeFolderId).replace('grade_', ''));
+  const folder = normalizeFolderId(gradeFolderId);
+  if (cleanSeries === 'sonnenschein') {
+    const n = Number(folder.replace('grade_', ''));
     if (Number.isInteger(n) && n >= 1 && n <= 6) {
       return meta.stages.filter((s) => s.id === `grade${n}`);
     }
+    // R23 R17: grade-bound book in a grade it does not serve (10/11)
+    // showed all six stages; only the general folder shows them all.
+    if (folder === 'grade_10' || folder === 'klasse_11') return [];
     return meta.stages;
   }
-  if (seriesId === 'schritte') return meta.stages;
+  if (cleanSeries === 'schritte') return meta.stages;
   return meta.stages;
 }
 
 /** Series that have at least one stage for the given grade folder. */
 export function seriesExpectedInGrade(gradeFolderId: string): string[] {
-  if (/^grade_[1-6]$/.test(gradeFolderId)) return ['sonnenschein'];
-  if (gradeFolderId === 'grade_10') return ['schritte'];
-  if (gradeFolderId === 'klasse_11') return ['dabei'];
+  const folder = normalizeFolderId(gradeFolderId);
+  if (/^grade_[1-6]$/.test(folder)) return ['sonnenschein'];
+  if (folder === 'grade_10') return ['schritte'];
+  if (folder === 'klasse_11') return ['dabei'];
   return [];
 }
 
@@ -263,11 +324,17 @@ export function sanitizeSeriesEdition(
   series: unknown,
   edition: unknown
 ): { series: SeriesId; edition?: string } {
-  const cleanSeries: SeriesId = isSeriesId(series) ? series : 'general';
+  const cleanSeries: SeriesId = normalizeSeriesId(series) ?? 'general';
   const stages = SERIES_META[cleanSeries].stages;
-  const cleanEdition =
-    typeof edition === 'string' && edition.trim() && stages.some((s) => s.id === edition.trim())
-      ? edition.trim()
-      : undefined;
+  // R23 R9: AI/imported editions arrive as 'a1.1'/'Grade1'/'VOL1' and
+  // were dropped, orphaning the set from its stage folder.
+  // R23 R17: 'a1 .1' / 'grade 3' (spaced stage ids) were dropped.
+  const editionKey =
+    typeof edition === 'string' || typeof edition === 'number'
+      ? foldDigits(String(edition)).trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+  const matchedStage = editionKey
+    ? stages.find((s) => s.id.toLowerCase().replace(/[\s_-]+/g, '') === editionKey)
+    : undefined;
+  const cleanEdition = matchedStage?.id;
   return { series: cleanSeries, ...(cleanEdition ? { edition: cleanEdition } : {}) };
 }

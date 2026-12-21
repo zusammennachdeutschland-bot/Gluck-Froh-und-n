@@ -1,6 +1,7 @@
 import { LernstudioSet, LernstudioItem, VerbConjugationForms } from '../types/lernstudio';
 import { WorksheetOptions } from './lernstudioPdfUtils';
 import { escapeHtml } from './securityUtils';
+import { isGenericTeacherName, TEACHER_BRAND_NAME } from '../utils/teacherUtils';
 import {
   DistractorDomain,
   FALLBACK_NOUN_DISTRACTORS,
@@ -18,12 +19,52 @@ import { hasGrammarContent, getGrammarLessonExercises, shuffleGrammarExerciseFor
 
 export const WORKSHEET_BUILD_ID = 'ws-8';
 
+// R23 R35: include flags arriving as 'false'/'لا'/0 (stored options)
+// still printed the section, and includeAnswerKey:'false' printed the
+// teacher key. Variant-aware option reader.
+// Local copy (vocabularyAdapter imports this module — no cycle).
+const wsItemGone = (item: any): boolean => {
+  if (!item || typeof item !== 'object') return false;
+  const k = (v: unknown) => typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  const flag = (v: unknown) => v === true || v === 1 ||
+    ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
+      .includes(k(v));
+  const stamp = (v: unknown) => (typeof v === 'number' && v > 0) ||
+    (typeof v === 'string' && v.trim() !== '' &&
+      !['false', 'no', 'off', '0', 'null', 'undefined', 'لا'].includes(k(v)));
+  return flag(item.deleted) || flag(item.isDeleted) ||
+    flag(item.archived) || flag(item.isArchived) ||
+    stamp(item.deletedAt) || stamp(item.archivedAt) ||
+    ['deleted', 'is_deleted', 'archived', 'is_archived',
+      'محذوف', 'مؤرشف', 'gelöscht', 'archiviert'].includes(k(item.status));
+};
+const wsOptFlag = (v: unknown): boolean | null => {
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0) return false;
+  if (typeof v !== 'string') return null;
+  const k = v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+    .trim().toLowerCase();
+  if (['true', 'yes', 'on', '1', '١', 'نعم'].includes(k)) return true;
+  if (['false', 'no', 'off', '0', '٠', 'لا'].includes(k)) return false;
+  return null;
+};
+
 /** Army-learning #4: only strict inline raster data URLs may reach
  * worksheet HTML (injected via innerHTML) — `data:image/png" onerror=…`
  * must never break out of the src attribute. */
 export function isSafeWorksheetImageUrl(value: unknown): boolean {
-  return typeof value === 'string' &&
-    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(value.trim());
+  // R23 R33: a charset parameter (valid data URL) was rejected and
+  // the image dropped, while '====' passed as base64 and rendered
+  // a broken worksheet image.
+  if (typeof value !== 'string') return false;
+  const m = value.trim().match(
+    /^data:image\/(?:png|jpeg|jpg|webp|gif)(?:;[a-z0-9-]+=[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!m) return false;
+  const clean = m[1].replace(/\s+/g, '');
+  return clean.length >= 4 && clean.length % 4 === 0
+    && /^[A-Za-z0-9+/]+={0,2}$/.test(clean);
 }
 
 export const A4_PAGE_WIDTH_PX = 794;
@@ -40,10 +81,12 @@ export const RUNNING_HEADER_HEIGHT_PX = 40;
 // ==========================================
 
 export function stripCopySuffix(title: string | undefined): string {
-  if (!title) return '';
+  if (typeof title !== 'string' || !title) return '';
+  // R23 R30: numbered copy suffixes ('(Copy 2)' / '(نسخة ٢)' /
+  // '(Kopie 2)' / '(٢)') survived into the worksheet title.
   return title
-    .replace(/\s*\((Copy|Kopie|نسخة)\)/gi, '')
-    .replace(/\s*\(\d+\)$/, '')
+    .replace(/\s*\((?:Copy|Kopie|نسخة)(?:\s*[0-9٠-٩۰-۹]+)?\)/gi, '')
+    .replace(/\s*\([0-9٠-٩۰-۹]+\)$/, '')
     .trim();
 }
 
@@ -56,6 +99,8 @@ export function normalizeDisplayEmoji(emoji: string | undefined): { text: string
 
   let normalized = emoji
     .trim()
+    // R23 R30: Arabic-Indic digit badges ('٢٠') were not numbers.
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
     .replace(/🔟/g, '10')
     .replace(/💯/g, '100')
     .replace(/([0-9#*])\uFE0F?\u20E3/g, '$1')
@@ -68,18 +113,24 @@ export function normalizeDisplayEmoji(emoji: string | undefined): { text: string
 }
 
 export function stripEmoji(str: string): string {
-  if (!str) return '';
+  if (typeof str !== 'string' || !str) return '';
   return str
     .replace(/([0-9#*])\uFE0F?\u20E3/g, '')
     .replace(/🔟|💯/g, '')
-    .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\uFE0F]/gu, '')
+    // R23 R27: flags (regional indicators), ZWJ sequences and
+    // newer pictographs survived into worksheet word text.
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D\u{1F1E6}-\u{1F1FF}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 export function normalizeArabicHint(str: string | undefined): string {
-  if (!str) return '';
-  let cleaned = str.trim();
+  // R23 R32: a numeric synced arabic field crashed worksheet build;
+  // fullwidth brackets （كلب） and ZWSP padding kept the brackets on
+  // the printed hint.
+  if (typeof str !== 'string' || !str) return '';
+  let cleaned = str.normalize('NFKC')
+    .replace(/[\u200b-\u200f\u2060\ufeff]/g, '').trim();
   while (cleaned.startsWith('((') && cleaned.endsWith('))')) {
     cleaned = '(' + cleaned.slice(2, -2).trim() + ')';
   }
@@ -139,15 +190,19 @@ const GERMAN_WORD_TO_NUMERAL: Record<string, string> = {
 };
 
 export function extractNumeralForItem(item: LernstudioItem): string | undefined {
-  const normEmoji = normalizeDisplayEmoji(item.emoji);
+  if (!item || typeof item !== 'object') return undefined;
+  const normEmoji = normalizeDisplayEmoji(typeof item.emoji === 'string' ? item.emoji : undefined);
   if (normEmoji.isNumberBadge && normEmoji.text) {
     return normEmoji.text;
   }
-  const cleanGerman = stripEmoji(item.german).toLowerCase().trim();
-  if (GERMAN_WORD_TO_NUMERAL[cleanGerman]) {
+  const cleanGerman = stripEmoji(typeof item.german === 'string' ? item.german : '').toLowerCase().trim();
+  // R23 R9: 'constructor' resolved through the prototype chain and
+  // returned a function as the numeral badge.
+  if (Object.prototype.hasOwnProperty.call(GERMAN_WORD_TO_NUMERAL, cleanGerman)) {
     return GERMAN_WORD_TO_NUMERAL[cleanGerman];
   }
-  const arabicDigitsMatch = item.arabic?.match(/\((\d+)\)/) || item.arabic?.match(/\b(\d+)\b/);
+  const arabicText = typeof item.arabic === 'string' ? item.arabic : '';
+  const arabicDigitsMatch = arabicText.match(/\((\d+)\)/) || arabicText.match(/\b(\d+)\b/);
   if (arabicDigitsMatch) {
     return arabicDigitsMatch[1];
   }
@@ -173,7 +228,13 @@ export function createSeededRandom(seedStr: string | number) {
 export function seededShuffle<T>(array: T[], randomFn: () => number): T[] {
   const result = [...array];
   for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(randomFn() * (i + 1));
+    // Review23 R5: a NaN/out-of-range rng (same class the bonus deck
+    // clamped in R4) indexed outside the array — the swap wrote
+    // undefined holes and stranded real items on NaN/negative keys,
+    // so games dealt undefined choices. Clamp every draw.
+    const draw = randomFn();
+    const safe = Number.isFinite(draw) ? Math.max(0, Math.min(0.999999, draw)) : 0;
+    const j = Math.floor(safe * (i + 1));
     [result[i], result[j]] = [result[j], result[i]];
   }
   return result;
@@ -209,7 +270,8 @@ const IRREGULAR_VERBS: Record<string, VerbConjugationForms> = {
 };
 
 export function conjugateGermanVerb(infinitiveRaw: string): VerbConjugationForms | null {
-  const inf = stripEmoji(infinitiveRaw).toLowerCase().trim();
+  const raw = stripEmoji(infinitiveRaw).trim();
+  const inf = raw.toLowerCase();
   if (!inf || inf.length < 3) return null;
   if (isGermanNumberWord(inf)) return null;
 
@@ -219,9 +281,15 @@ export function conjugateGermanVerb(infinitiveRaw: string): VerbConjugationForms
     return { ...libraryVerb.praesens };
   }
 
-  if (IRREGULAR_VERBS[inf]) {
+  if (Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, inf)) {
     return IRREGULAR_VERBS[inf];
   }
+
+  // Review23 R23: a capitalized single word that is not a known verb
+  // is a German NOUN (Spanien/Italien/Garten), not an infinitive —
+  // the regular-verb fallback invented 'ich spanie, du spanist' on
+  // the printed worksheet. Title-case known verbs resolved above.
+  if (/^[A-ZÄÖÜ]/.test(raw) && !/\s/.test(raw)) return null;
 
   if (!inf.endsWith('en') && !inf.endsWith('eln') && !inf.endsWith('ern')) {
     return null;
@@ -250,9 +318,12 @@ export function conjugateGermanVerb(infinitiveRaw: string): VerbConjugationForms
 }
 
 export function detectWordType(item: LernstudioItem): 'noun' | 'verb' | 'adjective' | 'phrase' | 'other' {
-  if (item.wordType) return item.wordType;
+  if (!item || typeof item !== 'object') return 'other';
+  if (item.wordType && ['noun', 'verb', 'adjective', 'phrase', 'other'].includes(item.wordType)) {
+    return item.wordType;
+  }
 
-  const german = stripEmoji(item.german).trim();
+  const german = stripEmoji(typeof item.german === 'string' ? item.german : '').trim();
   const lower = german.toLowerCase();
 
   if (isGermanNumberWord(lower)) {
@@ -272,7 +343,12 @@ export function detectWordType(item: LernstudioItem): 'noun' | 'verb' | 'adjecti
     return 'phrase';
   }
 
-  if (/^[a-zäöüß]+(en|eln|ern)$/.test(lower) || IRREGULAR_VERBS[lower]) {
+  if (/^[a-zäöüß]+(en|eln|ern)$/.test(lower) || Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, lower)) {
+    // Review23 R23: capitalized -en words are nouns unless the verb
+    // library knows them (Spanien vs title-case Spielen).
+    if (/^[A-ZÄÖÜ]/.test(german) && words.length === 1 && !getVerbByInfinitive(lower)) {
+      return 'noun';
+    }
     return 'verb';
   }
 
@@ -289,18 +365,24 @@ export function detectWordType(item: LernstudioItem): 'noun' | 'verb' | 'adjecti
 
 export function detectSetDomains(set: LernstudioSet): Set<DistractorDomain> {
   const domains = new Set<DistractorDomain>();
+  if (!set || typeof set !== 'object') return domains;
 
+  // R23 R27: NFD titles ('Mo\u0308bel') missed every umlaut domain
+  // pattern, so distractors came from the wrong pool; junk-typed
+  // meta fields stringified into the scan text.
+  const metaText = (v: unknown): string => (typeof v === 'string' ? v : '');
   const metaParts = [
-    set.title || '',
-    set.topic || '',
-    set.titleTranslations?.ar || '',
-    set.titleTranslations?.de || '',
-    set.titleTranslations?.en || '',
-    set.topicTranslations?.ar || '',
-    set.topicTranslations?.de || '',
-    set.topicTranslations?.en || ''
+    metaText(set.title),
+    metaText(set.topic),
+    metaText(set.titleTranslations?.ar),
+    metaText(set.titleTranslations?.de),
+    metaText(set.titleTranslations?.en),
+    metaText(set.topicTranslations?.ar),
+    metaText(set.topicTranslations?.de),
+    metaText(set.topicTranslations?.en)
   ]
     .join(' ')
+    .normalize('NFC')
     .toLowerCase();
 
   if (/zahl|rechnen|nummer|ziffer|أرقام|ارقام|حساب|العد|عشرات|number|math/i.test(metaParts)) {
@@ -320,14 +402,14 @@ export function detectSetDomains(set: LernstudioSet): Set<DistractorDomain> {
   if (/verkehr|fahrzeug|مواصلات|مركبات|transport/i.test(metaParts)) domains.add('transport');
   if (/familie|عائلة|أسرة|family/i.test(metaParts)) domains.add('family');
 
-  const items = set.items || [];
+  const items = Array.isArray(set.items) ? set.items : [];
   let numberItemCount = 0;
   let politeItemCount = 0;
 
   for (const item of items) {
     if (!item || !item.german) continue;
-    const cleanG = stripEmoji(item.german).toLowerCase().trim();
-    const cat = (item.category || '').toLowerCase();
+    const cleanG = stripEmoji(item.german).normalize('NFC').toLowerCase().trim();
+    const cat = (typeof item.category === 'string' ? item.category : '').normalize('NFC').toLowerCase();
 
     if (cat.includes('number') || cat.includes('zahl')) domains.add('numbers');
     if (cat.includes('greet') || cat.includes('polite') || cat.includes('höflich')) {
@@ -372,7 +454,9 @@ export function isValidOddOneOut(
   question: OddOneOutQuestion,
   setOrWords: LernstudioSet | string[]
 ): boolean {
-  if (!question || !question.options || question.options.length !== 4) return false;
+  if (!question || !Array.isArray(question.options) || question.options.length !== 4) return false;
+  if (question.options.some((o) => !o || typeof o.text !== 'string')) return false;
+  const promptDe = typeof question.promptDe === 'string' ? question.promptDe : '';
 
   const correctOpts = question.options.filter((o) => o.isCorrect);
   if (correctOpts.length !== 1) return false;
@@ -414,7 +498,7 @@ export function isValidOddOneOut(
     }
   }
 
-  if (question.promptDe.includes('Artikel')) {
+  if (promptDe.includes('Artikel')) {
     const articles = question.options.map((o) => {
       const m = o.text.trim().match(/^(der|die|das)\b/i);
       return m ? m[1].toLowerCase() : '';
@@ -429,14 +513,14 @@ export function isValidOddOneOut(
     }
   }
 
-  if (question.promptDe.includes('Pronomen')) {
+  if (promptDe.includes('Pronomen')) {
     const hasPronoun = (txt: string) => /^(ich|du|er|sie|es|wir|ihr)\s+/i.test(txt.trim());
     if (hasPronoun(correctText)) return false;
     const others = question.options.filter((o) => !o.isCorrect);
     if (others.some((o) => !hasPronoun(o.text))) return false;
   }
 
-  if (question.promptDe.includes('Thema')) {
+  if (promptDe.includes('Thema')) {
     const matchedTag = TAGGED_DOMAIN_DISTRACTORS.find(
       (d) => d.word.toLowerCase() === correctTextLower
     );
@@ -455,7 +539,9 @@ export function isValidOddOneOut(
 export function rebuildSentence4Elements(
   germanSentence: string
 ): [string, string, string, string] | null {
-  const clean = germanSentence.trim().replace(/\s+/g, ' ');
+  if (typeof germanSentence !== 'string') return null;
+  const clean = germanSentence.normalize('NFC')
+    .replace(/[\u200b-\u200f\u2060\ufeff]/g, '').trim().replace(/\s+/g, ' ');
   const words = clean.split(' ');
   if (words.length < 3) return null;
 
@@ -482,10 +568,14 @@ export function isSentence4ElementsValid(
   germanSentence: string | undefined,
   blocks: [string, string, string, string] | undefined
 ): boolean {
-  if (!germanSentence || !blocks || blocks.length !== 4) return false;
-  const normSent = germanSentence.toLowerCase().trim().replace(/[.?!,;:]/g, '').replace(/\s+/g, ' ');
-  const normJoined = blocks.join(' ').toLowerCase().trim().replace(/[.?!,;:]/g, '').replace(/\s+/g, ' ');
-  return normSent === normJoined;
+  if (typeof germanSentence !== 'string' || !germanSentence
+    || !Array.isArray(blocks) || blocks.length !== 4) return false;
+  // R23 R32: NFD blocks / Arabic punctuation rejected a valid
+  // sentence4 split, so AI import rebuilt (re-chunked) it instead.
+  const norm = (v: string) => v.normalize('NFKC')
+    .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
+    .toLowerCase().trim().replace(/[.?!,;:؟،؛]/g, '').replace(/\s+/g, ' ').trim();
+  return norm(germanSentence) === norm(blocks.map((b) => String(b ?? '')).join(' '));
 }
 
 // ==========================================
@@ -498,22 +588,21 @@ export function createMissingLetterWord(word: string, randomFn: () => number): {
 
   const parts = cleanWord.split(' ');
   if (parts.length > 1) {
-    const gappedParts = parts.map((part) => {
-      if (['der', 'die', 'das', 'ein', 'eine', 'und', 'ist', 'im', 'am'].includes(part.toLowerCase()) || part.length <= 3) {
-        return part;
-      }
-      return createSingleWordGap(part, randomFn);
-    });
-    const joined = gappedParts.join(' ');
-    if (!joined.includes('_')) {
-      let longestIdx = 0;
-      parts.forEach((p, idx) => {
-        if (p.length > parts[longestIdx].length) longestIdx = idx;
-      });
-      parts[longestIdx] = createSingleWordGap(parts[longestIdx], randomFn, true);
-      return { gappedWord: parts.join(' '), answer: cleanWord };
+    // Review23 R22: phrases are not missing-letter material (every
+    // other surface rejects them) — the old generator masked a
+    // consonant in EVERY word ('gu_en Mor_en'). Only article+noun
+    // keeps its article and masks the noun; anything else gets no
+    // gap, so the worksheet exercise skips the item.
+    if (
+      parts.length === 2 &&
+      ['der', 'die', 'das'].includes(parts[0].toLowerCase())
+    ) {
+      return {
+        gappedWord: `${parts[0].toLowerCase()} ${createSingleWordGap(parts[1], randomFn, true)}`,
+        answer: cleanWord
+      };
     }
-    return { gappedWord: joined, answer: cleanWord };
+    return { gappedWord: cleanWord, answer: cleanWord };
   }
 
   return { gappedWord: createSingleWordGap(cleanWord, randomFn, true), answer: cleanWord };
@@ -523,12 +612,17 @@ function createSingleWordGap(word: string, randomFn: () => number, forceAtLeastO
   if (word.length <= 1) return word;
   if (word.length <= 3 && !forceAtLeastOne) return word;
 
-  const numGaps = word.length > 8 ? 2 : 1;
+  // R22: exactly ONE missing letter (the stored-mask rule everywhere
+  // else); long words got two gaps here.
+  const numGaps = 1;
 
+  // Team7: internal CONSONANTS only (Abdo's missing-letter rule — a
+  // masked vowel or last letter, 'H_nd'/'Hun_', breaks pronounceability
+  // and the game adapter rejects the same mask).
   const eligibleIndices: number[] = [];
-  for (let i = 1; i < word.length; i++) {
+  for (let i = 1; i < word.length - 1; i++) {
     const char = word[i];
-    if (/[a-zA-ZäöüÄÖÜß]/.test(char)) {
+    if (/[bcdfghjklmnpqrstvwxyzß]/i.test(char)) {
       eligibleIndices.push(i);
     }
   }
@@ -566,6 +660,19 @@ export function paginateBlocks(
   pageContentHeight: number = DEFAULT_PAGE_CONTENT_HEIGHT_PX,
   runningHeaderHeight: number = RUNNING_HEADER_HEIGHT_PX
 ): WorksheetBlock[][] {
+  if (!Array.isArray(blocks)) return [];
+  // R23 R9: NaN/negative heights poisoned currentHeight and split
+  // every following block onto its own page.
+  blocks = blocks.filter((b) => b && typeof b === 'object').map((b) => ({
+    ...b,
+    height: Number.isFinite(b.height) ? Math.max(0, b.height) : 0,
+  }));
+  if (!Number.isFinite(pageContentHeight) || pageContentHeight <= 0) {
+    pageContentHeight = DEFAULT_PAGE_CONTENT_HEIGHT_PX;
+  }
+  if (!Number.isFinite(runningHeaderHeight) || runningHeaderHeight < 0) {
+    runningHeaderHeight = RUNNING_HEADER_HEIGHT_PX;
+  }
   const pages: WorksheetBlock[][] = [];
   let currentPage: WorksheetBlock[] = [];
   let currentHeight = 0;
@@ -786,7 +893,7 @@ export function buildWorksheetData(
   set: LernstudioSet,
   options: WorksheetOptions = {}
 ): WorksheetData {
-  const isTeacherKey = Boolean(options.includeAnswerKey);
+  const isTeacherKey = wsOptFlag(options.includeAnswerKey) === true;
   const variant = options.variant && options.variant >= 1 ? options.variant : 1;
   const questionsLimit =
     options.questionsPerExercise && options.questionsPerExercise >= 3
@@ -810,8 +917,13 @@ export function buildWorksheetData(
   // then be blanked as a duplicate — the Lehrer/in branding line
   // vanished. School defaults to Glück Lernstudio, teacher shows too.
   const safeSchool = rawSchool || 'Glück Lernstudio';
+  // Team34: branding always shows — no teacher name (or the school name
+  // typed into the teacher field) used to blank the Lehrer/in line on
+  // the printed worksheet. Fall back to the brand name instead.
   const safeTeacher =
-    validTeacher && validTeacher !== safeSchool ? validTeacher : '';
+    validTeacher && validTeacher !== safeSchool && !isGenericTeacherName(validTeacher)
+      ? validTeacher
+      : TEACHER_BRAND_NAME;
 
   let safeGrade = options.gradeName || set.grade || '';
   if (!safeGrade || /جريد/i.test(safeGrade)) {
@@ -825,6 +937,8 @@ export function buildWorksheetData(
       (item: any) =>
         item &&
         typeof item === 'object' &&
+        // R23 R35: tombstoned items printed on the worksheet.
+        !wsItemGone(item) &&
         String(item.german || '').trim() &&
         // CrossC: whitespace-only arabic counted as a meaning and
         // printed blank instead of falling back to english.
@@ -871,7 +985,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // EXERCISE 1: MATCHING (توصيل) - No duplicates
   // -------------------------------------------------------------
-  if (options.includeMatching !== false && validItems.length >= 3) {
+  if (wsOptFlag(options.includeMatching) !== false && validItems.length >= 3) {
     const uniqueByGerman: LernstudioItem[] = [];
     const seenG = new Set<string>();
     for (const item of seededShuffle(validItems, randomFn)) {
@@ -881,10 +995,22 @@ export function buildWorksheetData(
         uniqueByGerman.push(item);
       }
     }
-    const selected = uniqueByGerman.slice(0, questionsLimit);
+    // Team7: two items sharing one Arabic meaning ('حيوان' for Hund and
+    // Katze) printed the same choice twice and the answer key pointed
+    // both questions at the FIRST letter. One meaning = one question.
+    const uniqueByMeaning: LernstudioItem[] = [];
+    const seenMeaning = new Set<string>();
+    for (const item of uniqueByGerman) {
+      const meaningKey = normalizeArabicHint(item.arabic).trim().toLowerCase();
+      if (!meaningKey || seenMeaning.has(meaningKey)) continue;
+      seenMeaning.add(meaningKey);
+      uniqueByMeaning.push(item);
+    }
+    const selected = uniqueByMeaning.slice(0, questionsLimit);
     const shuffledArabic = seededShuffle(
-      selected.map((it) => ({
+      selected.map((it, sourceIdx) => ({
         id: it.id,
+        sourceIdx,
         arabic: normalizeArabicHint(it.arabic)
       })),
       randomFn
@@ -897,12 +1023,12 @@ export function buildWorksheetData(
     }));
 
     const questions: MatchingQuestionItem[] = selected.map((item, idx) => {
-      const art = item.article || item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase();
+      const art = item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase() || item.article;
       const cleanG = stripEmoji(item.german).trim();
       const displayGerman =
         art && !cleanG.toLowerCase().startsWith(art) ? `${art} ${cleanG}` : cleanG;
 
-      const matchedChoice = choices.find((c) => c.arabic === normalizeArabicHint(item.arabic));
+      const matchedChoice = choices[shuffledArabic.findIndex((c) => c.sourceIdx === idx)];
       return {
         number: idx + 1,
         german: displayGerman,
@@ -918,7 +1044,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // EXERCISE 2: MISSING LETTERS (حروف ناقصة) - No duplicates
   // -------------------------------------------------------------
-  if (options.includeMissingLetters !== false && validItems.length >= 3) {
+  if (wsOptFlag(options.includeMissingLetters) !== false && validItems.length >= 3) {
     const uniqueByGerman: LernstudioItem[] = [];
     const seenG = new Set<string>();
     for (const item of seededShuffle(validItems, randomFn)) {
@@ -929,22 +1055,41 @@ export function buildWorksheetData(
       }
     }
     const selected = uniqueByGerman.slice(0, questionsLimit);
-    const questions: MissingLetterQuestion[] = selected.map((item, idx) => {
+    const questions: MissingLetterQuestion[] = [];
+    for (const item of selected) {
       let promptStr = item.missingLetterWord;
       const fullWord = stripEmoji(item.german).trim();
-
-      if (!promptStr || promptStr === fullWord || !promptStr.includes('_') || promptStr.startsWith('_')) {
-        const gapRes = createMissingLetterWord(fullWord, randomFn);
-        promptStr = gapRes.gappedWord;
+      // Team7: a stored mask hiding a vowel / first / last letter (most
+      // legacy batch masks) must not print — regenerate a consonant
+      // mask, and skip the item when no internal consonant exists
+      // instead of printing the whole word as its own question.
+      const mainWord = fullWord.replace(/^(der|die|das)\s+/i, '');
+      const storedMain = String(promptStr || '').replace(/^(der|die|das)\s+/i, '');
+      const blankAt = storedMain.indexOf('_');
+      const storedArticle = String(promptStr || '').trim().match(/^(der|die|das)\s+/i)?.[1].toLowerCase();
+      const realArticle = fullWord.match(/^(der|die|das)\s+/i)?.[1].toLowerCase();
+      const storedValid =
+        // R22: a phrase mask, or a mask printed with the WRONG
+        // article ('die Hu_d' for der Hund), taught the wrong word.
+        !/\s/.test(mainWord) &&
+        (!storedArticle || storedArticle === realArticle) &&
+        storedMain.length === mainWord.length &&
+        blankAt > 0 &&
+        blankAt < mainWord.length - 1 &&
+        (storedMain.match(/_/g) || []).length === 1 &&
+        /[bcdfghjklmnpqrstvwxyzß]/i.test(mainWord[blankAt] || '') &&
+        storedMain.split('').every((ch, i) => ch === '_' || ch.toLowerCase() === mainWord[i]?.toLowerCase());
+      if (!storedValid) {
+        promptStr = createMissingLetterWord(fullWord, randomFn).gappedWord;
       }
-
-      return {
-        number: idx + 1,
+      if (!promptStr || !promptStr.includes('_') || promptStr === fullWord) continue;
+      questions.push({
+        number: questions.length + 1,
         gappedWord: promptStr,
         arabicHint: normalizeArabicHint(item.arabic),
         fullWord
-      };
-    });
+      });
+    }
 
     if (questions.length >= 3) {
       result.missingLetters = questions;
@@ -954,7 +1099,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // EXERCISE 3: ODD ONE OUT (Strict Domain & Grammar Filtering)
   // -------------------------------------------------------------
-  if (options.includeOddOneOut !== false && validItems.length >= 3) {
+  if (wsOptFlag(options.includeOddOneOut) !== false && validItems.length >= 3) {
     const questions: OddOneOutQuestion[] = [];
     const setNouns = validItems.filter((i) => detectWordType(i) === 'noun');
     const setVerbs = validItems.filter((i) => detectWordType(i) === 'verb');
@@ -962,9 +1107,11 @@ export function buildWorksheetData(
     // Case A: NOUN SET (Article rule)
     if (setNouns.length >= 3 && !isNumberSet) {
       const getArt = (n: LernstudioItem): 'der' | 'die' | 'das' | undefined => {
-        if (n.article === 'der' || n.article === 'die' || n.article === 'das') return n.article;
+        // Team7: the printed article wins over a contradicting field,
+        // same as the sorting game.
         const m = stripEmoji(n.german).match(/^(der|die|das)\b/i);
-        return m ? (m[1].toLowerCase() as 'der' | 'die' | 'das') : undefined;
+        if (m) return m[1].toLowerCase() as 'der' | 'die' | 'das';
+        return n.article === 'der' || n.article === 'die' || n.article === 'das' ? n.article : undefined;
       };
       const formatNoun = (n: LernstudioItem): string => {
         const art = getArt(n) || 'der';
@@ -1177,7 +1324,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // EXERCISE 4: GRAMMAR (قواعد)
   // -------------------------------------------------------------
-  if (options.includeGrammar !== false && validItems.length >= 3 && !isNumberSet) {
+  if (wsOptFlag(options.includeGrammar) !== false && validItems.length >= 3 && !isNumberSet) {
     const grammarQuestions: GrammarQuestion[] = [];
     const verbsInSet = validItems.filter((i) => detectWordType(i) === 'verb');
     const nounsInSet = validItems.filter((i) => detectWordType(i) === 'noun');
@@ -1204,10 +1351,12 @@ export function buildWorksheetData(
         const selected = seededShuffle(nounsWithPlural, randomFn).slice(0, questionsLimit);
         selected.forEach((item, idx) => {
           const art =
-            item.article || item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase() || 'der';
+            item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase() || item.article;
+          // Team7: never invent 'der' for a noun whose article is unknown.
+          if (!art) return;
           const cleanG = stripEmoji(item.german).replace(/^(der|die|das)\s+/i, '').trim();
           grammarQuestions.push({
-            number: idx + 1,
+            number: grammarQuestions.length + 1,
             promptDe: `Bilde die Pluralform:`,
             promptAr: `اكتب صيغة الجمع للاسم:`,
             writingPrompt: `${art} ${cleanG}  →  ____________________`,
@@ -1218,10 +1367,11 @@ export function buildWorksheetData(
         const selected = seededShuffle(nounsInSet, randomFn).slice(0, questionsLimit);
         selected.forEach((item, idx) => {
           const art =
-            item.article || item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase() || 'der';
+            item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase() || item.article;
+          if (!art) return;
           const cleanG = stripEmoji(item.german).replace(/^(der|die|das)\s+/i, '').trim();
           grammarQuestions.push({
-            number: idx + 1,
+            number: grammarQuestions.length + 1,
             promptDe: `Ergänze den Artikel (der / die / das):`,
             promptAr: `أكمل الأرتيكل المناسب (der / die / das):`,
             writingPrompt: `_____ ${cleanG}  (${normalizeArabicHint(item.arabic)})`,
@@ -1239,7 +1389,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // EXERCISE 5: PICTURES / NUMERAL WORDS
   // -------------------------------------------------------------
-  if (options.includePictures !== false && validItems.length >= 3) {
+  if (wsOptFlag(options.includePictures) !== false && validItems.length >= 3) {
     const picEligible = validItems.filter((i) => {
       if (i.imageUrl && isSafeWorksheetImageUrl(i.imageUrl)) return true;
       if (i.emoji && i.emoji.trim()) return true;
@@ -1250,7 +1400,7 @@ export function buildWorksheetData(
     if (picEligible.length >= 3) {
       const selected = seededShuffle(picEligible, randomFn).slice(0, Math.min(questionsLimit, 8));
       const items: PictureQuestion[] = selected.map((item, idx) => {
-        const art = item.article || item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase();
+        const art = item.german.match(/^(der|die|das)\b/i)?.[1]?.toLowerCase() || item.article;
         const cleanG = stripEmoji(item.german).trim();
         const correctWord =
           art && !cleanG.toLowerCase().startsWith(art) ? `${art} ${cleanG}` : cleanG;
@@ -1304,7 +1454,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // EXERCISE 6: SENTENCE ORDER
   // -------------------------------------------------------------
-  if (options.includeSentenceBuilder !== false && validItems.length >= 3) {
+  if (wsOptFlag(options.includeSentenceBuilder) !== false && validItems.length >= 3) {
     const sentenceItems = validItems.filter(
       (i) => i.exampleSentenceGerman && i.exampleSentenceArabic
     );
@@ -1349,7 +1499,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   // LAST PAGE: VOCABULARY TABLE (جدول المفردات والمعاني)
   // -------------------------------------------------------------
-  if (options.includeVocabularyTable !== false && validItems.length > 0) {
+  if (wsOptFlag(options.includeVocabularyTable) !== false && validItems.length > 0) {
     const showPlural = validItems.some(
       (i) => i.plural && i.plural.trim() && i.plural.trim() !== '-'
     );

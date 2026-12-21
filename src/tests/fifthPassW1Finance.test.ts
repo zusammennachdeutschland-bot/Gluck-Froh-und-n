@@ -78,16 +78,18 @@ check('P14: markCyclePaymentPaid accumulator falls back to the record prior-paid
 });
 
 // --- P16: FinanceAccounts excludes legacy self-transfers from both totals ---
+// Integrator finisher: transfer branch pins updated to normTok21/sameAccount
+// (trimmed id compare); self-transfers still excluded from both totals.
 check('P16: FinanceAccounts getAccountStats excludes self-transfers from income and expense totals', () => {
   assert.ok(financeAccounts.includes('isSelfTransfer'), 'self-transfer guard exists in getAccountStats');
   // Review20: single guarded transfer branch (equivalent, deduped).
   assert.ok(
-    financeAccounts.includes("tx.type === 'transfer' && !isSelfTransfer(tx)"),
+    financeAccounts.includes("normTok21(tx.type) === 'transfer' && !isSelfTransfer(tx)"),
     'transfer totals exclude self-transfers'
   );
-  assert.ok(financeAccounts.includes('if (tx.toAccountId === accountId) income += amount;'),
+  assert.ok(financeAccounts.includes('if (sameAccount(tx.toAccountId)) income += amount;'),
     'income total counts inbound transfers');
-  assert.ok(financeAccounts.includes('if (tx.accountId === accountId) expense += amount;'),
+  assert.ok(financeAccounts.includes('if (sameAccount(tx.accountId)) expense += amount;'),
     'expense total counts outbound transfers');
 });
 

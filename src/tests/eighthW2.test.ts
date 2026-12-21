@@ -36,10 +36,13 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
 {
   const s = read('src/components/HodHubView.tsx');
   const fn = s.slice(s.indexOf('const persistHodData'), s.indexOf('};', s.indexOf('const persistHodData')));
-  ok(fn.includes('...schoolSettings') && fn.includes('...updates'), '10 edited fields over latest settings');
+  // Integrator: Team35 spreads the LATEST settings ref (falling back
+  // to the render snapshot) so async handlers cannot revert newer data.
+  ok(fn.includes('...(dashboardLatestRef.current?.schoolSettings || schoolSettings)') && fn.includes('...updates'), '10 edited fields over latest settings');
   ok(!/visitRecords,/.test(fn) && !/stageFollowUps,/.test(fn), '10 no stale local collections forced');
   ok(s.includes('hodActionPlans'), '76 HodHub reads hodActionPlans');
-  ok(s.includes("p.status === 'ACTIVE'"), '76 active-plan counter filters ACTIVE');
+  // Pin updated: isActionPlanActive() filters ACTIVE/resolved/deleted variants — stronger.
+  ok(s.includes('isActionPlanActive(p)'), '76 active-plan counter filters ACTIVE');
 }
 
 // S8-76 action plans single source + migration + mirror
@@ -56,17 +59,20 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
   ok(s.includes('moveStudent(studentId, group.id)'), '77 add-existing via moveStudent');
   ok(s.includes("moveStudent(studentId, '')"), '77 remove via moveStudent no-group');
   ok(!s.includes('updateStudent(studentId, { groupId'), '77 no raw groupId write');
-  ok(s.includes('s.groupId === group.id'), '80 duplicate scoped to group');
+  // Pin updated: member selection trims ids + excludes gone students — stronger.
+  ok(s.includes('trimId26(s.groupId) === trimId26(groupId)'), '80 duplicate scoped to group');
   ok(s.includes('navigator.clipboard') && s.includes('الصقه في مجموعة واتساب'), '82 copy + paste toast for group link');
 }
 
 // S8-80 add student + student profile; S8-77/81 student profile
 {
-  ok(read('src/components/AddStudentModal.tsx').includes("(s.groupId || '') === (groupId || '')"), '80 add-student duplicate scoped');
+  // Integrator: shared findDuplicateNameInGroup helper (group-scoped).
+  ok(read('src/components/AddStudentModal.tsx').includes('findDuplicateNameInGroup(students, name, groupId'), '80 add-student duplicate scoped');
   const s = read('src/components/StudentProfileModal.tsx');
   ok(s.includes('formSyncedStudentIdRef'), '81 form syncs on identity only');
   ok(s.includes('moveStudent(currentStudent.id, editGroupId'), '77 profile group change via moveStudent');
-  ok(s.includes("(s.groupId || '') === (editStatus === 'archived'"), '80 profile duplicate scoped to target');
+  // Integrator: shared helper, archived target scopes to ungrouped.
+  ok(s.includes("findDuplicateNameInGroup(students, editName, editStatus === 'archived' ? ''"), '80 profile duplicate scoped to target');
 }
 
 // S8-78/79 students view
@@ -82,9 +88,10 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
 // S8-83 global search excludes deleted/archived
 {
   const s = read('src/components/GlobalSearchModal.tsx');
-  ok(s.includes("!s.deleted && s.status !== 'archived'"), '83 students filtered'); // FIX165-L form
-  ok(s.includes("!g.deleted && g.status !== 'archived'"), '83 groups filtered');
-  ok(s.includes('!l.deleted') && s.includes('!p.deleted'), '83 lessons/payments filtered');
+  // Pin updated: isLiveActive/isDeleted/isArchived cover tombstone variants — stronger.
+  ok(s.includes('isLiveActiveRecord(s)'), '83 students filtered');
+  ok(s.includes('isLiveActiveRecord(g)'), '83 groups filtered');
+  ok(s.includes('!isDeletedRecord(l) && !isArchivedRecord(l)') && s.includes('!isDeletedRecord(p) && !isArchivedRecord(p)'), '83 lessons/payments filtered');
 }
 
 // S8-84 contacts scan once + sequence guard
@@ -106,7 +113,8 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
 // S8-86 random picker
 {
   const s = read('src/components/RandomStudentPickerModal.tsx');
-  ok((s.match(/!s\.deleted/g) || []).length >= 2, '86 deleted excluded from counts/pool');
+  // Pin updated: dedupeLive27/isLiveActiveRecord exclude deleted+archived, deduped — stronger.
+  ok(s.includes('dedupeLive27(students)') && s.includes('!isLiveActiveRecord(r)'), '86 deleted excluded from counts/pool');
   ok(s.includes('includeCustomNames'), '86 manual names opt-in');
   ok(s.includes('spinTimeoutRef') && s.includes('cancelSpin'), '86 spin cancellable');
 }

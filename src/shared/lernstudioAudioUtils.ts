@@ -16,10 +16,12 @@ export function isSoundMuted(): boolean {
 }
 
 export function setSoundMuted(muted: boolean): void {
-  soundMuted = muted;
+  // R23 R19: a junk-typed 'false'/0 from synced settings muted the
+  // game and made isSoundMuted() return a non-boolean.
+  soundMuted = muted === true;
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem('gluck_sound_muted', muted ? 'true' : 'false');
+      localStorage.setItem('gluck_sound_muted', soundMuted ? 'true' : 'false');
     } catch {}
   }
 }

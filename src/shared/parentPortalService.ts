@@ -13,12 +13,16 @@
  * - Snapshot documents live in `parent_portal_snapshots/{studentId}`.
  */
 import {
+  FieldPath,
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
+  runTransaction,
+  type QueryConstraint,
   setDoc,
   updateDoc,
   where
@@ -37,20 +41,63 @@ import {
   generateParentPortalToken,
   getFamilyStudentIds,
   isValidParentPortalTokenFormat,
+  normalizeParentPortalTokenDoc,
+  normalizePortalStudentIds,
   pickReusableParentPortalToken,
-  planArchivedStudentTokenCleanup,
+  portalTokenDocsToDetach,
   verifyFamilyMergeTokens,
   type ParentPortalTokenDoc
 } from './parentPortalToken';
 import { safeLocalStorageSetItem } from '../services/storageService';
+import { isDeletedRecord } from '../utils/studentGroupGuards.js'; // Round33
 import { recordFirestoreRead } from './firestoreReadFreshness';
 import { requestPortalRepublish } from './portalPublishEvents';
+import { normalizeRecordingStartDatetime } from './recordingStartTime';
 
 // Re-exported for callers that already hold a token (e.g. StudentProfileModal).
 export { buildParentPortalLink };
 import type { ParentPortalSnapshotDoc } from './parentPortalTypes';
 
 export const PARENT_PORTAL_TOKEN_MAP_KEY = 'dl_parent_portal_tokens';
+/** Team30 #10: owner uid the local token map belongs to. */
+export const PARENT_PORTAL_TOKEN_MAP_OWNER_KEY = 'dl_parent_portal_tokens_owner';
+
+/** Team30 #18/#12: short-lived validated token-doc cache so publish
+ * validation costs at most one read per token per minute. Cleared on
+ * every local mutation (create/detach/merge/revoke/logout). */
+const validatedTokenDocCache = new Map<string, { doc: ParentPortalTokenDoc | null; atMs: number }>();
+const VALIDATED_TOKEN_DOC_TTL_MS = 60 * 1000;
+
+function currentTeacherUid(): string {
+  try {
+    return auth?.currentUser?.uid || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Team30 #10: drop the whole local token map (logout/account switch). */
+export function clearLocalParentPortalTokens(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(PARENT_PORTAL_TOKEN_MAP_KEY);
+    localStorage.removeItem(PARENT_PORTAL_TOKEN_MAP_OWNER_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+  validatedTokenDocCache.clear();
+}
+
+function stampLocalTokenMapOwner(uid: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    if (localStorage.getItem(PARENT_PORTAL_TOKEN_MAP_OWNER_KEY) !== uid) {
+      safeLocalStorageSetItem(PARENT_PORTAL_TOKEN_MAP_OWNER_KEY, uid);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Local-only token map
@@ -59,6 +106,20 @@ export const PARENT_PORTAL_TOKEN_MAP_KEY = 'dl_parent_portal_tokens';
 export function listLocalParentPortalTokens(): Record<string, string> {
   if (typeof window === 'undefined') return {};
   try {
+    // Team30 #10: a previous account's map must never be served under
+    // a new account (studentId collision). Mismatch drops the map;
+    // a legacy map with no owner stamp is adopted by the signed-in
+    // teacher once (pre-owner-stamp installs keep working), after
+    // which mismatch protection applies. Logout clears both keys.
+    const uid = currentTeacherUid();
+    const owner = localStorage.getItem(PARENT_PORTAL_TOKEN_MAP_OWNER_KEY) || '';
+    if (uid && owner && owner !== uid) {
+      clearLocalParentPortalTokens();
+      return {};
+    }
+    if (uid && !owner && localStorage.getItem(PARENT_PORTAL_TOKEN_MAP_KEY)) {
+      stampLocalTokenMapOwner(uid);
+    }
     const raw = localStorage.getItem(PARENT_PORTAL_TOKEN_MAP_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
@@ -82,6 +143,10 @@ export function getLocalParentPortalToken(studentId: string): string | null {
 
 export function setLocalParentPortalToken(studentId: string, token: string): void {
   if (typeof window === 'undefined' || !studentId) return;
+  // Review23 R21: a junk token overwrote the stored valid one, and
+  // listLocalParentPortalTokens then filtered the junk out — the
+  // live link silently vanished from every later report.
+  if (!isValidParentPortalTokenFormat(token)) return;
   try {
     const map = listLocalParentPortalTokens();
     map[studentId] = token;
@@ -92,6 +157,8 @@ export function setLocalParentPortalToken(studentId: string, token: string): voi
     // and retries, and reports failure instead of swallowing it.
     if (!safeLocalStorageSetItem(PARENT_PORTAL_TOKEN_MAP_KEY, JSON.stringify(map))) {
       console.warn('Parent portal: could not persist local token map (storage full?)');
+    } else {
+      stampLocalTokenMapOwner(currentTeacherUid());
     }
   } catch {
     // Ignore storage errors — the Firestore doc is the source of truth.
@@ -139,7 +206,7 @@ export async function refreshLocalParentPortalTokensFromFirestore(
     try {
       const uid = auth?.currentUser?.uid || '';
       if (!uid) return 0;
-      const docs = await listParentPortalTokens(uid);
+      const docs = await listParentPortalTokens(uid, { activeOnly: true });
       lastTokenRefreshAtMs = Date.now();
       return syncLocalParentPortalTokens(docs);
     } catch {
@@ -171,8 +238,15 @@ export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): numbe
     // longer covers (revoked / removed from family) must be dropped,
     // not kept forever pointing at a dead link. `docs` is the owner's
     // full token list at every call site (management load, refresh).
+    // Team30 #10: never merge another account's docs into this map.
+    const uid = currentTeacherUid();
     const active = (docs || []).filter(
-      (d) => d && !d.revoked && isValidParentPortalTokenFormat(d.token) && d.studentId
+      (d) =>
+        d &&
+        !d.revoked &&
+        isValidParentPortalTokenFormat(d.token) &&
+        d.studentId &&
+        (!uid || d.ownerUid === uid)
     );
     const coveredIds = new Set<string>();
     for (const d of active) for (const id of getFamilyStudentIds(d)) if (id) coveredIds.add(id);
@@ -192,6 +266,7 @@ export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): numbe
       );
       return 0;
     }
+    stampLocalTokenMapOwner(uid);
     const stillMissing = [...wanted].filter((id) => !listLocalParentPortalTokens()[id]);
     if (stillMissing.length > 0) {
       console.warn(
@@ -210,6 +285,77 @@ export function syncLocalParentPortalTokens(docs: ParentPortalTokenDoc[]): numbe
 // ---------------------------------------------------------------------------
 // Portal link
 // ---------------------------------------------------------------------------
+
+
+/**
+ * Team30 #25: strip any EXISTING portal-link line that is not the
+ * current link. A report text already carrying the previous (revoked)
+ * link used to go out with two links, dead one first — dedupe only
+ * matched the exact current link. Lines carrying the current link
+ * stay (idempotent re-insert).
+ */
+const PORTAL_LINK_IN_TEXT_RE = /https?:\/\/\S*?#\/parent\/[A-Za-z0-9]{12}\b|https?:\/\/\S*?\/parent\/[A-Za-z0-9]{12}\b/g;
+export function stripStalePortalLinkLines(text: string, currentLink: string | null): string {
+  if (!text) return text;
+  const lines = String(text).split('\n');
+  const kept: string[] = [];
+  for (const line of lines) {
+    const found = line.match(PORTAL_LINK_IN_TEXT_RE);
+    if (!found) { kept.push(line); continue; }
+    const stale = found.filter((link) => link !== currentLink);
+    if (!stale.length) { kept.push(line); continue; }
+    // Round-12: remove only the stale link itself (plus any
+    // sub-page suffix), never the whole line — report text sharing
+    // the line («الواجب صفحة 5 والرابط القديم <link> شوفه») used
+    // to be deleted with it. A line left as just the link label
+    // («رابط المتابعة:») is still dropped whole.
+    let out = line;
+    for (const link of stale) {
+      // Round-13: take the sub-page/query suffix glued to the
+      // stale link with it («…/homework?x=1» survived whole
+      // because the suffix cleanup below was blocked by '?').
+      const esc = link.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(
+        new RegExp(`${esc}(?:\\/(?:homework|recordings|attendance|grades|home))?(?:\\?[^\\s)\\]،,]*)?`, 'g'),
+        ''
+      );
+    }
+    out = out
+      .replace(/\/(?:homework|recordings|attendance|grades|home)(?=\s|$|[)\].،,])/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([،,.])/g, '$1')
+      // Round-14: residue of a removed link — «رابط المتابعة:.»,
+      // «()», a leading «،» — never rides into the report.
+      // Round-16: «<link>» angle brackets and a leading «|» too.
+      .replace(/<\s*>/g, '')
+      .replace(/^[\s،,.()[\]<>|]+/, '')
+      .replace(/\(\s*\)/g, '')
+      // Round-15: WhatsApp-bold / markdown label residue
+      // («*رابط المتابعة:*», «[رابط المتابعة](…)» -> «رابط
+      // المتابعة]») and the conjunction two stale links leave
+      // behind («<old> و <old> والواجب» -> «و والواجب»).
+      // Round-18: بوابة المتابعة / متابعة ولي الأمر / Portal
+      // labels, and 📎 — the emoji class needs the u flag, else
+      // 📎 (sharing 👈's high surrogate) lost half and left a
+      // lone surrogate in the report.
+      .replace(/\[?\s*\*{0,2}\s*(?:رابط بوابة أولياء الأمور|بوابة أولياء الأمور|رابط بوابة الأهل|بوابة الأهل|صفحة الطالب|بوابة الطالب|صفحة ولي الأمر|بوابة ولي الأمر|المتابعة من هنا|من هنا(?=\s*[:：])|رابط المتابعة|رابط البوابة|رابط ولي الأمر|بوابة ولي الأمر|بوابة المتابعة|متابعة ولي الأمر|لينك المتابعة|لينك البوابة|لينك ولي الأمر|رابط الطالب|صفحة المتابعة|المتابعة|[Ff]ollow[- ]?up\s+[Ll]ink|[Pp]arent\s+[Pp]ortal\s+[Ll]ink|[Pp]arent\s+[Pp]ortal|[Pp]ortal\s+link|[Pp]ortal)\s*[👇⬆️⬇️👉👈👆🔗📎]*\s*\]?\s*\*{0,2}\s*[:：-]?\s*\*{0,2}\s*/gu, '')
+      .replace(/^[\s،,.()[\]<>|\-–—•👇⬆️⬇️👉👈👆🔗📎]+/u, '')
+      .replace(/\s*[-–—]\s+(?=[\u0600-\u06FF])/, ' ')
+      .replace(/^\s*و\s+/, '')
+      .trim();
+    // Round-16: a label-only line («رابط المتابعة👇») whose stale
+    // link sat on the NEXT line is orphaned once that link goes.
+    if (kept.length && /^(?:تابع من هنا|تابع هنا|المتابعة من هنا)\s*[👇⬆️⬇️👉👈👆🔗📎]*\s*[:：-]?\s*$|^(?:[-–—•]\s*)?[👇⬆️⬇️👉👈👆🔗📎]*\s*\*{0,2}\s*(?:رابط بوابة أولياء الأمور|بوابة أولياء الأمور|رابط بوابة الأهل|بوابة الأهل|صفحة الطالب|بوابة الطالب|صفحة ولي الأمر|بوابة ولي الأمر|المتابعة من هنا|من هنا(?=\s*[:：])|رابط المتابعة|رابط البوابة|رابط ولي الأمر|بوابة ولي الأمر|بوابة المتابعة|متابعة ولي الأمر|لينك المتابعة|لينك البوابة|لينك ولي الأمر|رابط الطالب|صفحة المتابعة|المتابعة|[Ff]ollow[- ]?up\s+[Ll]ink|[Pp]arent\s+[Pp]ortal\s+[Ll]ink|[Pp]arent\s+[Pp]ortal|[Pp]ortal\s+link|[Pp]ortal)\s*\*{0,2}\s*[:：-]?\s*[👇⬆️⬇️👉👈👆🔗📎\s]*$/u.test(kept[kept.length - 1].trim()))
+      kept.pop();
+    if (!out || /^(رابط بوابة أولياء الأمور|بوابة أولياء الأمور|رابط بوابة الأهل|بوابة الأهل|صفحة الطالب|بوابة الطالب|صفحة ولي الأمر|بوابة ولي الأمر|المتابعة من هنا|من هنا|رابط المتابعة|رابط البوابة|رابط ولي الأمر|بوابة ولي الأمر|بوابة المتابعة|متابعة ولي الأمر|لينك المتابعة|لينك البوابة|لينك ولي الأمر|رابط الطالب|صفحة المتابعة|المتابعة|[Ff]ollow[- ]?up\s+[Ll]ink|[Pp]arent\s+[Pp]ortal\s+[Ll]ink|[Pp]arent\s+[Pp]ortal|[Pp]ortal\s+link|[Pp]ortal|رابط|الرابط)\s*[:：.👇⬆️⬇️👉👈👆🔗📎-]*$/u.test(out)) continue;
+    kept.push(out);
+  }
+  // Collapse blank lines left behind by a removed link line (max
+  // one), and a doubled separator («---\n---») the removed link
+  // line sat between (round-18).
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n')
+    .replace(/(^|\n)([-–—]{3,})\n\2(?=\n|$)/g, '$1$2');
+}
 
 export function buildParentPortalLinkForStudent(studentId: string): string | null {
   const token = getLocalParentPortalToken(studentId);
@@ -231,12 +377,17 @@ export function appendParentPortalLinkLine(
   tokenOverride?: string | null
 ): string {
   if (!studentId) return text;
+  // Review23 R21: null/undefined report text crashed on
+  // clean.includes once a link existed — send must never block.
+  const safeText = typeof text === 'string' ? text : '';
   const link =
     tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
       ? buildParentPortalLink(getVercelPublicDomain(), tokenOverride)
       : buildParentPortalLinkForStudent(studentId);
-  if (!link || text.includes(link)) return text;
-  return `${text}\nرابط المتابعة: ${link}`;
+  if (!link) return text;
+  const clean = stripStalePortalLinkLines(safeText, link);
+  if (clean.includes(link)) return clean;
+  return `${clean}\nرابط المتابعة: ${link}`;
 }
 
 /**
@@ -254,13 +405,18 @@ export function insertParentPortalLinkLineAtStudentData(
   tokenOverride?: string | null
 ): string {
   if (!studentId) return text;
+  // Review23 R21: null/undefined report text crashed on
+  // clean.includes once a link existed — send must never block.
+  const safeText = typeof text === 'string' ? text : '';
   const link =
     tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
       ? buildParentPortalLink(getVercelPublicDomain(), tokenOverride)
       : buildParentPortalLinkForStudent(studentId);
-  if (!link || text.includes(link)) return text;
+  if (!link) return text;
+  const clean = stripStalePortalLinkLines(safeText, link);
+  if (clean.includes(link)) return clean;
   const linkLine = `رابط المتابعة: ${link}`;
-  const lines = text.split('\n');
+  const lines = clean.split('\n');
   const isHeaderLine = (line: string): boolean =>
     /^(السلام عليكم|Guten Tag|Guten Morgen|Good |Hello|📊|👤|📅|⏰|🔢|🇩🇪|⚡)/.test(line) ||
     /(تقرير|كبسولة|Report|Bericht)/.test(line) && /[:🇩🇪]\s*$/.test(line);
@@ -271,7 +427,7 @@ export function insertParentPortalLinkLineAtStudentData(
     if (!isHeaderLine(line)) break;
     insertAt = i + 1;
   }
-  if (insertAt === 0) return `${linkLine}\n${text}`;
+  if (insertAt === 0) return `${linkLine}\n${clean}`;
   lines.splice(insertAt, 0, linkLine);
   return lines.join('\n');
 }
@@ -320,9 +476,18 @@ export function isParentPortalPartialError(
  * status — profile modal, MCP executor, management page — already
  * guard archived themselves.)
  */
-export function assertPortalStudentNotArchived(studentStatus?: string | null): void {
-  if (studentStatus === 'archived') {
+export function assertPortalStudentNotArchived(studentStatus?: string | null, studentArchived?: boolean | null): void {
+  // Round-10: legacy archived:true with status 'active' is archived.
+  if (studentStatus === 'archived' || studentArchived === true) {
     throw new Error('الطالب مؤرشف — رابط البوابة متوقف ولا يمكن إنشاء رابط جديد له.');
+  }
+}
+
+/** Team30 #5: deleted = archived for the portal, even when the
+ * record still says status:'active' (cascade delete shape). */
+export function assertPortalStudentNotDeleted(studentDeleted?: boolean | null): void {
+  if (studentDeleted === true) {
+    throw new Error('الطالب محذوف — رابط البوابة متوقف ولا يمكن إنشاء رابط جديد له.');
   }
 }
 
@@ -330,6 +495,118 @@ function requireTeacherUid(): string {
   const uid = auth?.currentUser?.uid || '';
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
   return uid;
+}
+
+/** Team30 #7: a write timeout is ambiguous — the write may still
+ * land. Before reporting failure, read back and let `verify` decide
+ * whether the intended state is already there. */
+function isWriteTimeoutError(err: unknown): boolean {
+  return /timed out/i.test(err instanceof Error ? err.message : String(err));
+}
+
+async function writeWithTimeoutReconcile<T>(
+  write: () => Promise<T>,
+  verifyLanded: () => Promise<boolean>
+): Promise<T | undefined> {
+  try {
+    return await executeSafeFirestoreWrite(write);
+  } catch (err) {
+    if (isWriteTimeoutError(err)) {
+      try {
+        if (await verifyLanded()) return undefined;
+      } catch {
+        // Read-back failed too — report the original timeout.
+      }
+    }
+    throw err;
+  }
+}
+
+const TOKEN_COLLISION = 'parent-portal-token-collision';
+
+/**
+ * Team30 #1/#8: detach a SET of students from ONE token doc inside a
+ * Firestore transaction — the doc is re-read inside the transaction
+ * and the remaining-ids plan recomputed from that fresh read, so two
+ * parallel sibling archives can no longer resurrect each other
+ * (both read [A,B,C], A writes [B,C], B writes [A,C]). Solo/last
+ * student → revoke; family → only the named ids leave, siblings keep
+ * the link, primary re-points to the first remaining sibling.
+ * Already-revoked / not-covering / gone = success (idempotent).
+ */
+async function detachStudentsFromTokenDoc(
+  token: string,
+  studentIds: string[],
+  ownerUid: string
+): Promise<void> {
+  const removeIds = new Set(normalizePortalStudentIds(studentIds));
+  if (!isValidParentPortalTokenFormat(token) || removeIds.size === 0) return;
+  const ref = doc(db, 'parent_portal_tokens', token);
+  await writeWithTimeoutReconcile(
+    () =>
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return;
+        const current = normalizeParentPortalTokenDoc({
+          ...(snap.data() || {}),
+          token: (snap.data() || {}).token || token
+        });
+        if (!current || current.revoked) return;
+        if (current.ownerUid !== ownerUid) {
+          throw new Error('رابط البوابة مش بتاع حسابك — مش هنلمسه.');
+        }
+        const covered = getFamilyStudentIds(current);
+        if (!covered.some((id) => removeIds.has(id))) return;
+        const remainingIds = covered.filter((id) => !removeIds.has(id));
+        const stamps = { ...(current.lastSnapshotAtByStudent || {}) };
+        for (const id of removeIds) delete stamps[id];
+        if (remainingIds.length === 0) {
+          tx.update(ref, { revoked: true, lastSnapshotAtByStudent: stamps });
+        } else {
+          tx.update(ref, {
+            studentIds: remainingIds,
+            studentId: remainingIds[0],
+            lastSnapshotAtByStudent: stamps
+          });
+        }
+      }),
+    async () => {
+      const after = await getParentPortalTokenDocStrict(token);
+      return (
+        !after ||
+        after.revoked ||
+        !getFamilyStudentIds(after).some((id) => removeIds.has(id))
+      );
+    }
+  );
+  validatedTokenDocCache.delete(token);
+}
+
+/** Detach students from every listed doc except `keepToken`.
+ * Returns true when any detach failed (old link may still be live). */
+async function detachFromOtherTokenDocs(
+  docs: ParentPortalTokenDoc[],
+  studentIds: string[],
+  keepToken: string,
+  ownerUid: string
+): Promise<boolean> {
+  const ids = normalizePortalStudentIds(studentIds);
+  const targets = new Map<string, ParentPortalTokenDoc>();
+  for (const id of ids) {
+    for (const d of portalTokenDocsToDetach(docs, id, keepToken)) {
+      targets.set(d.token, d);
+    }
+  }
+  let failed = false;
+  for (const target of targets.values()) {
+    try {
+      await detachStudentsFromTokenDoc(target.token, ids, ownerUid);
+    } catch (err) {
+      console.warn('Parent portal: could not detach student(s) from token doc:', err);
+      failed = true;
+    }
+  }
+  return failed;
 }
 
 async function createTokenDoc(
@@ -342,19 +619,40 @@ async function createTokenDoc(
   for (let i = 0; i < attempts; i += 1) {
     const token = generateParentPortalToken();
     const ref = doc(db, 'parent_portal_tokens', token);
-    const existing = await getDoc(ref);
-    if (existing.exists()) continue; // collision — regenerate
     const now = new Date().toISOString();
-    await executeSafeFirestoreWrite(() =>
-      setDoc(ref, {
-        token,
-        studentId,
-        ownerUid,
-        createdAt: now,
-        revoked: false,
-        lastSnapshotAt: null
-      } satisfies ParentPortalTokenDoc)
-    );
+    try {
+      // Team30 #8: create-if-absent inside a transaction — the old
+      // get-then-set could overwrite (reassign/revive) a doc created
+      // between the check and the write.
+      await writeWithTimeoutReconcile(
+        () =>
+          runTransaction(db, async (tx) => {
+            const existing = await tx.get(ref);
+            if (existing.exists()) throw new Error(TOKEN_COLLISION);
+            tx.set(ref, {
+              token,
+              studentId,
+              ownerUid,
+              createdAt: now,
+              revoked: false,
+              lastSnapshotAt: null
+            } satisfies ParentPortalTokenDoc);
+          }),
+        async () => {
+          const after = await getParentPortalTokenDocStrict(token);
+          return Boolean(
+            after &&
+              !after.revoked &&
+              after.ownerUid === ownerUid &&
+              getFamilyStudentIds(after).includes(studentId)
+          );
+        }
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message === TOKEN_COLLISION) continue;
+      throw err;
+    }
+    validatedTokenDocCache.delete(token);
     return token;
   }
   throw new Error('تعذر إنشاء رابط فريد — حاول مرة أخرى.');
@@ -363,9 +661,11 @@ async function createTokenDoc(
 /** Create a fixed portal link for a student (on demand, per student). */
 export async function createParentPortalToken(
   studentId: string,
-  opts?: { studentStatus?: string | null }
+  opts?: { studentStatus?: string | null; studentDeleted?: boolean | null; studentArchived?: boolean | null }
 ): Promise<string> {
   assertPortalStudentNotArchived(opts?.studentStatus);
+  assertPortalStudentNotArchived(undefined, opts?.studentArchived); // Round-10 legacy flag
+  assertPortalStudentNotDeleted(opts?.studentDeleted);
   const ownerUid = requireTeacherUid();
   // S8-109: the local map is only a cache — returning its token
   // unverified handed back a revoked/rotated (dead) link. The server
@@ -374,7 +674,7 @@ export async function createParentPortalToken(
   // failed server read fails closed instead of minting a duplicate.
   let serverDocs: ParentPortalTokenDoc[];
   try {
-    const docs = await listParentPortalTokens(ownerUid);
+    const docs = await listParentPortalTokens(ownerUid, { activeOnly: true });
     serverDocs = docs.filter(
       (d) => d && !d.revoked && getFamilyStudentIds(d).includes(studentId)
     );
@@ -384,27 +684,20 @@ export async function createParentPortalToken(
   }
   const reusable = pickReusableParentPortalToken(serverDocs, studentId);
   if (reusable) {
-    // Review20 P2-3: a duplicate that fails to revoke stays a LIVE
-    // second link — never swallow that and report success (same
-    // honest-failure rule as detach/revoke below). The reusable token
-    // is still recorded locally + republished first, then we throw
-    // naming that the old duplicate link is still live.
-    let duplicateRevokeFailed = false;
-    for (const extra of reusable.revoke) {
-      try {
-        await executeSafeFirestoreWrite(() =>
-          updateDoc(doc(db, 'parent_portal_tokens', extra.token), { revoked: true })
-        );
-      } catch (err) {
-        console.warn('Parent portal: could not revoke duplicate token doc:', err);
-        duplicateRevokeFailed = true;
-      }
-    }
+    // Team30 #6: clean EVERY other live doc covering this student,
+    // not just duplicate solo docs — a duplicate family doc loses
+    // only this student, its siblings keep their link. A cleanup
+    // failure stays a LIVE second link: record + republish first,
+    // then throw the partial error naming it.
+    const cleanupFailed = await detachFromOtherTokenDocs(
+      serverDocs,
+      [studentId],
+      reusable.reuse.token,
+      ownerUid
+    );
     setLocalParentPortalToken(studentId, reusable.reuse.token);
-    // Duplicates were just revoked above; if the snapshot was stamped
-    // with one of them, a pass re-stamps it (dedupe skips when unchanged).
-    if (reusable.revoke.length > 0) requestPortalRepublish();
-    if (duplicateRevokeFailed) {
+    if (serverDocs.length > 1) requestPortalRepublish();
+    if (cleanupFailed) {
       throw new ParentPortalPartialError(
         'الرابط الحالي شغال، بس تعذّر إيقاف رابط قديم مكرر لنفس الطالب — الرابط القديم لسه شغال. حاول مرة أخرى عشان يتلغي.',
         reusable.reuse.token
@@ -423,70 +716,83 @@ export async function createParentPortalToken(
 
 /**
  * S8-21: detach ONE student from every active token doc covering them
- * without killing siblings: a solo doc is revoked, a family doc only
- * loses this student from studentIds (primary re-points to the first
- * remaining sibling). Throws on any failed write — callers must not
- * mint/claim success over a half-detached state. Server list is the
- * source of truth; an unreadable list throws (never guess solo vs
- * family from the local map).
+ * without killing siblings. Throws on any failed write. Server list
+ * is the source of truth; an unreadable list throws (never guess
+ * solo vs family from the local map). Team30 #1: each doc detach is
+ * transactional (see detachStudentsFromTokenDoc).
  */
 async function detachStudentFromPortalTokens(
   ownerUid: string,
-  studentId: string
+  studentId: string,
+  excludeToken?: string
 ): Promise<void> {
   let serverDocs: ParentPortalTokenDoc[];
   try {
-    const docs = await listParentPortalTokens(ownerUid);
+    const docs = await listParentPortalTokens(ownerUid, { activeOnly: true });
     serverDocs = docs.filter(
-      (d) => d && !d.revoked && getFamilyStudentIds(d).includes(studentId)
+      (d) =>
+        d &&
+        !d.revoked &&
+        d.token !== excludeToken &&
+        getFamilyStudentIds(d).includes(studentId)
     );
   } catch (err) {
     console.warn('Parent portal: could not list server tokens:', err);
     throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
   }
-  for (const tokenDoc of serverDocs) {
-    const plan = planArchivedStudentTokenCleanup(tokenDoc, studentId);
-    try {
-      if (plan.action === 'revoke') {
-        await executeSafeFirestoreWrite(() =>
-          updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), { revoked: true })
-        );
-      } else if (plan.action === 'remove-from-family') {
-        await executeSafeFirestoreWrite(() =>
-          updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), {
-            studentIds: plan.remainingIds,
-            studentId: plan.remainingIds[0]
-          })
-        );
-      }
-    } catch (err) {
-      console.warn('Parent portal: could not detach student from token doc:', err);
-      throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
-    }
+  const failed = await detachFromOtherTokenDocs(
+    serverDocs,
+    [studentId],
+    excludeToken || '',
+    ownerUid
+  );
+  if (failed) {
+    throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
   }
 }
 
-/** Regenerate: detach this student from their old link (siblings keep
- * theirs — S8-21), then create a new solo one. */
+/** Regenerate: create the new solo link FIRST (Team30 #7 — a create
+ * failure used to leave the student with no link at all after the
+ * detach), then detach this student from every old doc (siblings
+ * keep theirs — S8-21). A detach failure is a partial error: the new
+ * link is live and recorded, the old one is named still-live. */
 export async function regenerateParentPortalToken(
   studentId: string,
-  opts?: { studentStatus?: string | null }
+  opts?: { studentStatus?: string | null; studentDeleted?: boolean | null; studentArchived?: boolean | null }
 ): Promise<string> {
   assertPortalStudentNotArchived(opts?.studentStatus);
+  assertPortalStudentNotArchived(undefined, opts?.studentArchived); // Round-10 legacy flag
+  assertPortalStudentNotDeleted(opts?.studentDeleted);
   const ownerUid = requireTeacherUid();
-  // Honest failure (2026-12-03): a failed detach throws before minting,
-  // so the old link never stays live next to a new one.
+  // Verify the server list is readable BEFORE minting, so an
+  // unreadable list never leaves a duplicate behind.
+  let oldDocs: ParentPortalTokenDoc[];
   try {
-    await detachStudentFromPortalTokens(ownerUid, studentId);
+    const docs = await listParentPortalTokens(ownerUid, { activeOnly: true });
+    oldDocs = docs.filter(
+      (d) => d && !d.revoked && getFamilyStudentIds(d).includes(studentId)
+    );
   } catch {
     throw new Error('تعذر إيقاف الرابط القديم — لم يتم إنشاء رابط جديد');
   }
   const token = await createTokenDoc(studentId, ownerUid);
+  const detachFailed = await detachFromOtherTokenDocs(
+    oldDocs,
+    [studentId],
+    token,
+    ownerUid
+  );
   setLocalParentPortalToken(studentId, token);
-  // The snapshot still carries the REVOKED token stamp; a publish pass
-  // re-stamps it with the new token (hash includes portalToken, so the
-  // dedupe cannot skip it).
+  // The snapshot still carries the old token stamp; a publish pass
+  // re-stamps it with the new token (hash includes portalToken, so
+  // the dedupe cannot skip it).
   requestPortalRepublish();
+  if (detachFailed) {
+    throw new ParentPortalPartialError(
+      'الرابط الجديد جاهز وشغال، بس تعذّر إيقاف الرابط القديم — الرابط القديم لسه شغال. حاول مرة أخرى عشان يتلغي.',
+      token
+    );
+  }
   return token;
 }
 
@@ -511,21 +817,11 @@ export async function revokeParentPortalToken(studentId: string): Promise<boolea
 }
 
 /**
- * Review #26 (2026-12-06): archiving a student revokes their portal access.
- * An archived student is treated as NOT currently existing, so the parent
- * link must stop working (the server then answers the uniform 404 for the
- * token — revoked solo tokens 404, and a student removed from a family
- * token's studentIds 404s on the studentId-vs-token check). The frozen
- * snapshot is deleted too, so no stale data stays served. Historical
- * Finance / lesson data is NOT touched — this only removes live access.
- *
- * Solo token → the doc is revoked. Family token → only this student is
- * removed from studentIds (and studentId re-points to the first remaining
- * sibling), so the siblings keep their link. Returns true ONLY when every
- * server write landed; on ANY failure the local token is KEPT (same
- * honesty rule as revokeParentPortalToken) so the publisher sweep retries
- * instead of the app claiming a link is dead while it is still live.
- * Never throws: callers fire-and-forget this from the archive actions.
+ * Review #26 (2026-12-06): archiving a student revokes their portal
+ * access — solo token revoked, family token loses only this student,
+ * snapshot deleted. Returns true ONLY when every server write
+ * landed; on ANY failure the local token is KEPT so the publisher
+ * sweep retries. Never throws.
  */
 export async function revokePortalAccessForArchivedStudent(
   studentId: string,
@@ -534,54 +830,22 @@ export async function revokePortalAccessForArchivedStudent(
   const cleanId = String(studentId || '').trim();
   if (!cleanId) return false;
   try {
-    // The server list is the source of truth for solo-vs-family: without
-    // the token doc we cannot tell a family token from a solo one, and
-    // revoking a family token would kill the siblings' links. No uid, or
-    // an unreadable server list, aborts — the publisher sweep retries on
-    // the next pass instead of guessing.
     const uid = String(ownerUid || '').trim() || auth?.currentUser?.uid || '';
     if (!uid) return false;
     let serverDocs: ParentPortalTokenDoc[];
     try {
-      const docs = await listParentPortalTokens(uid);
+      const docs = await listParentPortalTokens(uid, { activeOnly: true });
       serverDocs = (docs || []).filter(
         (d) => d && !d.revoked && getFamilyStudentIds(d).includes(cleanId)
       );
     } catch {
       return false;
     }
-    if (serverDocs.length === 0) {
-      // No live server doc covers this student: the link is already dead
-      // (revoked, or the doc is gone) — just drop the stale local entry
-      // and the frozen snapshot. No server write to attempt.
-      removeLocalParentPortalToken(cleanId);
-      return deleteParentPortalSnapshot(cleanId);
+    if (serverDocs.length > 0) {
+      const failed = await detachFromOtherTokenDocs(serverDocs, [cleanId], '', uid);
+      if (failed) return false;
     }
-    let allOk = true;
-    for (const tokenDoc of serverDocs) {
-      const plan = planArchivedStudentTokenCleanup(tokenDoc, cleanId);
-      try {
-        if (plan.action === 'revoke') {
-          await executeSafeFirestoreWrite(() =>
-            updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), { revoked: true })
-          );
-        } else if (plan.action === 'remove-from-family') {
-          await executeSafeFirestoreWrite(() =>
-            updateDoc(doc(db, 'parent_portal_tokens', tokenDoc.token), {
-              studentIds: plan.remainingIds,
-              studentId: plan.remainingIds[0]
-            })
-          );
-        }
-      } catch (err) {
-        console.warn('Parent portal: could not revoke archived student portal access:', err);
-        allOk = false;
-      }
-    }
-    if (!allOk) return false;
     removeLocalParentPortalToken(cleanId);
-    // Review22 P2: a failed snapshot delete is NOT clean — return
-    // false; the publisher's !live branch retries the delete.
     return deleteParentPortalSnapshot(cleanId);
   } catch {
     return false;
@@ -589,15 +853,50 @@ export async function revokePortalAccessForArchivedStudent(
 }
 
 /**
- * Merge two (or more) students under ONE family token (sibling confirmation).
- * - The kept token doc gains studentIds: [all ids]. This write needs the
- *   UPDATED firestore.rules (studentIds added to the token validator) —
- *   until Abdo republishes the rules to the ai-studio database, Firestore
- *   denies it with permission-denied.
- * - The merged-away token doc is revoked (its old link 404s afterwards).
- * - Every covered student maps to the kept token locally, so reports send
- *   the family link and snapshots publish for each child.
- * Snapshots are per-student and are NOT touched — each child keeps their own.
+ * Team30 #1/#28: bulk archive/delete revoke — ONE active-token list
+ * for the whole batch (the old per-student calls each re-listed
+ * every token doc, in parallel, racing on family docs). Detaches
+ * are transactional per doc and sequential here; snapshots deleted
+ * per student. Returns the ids that are fully clean.
+ */
+export async function revokePortalAccessForArchivedStudents(
+  studentIds: string[],
+  ownerUid?: string
+): Promise<string[]> {
+  const ids = normalizePortalStudentIds(studentIds);
+  if (ids.length === 0) return [];
+  const uid = String(ownerUid || '').trim() || auth?.currentUser?.uid || '';
+  if (!uid) return [];
+  let docs: ParentPortalTokenDoc[];
+  try {
+    docs = await listParentPortalTokens(uid, { activeOnly: true });
+  } catch {
+    return [];
+  }
+  const clean: string[] = [];
+  for (const id of ids) {
+    const covering = docs.filter(
+      (d) => d && !d.revoked && getFamilyStudentIds(d).includes(id)
+    );
+    const failed =
+      covering.length > 0
+        ? await detachFromOtherTokenDocs(covering, [id], '', uid)
+        : false;
+    if (failed) continue;
+    removeLocalParentPortalToken(id);
+    if (await deleteParentPortalSnapshot(id)) clean.push(id);
+  }
+  return clean;
+}
+
+/**
+ * Merge two (or more) students under ONE family token (sibling
+ * confirmation). Team30 #1/#6/#7: the keep+merge writes run in ONE
+ * transaction (re-read + re-verify inside, so a concurrent archive/
+ * merge cannot be overwritten), then the merged students are
+ * detached from every OTHER live doc (duplicates included), with a
+ * partial error if any old link survives. Snapshots are per-student
+ * and are NOT touched.
  */
 export const MAX_PARENT_PORTAL_FAMILY_STUDENTS = 8;
 
@@ -607,105 +906,115 @@ export async function mergeParentPortalTokensIntoFamily(
   studentIds: string[]
 ): Promise<string> {
   const ownerUid = requireTeacherUid();
-  const ids = [...new Set((studentIds || []).filter(Boolean))];
+  const ids = normalizePortalStudentIds(studentIds);
   if (!isValidParentPortalTokenFormat(keepToken) || ids.length < 2) {
     throw new Error('دمج الإخوات محتاج رابطين وطالبين على الأقل.');
   }
-  // Review20 P3-3(a): firestore.rules caps studentIds at 8. Without
-  // this pre-check a 9+ sibling merge always died permission-denied
-  // and the UI misdiagnosed it as "publish the rules first".
   if (ids.length > MAX_PARENT_PORTAL_FAMILY_STUDENTS) {
     throw new Error(
       `رابط العائلة الواحد بيغطي ${MAX_PARENT_PORTAL_FAMILY_STUDENTS} طلاب بالكتير، ودول ${ids.length} طالب على نفس رقم ولي الأمر — لو الرقم غلط عند حد فيهم عدّله الأول، أو قسّمهم على رابطين.`
     );
   }
-  // OLD-C4: verify BOTH token docs BEFORE revoking anything — the kept
-  // token must exist, belong to this teacher, not be revoked, and cover
-  // one of the merged students; the merged-away token gets the same
-  // owner/coverage check before it is revoked. Verified before any write,
-  // so a bad merge never half-applies.
-  const keepDoc = await getParentPortalTokenDoc(keepToken);
-  const mergeDoc =
-    mergeToken && mergeToken !== keepToken
-      ? await getParentPortalTokenDoc(mergeToken)
+  const keepRef = doc(db, 'parent_portal_tokens', keepToken);
+  const mergeRef =
+    mergeToken && mergeToken !== keepToken && isValidParentPortalTokenFormat(mergeToken)
+      ? doc(db, 'parent_portal_tokens', mergeToken)
       : null;
-  const { revokeMerge } = verifyFamilyMergeTokens(keepDoc, mergeDoc, ownerUid, ids);
-  // Review20 P3-3(b/c): the KEPT doc must not cover a student outside
-  // this merge either — overwriting studentIds would silently drop
-  // that sibling from the family link (and when the outside student
-  // is the primary studentId, the rules deny the write mid-merge,
-  // after earlier siblings were already revoked). Checked BEFORE any
-  // write, mirroring the merged-away check in verifyFamilyMergeTokens.
-  if (keepDoc && !getFamilyStudentIds(keepDoc).every((id) => ids.includes(id))) {
-    throw new Error(
-      'الرابط المحتفَظ به بيغطي طالب برّه مجموعة الدمج دي — الدمج هيوقّع الطالب ده من الرابط، فمش هنكمل. حدّث الصفحة وراجع روابط الإخوات الأول.'
-    );
-  }
-  // The kept doc must already exist (created for its student); update it
-  // with the full family list. Review20 P3-3(b): re-point the primary
-  // studentId to ids[0] in the same write (rules require studentId ∈
-  // studentIds; the doc contract wants it first).
-  await executeSafeFirestoreWrite(() =>
-    updateDoc(doc(db, 'parent_portal_tokens', keepToken), { studentIds: ids, studentId: ids[0] })
-  );
-  // Review20 P2-3: a merged-away token that fails to revoke stays a
-  // LIVE old link. Record the family locally + republish first (the
-  // merge itself landed), then throw naming that the old link is
-  // still live instead of toasting "بقوا على رابط واحد".
-  let mergedRevokeFailed = false;
-  if (revokeMerge && mergeToken && mergeToken !== keepToken) {
-    try {
-      await executeSafeFirestoreWrite(() =>
-        updateDoc(doc(db, 'parent_portal_tokens', mergeToken), { revoked: true })
+  await writeWithTimeoutReconcile(
+    () =>
+      runTransaction(db, async (tx) => {
+        const keepSnap = await tx.get(keepRef);
+        const mergeSnap = mergeRef ? await tx.get(mergeRef) : null;
+        const keepDoc = keepSnap.exists()
+          ? normalizeParentPortalTokenDoc({
+              ...(keepSnap.data() || {}),
+              token: (keepSnap.data() || {}).token || keepToken
+            })
+          : null;
+        const mergeDoc =
+          mergeSnap && mergeSnap.exists()
+            ? normalizeParentPortalTokenDoc({
+                ...(mergeSnap.data() || {}),
+                token: (mergeSnap.data() || {}).token || mergeToken
+              })
+            : null;
+        // OLD-C4 + Team30 #23: both docs verified (incl. keep-doc
+        // outside coverage) against the FRESH in-transaction reads.
+        const { revokeMerge } = verifyFamilyMergeTokens(keepDoc, mergeDoc, ownerUid, ids);
+        tx.update(keepRef, { studentIds: ids, studentId: ids[0] });
+        if (revokeMerge && mergeRef && mergeDoc) {
+          const remainingIds = getFamilyStudentIds(mergeDoc).filter(
+            (id) => !ids.includes(id)
+          );
+          if (remainingIds.length === 0) {
+            tx.update(mergeRef, { revoked: true });
+          } else {
+            tx.update(mergeRef, {
+              studentIds: remainingIds,
+              studentId: remainingIds[0]
+            });
+          }
+        }
+      }),
+    async () => {
+      const after = await getParentPortalTokenDocStrict(keepToken);
+      return Boolean(
+        after &&
+          !after.revoked &&
+          ids.every((id) => getFamilyStudentIds(after).includes(id))
       );
-    } catch (err) {
-      console.warn('Parent portal: could not revoke merged token doc:', err);
-      mergedRevokeFailed = true;
     }
+  );
+  validatedTokenDocCache.delete(keepToken);
+  if (mergeToken) validatedTokenDocCache.delete(mergeToken);
+  // Team30 #6: detach the merged students from every other live doc
+  // (duplicate solo/family links), not just the named merge token.
+  let cleanupFailed = false;
+  try {
+    const docs = await listParentPortalTokens(ownerUid, { activeOnly: true });
+    cleanupFailed = await detachFromOtherTokenDocs(docs, ids, keepToken, ownerUid);
+  } catch (err) {
+    console.warn('Parent portal: could not list tokens for merge cleanup:', err);
+    cleanupFailed = true;
   }
   for (const id of ids) {
     setLocalParentPortalToken(id, keepToken);
   }
-  // Merged-away children's snapshots still carry their revoked token
-  // stamp — republish re-stamps every covered child with the family token.
   requestPortalRepublish();
-  if (mergedRevokeFailed) {
+  if (cleanupFailed) {
     throw new ParentPortalPartialError(
-      'الدمج تم والإخوات بقوا على الرابط العائلي، بس تعذّر إيقاف الرابط القديم — الرابط القديم لسه شغال. حاول الدمج مرة أخرى عشان يتلغي.',
+      'الدمج تم والإخوات بقوا على الرابط العائلي، بس تعذّر إيقاف رابط قديم — الرابط القديم لسه شغال. حاول الدمج مرة أخرى عشان يتلغي.',
       keepToken
     );
   }
   return keepToken;
 }
 
-/** One Firestore query: all token docs owned by this teacher (≤ ~22 docs). */
+/**
+ * Token docs owned by this teacher. Team30 #28: callers that only
+ * need LIVE docs pass activeOnly (revoked history is never read);
+ * management passes a limit so revoked history cannot grow the read
+ * unbounded. Team30 #23: every doc is normalized (trimmed ids,
+ * primary first); malformed docs are dropped, never half-trusted.
+ */
 export async function listParentPortalTokens(
-  ownerUid: string
+  ownerUid: string,
+  opts?: { activeOnly?: boolean; limit?: number }
 ): Promise<ParentPortalTokenDoc[]> {
   if (!ownerUid) return [];
-  const q = query(
-    collection(db, 'parent_portal_tokens'),
-    where('ownerUid', '==', ownerUid)
-  );
+  const constraints: QueryConstraint[] = [where('ownerUid', '==', ownerUid)];
+  if (opts?.activeOnly) constraints.push(where('revoked', '==', false));
+  if (opts?.limit && opts.limit > 0) constraints.push(limit(opts.limit));
+  const q = query(collection(db, 'parent_portal_tokens'), ...constraints);
   const snap = await getDocs(q);
   const out: ParentPortalTokenDoc[] = [];
   for (const d of snap.docs || []) {
     const raw = d.data() || {};
-    out.push({
-      token: String(raw.token || d.id),
-      studentId: String(raw.studentId || ''),
-      ownerUid: String(raw.ownerUid || ''),
-      createdAt: String(raw.createdAt || ''),
-      revoked: raw.revoked === true,
-      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
-      ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
-        ? {
-            studentIds: raw.studentIds
-              .filter((id: any) => typeof id === 'string' && id.trim())
-              .map((id: string) => String(id))
-          }
-        : {})
+    const normalized = normalizeParentPortalTokenDoc({
+      ...raw,
+      token: raw.token || d.id
     });
+    if (normalized) out.push(normalized);
   }
   // S13: a successful token-doc read is a successful Firestore read of
   // portal state — stamp it so the staleness indicator knows.
@@ -721,26 +1030,10 @@ export async function getParentPortalTokenDocStrict(
   token: string
 ): Promise<ParentPortalTokenDoc | null> {
   if (!isValidParentPortalTokenFormat(token)) return null;
-  {
-    const snap = await getDoc(doc(db, 'parent_portal_tokens', token));
-    if (!snap.exists()) return null;
-    const raw = snap.data() || {};
-    return {
-      token: String(raw.token || token),
-      studentId: String(raw.studentId || ''),
-      ownerUid: String(raw.ownerUid || ''),
-      createdAt: String(raw.createdAt || ''),
-      revoked: raw.revoked === true,
-      lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
-      ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
-        ? {
-            studentIds: raw.studentIds
-              .filter((id: any) => typeof id === 'string' && id.trim())
-              .map((id: string) => String(id))
-          }
-        : {})
-    };
-  }
+  const snap = await getDoc(doc(db, 'parent_portal_tokens', token));
+  if (!snap.exists()) return null;
+  const raw = snap.data() || {};
+  return normalizeParentPortalTokenDoc({ ...raw, token: raw.token || token });
 }
 
 /** Read one token doc by token (for the profile-modal "last update" line). */
@@ -838,10 +1131,32 @@ export async function markParentPaymentNoticeHandled(noticeId: string): Promise<
  * call fails — the caller tells the teacher the mirrors were NOT
  * retracted. Never throws.
  */
+/**
+ * Round32: normalize the retract meta CLIENT-side too (the server has
+ * since R31). seg.startDatetime is typed string but at runtime can be
+ * epoch s/ms, a Firestore {seconds} object or Arabic-digit ISO from
+ * Dexie/P2P/backup round-trips — sent raw, junk/secret-shaped starts
+ * and unbounded titles rode the wire and only the server's copy was
+ * clean. Title trims + bounds to the server's 512; an unparseable
+ * start is omitted (the flag alone still stops uploads), never sent.
+ */
+export function buildRecordingMirrorRetractPayload(
+  removed: boolean,
+  meta?: { title?: unknown; startDatetime?: unknown }
+): { removed: boolean; title?: string; startDatetime?: string } {
+  const title = typeof meta?.title === 'string' ? meta.title.trim().slice(0, 512) : '';
+  const startDatetime = normalizeRecordingStartDatetime(meta?.startDatetime);
+  return {
+    removed,
+    ...(title ? { title } : {}),
+    ...(startDatetime ? { startDatetime } : {})
+  };
+}
+
 export async function setRecordingMirrorRemoved(
   grainRecordingId: string,
   removed: boolean,
-  meta?: { title?: string; startDatetime?: string }
+  meta?: { title?: unknown; startDatetime?: unknown }
 ): Promise<boolean> {
   const id = String(grainRecordingId || '').trim();
   if (!id) return false;
@@ -857,11 +1172,7 @@ export async function setRecordingMirrorRemoved(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify({
-          removed,
-          ...(meta?.title ? { title: meta.title } : {}),
-          ...(meta?.startDatetime ? { startDatetime: meta.startDatetime } : {})
-        })
+        body: JSON.stringify(buildRecordingMirrorRetractPayload(removed, meta))
       }
     );
     if (!res.ok) return false;
@@ -934,7 +1245,7 @@ export function buildNoticePaymentInput(
   // markCyclePaymentPaid fall back to the first live account.
   const groupDefault = group?.defaultFinanceAccountId;
   const accountId =
-    groupDefault && financeAccounts.some((a) => a.id === groupDefault && !a.deleted)
+    groupDefault && financeAccounts.some((a) => a.id === groupDefault && !isDeletedRecord(a))
       ? groupDefault
       : undefined;
   // R1-5 (2026-12-06): settle the student's ACTUAL open record for this
@@ -950,7 +1261,7 @@ export function buildNoticePaymentInput(
   const openCandidates = (payments || []).filter(
     (p) =>
       p &&
-      !p.deleted &&
+      !isDeletedRecord(p) && // Round33 variant tombstone
       p.studentId === student.id &&
       p.status !== 'paid' &&
       p.status !== 'exempted' &&
@@ -1073,79 +1384,87 @@ export function hasSameDayPaidRecord(
  * (the publisher hook does).
  */
 export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): string {
-  // Review20 army18 (malformed DTO): a snapshot carrying NaN/Infinity
-  // hashed identically to one carrying null (JSON collapses both), so
-  // the dedupe could skip a real change; BigInt/circular values threw
-  // and killed the publish pass. Mark non-JSON values distinctly.
-  const seen = new WeakSet<object>();
-  const json = JSON.stringify({ ...snapshot, lastUpdatedAt: undefined }, (_key, value) => {
-    if (typeof value === 'number' && !Number.isFinite(value)) return `__nonfinite_${value}`;
-    if (typeof value === 'bigint') return `__bigint_${value.toString()}`;
-    if (value && typeof value === 'object') {
-      if (seen.has(value)) return '__circular';
-      seen.add(value);
+  // Team30 #16: ancestor-set cycle detection (the old WeakSet marked
+  // SHARED non-circular references __circular, hiding real changes in
+  // a shared sub-object) + a 64-bit-class double hash (the old 32-bit
+  // FNV collision skipped a real change). Non-JSON values are marked
+  // distinctly (NaN/Infinity/BigInt never collapse to null).
+  const stringify = (value: unknown, ancestors: Set<object>): string => {
+    if (value === null) return 'null';
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? String(value) : `__nonfinite_${value}`;
     }
-    return value;
-  });
-  let hash = 0x811c9dc5;
+    if (typeof value === 'bigint') return `__bigint_${value.toString()}`;
+    if (typeof value === 'string') return JSON.stringify(value);
+    if (typeof value === 'boolean') return String(value);
+    if (value === undefined) return '__undefined';
+    if (typeof value === 'object') {
+      if (ancestors.has(value)) return '__circular';
+      ancestors.add(value);
+      try {
+        if (Array.isArray(value)) {
+          return `[${value.map((item) => stringify(item, ancestors)).join(',')}]`;
+        }
+        const entries = Object.entries(value as Record<string, unknown>)
+          .filter(([, v]) => v !== undefined)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, v]) => `${JSON.stringify(k)}:${stringify(v, ancestors)}`);
+        return `{${entries.join(',')}}`;
+      } finally {
+        ancestors.delete(value);
+      }
+    }
+    return JSON.stringify(String(value));
+  };
+  const { lastUpdatedAt: _ignored, ...rest } = snapshot as ParentPortalSnapshotDoc &
+    Record<string, unknown>;
+  void _ignored;
+  const json = stringify(rest, new Set());
+  let hash1 = 0x811c9dc5;
+  let hash2 = 0x01000193;
   for (let i = 0; i < json.length; i += 1) {
-    hash ^= json.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+    const code = json.charCodeAt(i);
+    hash1 ^= code;
+    hash1 = Math.imul(hash1, 0x01000193);
+    hash2 = Math.imul(hash2 ^ code, 0x85ebca6b);
+    hash2 ^= hash2 >>> 13;
   }
-  return `fnv1a:${(hash >>> 0).toString(16)}:${json.length}`;
+  return `fnv1a:${(hash1 >>> 0).toString(16)}:${(hash2 >>> 0).toString(16)}:${json.length}`;
 }
 
-/**
- * Publish one student's snapshot (2 writes: snapshot doc + token
- * lastSnapshotAt). Returns false when skipped (no token / quota cooldown /
- * offline) so the caller keeps the dirty flag and retries after cooldown.
- * `onError` (optional) receives the thrown error when a write fails, so
- * bulk callers can surface the real reason instead of a bare "failed" —
- * and it is ALSO called for the silent skips (quota cooldown / no local
- * token), which previously returned false without any reason and left the
- * bulk toast unable to say WHY nothing published (2026-12-03: "Updated 0"
- * with no error suffix).
- * `tokenOverride` (optional): callers that already hold the server token
- * doc pass its token directly. The local map is only a cache and has
- * proven it can be empty on-device even when the server docs are loaded
- * (21:59 bulk run: "no local token for student" with 70 live links) —
- * depending on it made the whole bulk loop fail. The map stays as the
- * fallback for callers with no docs (e.g. the auto-publisher hook).
- */
 /**
  * Publish steps with injectable writes — the split try/catch lives here so
  * a failure names WHICH write failed (snapshot vs token update) in the
  * onError message. Production callers use publishParentPortalSnapshot
  * below, which passes the real Firestore writes; tests pass stubs so each
- * branch can be failed independently (the live SDK uses gRPC, so the token
- * branch cannot be forced to fail any other way in a test).
- * The underlying Firestore reason is preserved after the prefix, so the
- * management page still shows it (e.g. "snapshot write failed:
- * 7 PERMISSION_DENIED: Missing or insufficient permissions.").
+ * branch can be failed independently.
  */
 export async function publishParentPortalSnapshotWithWrites(
   snapshot: ParentPortalSnapshotDoc,
   onError: ((err: unknown) => void) | undefined,
   token: string,
   writeSnapshot: (snapshot: ParentPortalSnapshotDoc) => Promise<void>,
-  updateToken: (token: string, nowIso: string) => Promise<void>
+  updateToken: (token: string, nowIso: string, studentId: string) => Promise<void>
 ): Promise<boolean> {
   const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
   // Review 2026-12-14: stamp the owning portal token into the snapshot
   // doc itself so firestore.rules can bind the snapshot to its token.
   const stampedSnapshot: ParentPortalSnapshotDoc = { ...snapshot, portalToken: token };
   try {
-    await executeSafeFirestoreWrite(() => writeSnapshot(stampedSnapshot));
+    await writeWithTimeoutReconcile(
+      () => writeSnapshot(stampedSnapshot),
+      async () => parentPortalSnapshotExists(snapshot.studentId)
+    );
   } catch (err) {
-    // On-device console only: the rejected payload, so the next failure is
-    // diagnosable without guessing which value the rules rejected.
     console.warn('Parent portal snapshot publish failed (snapshot write):', err);
     console.warn('Parent portal rejected snapshot:', JSON.stringify(stampedSnapshot));
     onError?.(new Error(`snapshot write failed: ${reason(err)}`));
     return false;
   }
   try {
-    await executeSafeFirestoreWrite(() => updateToken(token, new Date().toISOString()));
+    await executeSafeFirestoreWrite(() =>
+      updateToken(token, new Date().toISOString(), snapshot.studentId)
+    );
   } catch (err) {
     console.warn('Parent portal snapshot publish failed (token update):', err);
     onError?.(new Error(`token update failed: ${reason(err)}`));
@@ -1154,10 +1473,96 @@ export async function publishParentPortalSnapshotWithWrites(
   return true;
 }
 
+/** Team30 #16: does the snapshot doc still exist server-side? The
+ * hash dedupe uses this so a server-deleted snapshot is re-created
+ * instead of skipped forever. Throws on a failed read. */
+export async function parentPortalSnapshotExists(studentId: string): Promise<boolean> {
+  if (!studentId) return false;
+  const snap = await getDoc(doc(db, 'parent_portal_snapshots', studentId));
+  return snap.exists();
+}
+
+/**
+ * Team30 #12/#18: resolve a publish token that is VERIFIED live,
+ * owned by this teacher, and covering this student. Known docs (when
+ * the caller already loaded them) are checked without a read;
+ * otherwise one strict read, cached 60s per token. A dead local
+ * entry is evicted and the server refresh gets one chance to heal
+ * it. Returns null (with onError) instead of publishing under a
+ * revoked/foreign/wrong-student stamp.
+ */
+async function resolveVerifiedPublishToken(
+  studentId: string,
+  tokenOverride: string | null | undefined,
+  knownTokenDocs: ParentPortalTokenDoc[] | undefined,
+  onError?: (err: unknown) => void
+): Promise<string | null> {
+  const uid = currentTeacherUid();
+  const verify = async (candidate: string): Promise<boolean> => {
+    const known = (knownTokenDocs || []).find((d) => d && d.token === candidate);
+    let tokenDoc: ParentPortalTokenDoc | null;
+    if (known) {
+      tokenDoc = known;
+    } else {
+      const cached = validatedTokenDocCache.get(candidate);
+      if (cached && Date.now() - cached.atMs < VALIDATED_TOKEN_DOC_TTL_MS) {
+        tokenDoc = cached.doc;
+      } else {
+        tokenDoc = await getParentPortalTokenDocStrict(candidate);
+        validatedTokenDocCache.set(candidate, { doc: tokenDoc, atMs: Date.now() });
+      }
+    }
+    return Boolean(
+      tokenDoc &&
+        !tokenDoc.revoked &&
+        (!uid || tokenDoc.ownerUid === uid) &&
+        getFamilyStudentIds(tokenDoc).includes(studentId)
+    );
+  };
+  const candidate =
+    tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
+      ? tokenOverride
+      : getLocalParentPortalToken(studentId);
+  // No docs available to verify against: format-valid candidate
+  // proceeds and firestore.rules token proof is the guard (a read
+  // per publish would burn quota; the publisher hook validates
+  // against server docs on permission-denied — Team30 #12).
+  if (candidate && knownTokenDocs === undefined) return candidate;
+  if (candidate) {
+    try {
+      if (await verify(candidate)) return candidate;
+    } catch (err) {
+      onError?.(new Error(`could not verify portal token: ${err instanceof Error ? err.message : String(err)}`));
+      return null;
+    }
+    // Dead/foreign/wrong-student: evict the local entry so the pass
+    // stops retrying it every minute, then try the server refresh.
+    if (getLocalParentPortalToken(studentId) === candidate) {
+      removeLocalParentPortalToken(studentId);
+    }
+    validatedTokenDocCache.delete(candidate);
+  }
+  await refreshLocalParentPortalTokensFromFirestore();
+  const refreshed = getLocalParentPortalToken(studentId);
+  if (refreshed && knownTokenDocs === undefined) return refreshed;
+  if (refreshed && refreshed !== candidate) {
+    try {
+      if (await verify(refreshed)) return refreshed;
+    } catch (err) {
+      onError?.(new Error(`could not verify portal token: ${err instanceof Error ? err.message : String(err)}`));
+      return null;
+    }
+    removeLocalParentPortalToken(studentId);
+  }
+  onError?.(new Error('no local token for student'));
+  return null;
+}
+
 export async function publishParentPortalSnapshot(
   snapshot: ParentPortalSnapshotDoc,
   onError?: (err: unknown) => void,
-  tokenOverride?: string | null
+  tokenOverride?: string | null,
+  opts?: { knownTokenDocs?: ParentPortalTokenDoc[] }
 ): Promise<boolean> {
   if (!snapshot?.studentId) {
     onError?.(new Error('no student id'));
@@ -1167,39 +1572,28 @@ export async function publishParentPortalSnapshot(
     onError?.(new Error('quota cooldown active'));
     return false;
   }
-  // Review20 army18: never stamp a snapshot with a malformed override
-  // token (stale/garbage caller value) — fall back to the local map /
-  // server refresh path instead of publishing under a dead stamp.
-  const token =
-    tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
-      ? tokenOverride
-      : getLocalParentPortalToken(snapshot.studentId);
-  if (!token) {
-    // S9 (sixth pass): the local map is only a cache, refreshed before on
-    // management-page load alone — a token created/regenerated on the
-    // paired device was missing here, so publishing failed with "no local
-    // token". Refresh once from Firestore (throttled) and retry the map
-    // before giving up. Tokens never travel over P2P.
-    await refreshLocalParentPortalTokensFromFirestore();
-    const refreshedToken = getLocalParentPortalToken(snapshot.studentId);
-    if (!refreshedToken) {
-      onError?.(new Error('no local token for student'));
-      return false;
-    }
-    return publishParentPortalSnapshotWithWrites(
-      snapshot,
-      onError,
-      refreshedToken,
-      (s) => setDoc(doc(db, 'parent_portal_snapshots', s.studentId), s),
-      (t, now) => updateDoc(doc(db, 'parent_portal_tokens', t), { lastSnapshotAt: now })
-    );
-  }
+  const token = await resolveVerifiedPublishToken(
+    snapshot.studentId,
+    tokenOverride,
+    opts?.knownTokenDocs,
+    onError
+  );
+  if (!token) return false;
   return publishParentPortalSnapshotWithWrites(
     snapshot,
     onError,
     token,
     (s) => setDoc(doc(db, 'parent_portal_snapshots', s.studentId), s),
-    (t, now) => updateDoc(doc(db, 'parent_portal_tokens', t), { lastSnapshotAt: now })
+    // Team30 #18: shared stamp + THIS student's own stamp (FieldPath
+    // so a studentId containing a dot cannot split the path).
+    (t, now, studentId) =>
+      updateDoc(
+        doc(db, 'parent_portal_tokens', t),
+        'lastSnapshotAt',
+        now,
+        new FieldPath('lastSnapshotAtByStudent', studentId),
+        now
+      )
   );
 }
 

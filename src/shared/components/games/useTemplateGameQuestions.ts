@@ -123,6 +123,25 @@ export interface TemplateChoice {
  */
 export const TEMPLATE_GAME_PASS_THRESHOLD = 60;
 
+// R23 R30: string/Arabic-digit numerics ('٦'/'١٠'/'1,000'/'60%') read
+// as NaN/0 across every pure game helper — a genuinely passing game
+// reported 0% — and 'false' flags read truthy (passed/isCorrect).
+const tplNumber = (v: unknown): number => {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim()) {
+    let t = v.trim()
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+      .replace(/٪|%/g, '').trim();
+    if (/^[+-]?\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/[,٬]/g, '');
+    else t = t.replace('٫', '.').replace(',', '.');
+    return Number(t);
+  }
+  return NaN;
+};
+const tplFlag = (v: unknown): boolean =>
+  v === true || v === 1
+  || (typeof v === 'string' && ['true', '1', 'yes', 'on'].includes(v.trim().toLowerCase()));
+
 /**
  * Pure first-attempt accuracy (0–100) from attempt counts — the same
  * arithmetic the hook's getAccuracy() applies to its refs. Extracted so
@@ -130,8 +149,19 @@ export const TEMPLATE_GAME_PASS_THRESHOLD = 60;
  * the win logic had only string pins guarding it).
  */
 export function computeTemplateGameAccuracy(correctAttempts: number, totalAttempts: number): number {
+  correctAttempts = tplNumber(correctAttempts);
+  totalAttempts = tplNumber(totalAttempts);
+  // Team33 #6: the >=60% gate fails closed — non-finite or impossible
+  // counts (Infinity correct, NaN, no attempts) are 0%, never a pass.
+  if (!Number.isFinite(correctAttempts) || !Number.isFinite(totalAttempts) || totalAttempts <= 0) {
+    return 0;
+  }
   const attempts = Math.max(1, totalAttempts);
-  return Math.min(100, Math.round((correctAttempts / attempts) * 100));
+  const correct = Math.min(attempts, Math.max(0, correctAttempts));
+  // F2: floor, never round — 25/42 = 59.5% rounded to 60 and passed
+  // the >=60% victory rule it had not reached. Floor keeps the
+  // integer accuracy honest: >=60 here iff the exact ratio is >=60%.
+  return Math.floor((correct / attempts) * 100);
 }
 
 /** Pure pass rule: first-attempt accuracy >= TEMPLATE_GAME_PASS_THRESHOLD. */
@@ -153,15 +183,19 @@ export function createTemplateAttemptRecorder() {
   // Review 13 #67: remember EVERY counted key, not just the last —
   // a non-consecutive repeat (wrong tap, other question, same key
   // again) counted as a new first attempt and skewed accuracy.
-  const seenKeys = new Set<string | number>();
+  const seenKeys = new Set<string>();
   return {
     record(isCorrect: boolean, attemptKey?: string | number): boolean {
-      if (attemptKey !== undefined) {
-        if (seenKeys.has(attemptKey)) return false;
-        seenKeys.add(attemptKey);
+      if (attemptKey !== undefined && attemptKey !== null && String(attemptKey).trim()) {
+        // R23 R17: index keys arrive as 1 from one caller and '1' from
+        // another — same question counted twice. R30: ' 1 ' padded
+        // split too, and a null key deduped EVERY question into one.
+        const key = String(attemptKey).trim();
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
       }
       total += 1;
-      if (isCorrect) correct += 1;
+      if (tplFlag(isCorrect)) correct += 1;
       return true;
     },
     /**
@@ -171,8 +205,13 @@ export function createTemplateAttemptRecorder() {
      * unanswered questions count as not correct. Without a total (unit
      * tests, legacy callers) it falls back to answered.
      */
+    // R23 R17: a NaN/Infinity deck size poisoned Math.max and zeroed
+    // a genuinely passing accuracy.
     accuracy: (totalQuestions?: number) =>
-      computeTemplateGameAccuracy(correct, Math.max(total, totalQuestions || 0)),
+      computeTemplateGameAccuracy(
+        correct,
+        Math.max(total, Number.isFinite(tplNumber(totalQuestions)) ? tplNumber(totalQuestions) : 0)
+      ),
     counts: () => ({ correct, total }),
     reset() {
       correct = 0;
@@ -190,10 +229,20 @@ export function createTemplateAttemptRecorder() {
  * keep the pvp_2/3/4teams count.
  */
 export function resolveTemplateTeamCount(gameConfig?: GameSetupConfig): number {
-  if (gameConfig?.rosterMode === 'individual' && (gameConfig.teamNames?.length || 0) > 0) {
-    return gameConfig.teamNames!.length;
+  // R23 R17: padded/cased mode strings and blank roster names (empty
+  // slots from setup) truncated or inflated the team count.
+  const rosterMode = String(gameConfig?.rosterMode || '').trim().toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const gameMode = String(gameConfig?.gameMode || '').trim().toLowerCase()
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+    .replace(/[\s-]+/g, '_').replace(/_(\d)_teams$/, '_$1teams');
+  const realNames = Array.isArray(gameConfig?.teamNames)
+    ? gameConfig!.teamNames!.filter((n) => String(n || '').trim())
+    : [];
+  if ((rosterMode === 'individual' || rosterMode === 'individual_roster' || rosterMode === 'individuals') && realNames.length > 0) {
+    return realNames.length;
   }
-  return gameConfig?.gameMode === 'pvp_4teams' ? 4 : gameConfig?.gameMode === 'pvp_3teams' ? 3 : 2;
+  return gameMode === 'pvp_4teams' ? 4 : gameMode === 'pvp_3teams' ? 3 : 2;
 }
 
 /**
@@ -207,7 +256,9 @@ export function resolveTemplateTeamCount(gameConfig?: GameSetupConfig): number {
  * text the prompt already shows. Pure/testable.
  */
 export function stripLeadingGermanArticle(text: string): string {
-  return String(text || '').replace(/^(der|die|das)\s+/i, '').trim();
+  // R23 R17: leading spaces/NBSP before the article kept it — and the
+  // article is exactly what der_die_das asks for.
+  return String(text || '').trim().replace(/^(der|die|das)\s+/i, '').trim();
 }
 
 export function resolveNonSpoilerSpeakText(q: {
@@ -217,19 +268,30 @@ export function resolveNonSpoilerSpeakText(q: {
   itemRef?: { german: string };
   verbRef?: { infinitive: string };
 }): string {
+  // R23 R17: padded/cased type strings (' Missing_Letter ') bypassed
+  // both spoiler guards and spoke the answer.
+  const type = String(q?.type || '').trim().toLowerCase()
+    .replace(/([a-z])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_');
   // The unmasked word would give away the missing letter.
-  if (q.type === 'missing_letter') return '';
-  const candidate = (q.itemRef?.german || q.verbRef?.infinitive || '').trim();
+  if (type === 'missing_letter' || type === 'missing_two_letters'
+    || type === 'missing_letters') return '';
+  const candidate = (typeof q?.itemRef?.german === 'string' ? q.itemRef.german
+    : typeof q?.verbRef?.infinitive === 'string' ? q.verbRef.infinitive : '').trim();
   // Grammar/custom questions carry no item/verb ref; their prompt can
   // contain the answer (or its word order), so speak nothing pre-answer.
   if (!candidate) return '';
   // Article question: pronounce the noun only, never its article.
-  if (q.type === 'der_die_das') return stripLeadingGermanArticle(candidate);
-  const key = candidate.toLowerCase();
-  const answers = [q.correctAnswer, ...(q.acceptedAnswers || [])];
-  // ar_to_de (and any type whose answer is the German word itself):
-  // speaking the candidate speaks the correct choice.
-  if (answers.some((a) => String(a || '').trim().toLowerCase() === key)) return '';
+  if (type === 'der_die_das' || type === 'article' || type === 'articles') {
+    return stripLeadingGermanArticle(candidate);
+  }
+  // R23 R17: compare NFC-folded, and also article-stripped — an NFD
+  // answer, or candidate 'der Hund' vs answer 'Hund', still speaks
+  // the correct choice.
+  const fold = (v: unknown) => String(v || '').trim().normalize('NFC').toLowerCase();
+  const keys = new Set([fold(candidate), fold(stripLeadingGermanArticle(candidate))]);
+  const accepted = Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [];
+  const answers = [q.correctAnswer, ...accepted];
+  if (answers.some((a) => keys.has(fold(a)) || keys.has(fold(stripLeadingGermanArticle(String(a || '')))))) return '';
   return candidate;
 }
 
@@ -243,17 +305,84 @@ export function resolveNonSpoilerSpeakText(q: {
  */
 export function buildTeamScoresMap(names: string[], scores: number[]): Record<string, number> {
   const map: Record<string, number> = {};
-  names.forEach((rawName, idx) => {
-    const name = String(rawName || '').trim() || `Team ${idx + 1}`;
+  const safeNames = Array.isArray(names) ? names : [];
+  const safeScores = Array.isArray(scores) ? scores : [];
+  safeNames.forEach((rawName, idx) => {
+    // R23 R17: NFC-fold so NFD/NFC twins of one name dedupe like the
+    // exact duplicates above instead of two identical-looking keys.
+    const name = String(rawName || '').trim().normalize('NFC') || `Team ${idx + 1}`;
     let key = name;
     let suffix = 2;
     while (Object.prototype.hasOwnProperty.call(map, key)) {
       key = `${name} (${suffix})`;
       suffix += 1;
     }
-    map[key] = scores[idx] ?? 0;
+    // Team33 #3: defineProperty, not assignment — a team literally named
+    // '__proto__' must become an own key (assignment would set the
+    // prototype and the score would vanish from the payload/JSON).
+    // Non-finite/negative scores are stored as 0, never NaN.
+    const rawScore = tplNumber(safeScores[idx]);
+    Object.defineProperty(map, key, {
+      value: Number.isFinite(rawScore) ? Math.max(0, rawScore) : 0,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
   });
   return map;
+}
+
+/**
+ * Team33 #4: pure completion-payload builder for reportCompletion — the
+ * one choke point every template game reports through. The caller's
+ * `passed` is never trusted against the recomputed accuracy, and
+ * score/maxScore are sanitised finite with score capped at maxScore, so
+ * the payload can never contradict its own accuracy (passed:true at
+ * 40%, NaN score, score above the declared max).
+ */
+export function buildTemplateCompletionPayload(
+  params: {
+    score: number;
+    maxScore: number;
+    passed: boolean;
+    teamScores?: Record<string, number>;
+  },
+  rawAccuracy: number
+): {
+  score: number;
+  maxScore: number;
+  accuracy: number;
+  passed: boolean;
+  teamScores?: Record<string, number>;
+} {
+  const accuracyNum = tplNumber(rawAccuracy);
+  const accuracy = Number.isFinite(accuracyNum)
+    ? Math.min(100, Math.max(0, Math.floor(accuracyNum)))
+    : 0;
+  const maxScoreNum = tplNumber(params?.maxScore);
+  const maxScore = Number.isFinite(maxScoreNum) && maxScoreNum > 0 ? maxScoreNum : 1;
+  const scoreNum = tplNumber(params?.score);
+  const rawScore = Number.isFinite(scoreNum) ? Math.max(0, scoreNum) : 0;
+  let teamScores: Record<string, number> | undefined;
+  if (params.teamScores && typeof params.teamScores === 'object') {
+    teamScores = {};
+    for (const [name, value] of Object.entries(params.teamScores)) {
+      const n = tplNumber(value);
+      Object.defineProperty(teamScores, name, {
+        value: Number.isFinite(n) ? Math.max(0, n) : 0,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+  }
+  return {
+    score: Math.min(rawScore, maxScore),
+    maxScore,
+    accuracy,
+    passed: tplFlag(params?.passed) && accuracy >= TEMPLATE_GAME_PASS_THRESHOLD,
+    ...(teamScores ? { teamScores } : {})
+  };
 }
 
 export interface TemplateGameEndOutcome {
@@ -272,7 +401,9 @@ export interface TemplateGameEndOutcome {
  * (F-P2-19 / P1-14: replaces the old `.includes()` source pins).
  */
 export function decideTemplateGameEnd(accuracy: number): TemplateGameEndOutcome {
-  const passed = accuracy >= TEMPLATE_GAME_PASS_THRESHOLD;
+  // Team33 #6: Infinity/NaN accuracy never shows victory.
+  const acc = tplNumber(accuracy);
+  const passed = Number.isFinite(acc) && acc >= TEMPLATE_GAME_PASS_THRESHOLD;
   return { passed, showVictory: passed };
 }
 
@@ -291,7 +422,9 @@ export function computeWholeDeckAccuracy(
 ): number {
   return computeTemplateGameAccuracy(
     correctAttempts,
-    Math.max(totalAttempts, totalQuestions || 0)
+    // R23 R17: NaN/Infinity deck size zeroed a passing accuracy.
+    Math.max(tplNumber(totalAttempts) || 0,
+      Number.isFinite(tplNumber(totalQuestions)) ? tplNumber(totalQuestions) : 0)
   );
 }
 
@@ -320,7 +453,9 @@ export function decideHeartsOutGameEnd(
  * streak above 2, so best-score stats could pass 100%.
  */
 export function computeStreakArcadeMaxScore(questionCount: number): number {
-  const n = Math.max(0, Math.floor(questionCount) || 0);
+  // Review23 R5: Infinity count declared an Infinity max score.
+  const qc = tplNumber(questionCount);
+  const n = Number.isFinite(qc) ? Math.max(0, Math.floor(qc)) : 0;
   return n * 100 + 25 * ((n * (n + 1)) / 2);
 }
 
@@ -330,10 +465,12 @@ export function computeStreakArcadeMaxScore(questionCount: number): number {
  * exceeded from the third combo slice on).
  */
 export function computeWordNinjaMaxScore(questionCount: number): number {
-  const n = Math.max(0, Math.floor(questionCount) || 0);
-  let total = 0;
-  for (let k = 1; k <= n; k++) total += 20 * Math.min(4, k);
-  return total;
+  // Review23 R5: Infinity count looped forever. Closed form:
+  // 20+40+60+80 for the first four slices, then 80 each.
+  const qc = tplNumber(questionCount);
+  const n = Number.isFinite(qc) ? Math.max(0, Math.floor(qc)) : 0;
+  if (n <= 4) return 20 * ((n * (n + 1)) / 2);
+  return 200 + 80 * (n - 4);
 }
 
 /**
@@ -342,7 +479,8 @@ export function computeWordNinjaMaxScore(questionCount: number): number {
  * the second streak shot on. True attainable maximum for n targets.
  */
 export function computeSpaceDefenseMaxScore(questionCount: number): number {
-  const n = Math.max(0, Math.floor(questionCount) || 0);
+  const qc = tplNumber(questionCount);
+  const n = Number.isFinite(qc) ? Math.max(0, Math.floor(qc)) : 0;
   return n * 100 + 15 * n * (n + 1);
 }
 
@@ -355,7 +493,7 @@ export const ULTIMATE_TICTACTOE_MAX_SCORE = 400;
  * than 10 vocab answers were correct. Cap at the declared maximum.
  */
 export function capUltimateTicTacToeScore(rawScore: number): number {
-  return Math.min(ULTIMATE_TICTACTOE_MAX_SCORE, Math.max(0, Math.floor(rawScore) || 0));
+  return Math.min(ULTIMATE_TICTACTOE_MAX_SCORE, Math.max(0, Math.floor(tplNumber(rawScore)) || 0));
 }
 
 /**
@@ -368,14 +506,19 @@ export function resolveMemoryPairCount(
   questionCount: number | undefined | null,
   difficulty: string | undefined | null
 ): number {
-  const q = Math.floor(questionCount || 0);
+  const q = Math.floor(tplNumber(questionCount) || 0);
   if (q > 0) return Math.min(20, Math.max(2, q));
-  return difficulty === 'easy' ? 4 : difficulty === 'hard' ? 8 : 6;
+  const clean = String(difficulty || '').trim().toLowerCase();
+  return ['easy', 'leicht', 'سهل'].includes(clean) ? 4
+    : ['hard', 'schwer', 'صعب'].includes(clean) ? 8 : 6;
 }
 
 /** Review 14 #67: pick UI text by app language (ar / de / en fallback). */
 export function pickGameText(language: string | undefined, ar: string, en: string, de: string): string {
-  return language === 'ar' ? ar : language === 'de' ? de : en;
+  // R23 R17: locale variants ('ar-EG', 'de_DE', ' DE ') fell to English.
+  const lang = String(language || '').trim().toLowerCase().split(/[-_]/)[0];
+  return ['ar', 'arabic', 'العربية', 'عربي'].includes(lang) ? ar
+    : ['de', 'deutsch', 'german', 'الألمانية'].includes(lang) ? de : en;
 }
 
 /**
@@ -386,7 +529,9 @@ export function handleGameKeyActivate(
   event: { key: string; preventDefault: () => void },
   activate: () => void
 ): void {
-  if (event.key === 'Enter' || event.key === ' ') {
+  const key = String(event?.key || '');
+  if (key === 'Enter' || key.toLowerCase() === 'enter' || key === ' '
+    || key === 'Spacebar' || key.toLowerCase() === 'space') {
     event.preventDefault();
     activate();
   }
@@ -396,7 +541,9 @@ export function handleGameKeyActivate(
 export function isPlayableTemplateQuestion(q: {
   choices: Array<{ isCorrect: boolean }>;
 }): boolean {
-  return q.choices.length >= 2 && q.choices.some((c) => c.isCorrect);
+  // R23 R17: a null question/choices/choice row crashed the deck build.
+  const choices = Array.isArray(q?.choices) ? q.choices.filter((c) => c && typeof c === 'object') : [];
+  return choices.length >= 2 && choices.some((c) => tplFlag(c.isCorrect));
 }
 
 export interface TemplateQuestion {
@@ -686,15 +833,13 @@ export function useTemplateGameSession(
       completedRef.current = true;
       if (!onGameComplete) return;
       const accuracy = getAccuracy();
+      // Team33 #4: sanitise at the shared choke point — passed must
+      // agree with the recomputed accuracy, score capped at maxScore.
       onGameComplete({
         setId: set.id,
         gameMode,
-        score: params.score,
-        maxScore: Math.max(1, params.maxScore),
-        accuracy,
-        passed: params.passed,
+        ...buildTemplateCompletionPayload(params, accuracy),
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
-        ...(params.teamScores ? { teamScores: params.teamScores } : {}),
         difficulty
       });
     },

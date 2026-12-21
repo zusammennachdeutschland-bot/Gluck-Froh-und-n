@@ -19,5 +19,13 @@ export const DEFAULT_PAYMENT_DUE_TIMING: PaymentDueTiming = 'on_completion';
 export function resolvePaymentDueTiming(
   student: Pick<Student, 'paymentDueTiming'> | null | undefined
 ): PaymentDueTiming {
-  return student?.paymentDueTiming ?? DEFAULT_PAYMENT_DUE_TIMING;
+  // Team13 2026-12-21: a corrupt/imported value ('UPFRONT', junk) used
+  // to pass through as-is — Finance read it as on_completion
+  // (=== 'upfront' false) while the portal presentation read it as
+  // NOT on_completion and showed the cycle due early. Only the two
+  // recorded values are kept; anything else is the default.
+  return student?.paymentDueTiming === 'upfront'
+    || student?.paymentDueTiming === 'on_completion'
+    ? student.paymentDueTiming
+    : DEFAULT_PAYMENT_DUE_TIMING;
 }

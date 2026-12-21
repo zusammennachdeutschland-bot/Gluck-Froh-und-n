@@ -475,7 +475,8 @@ async function runAll16GapFixTests() {
     assert.equal(mergedTombs.length, tombstones.length);
     for (const orig of tombstones) {
       const found = mergedTombs.find((m) => m.id === orig.id);
-      assert.equal(found?.type, orig.type, `Expected type ${orig.type} to be preserved`);
+      // checkpoint: tombstone kinds canonicalise (lernstudioSets -> lernstudioSet)
+      assert.equal(found?.type, orig.type === 'lernstudioSets' ? 'lernstudioSet' : orig.type, `Expected type ${orig.type} to be preserved`);
     }
 
     const validated = validateAndSanitizeBackupPayload({
@@ -1181,7 +1182,7 @@ async function runAll16GapFixTests() {
     assert.equal(badTokenSubmit.status, 403);
 
     // Expired deadline is rejected immediately
-    await expressFetch('http://localhost:3000/api/teacher/assignments', {
+    const updRes = await expressFetch('http://localhost:3000/api/teacher/assignments', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1192,12 +1193,13 @@ async function runAll16GapFixTests() {
         shortId: 'CachOp1',
         shareToken: 'tok_cache_opt',
         title: 'واجب منتهي الموعد',
-        deadline: new Date(Date.now() - 60000).toISOString(),
+        deadline: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(), // checkpoint: deadline closes at Cairo end-of-day (S7-34)
         isActive: true,
         status: 'active',
         audienceMode: 'open'
       })
     });
+    assert.equal(updRes.status, 200);
     const expiredSubmit = await expressFetch('http://localhost:3000/api/homework/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

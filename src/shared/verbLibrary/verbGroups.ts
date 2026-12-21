@@ -208,7 +208,11 @@ function buildBuiltinVerbGroups(): readonly VerbGroupDefinition[] {
     titleAr: spec.titleAr,
     descriptionAr: spec.descriptionAr,
     category: 'grammar',
-    verbIds: ALL_VERBS.filter((v) => v.classifications.includes(spec.classification)).map((v) => v.id),
+    // R23 R20: kids cap A2 — grammar/topic groups are offered for
+    // play/homework, so their verbIds must not carry B1 targets
+    // (650 of 1586 in the regular group). B1 stays in the library
+    // and its CEFR reference group, which pickers already hide.
+    verbIds: ALL_VERBS.filter((v) => v.level !== 'B1' && v.classifications.includes(spec.classification)).map((v) => v.id),
     isBuiltin: true,
     libraryVersion: VERB_LIBRARY_VERSION
   }));
@@ -219,7 +223,7 @@ function buildBuiltinVerbGroups(): readonly VerbGroupDefinition[] {
     titleAr: TOPIC_ARABIC_TITLES[topic].titleAr,
     descriptionAr: TOPIC_ARABIC_TITLES[topic].descriptionAr,
     category: 'topic',
-    verbIds: ALL_VERBS.filter((v) => v.topics.includes(topic)).map((v) => v.id),
+    verbIds: ALL_VERBS.filter((v) => v.level !== 'B1' && v.topics.includes(topic)).map((v) => v.id),
     isBuiltin: true,
     libraryVersion: VERB_LIBRARY_VERSION
   }));

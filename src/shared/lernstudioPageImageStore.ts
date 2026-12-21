@@ -79,6 +79,47 @@ export function computePageImageChecksum(rawInput: string): string {
   return `gpi_${hex1}${hex2}_${input.length}`;
 }
 
+// R23 R12: only raster image mimes may persist — a peer/bundle could
+// store text/html or image/svg+xml (script-bearing) as a "page image".
+const SAFE_PAGE_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
+export function sanitizePageImageMime(raw: unknown): string {
+  // R23 R30: 'image/png; charset=binary' fell back to jpeg (wrong
+  // decode hint); parameters are not part of the mime identity.
+  const mime = String(raw || '').split(';')[0].trim().toLowerCase();
+  return SAFE_PAGE_IMAGE_MIMES.has(mime) ? mime : 'image/jpeg';
+}
+export function isValidPageImageBase64(raw: string): boolean {
+  // R23 R30: null crashed; line-wrapped (MIME) base64 was rejected.
+  if (typeof raw !== 'string') return false;
+  const clean = raw.replace(/\s+/g, '');
+  return clean.length > 0 && clean.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(clean);
+}
+// R23 R30: string/Arabic-digit numerics ('٨٠٠', '٥٠٠٠') read as NaN —
+// chunking produced ZERO chunks (image lost), dimensions dropped,
+// createdAt replaced. Booleans are not numbers (sizeBytes:true = 1).
+const imgNumber = (v: unknown): number => {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim()) {
+    let s = v.trim()
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+    if (/^[+-]?\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/[,٬]/g, '');
+    else s = s.replace('٫', '.').replace(',', '.');
+    return Number(s);
+  }
+  return NaN;
+};
+const imgId = (v: unknown): string =>
+  typeof v === 'string' ? v.trim()
+  : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+const sanePositive = (v: unknown): number | undefined => {
+  const n = imgNumber(v);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+};
+const saneCreatedAt = (v: unknown): number => {
+  const n = imgNumber(v);
+  return Number.isFinite(n) && n > 0 && n <= Date.now() ? n : Date.now();
+};
+
 export function notifyPageImagesUpdated(imageIds: string[]): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && imageIds.length > 0) {
     try {
@@ -112,11 +153,32 @@ function openPageImagesDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function savePageImageRecord(record: StoredPageImageRecord): Promise<void> {
-  const enriched: StoredPageImageRecord = {
-    ...record,
-    checksum: record.checksum || computePageImageChecksum(record.base64Data)
+// R23 R30: ONE canonical record shape — a padded id saved under
+// ' pad1 ' was invisible to clean get/delete/list, a script-bearing
+// mime persisted verbatim, and a stale checksum made the record
+// unexportable under the bundle gate.
+function normalizeStoredRecord(record: StoredPageImageRecord): StoredPageImageRecord {
+  const base64Data = typeof record?.base64Data === 'string'
+    ? record.base64Data.replace(/\s+/g, '') : '';
+  const width = sanePositive(record?.width);
+  const height = sanePositive(record?.height);
+  return {
+    id: imgId(record?.id),
+    fileName: typeof record?.fileName === 'string' && record.fileName.trim()
+      ? record.fileName.trim() : `${imgId(record?.id) || 'page'}.jpg`,
+    mimeType: sanitizePageImageMime(record?.mimeType),
+    base64Data,
+    ...(width ? { width } : {}),
+    ...(height ? { height } : {}),
+    sizeBytes: sanePositive(record?.sizeBytes) || Math.round((base64Data.length * 3) / 4),
+    createdAt: saneCreatedAt(record?.createdAt),
+    checksum: computePageImageChecksum(base64Data),
   };
+}
+
+export async function savePageImageRecord(record: StoredPageImageRecord): Promise<void> {
+  const enriched = normalizeStoredRecord(record);
+  if (!enriched.id) throw new Error('Page image record has no usable id; the image was not saved.');
   const db = await openPageImagesDb();
   if (!db) {
     if (hasIndexedDb()) {
@@ -155,11 +217,10 @@ export async function savePageImageRecord(record: StoredPageImageRecord): Promis
 }
 
 export async function getPageImageRecord(id: string): Promise<StoredPageImageRecord | null> {
-  if (!id) return null;
-  const cached = memoryFallbackStore.get(id);
-  if (cached) {
-    return cached.checksum ? cached : { ...cached, checksum: computePageImageChecksum(cached.base64Data) };
-  }
+  const cleanId = imgId(id);
+  if (!cleanId) return null;
+  const cached = memoryFallbackStore.get(cleanId) || memoryFallbackStore.get(id);
+  if (cached) return normalizeStoredRecord(cached);
 
   const db = await openPageImagesDb();
   if (!db) return null;
@@ -167,7 +228,7 @@ export async function getPageImageRecord(id: string): Promise<StoredPageImageRec
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(id);
+      const req = tx.objectStore(STORE_NAME).get(cleanId);
       req.onsuccess = () => {
         const rawRes = (req.result as StoredPageImageRecord | undefined) || null;
         if (!rawRes) {
@@ -175,10 +236,8 @@ export async function getPageImageRecord(id: string): Promise<StoredPageImageRec
           resolve(null);
           return;
         }
-        const res: StoredPageImageRecord = rawRes.checksum
-          ? rawRes
-          : { ...rawRes, checksum: computePageImageChecksum(rawRes.base64Data) };
-        memoryFallbackStore.set(id, res);
+        const res = normalizeStoredRecord(rawRes);
+        memoryFallbackStore.set(cleanId, res);
         db.close();
         resolve(res);
       };
@@ -194,14 +253,14 @@ export async function getPageImageRecord(id: string): Promise<StoredPageImageRec
 }
 
 export async function hasPageImageRecord(id: string): Promise<boolean> {
-  if (!id) return false;
-  if (memoryFallbackStore.has(id)) return true;
+  if (!imgId(id)) return false;
+  if (memoryFallbackStore.has(imgId(id)) || memoryFallbackStore.has(id)) return true;
   const rec = await getPageImageRecord(id);
   return Boolean(rec);
 }
 
 export async function listStoredPageImageIds(): Promise<string[]> {
-  const idSet = new Set<string>(memoryFallbackStore.keys());
+  const idSet = new Set<string>([...memoryFallbackStore.keys()].map((k) => imgId(k)).filter(Boolean));
   const db = await openPageImagesDb();
   if (!db) return Array.from(idSet);
 
@@ -231,7 +290,11 @@ export async function listStoredPageImageIds(): Promise<string[]> {
 }
 
 export async function getAllStoredPageImageRecords(): Promise<StoredPageImageRecord[]> {
-  const map = new Map<string, StoredPageImageRecord>(memoryFallbackStore.entries());
+  const map = new Map<string, StoredPageImageRecord>();
+  for (const rec of memoryFallbackStore.values()) {
+    const clean = normalizeStoredRecord(rec);
+    if (clean.id) map.set(clean.id, clean);
+  }
   const db = await openPageImagesDb();
   if (db) {
     await new Promise<void>((resolve) => {
@@ -241,10 +304,8 @@ export async function getAllStoredPageImageRecords(): Promise<StoredPageImageRec
         req.onsuccess = () => {
           const rows = Array.isArray(req.result) ? req.result : [];
           for (const row of rows) {
-            if (row && typeof row === 'object' && row.id) {
-              const rec: StoredPageImageRecord = row.checksum
-                ? row
-                : { ...row, checksum: computePageImageChecksum(row.base64Data) };
+            if (row && typeof row === 'object' && imgId(row.id)) {
+              const rec = normalizeStoredRecord(row);
               map.set(rec.id, rec);
               memoryFallbackStore.set(rec.id, rec);
             }
@@ -262,13 +323,13 @@ export async function getAllStoredPageImageRecords(): Promise<StoredPageImageRec
       }
     });
   }
-  return Array.from(map.values()).map((r) =>
-    r.checksum ? r : { ...r, checksum: computePageImageChecksum(r.base64Data) }
-  );
+  return Array.from(map.values());
 }
 
 export async function deletePageImageRecord(id: string): Promise<void> {
-  if (!id) return;
+  const cleanId = imgId(id);
+  if (!cleanId) return;
+  memoryFallbackStore.delete(cleanId);
   memoryFallbackStore.delete(id);
   const db = await openPageImagesDb();
   if (!db) return;
@@ -276,7 +337,7 @@ export async function deletePageImageRecord(id: string): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
+      tx.objectStore(STORE_NAME).delete(cleanId);
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -294,7 +355,10 @@ export async function deletePageImageRecord(id: string): Promise<void> {
 
 export async function loadPageImagesByIds(ids: string[]): Promise<StoredPageImageRecord[]> {
   const results: StoredPageImageRecord[] = [];
-  for (const id of ids) {
+  const seen = new Set<string>();
+  for (const id of Array.isArray(ids) ? ids : []) {
+    if (!imgId(id) || seen.has(imgId(id))) continue;
+    seen.add(imgId(id));
     const rec = await getPageImageRecord(id);
     if (rec) results.push(rec);
   }
@@ -308,21 +372,24 @@ export function splitPageImageIntoChunks(
   record: StoredPageImageRecord,
   chunkSizeChars = DEFAULT_PAGE_IMAGE_CHUNK_SIZE
 ): GrammarPageImageChunk[] {
-  const safeSize = Math.max(1024, Math.floor(chunkSizeChars || DEFAULT_PAGE_IMAGE_CHUNK_SIZE));
-  const payload = String(record.base64Data || '');
-  const checksum = record.checksum || computePageImageChecksum(payload);
+  const clean = normalizeStoredRecord(record);
+  const rawSize = imgNumber(chunkSizeChars);
+  const safeSize = Number.isFinite(rawSize) && rawSize > 0
+    ? Math.max(1024, Math.floor(rawSize)) : DEFAULT_PAGE_IMAGE_CHUNK_SIZE;
+  const payload = clean.base64Data;
+  const checksum = clean.checksum!;
   const totalChunks = Math.max(1, Math.ceil(payload.length / safeSize));
 
   const chunks: GrammarPageImageChunk[] = [];
   for (let i = 0; i < totalChunks; i++) {
     chunks.push({
-      imageId: record.id,
-      fileName: record.fileName,
-      mimeType: record.mimeType || 'image/jpeg',
-      sizeBytes: record.sizeBytes,
-      ...(typeof record.width === 'number' ? { width: record.width } : {}),
-      ...(typeof record.height === 'number' ? { height: record.height } : {}),
-      createdAt: record.createdAt || Date.now(),
+      imageId: clean.id,
+      fileName: clean.fileName,
+      mimeType: clean.mimeType,
+      sizeBytes: clean.sizeBytes,
+      ...(clean.width ? { width: clean.width } : {}),
+      ...(clean.height ? { height: clean.height } : {}),
+      createdAt: clean.createdAt,
       checksum,
       chunkIndex: i,
       totalChunks,
@@ -362,43 +429,51 @@ export class PageImageChunkAssembler {
     checksum: string;
     totalChunks: number;
   }) {
-    this.imageId = meta.imageId;
-    this.fileName = meta.fileName;
-    this.mimeType = meta.mimeType || 'image/jpeg';
-    this.sizeBytes = meta.sizeBytes;
-    this.width = meta.width;
-    this.height = meta.height;
-    this.createdAt = meta.createdAt || Date.now();
-    this.checksum = meta.checksum;
+    this.imageId = imgId(meta?.imageId);
+    this.fileName = typeof meta?.fileName === 'string' && meta.fileName.trim()
+      ? meta.fileName.trim() : `${this.imageId || 'page'}.jpg`;
+    this.mimeType = sanitizePageImageMime(meta.mimeType);
+    this.sizeBytes = sanePositive(meta.sizeBytes) || 0;
+    this.width = sanePositive(meta.width);
+    this.height = sanePositive(meta.height);
+    this.createdAt = saneCreatedAt(meta.createdAt);
+    this.checksum = typeof meta.checksum === 'string' ? meta.checksum.trim() : '';
     // R14-45: refuse absurd chunk counts up front (memory DoS via P2P meta).
-    this.totalChunks = Math.max(1, Math.min(Math.floor(meta.totalChunks) || 1, 4096));
+    // R23 R30: an Arabic/string totalChunks ('٣') floored to NaN -> 1.
+    this.totalChunks = Math.max(1, Math.min(Math.floor(imgNumber(meta.totalChunks)) || 1, 4096));
   }
 
   public addChunk(chunk: GrammarPageImageChunk): { accepted: boolean; reason?: string } {
-    if (!chunk || chunk.imageId !== this.imageId) {
+    if (!chunk || imgId(chunk.imageId) !== this.imageId) {
       return { accepted: false, reason: 'IMAGE_ID_MISMATCH' };
     }
-    if (chunk.totalChunks !== this.totalChunks) {
+    if (imgNumber(chunk.totalChunks) !== this.totalChunks) {
       return { accepted: false, reason: 'TOTAL_CHUNKS_MISMATCH' };
     }
-    if (chunk.checksum && this.checksum && chunk.checksum !== this.checksum) {
+    if (chunk.checksum && this.checksum
+      && String(chunk.checksum).trim() !== this.checksum) {
       return { accepted: false, reason: 'METADATA_CHECKSUM_MISMATCH' };
     }
-    if (!Number.isInteger(chunk.chunkIndex) || chunk.chunkIndex < 0 || chunk.chunkIndex >= this.totalChunks) {
+    const chunkIndex = imgNumber(chunk.chunkIndex);
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= this.totalChunks) {
       return { accepted: false, reason: 'CHUNK_INDEX_OUT_OF_RANGE' };
     }
-    if (typeof chunk.dataChunk === 'string' && chunk.dataChunk.length > 1024 * 1024) {
+    if (typeof chunk.dataChunk !== 'string') {
+      // String({}) persisted "[object Object]" as the image payload.
+      return { accepted: false, reason: 'CHUNK_NOT_STRING' };
+    }
+    if (chunk.dataChunk.length > 1024 * 1024) {
       return { accepted: false, reason: 'CHUNK_TOO_LARGE' };
     }
     // R16-11: total payload cap, same bound as bundle import. A
     // replacement chunk only counts its delta over the old copy.
-    const incoming = String(chunk.dataChunk ?? '');
-    const replacedChars = this.chunks.get(chunk.chunkIndex)?.length || 0;
+    const incoming = chunk.dataChunk;
+    const replacedChars = this.chunks.get(chunkIndex)?.length || 0;
     if (this.accumulatedChars - replacedChars + incoming.length > MAX_PAGE_IMAGE_BASE64_CHARS) {
       return { accepted: false, reason: 'IMAGE_TOO_LARGE' };
     }
     this.accumulatedChars = this.accumulatedChars - replacedChars + incoming.length;
-    this.chunks.set(chunk.chunkIndex, incoming);
+    this.chunks.set(chunkIndex, incoming);
     return { accepted: true };
   }
 
@@ -432,7 +507,8 @@ export class PageImageChunkAssembler {
     }
     const fullBase64 = orderedParts.join('');
     const computedChecksum = computePageImageChecksum(fullBase64);
-    if (this.checksum && computedChecksum !== this.checksum) {
+    // An empty meta checksum accepted ANY payload as verified.
+    if (!this.checksum || computedChecksum !== this.checksum) {
       return { ok: false, error: 'CHECKSUM_MISMATCH' };
     }
     return {
@@ -455,7 +531,8 @@ export class PageImageChunkAssembler {
 export type PageImagesBundleExportErrorCode =
   | 'too_many_images'
   | 'bundle_too_large'
-  | 'image_too_large';
+  | 'image_too_large'
+  | 'image_invalid';
 
 /**
  * Review20 pass5 core #2: export must never silently produce a bundle
@@ -475,6 +552,8 @@ export class PageImagesBundleExportError extends Error {
         ? `Page images bundle has too many images to export (${imageCount}, max ${MAX_PAGE_IMAGES_PER_BUNDLE} per file).`
         : code === 'image_too_large'
           ? 'A page image is too large to export in a restorable bundle.'
+          : code === 'image_invalid'
+            ? 'A page image is invalid or duplicated and would be skipped on import.'
           : 'Page images bundle is too large to export in one restorable file.'
     );
     this.name = 'PageImagesBundleExportError';
@@ -504,12 +583,26 @@ export function assertPageImagesBundleExportable(bundle: PageImagesBundlePayload
   if (images.length > MAX_PAGE_IMAGES_PER_BUNDLE) {
     throw new PageImagesBundleExportError('too_many_images', images.length);
   }
+  const seenIds = new Set<string>();
   for (const img of images) {
     const raw = typeof img?.base64Data === 'string' ? img.base64Data : '';
-    const cleanLength = raw.includes(',') ? raw.length - raw.indexOf(',') - 1 : raw.length;
-    if (!raw || cleanLength > MAX_PAGE_IMAGE_BASE64_CHARS) {
+    const cleanBase64 = (raw.includes(',') ? raw.slice(raw.indexOf(',') + 1) : raw)
+      .replace(/\s+/g, '');
+    if (!raw || cleanBase64.length > MAX_PAGE_IMAGE_BASE64_CHARS) {
       throw new PageImagesBundleExportError('image_too_large', images.length);
     }
+    // R23 R30: duplicate/padded ids, invalid base64, script-bearing
+    // mime and stale checksums passed export and were then SKIPPED
+    // by import — exactly the unrestorable bundle this gate exists
+    // to refuse.
+    const id = imgId(img?.id);
+    const mime = String(img?.mimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!id || seenIds.has(id) || !isValidPageImageBase64(cleanBase64)
+      || !SAFE_PAGE_IMAGE_MIMES.has(mime)
+      || (img?.checksum && String(img.checksum).trim() !== computePageImageChecksum(cleanBase64))) {
+      throw new PageImagesBundleExportError('image_invalid', images.length);
+    }
+    seenIds.add(id);
   }
   const chars = serializePageImagesBundle(bundle).length;
   if (chars > MAX_PAGE_IMAGES_BUNDLE_CHARS) {
@@ -532,10 +625,7 @@ export async function exportPageImagesBundle(imageIds?: string[]): Promise<PageI
     app: 'GlueckPageImages',
     version: '1.0.0',
     exportedAt: new Date().toISOString(),
-    images: sourceRecords.map((rec) => ({
-      ...rec,
-      checksum: rec.checksum || computePageImageChecksum(rec.base64Data)
-    }))
+    images: sourceRecords.map((rec) => normalizeStoredRecord(rec) as StoredPageImageRecord & { checksum: string })
   };
   assertPageImagesBundleExportable(bundle);
   return bundle;
@@ -572,14 +662,21 @@ export async function importPageImagesBundle(
       invalidCount++;
       continue;
     }
-    const id = String(item.id).trim();
+    const id = imgId(item.id);
     if (!id) {
       invalidCount++;
       continue;
     }
 
-    const cleanBase64 = item.base64Data.includes(',') ? item.base64Data.split(',')[1] : item.base64Data;
-    if (!cleanBase64 || cleanBase64.length > MAX_PAGE_IMAGE_BASE64_CHARS) {
+    const cleanBase64 = (item.base64Data.includes(',')
+      ? item.base64Data.slice(item.base64Data.indexOf(',') + 1)
+      : item.base64Data).replace(/\s+/g, '');
+    if (
+      !cleanBase64 ||
+      cleanBase64.length > MAX_PAGE_IMAGE_BASE64_CHARS ||
+      !isValidPageImageBase64(cleanBase64) ||
+      !SAFE_PAGE_IMAGE_MIMES.has(String(item.mimeType || 'image/jpeg').split(';')[0].trim().toLowerCase())
+    ) {
       invalidCount++;
       continue;
     }
@@ -597,13 +694,14 @@ export async function importPageImagesBundle(
     try {
       await savePageImageRecord({
       id,
-      fileName: String(item.fileName || `${id}.jpg`).trim(),
-      mimeType: String(item.mimeType || 'image/jpeg').trim(),
+      fileName: typeof item.fileName === 'string' && item.fileName.trim()
+        ? item.fileName.trim() : `${id}.jpg`,
+      mimeType: sanitizePageImageMime(item.mimeType),
       base64Data: cleanBase64,
-      ...(typeof item.width === 'number' ? { width: item.width } : {}),
-      ...(typeof item.height === 'number' ? { height: item.height } : {}),
-      sizeBytes: Number(item.sizeBytes) || Math.round((cleanBase64.length * 3) / 4),
-      createdAt: Number(item.createdAt) || Date.now(),
+      ...(sanePositive(item.width) ? { width: sanePositive(item.width) } : {}),
+      ...(sanePositive(item.height) ? { height: sanePositive(item.height) } : {}),
+      sizeBytes: sanePositive(item.sizeBytes) || Math.round((cleanBase64.length * 3) / 4),
+      createdAt: saneCreatedAt(item.createdAt),
       checksum: computedChecksum
       });
     } catch {

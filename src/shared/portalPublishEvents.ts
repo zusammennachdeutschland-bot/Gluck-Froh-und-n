@@ -20,10 +20,12 @@ export const PORTAL_REPUBLISH_EVENT = 'glueck-portal-republish';
  * never throws — publishing must never break the save/cancel flow.
  */
 export function requestPortalRepublish(): void {
-  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
-    return;
-  }
   try {
+    // Round16: even reading window.dispatchEvent can throw (hostile
+    // getter / partial WebView shim) — that read belongs inside the try.
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
+      return;
+    }
     window.dispatchEvent(new CustomEvent(PORTAL_REPUBLISH_EVENT));
   } catch {
     // Publishing is best-effort; the save/cancel itself already succeeded.

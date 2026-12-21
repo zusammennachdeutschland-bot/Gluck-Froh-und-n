@@ -3,6 +3,7 @@ import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from 
 import { extractSortingItems, SortingItem } from '../../../utils/lernstudioQuestionAdapter';
 import { createSeededRandom, getItemPromptText } from '../../../utils/lernstudioVocabularyAdapter';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
@@ -15,7 +16,8 @@ import {
   Flame,
   Heart,
   CheckCircle2,
-  XCircle
+  XCircle,
+  Volume2
 } from 'lucide-react';
 
 interface Props {
@@ -34,14 +36,24 @@ interface Props {
  * showed 80%. The declared max is the perfect-run total.
  */
 export function sortingPointsForStreak(streak: number): number {
-  return 50 * (streak >= 5 ? 3 : streak >= 3 ? 2 : 1);
+  // R23 R19: a junk-typed streak ('5') earned the top ramp.
+  const clean = typeof streak === 'number' && Number.isFinite(streak) ? streak : 0;
+  return 50 * (clean >= 5 ? 3 : clean >= 3 ? 2 : 1);
 }
 
 export function sortingPerfectScore(itemCount: number): number {
-  let total = 0;
-  for (let streak = 1; streak <= Math.max(0, itemCount); streak++) {
-    total += sortingPointsForStreak(streak);
-  }
+  // R23 R12: closed form — the loop hung forever on Infinity and
+  // spun on absurd counts. Streaks 1-2 score 50, 3-4 score 100,
+  // 5+ score 150.
+  const n = Number.isFinite(itemCount)
+    ? Math.min(1_000_000, Math.max(0, Math.floor(itemCount)))
+    : itemCount > 0
+      ? 1_000_000
+      : 0;
+  const total =
+    Math.min(n, 2) * 50 +
+    Math.min(Math.max(n - 2, 0), 2) * 100 +
+    Math.max(n - 4, 0) * 150;
   return Math.max(1, total);
 }
 
@@ -89,6 +101,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
     return () => {
       timeoutsRef.current.forEach(clearTimeout);
       timeoutsRef.current = [];
+      void stopGermanSpeech();
     };
   }, []);
 
@@ -118,6 +131,13 @@ export const LernstudioSortingGame: React.FC<Props> = ({
     const isCorrect = currentItem.article.toLowerCase() === article.toLowerCase();
     totalRef.current += 1;
     setFeedback({ isCorrect, selectedArticle: article });
+    // Pronunciation (2026-12-21): only AFTER answering, speak the
+    // full article + noun — before that it would give the bin away.
+    if (gameConfig?.enableAudio ?? true) {
+      const fullForm = `${currentItem.article} ${currentItem.nounOnly}`;
+      const speakTid = setTimeout(() => speakGermanText(fullForm), 550);
+      timeoutsRef.current.push(speakTid);
+    }
 
     let nextScore = score;
     if (isCorrect) {
@@ -300,6 +320,14 @@ export const LernstudioSortingGame: React.FC<Props> = ({
                 {currentItem.nounOnly}
               </h2>
               <p className="text-base text-slate-400 font-bold">{getItemPromptText(currentItem, language)}</p>
+              <button
+                type="button"
+                aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'}
+                onClick={() => speakGermanText(currentItem.nounOnly)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+              >
+                <Volume2 className="w-5 h-5" />
+              </button>
 
               {/* Instant feedback icon */}
               {feedback && (

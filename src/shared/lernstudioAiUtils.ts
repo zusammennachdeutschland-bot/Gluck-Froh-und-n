@@ -40,7 +40,10 @@ export interface PromptGenConfig {
 }
 
 export function generateUniversalSmartLernstudioPrompt(teacherName?: string): string {
-  const cleanTeacher = (teacherName || '').replace(/"/g, '').trim();
+  // R23 R33: backslash/newline/control in the teacher name broke
+  // the JSON template the model is told to copy.
+  const cleanTeacher = (typeof teacherName === 'string' ? teacherName : '')
+    .replace(/[\\"\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   return `أنت خبير مناهج لغة ألمانية ومصمم محتوى تعليمي تفاعلي لتطبيق (Glück Teacher – Lernstudio).
 سأرسل لك الآن صورة (أو عدة صور / نص) من درس في كتاب اللغة الألمانية أو كراسة التدريبات.
 
@@ -208,16 +211,53 @@ export function generateUniversalSmartLernstudioPrompt(teacherName?: string): st
 }
 
 export function generateLernstudioPrompt(config: PromptGenConfig): string {
-  if (config.setMode === 'auto') {
-    return generateUniversalSmartLernstudioPrompt(config.teacherName);
+  // R23 R32: a B1/C1 level printed verbatim into the prompt (above
+  // the kids' A2 cap), a padded/Arabic setMode (' قواعد ') fell into
+  // the vocab prompt, and an Arabic-digit/NaN itemCount printed
+  // 'genau NaN'. Normalise once; every template below reads cfg.
+  const raw: any = config && typeof config === 'object' ? config : {};
+  const modeKey = typeof raw.setMode === 'string'
+    ? raw.setMode.trim().toLowerCase() : '';
+  const setMode = (['auto', 'تلقائي'].includes(modeKey) ? 'auto'
+    : ['grammar', 'قواعد', 'قاعدة'].includes(modeKey) ? 'grammar'
+    : ['mixed', 'مختلط'].includes(modeKey) ? 'mixed'
+    : ['verb', 'verbs', 'أفعال', 'فعل'].includes(modeKey) ? 'verb'
+    : ['vocab', 'مفردات', 'كلمات'].includes(modeKey) ? 'vocab'
+    : undefined) as PromptGenConfig['setMode'];
+  const countNum = typeof raw.itemCount === 'string'
+    ? Number(raw.itemCount.trim()
+        .replace(/[٠-٩۰-۹]/g, (d: string) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)))
+    : raw.itemCount;
+  const itemCount: number | 'auto' = Number.isFinite(countNum) && countNum > 0
+    ? Math.min(50, Math.max(1, Math.round(countNum))) : 'auto';
+  const difficultyKey = typeof raw.difficulty === 'string'
+    ? raw.difficulty.trim().toLowerCase() : '';
+  const cfg: PromptGenConfig = {
+    ...raw,
+    topic: typeof raw.topic === 'string' ? raw.topic : '',
+    grade: typeof raw.grade === 'string' ? raw.grade : undefined,
+    level: clampLernstudioLevel(raw.level),
+    difficulty: (['hard', 'صعب'].includes(difficultyKey) ? 'hard'
+      : ['medium', 'متوسط'].includes(difficultyKey) ? 'medium'
+      : 'easy') as PromptGenConfig['difficulty'],
+    itemCount,
+    teacherName: typeof raw.teacherName === 'string' ? raw.teacherName : undefined,
+    setMode,
+    includeVerbConjugation: raw.includeVerbConjugation === true
+      || raw.includeVerbConjugation === 1
+      || (typeof raw.includeVerbConjugation === 'string'
+        && ['true', 'yes', 'on', '1', 'نعم'].includes(raw.includeVerbConjugation.trim().toLowerCase())),
+  };
+  if (cfg.setMode === 'auto') {
+    return generateUniversalSmartLernstudioPrompt(cfg.teacherName);
   }
   const effectiveMode: 'vocab' | 'verb' | 'grammar' | 'mixed' =
-    config.setMode || (config.includeVerbConjugation ? 'verb' : 'vocab');
+    cfg.setMode || (cfg.includeVerbConjugation ? 'verb' : 'vocab');
 
-  const isAuto = config.itemCount === 'auto' || !config.itemCount;
+  const isAuto = cfg.itemCount === 'auto';
   const countInstruction = isAuto
     ? 'Der KI-Assistent wählt automatisch die optimale Anzahl an Begriffen (z.B. 6, 8, 10, 12 oder 15 Wörter) basierend auf der hochgeladenen Lektion oder dem bereitgestellten Bild.'
-    : `Erstelle genau ${config.itemCount} Wortschatz-Einträge.`;
+    : `Erstelle genau ${cfg.itemCount} Wortschatz-Einträge.`;
 
   if (effectiveMode === 'grammar' || effectiveMode === 'mixed') {
     const isMixed = effectiveMode === 'mixed';
@@ -226,10 +266,10 @@ Erstelle ein vollständiges, didaktisch strukturiertes ${
       isMixed ? 'Gemischtes Lern-Set (Wortschatz + Grammatik)' : 'Grammatik-Lern-Set (setKind: "grammar")'
     } im reinen JSON-Format.
 
-Thema / Grammatikthema: ${config.topic}
-Ziel-Klasse / الصف الدراسي: ${config.grade || 'جريد 3 - 6 / A1-A2'}
-Niveau / المستوى: ${config.level}
-Schwierigkeit: ${config.difficulty}
+Thema / Grammatikthema: ${cfg.topic}
+Ziel-Klasse / الصف الدراسي: ${cfg.grade || 'جريد 3 - 6 / A1-A2'}
+Niveau / المستوى: ${cfg.level}
+Schwierigkeit: ${cfg.difficulty}
 
 STRENGSTE REGELN:
 1. Wenn der Benutzer Bilder oder Text einer Lehrbuchseite bereitstellt, extrahiere ALLE sichtbaren Erklärungen, Regeln, Beispiele und Original-Übungen exakt und markiere Original-Übungen mit "source": "original".
@@ -260,21 +300,21 @@ STRENGE JSON-REGELN:
 
 JSON-VORLAGE:
 {
-  "title": "${config.topic}",
-  "topic": "${config.topic}",
-  "grade": "${config.grade || 'جريد 4 (Grade 4)'}",
-  "level": "${config.level}",
-  "difficulty": "${config.difficulty}",
+  "title": "${cfg.topic}",
+  "topic": "${cfg.topic}",
+  "grade": "${cfg.grade || 'جريد 4 (Grade 4)'}",
+  "level": "${cfg.level}",
+  "difficulty": "${cfg.difficulty}",
   "setKind": "${isMixed ? 'mixed' : 'grammar'}",
   "contentOrigin": "teacher_created",
-  "createdByTeacherName": "${(config.teacherName || '').replace(/"/g, '')}",
+  "createdByTeacherName": "${(cfg.teacherName || '').replace(/"/g, '')}",
   "sentenceBuilderSupported": true,
-  "description": "Grammatik-Set: ${config.topic} (${config.level})",
+  "description": "Grammatik-Set: ${cfg.topic} (${cfg.level})",
   "items": [],
   "grammarContent": {
-    "lessonTitle": "${config.topic}",
-    "lessonTitleAr": "${config.topic}",
-    "grammarTopic": "${config.topic}",
+    "lessonTitle": "${cfg.topic}",
+    "lessonTitleAr": "${cfg.topic}",
+    "grammarTopic": "${cfg.topic}",
     "origin": "teacher_created",
     "explanationAr": "شرح القاعدة باللغة العربية بأسلوب مبسط مع الأمثلة.",
     "explanationDe": "Kurze deutsche Zusammenfassung der Regel.",
@@ -330,7 +370,7 @@ JSON-VORLAGE:
   }
 
   const verbInstructionBlock =
-    effectiveMode === 'verb' || config.includeVerbConjugation
+    effectiveMode === 'verb' || cfg.includeVerbConjugation
       ? `
 WICHTIGE ANWEISUNG ZUR VERB-KONJUGATION (PRÄSENS SCHWERPUNKT):
 DIESES SET SIND VERB-KONJUGATIONS-ÜBUNGEN IM PRÄSENS!
@@ -354,11 +394,11 @@ Falls die Lektion Verben enthält, erstelle auch Übungen zur Verbkonjugation im
   return `Du bist ein pädagogischer Deutschlehrer, Spieledesigner und Ersteller von interaktivem Lehrmaterial für Lernstudio (Glueck Teacher).
 Erstelle ein extrem reichhaltiges, vollständiges Lern- und Spiel-Set im JSON-Format, das alle 8 interaktiven Lernstufen (1. Lernen, 2. Richtig/Falsch, 3. Zwei Optionen, 4. Alle Wörter, 5. Fehlender Buchstabe, 6. Buchstabenfolge, 7. Wort vervollständigen, 8. Spiele) sowie alle Spielmodi (Satzbau/ترتيب الجمل, Glücksrad/Spin Wheel, Team-Rennen/Team Race, Memory-Karten, Artikel-Sortierboxen der-die-das, und Quiz-Spiele) optimal antreibt.
 
-Thema: ${config.topic}
-Ziel-Klasse/الصف الدراسي: ${config.grade || 'غير حدد (اسأل المستخدم: دا جريد كام؟ / Grade 1 - 12)'}
-Niveau/المستوى: ${config.level}
-Schwierigkeit: ${config.difficulty}
-Anzahl der Begriffe: ${isAuto ? 'Automatisch durch KI gewählt (6-15 Begriffe je nach Text/Bild)' : config.itemCount}
+Thema: ${cfg.topic}
+Ziel-Klasse/الصف الدراسي: ${cfg.grade || 'غير حدد (اسأل المستخدم: دا جريد كام؟ / Grade 1 - 12)'}
+Niveau/المستوى: ${cfg.level}
+Schwierigkeit: ${cfg.difficulty}
+Anzahl der Begriffe: ${isAuto ? 'Automatisch durch KI gewählt (6-15 Begriffe je nach Text/Bild)' : cfg.itemCount}
 
 WICHTIGE ANWEISUNG ZUR KLASSE (GRADE 1 - GRADE 12):
 1. Falls der Benutzer die Zielklasse nicht angegeben hat, frage ihn zuerst höflich: "أي صف دراسي (دا جريد كام من جريد 1 إلى جريد 12) يستهدف هذا الدرس؟" bevor du antwortest.
@@ -425,16 +465,16 @@ STRENGE REGELN ZUR JSON-SYNTAX (WICHTIG):
 
 JSON-STRUKTUR:
 {
-  "title": "${config.topic}",
-  "topic": "${config.topic}",
-  "grade": "${config.grade || ''}",
-  "level": "${config.level}",
-  "difficulty": "${config.difficulty}",
+  "title": "${cfg.topic}",
+  "topic": "${cfg.topic}",
+  "grade": "${cfg.grade || ''}",
+  "level": "${cfg.level}",
+  "difficulty": "${cfg.difficulty}",
   "setKind": "${effectiveMode === 'verb' ? 'verb_group' : 'vocab'}",
-  "createdByTeacherName": "${(config.teacherName || '').replace(/"/g, '')}",
+  "createdByTeacherName": "${(cfg.teacherName || '').replace(/"/g, '')}",
   "hasArticles": true,
   "sentenceBuilderSupported": true,
-  "description": "Lern-Set zum Thema ${config.topic} (${config.level})",
+  "description": "Lern-Set zum Thema ${cfg.topic} (${cfg.level})",
   "items": [
     {
       "german": "das Fleisch",
@@ -483,13 +523,83 @@ JSON-STRUKTUR:
 }`;
 }
 
+/**
+ * Team32: strip // and block comments plus trailing commas ONLY
+ * outside string literals. The old regexes ate `//` inside a string
+ * value (e.g. a title "a // b" or an example sentence) whenever the
+ * first parse failed for another reason, turning a repairable paste
+ * into an unterminated-string error.
+ */
+function stripJsonCommentsAndTrailingCommas(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\') {
+        if (i + 1 < text.length) out += text[++i];
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      i--; // keep the newline
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 1;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === ']' || text[j] === '}') continue; // trailing comma
+    }
+    out += ch;
+  }
+  return out;
+}
+
+// R23 R30: AI pastes with Arabic-Indic JSON numbers ({\"count\": ٥})
+// threw; digits inside string values are content and stay untouched.
+function convertArabicDigitsOutsideStrings(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) out += text[++i];
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    const code = ch.charCodeAt(0);
+    if (code >= 0x660 && code <= 0x669) out += String(code - 0x660);
+    else if (code >= 0x6f0 && code <= 0x6f9) out += String(code - 0x6f0);
+    else if (ch === '٬') continue; // thousands separator in a number
+    else if (ch === '٫') out += '.';
+    else out += ch;
+  }
+  return out;
+}
+
 export function safeParseLernstudioJsonString(rawText: string): any {
-  if (!rawText || !rawText.trim()) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
     throw new Error('النص المدخل فارغ. يرجى لصق كود JSON الناتج من الذكاء الاصطناعي.');
   }
 
   let text = rawText.trim();
-  text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  text = text.replace(/^```[a-z0-9_-]*\s*/i, '').replace(/\s*```$/, '').trim();
 
   try {
     return JSON.parse(text);
@@ -497,18 +607,33 @@ export function safeParseLernstudioJsonString(rawText: string): any {
     // Continue
   }
 
+  // R23 R30: an ARRAY payload in prose was sliced from its first
+  // '{' and unwrapped to the first element object.
   const firstBrace = text.indexOf('{');
-  const lastBrace = text.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-    text = text.slice(firstBrace, lastBrace + 1);
-    try {
-      return JSON.parse(text);
-    } catch {
-      // Continue
+  const firstBracket = text.indexOf('[');
+  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+    const lastBracket = text.lastIndexOf(']');
+    if (lastBracket > firstBracket) {
+      text = text.slice(firstBracket, lastBracket + 1);
+      try {
+        return JSON.parse(text);
+      } catch {
+        // Continue to repair below with the sliced array.
+      }
+    }
+  } else {
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+      text = text.slice(firstBrace, lastBrace + 1);
+      try {
+        return JSON.parse(text);
+      } catch {
+        // Continue
+      }
     }
   }
 
-  let repaired = text
+  let repaired = convertArabicDigitsOutsideStrings(text)
     .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB]/g, '"')
     .replace(/[\u2018\u2019\u201A\u201B]/g, "'");
 
@@ -527,8 +652,7 @@ export function safeParseLernstudioJsonString(rawText: string): any {
     // Continue
   }
 
-  repaired = repaired.replace(/\/\*[\s\S]*?\*\/|([^\\:]|^)\/\/.*$/gm, '$1');
-  repaired = repaired.replace(/,\s*([\]}])/g, '$1');
+  repaired = stripJsonCommentsAndTrailingCommas(repaired);
 
   try {
     return JSON.parse(repaired);
@@ -555,8 +679,17 @@ export function clampLernstudioLevel(raw: unknown): LernstudioLevel {
   // Review21: sub-levels are real input (series stages are A1.1/A1.2/
   // A2.1/A2.2, pasted JSON may say B1.1) — parse the CEFR prefix
   // instead of exact-matching, which silently demoted A2.1/B1.1 to A1.
-  const level = String(raw || '').trim().toUpperCase();
-  const m = level.match(/^([ABC])([12])(?:\.[12])?\b/);
+  // R23 R27: real spellings ('A 2', 'a-1', 'Level B1', 'CEFR A2.1',
+  // Arabic-digit 'A٢') missed the anchored match and demoted an A2
+  // (or capped B1) set to A1. Find the CEFR token anywhere, with an
+  // optional separator between letter and digit.
+  // R23 R32: fullwidth 'Ａ２' / ZWSP 'A\u200b2' demoted an A2 set to A1.
+  const level = String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+    .trim().toUpperCase();
+  const m = level.match(/\b([ABC])[\s.-]?([12])(?:\.[12])?\b/);
   if (!m) return 'A1';
   if (m[1] === 'A' && m[2] === '1') return 'A1';
   return 'A2';
@@ -567,7 +700,14 @@ export function clampLernstudioLevel(raw: unknown): LernstudioLevel {
 export const MAX_PASTED_JSON_CHARS = 1_000_000;
 export const MAX_IMPORTED_ITEMS = 500;
 export const MAX_IMPORTED_EXERCISES = 200;
-const capStr = (v: unknown, max: number): string => String(v ?? '').trim().slice(0, max);
+// Round2: scalar-only — an object/array field stringified to
+// "[object Object]" (Latin letters!) and imported as a drillable
+// junk item/title. Numbers keep working (grade 5); booleans/objects/
+// arrays read as absent so the incomplete-item path drops them.
+const capStr = (v: unknown, max: number): string =>
+  typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))
+    ? String(v).trim().slice(0, max)
+    : '';
 function sanitizeTranslations(raw: unknown): { ar?: string; de?: string; en?: string } | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: { ar?: string; de?: string; en?: string } = {};
@@ -601,18 +741,63 @@ export function resolveSetKindFromContent(
   items: Array<{ wordType?: string; verbId?: string; conjugation?: { ich?: string } }>,
   hasGrammar: boolean
 ): LernstudioSetKind {
-  const hasItems = (items || []).length > 0;
-  if (hasItems && hasGrammar) {
-    return claimedKind === 'grammar' && items.length < 6 ? 'grammar' : 'mixed';
+  // R23 R27: padded/hyphen claimed kind and padded/cased wordType
+  // from pasted JSON derived 'vocab' for a verb-group/grammar set,
+  // a 'false'-string hasGrammar labelled vocab as grammar, and a
+  // junk null item entry crashed the filter.
+  const kind = typeof claimedKind === 'string'
+    ? claimedKind.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  const grammar = hasGrammar === true || (hasGrammar as unknown) === 1
+    || (typeof hasGrammar === 'string'
+      && ['true', '1', 'yes'].includes((hasGrammar as string).trim().toLowerCase()));
+  const safeItems = Array.isArray(items) ? items : [];
+  const hasItems = safeItems.length > 0;
+  if (hasItems && grammar) {
+    return kind === 'grammar' && safeItems.length < 6 ? 'grammar' : 'mixed';
   }
-  if (hasGrammar) return 'grammar';
-  if (hasItems && claimedKind === 'verb_group') {
-    const verbCount = items.filter(
-      (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
+  if (grammar) return 'grammar';
+  if (hasItems && kind === 'verb_group') {
+    const verbCount = safeItems.filter(
+      (i) => i && typeof i === 'object' && (
+        (typeof i.wordType === 'string' && i.wordType.trim().toLowerCase() === 'verb')
+        || Boolean(i.verbId) || Boolean(i.conjugation?.ich))
     ).length;
-    if (verbCount > 0 && verbCount === items.length) return 'verb_group';
+    if (verbCount > 0 && verbCount === safeItems.length) return 'verb_group';
   }
   return 'vocab';
+}
+
+/**
+ * Team32: a garbage grade ("Grade 99", "banana") used to save as-is —
+ * the set then matched no grade folder and blocked the modal's
+ * folder-grade inheritance. Keep only recognisable grades (1–12,
+ * preschool/KG, A1/A2); anything else is dropped with a warning so
+ * the folder/teacher choice fills it instead.
+ */
+export function sanitizeImportedSetGrade(raw: unknown): string | undefined {
+  const grade = capStr(raw, 50);
+  if (!grade) return undefined;
+  // R23 R20: Arabic-Indic digits (جريد ٣) were dropped; B1/B2 grades
+  // passed although the learner program caps at A2 and no grade
+  // folder matches them (same trap as 'Grade 99').
+  const lower = grade.toLowerCase().replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  if (/\b[bc][12]\b/.test(lower)) return undefined;
+  if (/روضة|تمهيدي|preschool|kindergarten|vorschule|\bkg\b/.test(lower)) return grade;
+  // Review23 R23: KG1/KG2 (the Egyptian kindergarten years, sorted
+  // before grade 1 everywhere else) were dropped, so an imported
+  // KG set lost its preschool folder. KG3+ is not a real year.
+  if (/\bkg\s*[12]\b/.test(lower)) return grade;
+  if (/\ba[12]\b/.test(lower) && !/\d{2,}/.test(lower)) return grade;
+  const m = lower.match(/(?:grade|klasse|جريد|صف|class)\s*(\d{1,2})(?!\d)/)
+    // German ordinal format: '5. Klasse'.
+    || lower.match(/(\d{1,2})\.\s*(?:klasse|grade|class)\b/)
+    || lower.match(/^(\d{1,2})$/);
+  if (m) {
+    const num = Number(m[1]);
+    return num >= 1 && num <= 12 ? grade : undefined;
+  }
+  if (/الأول|الاول|الثاني|الثانى|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر/.test(grade)) return grade;
+  return undefined;
 }
 
 export function validateAndParseLernstudioJson(
@@ -622,13 +807,41 @@ export function validateAndParseLernstudioJson(
     if (typeof jsonText !== 'string' || jsonText.length > MAX_PASTED_JSON_CHARS) {
       return { success: false, error: 'حجم كود JSON كبير جداً — قسّمه إلى مجموعات أصغر.' };
     }
-    const parsed = safeParseLernstudioJsonString(jsonText);
+    let parsed = safeParseLernstudioJsonString(jsonText);
 
     if (!parsed || typeof parsed !== 'object') {
       return { success: false, error: 'تنسيق البيانات غير صحيح (ليس كائن JSON).' };
     }
+    // Team32: models sometimes wrap the set in a one-element array or
+    // a {set: {...}} envelope — unwrap instead of rejecting a valid
+    // extraction the teacher already paid quota for.
+    let droppedWrappedSets = 0;
+    if (Array.isArray(parsed)) {
+      const inners = parsed.filter((p) => p && typeof p === 'object' && !Array.isArray(p));
+      if (inners.length === 0) {
+        return { success: false, error: 'تنسيق البيانات غير صحيح (ليس كائن JSON).' };
+      }
+      // Round2: [{set1},{set2}] used to import set1 and silently lose
+      // the rest — count them for the warnings below.
+      droppedWrappedSets = inners.length - 1;
+      parsed = inners[0];
+    } else if (
+      !(Array.isArray(parsed.items) && parsed.items.length > 0) &&
+      !parsed.words && !parsed.vocabulary && !parsed.grammarContent &&
+      parsed.set && typeof parsed.set === 'object' && !Array.isArray(parsed.set)
+    ) {
+      parsed = parsed.set;
+    }
 
-    const itemsRaw = parsed.items || parsed.words || parsed.vocabulary || [];
+    // R23 R12: items: [] is truthy and shadowed a real words list.
+    const itemsRaw =
+      [parsed.items, parsed.words, parsed.vocabulary].find(
+        (v) => Array.isArray(v) && v.length > 0
+      ) ||
+      parsed.items ||
+      parsed.words ||
+      parsed.vocabulary ||
+      [];
     const hasGrammarBlock = Boolean(
       parsed.grammarContent &&
         typeof parsed.grammarContent === 'object' &&
@@ -652,6 +865,16 @@ export function validateAndParseLernstudioJson(
     // drops content names the dropped count in `warnings`, which the
     // import preview / extraction draft surfaces to the teacher.
     const warnings: string[] = [];
+    if (droppedWrappedSets > 0) {
+      warnings.push(
+        `الكود فيه ${droppedWrappedSets + 1} مجموعة في قائمة واحدة — تم استيراد أول مجموعة فقط، والصق الباقي كل مجموعة لوحدها.`
+      );
+    }
+    // Round2: items as an object map (not a list) beside a grammar
+    // block used to vanish silently.
+    if (itemsRaw && !Array.isArray(itemsRaw) && typeof itemsRaw === 'object' && Object.keys(itemsRaw).length > 0) {
+      warnings.push('الكلمات في الكود مش في قائمة (items) صالحة — لم تُستورد الكلمات، راجع تنسيق الكود.');
+    }
     if (Array.isArray(itemsRaw) && itemsRaw.length > MAX_IMPORTED_ITEMS) {
       warnings.push(
         `الكود فيه ${itemsRaw.length} كلمة والحد الأقصى ${MAX_IMPORTED_ITEMS} — آخر ${itemsRaw.length - MAX_IMPORTED_ITEMS} كلمة لن تُستورد. قسّمها على مجموعتين لو محتاجها كلها.`
@@ -677,6 +900,7 @@ export function validateAndParseLernstudioJson(
     let droppedIncompleteItems = 0;
     let droppedDuplicateItems = 0;
     let droppedCustomExercises = 0;
+    let swappedFieldItems = 0;
     // S7-57: duplicate pasted ids are reminted — shared ids break React
     // keys, distractor filtering and answered-question tracking.
     const seenItemIds = new Set<string>();
@@ -686,21 +910,37 @@ export function validateAndParseLernstudioJson(
         const it = itemsRaw[i];
         if (!it || typeof it !== 'object') { droppedIncompleteItems++; continue; }
 
-        const german = capStr(it.german || it.word || it.term || '', 200);
-        const arabic = capStr(it.arabic || it.meaning || it.translation || '', 200);
+        let german = capStr(it.german || it.word || it.term || '', 200);
+        let arabic = capStr(it.arabic || it.meaning || it.translation || '', 200);
+        // Team32: swapped fields (Arabic in `german`, German in
+        // `arabic`) taught the word backwards. A German field with
+        // Arabic script and no Latin letter, facing a Latin meaning,
+        // is unambiguously swapped — swap it back and warn.
+        if (
+          /[؀-ۿ]/.test(german) && !/[A-Za-zÄÖÜäöüß]/.test(german) &&
+          /[A-Za-zÄÖÜäöüß]/.test(arabic)
+        ) {
+          [german, arabic] = [arabic, german];
+          swappedFieldItems++;
+        }
         // FIX165 #10: English-only items are kept (the editor keeps
         // them too) instead of vanishing at import.
         const englishOnly = !arabic && it.english ? capStr(it.english, 200) : '';
 
-        if (!german || (!arabic && !englishOnly)) { droppedIncompleteItems++; continue; }
+        // Team32: junk with no Latin letter ("123", "...") is not a
+        // German word — it imported as a drillable item.
+        if (!german || !/[A-Za-zÄÖÜäöüß]/.test(german) || (!arabic && !englishOnly)) { droppedIncompleteItems++; continue; }
         // Review20 #18 + pass2 #8: exact duplicates collapse, but the
         // article is part of the identity — homonyms with the same
         // meaning and a different article (der See / die See) are two
         // words, not one.
+        // F1: printed article wins; key on BARE noun + BOTH meanings
+        // (mirror partitionSaveableSetItems).
         const dupArticle =
-          String(it.article || '').toLowerCase().trim() ||
-          (german.match(/^(der|die|das)\b/i)?.[1].toLowerCase() ?? '');
-        const dupKey = `${dupArticle}␞${german.toLowerCase()}␞${(arabic || englishOnly).toLowerCase()}`;
+          (german.match(/^(der|die|das)\b/i)?.[1].toLowerCase() ?? '') ||
+          String(it.article || '').toLowerCase().trim();
+        const bareGerman = german.replace(/^(der|die|das)\s+/i, '').toLowerCase().replace(/\s+/g, ' ');
+        const dupKey = `${dupArticle}␞${bareGerman}␞${arabic.toLowerCase()}␞${(it.english ? capStr(it.english, 200) : '').toLowerCase()}`;
         if (seenItemContent.has(dupKey)) { droppedDuplicateItems++; continue; }
         seenItemContent.add(dupKey);
 
@@ -737,16 +977,17 @@ export function validateAndParseLernstudioJson(
         let conjugation: VerbConjugationForms | undefined = undefined;
         if (it.conjugation && typeof it.conjugation === 'object') {
           const c = it.conjugation;
-          if (c.ich && c.du && c.er_sie_es && c.wir && c.ihr && c.sie_Sie) {
-            conjugation = {
-              ich: capStr(c.ich, 100),
-              du: capStr(c.du, 100),
-              er_sie_es: capStr(c.er_sie_es, 100),
-              wir: capStr(c.wir, 100),
-              ihr: capStr(c.ihr, 100),
-              sie_Sie: capStr(c.sie_Sie, 100)
-            };
-          }
+          const forms = {
+            ich: capStr(c.ich, 100),
+            du: capStr(c.du, 100),
+            er_sie_es: capStr(c.er_sie_es, 100),
+            wir: capStr(c.wir, 100),
+            ihr: capStr(c.ihr, 100),
+            sie_Sie: capStr(c.sie_Sie, 100)
+          };
+          // Object-valued forms capStr'd to '' yet counted present,
+          // blocking regeneration and drilling empty conjugations.
+          if (Object.values(forms).every(Boolean)) conjugation = forms;
         }
         if (!conjugation && wordType === 'verb') {
           conjugation = conjugateGermanVerb(german) || undefined;
@@ -763,7 +1004,9 @@ export function validateAndParseLernstudioJson(
             capStr(it.sentence4Elements[2], 200),
             capStr(it.sentence4Elements[3], 200)
           ];
-          if (exGerman && isSentence4ElementsValid(exGerman, rawBlocks)) {
+          if (rawBlocks.some((b) => !b)) {
+            sentence4 = exGerman ? rebuildSentence4Elements(exGerman) || undefined : undefined;
+          } else if (exGerman && isSentence4ElementsValid(exGerman, rawBlocks)) {
             sentence4 = rawBlocks;
           } else if (exGerman) {
             sentence4 = rebuildSentence4Elements(exGerman) || rawBlocks;
@@ -792,8 +1035,15 @@ export function validateAndParseLernstudioJson(
         let missingLetterWord = String(it.missingLetterWord || '')
           .trim()
           .replace(/^(der|die|das)\s+/i, '');
+        const maskBlankAt = missingLetterWord.indexOf('_');
         const isValidMask =
+          // R22: a phrase mask ('guten Mo_gen') passed every check
+          // and drilled a whole phrase as one missing letter.
+          !/\s/.test(cleanWord) &&
           missingLetterWord.length === cleanWord.length &&
+          maskBlankAt > 0 &&
+          maskBlankAt < cleanWord.length - 1 &&
+          /[bcdfghjklmnpqrstvwxyzß]/i.test(cleanWord[maskBlankAt] || '') &&
           (missingLetterWord.match(/_/g) || []).length === 1 &&
           missingLetterWord
             .split('')
@@ -876,6 +1126,12 @@ export function validateAndParseLernstudioJson(
           return;
         }
         const correctAns = capStr(ex.correctAnswer, 500);
+        // Object/array correctAnswer is truthy but not an answer —
+        // it imported as "[object Object]" via the grammar path.
+        if (!correctAns) {
+          droppedCustomExercises++;
+          return;
+        }
         const exType = ex.type || 'multiple_choice';
         const requiresMcOptions = exType === 'multiple_choice' || exType === 'choose_correct_sentence';
         let opts: string[] | undefined = Array.isArray(ex.options)
@@ -954,6 +1210,8 @@ export function validateAndParseLernstudioJson(
       warnings.push(`تم تخطي ${droppedIncompleteItems} كلمة ناقصة (بدون كلمة ألمانية أو بدون معنى عربي/إنجليزي) ولم تُستورد.`);
     if (droppedDuplicateItems > 0)
       warnings.push(`تم تخطي ${droppedDuplicateItems} كلمة مكررة بالضبط ولم تُستورد مرة تانية.`);
+    if (swappedFieldItems > 0)
+      warnings.push(`فيه ${swappedFieldItems} كلمة كانت الألماني والعربي فيها متبدلين — تم تبديلهم، راجعهم قبل الحفظ.`);
     if (droppedCustomExercises > 0)
       warnings.push(`تم تخطي ${droppedCustomExercises} تمرين إضافي ناقص (بدون سؤال أو بدون إجابة صحيحة) ولم يُستورد.`);
     // FIX165 #10: grammar sub-collections dropped by normalization
@@ -976,6 +1234,77 @@ export function validateAndParseLernstudioJson(
       if (droppedExamples > 0)
         warnings.push(`تم تخطي ${droppedExamples} مثال ناقص ولم يُستورد.`);
     }
+
+    // Team32: exact-duplicate exercises imported twice (items were
+    // deduped, exercises were not) — the same question twice in one
+    // homework/game pool. Collapse by type+question+answer, and warn
+    // (never silently drop) about choice questions with fewer than
+    // two distinct options, one-token ordering and blank-less
+    // fill-blank: the teacher can fix them in the draft/editor.
+    const dedupeExercises = <T extends { type?: string; question?: string; correctAnswer?: string; options?: string[] }>(list: T[]): { kept: T[]; dropped: number } => {
+      const seen = new Set<string>();
+      const kept: T[] = [];
+      let dropped = 0;
+      for (const ex of list) {
+        // Round2: options are part of identity — same question+answer
+        // with different distractors is a different exercise, and the
+        // warning calls these "exact" duplicates.
+        const optsKey = [...new Set((ex.options || []).map((o) => String(o).trim().toLowerCase()).filter(Boolean))].sort().join('␟');
+        const key = `${ex.type || ''}␞${String(ex.question || '').trim().toLowerCase()}␞${String(ex.correctAnswer || '').trim().toLowerCase()}␞${optsKey}`;
+        if (seen.has(key)) { dropped++; continue; }
+        seen.add(key);
+        kept.push(ex);
+      }
+      return { kept, dropped };
+    };
+    const dedupedCustom = dedupeExercises(sanitizedExercises);
+    if (dedupedCustom.dropped > 0) {
+      sanitizedExercises.splice(0, sanitizedExercises.length, ...dedupedCustom.kept);
+      warnings.push(`تم تخطي ${dedupedCustom.dropped} تمرين إضافي مكرر بالضبط ولم يُستورد مرة تانية.`);
+    }
+    if (grammarContent && grammarContent.exercises.length > 0) {
+      const dedupedGrammar = dedupeExercises(grammarContent.exercises);
+      if (dedupedGrammar.dropped > 0) {
+        grammarContent.exercises = dedupedGrammar.kept;
+        warnings.push(`تم تخطي ${dedupedGrammar.dropped} تمرين قواعد مكرر بالضبط ولم يُستورد مرة تانية.`);
+      }
+    }
+    // Round2: grammar-exercise ids were never checked against custom
+    // exercise ids (or each other) — a shared id breaks answered-
+    // question tracking across the two pools. Remint collisions.
+    if (grammarContent && grammarContent.exercises.length > 0) {
+      const takenIds = new Set(sanitizedExercises.map((ex) => ex.id));
+      grammarContent.exercises = grammarContent.exercises.map((ex, exIdx) => {
+        if (ex.id && !takenIds.has(ex.id)) {
+          takenIds.add(ex.id);
+          return ex;
+        }
+        const reminted = { ...ex, id: `gex_${Date.now()}_${exIdx}_${Math.random().toString(36).substring(2, 6)}` };
+        takenIds.add(reminted.id);
+        return reminted;
+      });
+    }
+    const allImportedExercises: Array<{ type?: string; question?: string; options?: string[]; tokens?: string[] }> = [
+      ...sanitizedExercises,
+      ...(grammarContent?.exercises || [])
+    ];
+    const thinChoiceCount = allImportedExercises.filter(
+      (ex) =>
+        (ex.type === 'multiple_choice' || ex.type === 'choose_correct_sentence') &&
+        new Set((ex.options || []).map((o) => String(o).trim().toLowerCase()).filter(Boolean)).size < 2
+    ).length;
+    if (thinChoiceCount > 0)
+      warnings.push(`فيه ${thinChoiceCount} سؤال اختيار من متعدد بأقل من اختيارين — راجعه وضيف اختيارات قبل الحفظ.`);
+    const thinOrderingCount = allImportedExercises.filter(
+      (ex) => ex.type === 'sentence_ordering' && (ex.tokens || []).length < 2
+    ).length;
+    if (thinOrderingCount > 0)
+      warnings.push(`فيه ${thinOrderingCount} سؤال ترتيب جملة بأقل من كلمتين — راجعه قبل الحفظ.`);
+    const blanklessFillCount = allImportedExercises.filter(
+      (ex) => ex.type === 'fill_blank' && !/_{2,}|\.{3}|…/.test(String(ex.question || ''))
+    ).length;
+    if (blanklessFillCount > 0)
+      warnings.push(`فيه ${blanklessFillCount} سؤال أكمل الفراغ من غير فراغ واضح (____) في السؤال — راجعه قبل الحفظ.`);
 
     if (
       sanitizedItems.length === 0 &&
@@ -1025,10 +1354,17 @@ export function validateAndParseLernstudioJson(
       );
     }
 
+    const sanitizedGrade = sanitizeImportedSetGrade(parsed.grade);
+    if (parsed.grade && !sanitizedGrade) {
+      warnings.push(
+        `الجريد المذكور في الكود («${capStr(parsed.grade, 50)}») مش جريد معروف — تم تجاهله، اختار الجريد الصح قبل الحفظ.`
+      );
+    }
+
     const newSet: Partial<LernstudioSet> = stripHeavyGrammarMediaForSync({
       title,
       topic,
-      grade: parsed.grade ? capStr(parsed.grade, 50) : undefined,
+      grade: sanitizedGrade,
       level,
       difficulty,
       series,
@@ -1089,8 +1425,50 @@ export function validateLernstudioSetForWorksheet(set: Partial<LernstudioSet>): 
     };
   }
 
-  const repairedItems = (set.items || []).map((item) => {
+  // R23 R30: junk rows (null / numeric german), an archived set and
+  // a B1 level all validated CLEAN, and article ' Der ' / plural ' '
+  // counted as present. Warn + drop junk + canonicalise the article.
+  const setAny = set as any;
+  // R23 R35: isArchived:'نعم'/status:'gelöscht' validated clean, while
+  // archivedAt:'لا' (negated stamp) warned on a live set.
+  const wsKey = (v: unknown) => typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  const wsFlag = (v: unknown) => v === true || v === 1 ||
+    ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
+      .includes(wsKey(v));
+  const wsStamp = (v: unknown) => (typeof v === 'number' && v > 0) ||
+    (typeof v === 'string' && v.trim() !== '' &&
+      !['false', 'no', 'off', '0', 'null', 'undefined', 'لا'].includes(wsKey(v)));
+  const gone = wsFlag(setAny.archived) || wsFlag(setAny.isArchived) ||
+    wsFlag(setAny.deleted) || wsFlag(setAny.isDeleted) ||
+    wsStamp(setAny.archivedAt) || wsStamp(setAny.deletedAt) ||
+    ['archived', 'is_archived', 'deleted', 'is_deleted',
+      'محذوف', 'مؤرشف', 'gelöscht', 'archiviert'].includes(wsKey(setAny.status));
+  if (gone) warnings.push('المجموعة مؤرشفة/محذوفة — لا تُستخدم في ورقة عمل جديدة.');
+  const levelMatch = String(setAny.level || '').trim().toUpperCase().match(/^([ABC])([12])/);
+  if (levelMatch && !(levelMatch[1] === 'A')) {
+    warnings.push('مستوى المجموعة أعلى من A2 — برنامج الأطفال بحد أقصى A2.');
+  }
+  const repairedItems = (set.items || []).flatMap((item) => {
+    if (!item || typeof item !== 'object'
+      || typeof (item as any).german !== 'string' || !(item as any).german.trim()) {
+      warnings.push('تم تجاهل عنصر تالف بدون كلمة ألمانية صالحة.');
+      repairedCount++;
+      return [];
+    }
     const newItem = { ...item };
+    const rawArticle = typeof newItem.article === 'string'
+      ? newItem.article.trim().toLowerCase() : '';
+    if (rawArticle && ['der', 'die', 'das'].includes(rawArticle)) {
+      newItem.article = rawArticle as typeof newItem.article;
+    } else if (newItem.article) {
+      warnings.push(`أرتيكل غير صالح "${String(newItem.article)}" للكلمة "${newItem.german}".`);
+      newItem.article = undefined;
+    }
+    if (typeof newItem.plural === 'string' && !newItem.plural.trim()) {
+      newItem.plural = undefined;
+    }
 
     if (newItem.exampleSentenceGerman && newItem.sentence4Elements) {
       if (!isSentence4ElementsValid(newItem.exampleSentenceGerman, newItem.sentence4Elements)) {
@@ -1116,7 +1494,7 @@ export function validateLernstudioSetForWorksheet(set: Partial<LernstudioSet>): 
       }
     }
 
-    return newItem;
+    return [newItem];
   });
 
   if (!isGrammar && repairedItems.length < 3) {

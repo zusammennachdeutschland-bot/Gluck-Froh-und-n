@@ -16,6 +16,7 @@ import { buildRestorePointSnapshot } from '../utils/restorePointUtils';
 import {
   storage,
   __setSimulatePrimaryDbForTests,
+  __setSimulatePrimaryDbWriteFailureForTests,
   __setStorageFailureHookForTests
 } from '../services/storageService';
 import {
@@ -288,7 +289,7 @@ async function runTests() {
   assert.equal(threw, true, 'F19: index-write failure must surface');
   assert.deepEqual(
     (await readAutoBackupSnapshotIndex()).map((m) => m.date),
-    ['2026-12-01', '2026-12-02'],
+    ['2026-12-02', '2026-12-01'],
     'F19: index must be unchanged after a failed index write'
   );
   assert.equal(await readAutoBackupSnapshotData('2026-12-01'), 'DATA-1', 'F19: data must survive a failed index write');
@@ -311,7 +312,7 @@ async function runTests() {
   assert.equal(threw, true, 'F19: data-remove failure must surface');
   assert.deepEqual(
     (await readAutoBackupSnapshotIndex()).map((m) => m.date),
-    ['2026-12-01', '2026-12-02'],
+    ['2026-12-02', '2026-12-01'],
     'F19: index entry must be restored after a failed data remove'
   );
   assert.equal(await readAutoBackupSnapshotData('2026-12-01'), 'DATA-1', 'F19: data must survive a failed data remove');
@@ -329,8 +330,23 @@ async function runTests() {
   const fullLen = JSON.stringify(records350).length;
   assert.ok(fullLen > stripped350Len, 'test setup: previews must add bulk');
 
-  // F8-1: strip previews FIRST — all 350 entries survive, nothing dropped.
+  // Team 2 (2026-12-21): with IndexedDB working, a full localStorage
+  // no longer truncates the registry at all — previews survive and no
+  // localStorage mirror is written. The F8 ladder below now pins the
+  // fallback for when IndexedDB itself fails.
   quotaLimitBytes = stripped350Len + 10_000;
+  const idbSave = await saveDownloadedFilesRegistry(records350);
+  assert.equal(idbSave.saved, true, 'Team2: registry saves to IndexedDB despite full localStorage');
+  assert.equal(idbSave.quotaDroppedCount, 0, 'Team2: nothing dropped when IndexedDB works');
+  assert.ok(
+    getDownloadedFilesRegistry().every((r) => r.previewDataUrl !== undefined),
+    'Team2: previews survive (no localStorage mirror to strip for)'
+  );
+  assert.equal(lsStore['gluck_downloaded_files_registry_v1'], undefined,
+    'Team2: no localStorage mirror written');
+  __setSimulatePrimaryDbWriteFailureForTests(true);
+
+  // F8-1: strip previews FIRST — all 350 entries survive, nothing dropped.
   assert.ok(quotaLimitBytes < fullLen, 'test setup: quota must reject the full registry');
   capturedEvents.length = 0;
   const keepAll = await saveDownloadedFilesRegistry(records350);
@@ -361,6 +377,8 @@ async function runTests() {
   assert.equal(evictedRegistry[0].id, 'file_0', 'F8: evicted registry must keep the newest entries first');
   assert.equal(evictedRegistry[149].id, 'file_149', 'F8: evicted registry must end at the 150th newest entry');
   console.log('✅ F8: eviction drops exactly 200 oldest and reports the count');
+
+  __setSimulatePrimaryDbWriteFailureForTests(false);
 
   // --- F20: redownload of a gone file reports stale ---
   quotaLimitBytes = Infinity;

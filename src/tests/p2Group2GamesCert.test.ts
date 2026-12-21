@@ -46,7 +46,9 @@ check('P2-1: finishWheelMatch reports nothing with 0 answered questions', () => 
   // finished and BEFORE any accuracy/onGameComplete computation.
   const finishAt = wheelSrc.indexOf('const finishWheelMatch');
   const guardAt = wheelSrc.indexOf('if (totalRef.current === 0) return;', finishAt);
-  const accuracyAt = wheelSrc.indexOf('const accuracy = totalRef.current', finishAt);
+  // Integrator: Team33 routed accuracy through computeWholeDeckAccuracy
+  // (whole-deck denominator); the guard-before-accuracy order is unchanged.
+  const accuracyAt = wheelSrc.indexOf('const accuracy = computeWholeDeckAccuracy(', finishAt);
   const reportAt = wheelSrc.indexOf('onGameComplete({', finishAt);
   assert.ok(finishAt >= 0 && guardAt > finishAt, 'finishWheelMatch must guard on 0 answered questions');
   assert.ok(accuracyAt > guardAt, 'guard must run before the accuracy computation');

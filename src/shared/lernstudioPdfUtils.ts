@@ -128,6 +128,11 @@ export function validateRenderedPages(
       canvasHeight: canvas?.height
     });
 
+    // R23 R15: NaN dimensions compared false everywhere — a broken
+    // render validated clean and shipped as a blank/clipped PDF.
+    if (!Number.isFinite(scrollH) || !Number.isFinite(clientH) || clientH <= 0) {
+      issues.push(`Page ${pageNum} has invalid dimensions (scrollHeight=${scrollH}px, clientHeight=${clientH}px).`);
+    }
     // 6px tolerance accommodates fractional subpixel layout variations on mobile WebViews
     if (scrollH > clientH + 6) {
       issues.push(`Page ${pageNum} overflows vertically (scrollHeight=${scrollH}px > clientHeight=${clientH}px).`);
@@ -153,6 +158,10 @@ export function validateRenderedPages(
     });
 
     if (canvas) {
+      if (!Number.isFinite(canvas.width) || !Number.isFinite(canvas.height)
+        || canvas.width <= 0 || canvas.height <= 0) {
+        issues.push(`Page ${pageNum} canvas has invalid dimensions (${canvas.width}x${canvas.height}).`);
+      }
       const actualRatio = canvas.width / Math.max(1, canvas.height);
       const ratioDiff = Math.abs(actualRatio - targetRatio) / targetRatio;
       if (ratioDiff > 0.005) {

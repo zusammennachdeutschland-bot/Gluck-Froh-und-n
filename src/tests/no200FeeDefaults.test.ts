@@ -66,26 +66,28 @@ check('migration: per-lesson group price default is 0, not 200', () => {
 });
 
 // ------------------------------------------------------------ report modal
+// Integrator finisher: pins updated to money22/money27-sanitised forms
+// (missing/boolean/negative money = 0); the no-invented-200 rule is unchanged.
 check('report modal: payment defaults are 0, not 200', () => {
   assert.ok(!reportModal.includes('|| 200'), 'LessonControlModal still contains || 200');
   assert.ok(
-    reportModal.includes('return selectedLesson?.amountPaid || selectedLesson?.amountDue || 0;'),
+    reportModal.includes('return Math.max(0, money22(selectedLesson?.amountPaid)) || Math.max(0, money22(selectedLesson?.amountDue));'),
     'paymentAmountInput initial state must fall back to 0'
   );
   assert.ok(
-    reportModal.includes('if (!st) return selectedLesson.amountDue || 0;'),
+    reportModal.includes('if (!st) return Math.max(0, money22(selectedLesson.amountDue));'),
     'collection fee without student must fall back to 0'
   );
   assert.ok(
-    reportModal.includes('return stPricing.pricePerSession || 0;'),
+    reportModal.includes('return Math.max(0, money22(stPricing.pricePerSession));'),
     'per-lesson collection fee must fall back to 0'
   );
   assert.ok(
-    reportModal.includes('pricing?.pricePerSession || 0;'),
+    reportModal.includes('Math.max(0, money22(pricing?.pricePerSession))'),
     'sync-effect default amount must fall back to 0'
   );
   assert.ok(
-    reportModal.includes('const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson?.amountDue || 0);'),
+    reportModal.includes('const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : Math.max(0, money22(selectedLesson?.amountDue));'),
     'toggle amount must fall back to 0'
   );
 });
@@ -94,7 +96,7 @@ check('report modal: payment defaults are 0, not 200', () => {
 check('add lesson: per-lesson group price default is 0, not 200', () => {
   assert.ok(!addLesson.includes('|| 200'), 'AddLessonModal still contains || 200');
   assert.ok(
-    addLesson.includes('(selectedGroup.pricePerSession || 0)'),
+    addLesson.includes('return Math.max(0, money22(group.pricePerSession));'),
     'new-lesson per-lesson price must fall back to 0'
   );
 });
@@ -105,15 +107,15 @@ check('start now: amountDue starts at 0 and every price fallback is 0', () => {
   assert.ok(!startNow.includes(': 200'), 'StartLessonNowModal still contains : 200');
   assert.ok(startNow.includes('let amountDue = 0;'), 'amountDue initializer must be 0');
   assert.ok(
-    startNow.includes('selectedGroup.monthlyPackagePrice || selectedGroup.pricePerSession || 0;'),
+    startNow.includes('amountDue = startLessonAmountDue(selectedGroup, false);'),
     'group amountDue must fall back to 0'
   );
   assert.ok(
-    startNow.includes('grp?.pricePerSession || grp?.monthlyPackagePrice || 0;'),
+    startNow.includes('amountDue = startLessonAmountDue(grp, true);'),
     'single-student amountDue must fall back to 0'
   );
   assert.ok(
-    startNow.includes('(pricing.pricePerSession || 0)'),
+    startNow.includes('const per = money27(pricing.pricePerSession);'),
     'offline instant per-lesson fee must fall back to 0'
   );
 });

@@ -86,6 +86,11 @@ function pick(source: any, keys: readonly string[]): any {
 /** Only inline/relative images may auto-load for students (#38). */
 export function isSafePublicImageUrl(value: unknown): boolean {
   const url = typeof value === 'string' ? value.trim() : '';
+  // R23 R11: '/\\evil.example/x.png' passed the '/'-prefix test yet
+  // browsers resolve it against a special-scheme base as
+  // https://evil.example/x.png — the #38 IP-leak gate, bypassed.
+  // Any backslash or whitespace/control anywhere disqualifies.
+  if (!url || /[\\\s\u0000-\u001f\u007f]/.test(url)) return false;
   return /^data:image\//i.test(url) || (url.startsWith('/') && !url.startsWith('//'));
 }
 

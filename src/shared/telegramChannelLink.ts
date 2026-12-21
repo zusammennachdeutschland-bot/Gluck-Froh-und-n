@@ -19,6 +19,37 @@ export function telegramChannelSlug(groupName: string): string {
     .slice(0, 64);
 }
 
+/**
+ * Review23 round20: the Python mirror's slugify_group_key does NOT
+ * plain-truncate — a slug over 64 chars gets a sha256 suffix, and a
+ * non-Latin-only (e.g. Arabic) group name gets 'unnamed-<hash>'. The
+ * plain slice above therefore looked up a doc that never exists for
+ * long/Arabic group names, silently dropping the invite link from
+ * reports. This async variant mirrors the Python key exactly (hash of
+ * the ORIGINAL name, utf8). Empty name stays '' — an unknown group
+ * must never look up a hash doc.
+ */
+export async function telegramChannelSlugKey(groupName: string): Promise<string> {
+  const name = String(groupName || '');
+  if (!name.trim()) return '';
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (slug && slug.length <= 64) return slug;
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(name));
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 8);
+    return slug ? `${slug.slice(0, 55).replace(/-+$/, '')}-${hex}` : `unnamed-${hex}`;
+  } catch {
+    // No WebCrypto (insecure context): old truncated behaviour.
+    return slug.slice(0, 64);
+  }
+}
+
 export function extractTelegramInviteLink(docData: unknown, studentId: string): string {
   if (!docData || typeof docData !== 'object') return '';
   const families = (docData as Record<string, unknown>).families;
@@ -26,7 +57,9 @@ export function extractTelegramInviteLink(docData: unknown, studentId: string): 
   const entry = (families as Record<string, unknown>)[studentId];
   if (!entry || typeof entry !== 'object') return '';
   const link = String((entry as Record<string, unknown>).inviteLink || '').trim();
-  return /^https:\/\/t\.me\//i.test(link) ? link : '';
+  // R23 R11: prefix-only test let 'https://t.me/+x\n<injected report
+  // line>' through verbatim into the parent report. Full match only.
+  return /^https:\/\/t\.me\/[A-Za-z0-9_+][A-Za-z0-9_+./-]*$/i.test(link) ? link : '';
 }
 
 /** Unanimous invite across students, or '' (bulk-report safety). */
@@ -61,7 +94,7 @@ export async function loadTelegramInviteLinks(args: {
       import('firebase/firestore'),
       import('./firebaseCloudSync')
     ]);
-    const slug = telegramChannelSlug(args.groupName || '');
+    const slug = await telegramChannelSlugKey(args.groupName || '');
     const keys = [
       ...(args.groupId ? [String(args.groupId)] : []),
       ...(slug ? [`name:${slug}`] : [])

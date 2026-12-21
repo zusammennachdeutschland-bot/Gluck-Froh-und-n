@@ -47,7 +47,7 @@ import { LernstudioTeachPage } from './LernstudioTeachPage';
 import { LernstudioWordsModal } from './LernstudioWordsModal';
 import { LernstudioHomeworkModal } from './LernstudioHomeworkModal';
 import { GameEffectsProvider } from './effects/GameEffectsOverlay';
-import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic, getLocalizedGrade, getLocalizedSetDescription, PROGRAM_GRADES, matchesGradeFilter } from '../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic, getLocalizedGrade, getLocalizedSetDescription, PROGRAM_GRADES, matchesGradeFilter, isLiveLernstudioSet } from '../../utils/lernstudioTranslations';
 import { DEFAULT_LERNSTUDIO_SETS } from '../../data/defaultLernstudioSets';
 import {
   SERIES_LIST,
@@ -84,6 +84,18 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
   // FIX165 #9: fingerprint ALL item content — sets differing only in
   // plural/conjugation/examples/english/article/difficulty inputs are
   // different sets, not duplicates (the hidden one was uneditable).
+  // R23 R13: imageUrl can be a multi-MB data URL — hash it (FNV-1a)
+  // instead of embedding it in every dedup key.
+  const imageHash = (v: unknown): string => {
+    const s = String(v || '');
+    if (!s) return '';
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return `img:${s.length}:${(h >>> 0).toString(36)}`;
+  };
   const wordParts = (set.items || [])
     .map((it: any) =>
       [
@@ -93,9 +105,17 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
         it.conjugation
           ? [it.conjugation.ich, it.conjugation.du, it.conjugation.er_sie_es, it.conjugation.wir, it.conjugation.ihr, it.conjugation.sie_Sie].join(',')
           : '',
-        (it.classifications || []).join(',')
+        (it.classifications || []).join(','),
+        // R23 R13: the remaining content-bearing item fields — sets
+        // differing only in syllables/image/emoji/mask/sentence/example
+        // collapsed into one card and the other was uneditable.
+        it.example, it.emoji, it.missingLetterWord,
+        (it.syllables || []).join(','),
+        (it.sentence4Elements || []).join(','),
+        imageHash(it.imageUrl)
       ]
-        .map((v) => String(v || '').trim().toLowerCase())
+        // NFC: an NFD re-import of the same set is the same set.
+        .map((v) => String(v || '').normalize('NFC').trim().toLowerCase())
         .join('␞')
     )
     .filter((p) => p.replaceAll('␞', '') !== '')
@@ -108,7 +128,7 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
   // (or explanations / custom exercises) are DIFFERENT sets — fingerprint
   // the actual content, not just topic/title metadata.
   const gc: any = set.grammarContent || {};
-  const norm = (v: unknown) => String(v || '').trim().toLowerCase();
+  const norm = (v: unknown) => String(v || '').normalize('NFC').trim().toLowerCase();
   // Review20 pass2 #12: fingerprint ALL content-bearing fields — rule
   // table/tip/summaries, exercise type/tokens/accepted answers/
   // explanation. Two sets differing only there are different sets.
@@ -134,14 +154,14 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
 // fingerprint, so a same-title set with different words is a different set.
 // A set with no content at all (empty import) falls back to its id, so two
 // distinct empty sets with the same title both stay visible.
-const normMeta = (v: unknown): string => String(v || '').trim().toLowerCase();
+const normMeta = (v: unknown): string => String(v || '').normalize('NFC').trim().toLowerCase();
 
 export function getLibraryDedupKey(
   set: Partial<LernstudioSet> | null | undefined,
   effectiveTeacher: string
 ): string {
   if (!set) return '';
-  const cleanTitleBase = (set.title || '').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
+  const cleanTitleBase = (set.title || '').normalize('NFC').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
   if (!cleanTitleBase) return '';
   const fingerprint = getSetContentFingerprint(set);
   // Review20 #9: built-ins dedupe by title + content too — two built-in
@@ -153,8 +173,8 @@ export function getLibraryDedupKey(
     // the id fallback below: distinct teacher empties stay visible.)
     return fingerprint ? `${cleanTitleBase}::builtin::${fingerprint}` : `${cleanTitleBase}::builtin::empty`;
   }
-  const teacherPart = (effectiveTeacher || '').toLowerCase() || set.id || '';
-  const metaPart = `${(set.level || '').toString().toLowerCase()}::${(set.grade || '').trim().toLowerCase()}::${(set.topic || '').trim().toLowerCase()}::${normMeta((set as any).series)}::${normMeta((set as any).edition)}::${normMeta((set as any).setKind)}::${normMeta((set as any).difficulty)}::${normMeta((set as any).assignedGroupId)}::${normMeta((set as any).description)}::${normMeta((set as any).category)}`;
+  const teacherPart = (effectiveTeacher || '').normalize('NFC').trim().toLowerCase() || set.id || '';
+  const metaPart = `${normMeta(set.level)}::${normMeta(set.grade)}::${normMeta(set.topic)}::${normMeta((set as any).series)}::${normMeta((set as any).edition)}::${normMeta((set as any).setKind)}::${normMeta((set as any).difficulty)}::${normMeta((set as any).assignedGroupId)}::${normMeta((set as any).description)}::${normMeta((set as any).category)}`;
   return fingerprint
     ? `${cleanTitleBase}::${teacherPart}::${metaPart}::${fingerprint}`
     : `${cleanTitleBase}::${teacherPart}::${metaPart}::id:${set.id || ''}`;
@@ -170,7 +190,7 @@ export function dedupeLibrarySets<T extends Partial<LernstudioSet>>(
   const seenKeys = new Set<string>();
   const out: T[] = [];
   for (const set of sets) {
-    if (!set || !set.id || set.isArchived) continue;
+    if (!set || !set.id || !isLiveLernstudioSet(set)) continue; // R23 R10 legacy/deleted
     if (seenIds.has(set.id)) continue;
     const key = getLibraryDedupKey(set, getTeacherName(set));
     if (key && seenKeys.has(key)) continue;
@@ -203,16 +223,22 @@ export function folderCreationContext(input: {
   };
   if (input.folderViewMode === 'book') {
     if (!input.selectedSeriesFolder || input.selectedSeriesFolder === MINE_FOLDER_ID) return {};
-    const stageGrade = input.selectedStageFolder?.match(/^grade(\d)$/);
+    // R23 R16: grade10 stage never matched the single-digit regex.
+    const stageGrade = input.selectedStageFolder?.match(/^grade(\d{1,2})$/);
     return {
       initialSeries: input.selectedSeriesFolder,
       ...(input.selectedStageFolder ? { initialEdition: input.selectedStageFolder } : {}),
       ...(stageGrade ? { initialGrade: gradeLabel(`grade_${stageGrade[1]}`) } : {})
     };
   }
+  // R23 R16: the 'mine' folder is not a series in grade mode either.
+  const gradeBookFolder =
+    input.selectedGradeBookFolder && input.selectedGradeBookFolder !== MINE_FOLDER_ID
+      ? input.selectedGradeBookFolder
+      : null;
   return {
-    ...(input.selectedGradeBookFolder ? { initialSeries: input.selectedGradeBookFolder } : {}),
-    ...(input.selectedGradeBookFolder && input.selectedStageFolder
+    ...(gradeBookFolder ? { initialSeries: gradeBookFolder } : {}),
+    ...(gradeBookFolder && input.selectedStageFolder
       ? { initialEdition: input.selectedStageFolder }
       : {}),
     ...(gradeLabel(input.selectedGradeFolder)
@@ -222,8 +248,10 @@ export function folderCreationContext(input: {
 }
 
 export function clampLibraryPage(currentPage: number, totalPages: number): number {
-  const safeTotal = Math.max(1, totalPages || 1);
-  return Math.min(Math.max(1, currentPage || 1), safeTotal);
+  // R23 R15: fractional/Infinity pages sliced the list at 2.5 / past end.
+  const safeTotal = Number.isFinite(totalPages) ? Math.max(1, Math.floor(totalPages)) : 1;
+  const safeCurrent = Number.isFinite(currentPage) ? Math.floor(currentPage) : 1;
+  return Math.min(Math.max(1, safeCurrent), safeTotal);
 }
 
 // OLD-C3 — main-library search. The homework picker already searches inside
@@ -259,12 +287,14 @@ export function matchesLibrarySearchQuery(
   if (
     Array.isArray(set.items) &&
     set.items.some(
+      // R23 R16: a null item row crashed library search.
       (it: any) =>
-        normalizeSearchText(it.german || '').includes(q) ||
-        normalizeSearchText(it.arabic || '').includes(q) ||
-        normalizeSearchText(it.english || '').includes(q) ||
-        normalizeSearchText(it.plural || '').includes(q) ||
-        normalizeSearchText(it.category || '').includes(q)
+        it &&
+        (normalizeSearchText(it.german || '').includes(q) ||
+          normalizeSearchText(it.arabic || '').includes(q) ||
+          normalizeSearchText(it.english || '').includes(q) ||
+          normalizeSearchText(it.plural || '').includes(q) ||
+          normalizeSearchText(it.category || '').includes(q))
     )
   ) {
     return true;
@@ -280,7 +310,12 @@ export function sortSetsNewestFirst<T extends Partial<LernstudioSet>>(sets: read
   return [...sets].sort((a, b) => {
     const aTime = a?.createdAt ? Date.parse(a.createdAt) : NaN;
     const bTime = b?.createdAt ? Date.parse(b.createdAt) : NaN;
-    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
+    // R23 R15: invalid dates sink BELOW every real date (epoch-0
+    // fallback ranked them above pre-1970 sets).
+    if (Number.isNaN(aTime) && Number.isNaN(bTime)) return 0;
+    if (Number.isNaN(aTime)) return 1;
+    if (Number.isNaN(bTime)) return -1;
+    return bTime - aTime;
   });
 }
 
@@ -292,10 +327,27 @@ export function sortSetsNewestFirst<T extends Partial<LernstudioSet>>(sets: read
 export const RECENT_SETS_STORAGE_KEY = 'dl_lernstudio_recent_sets';
 export const MAX_RECENT_SETS = 6;
 
+// R23 R15: one cleaning rule for record/load/save — trimmed, deduped,
+// capped. Duplicates/whitespace ids survived every path before and
+// the row showed the same set twice (or never resolved a padded id).
+const cleanRecentSetIds = (ids: readonly unknown[]): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids || []) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_RECENT_SETS) break;
+  }
+  return out;
+};
+
 export function recordRecentSetId(prevIds: readonly string[], setId: string): string[] {
   const id = (setId || '').trim();
-  if (!id) return [...prevIds];
-  return [id, ...prevIds.filter((x) => x !== id)].slice(0, MAX_RECENT_SETS);
+  if (!id) return cleanRecentSetIds(prevIds);
+  return cleanRecentSetIds([id, ...(prevIds || [])]);
 }
 
 export function loadRecentSetIds(): string[] {
@@ -306,7 +358,7 @@ export function loadRecentSetIds(): string[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, MAX_RECENT_SETS);
+    return cleanRecentSetIds(parsed);
   } catch {
     return [];
   }
@@ -316,7 +368,7 @@ export function saveRecentSetIds(ids: readonly string[]): void {
   try {
     const storage = (globalThis as any).localStorage as Storage | undefined;
     if (!storage) return;
-    storage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify([...ids].slice(0, MAX_RECENT_SETS)));
+    storage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify(cleanRecentSetIds(ids)));
   } catch {
     // Local-only history is best-effort; a full/blocked storage must never
     // break opening a set.
@@ -327,11 +379,15 @@ export function resolveRecentSets<T extends { id: string }>(
   recentIds: readonly string[],
   sets: readonly T[]
 ): T[] {
-  const byId = new Map(sets.map((s) => [s.id, s]));
+  // R23 R16: padded ids never resolved; null rows crashed the row.
+  const byId = new Map(
+    (sets || []).filter((s) => s && s.id).map((s) => [String(s.id).trim(), s])
+  );
   const out: T[] = [];
   const seen = new Set<string>();
-  for (const id of recentIds) {
-    if (seen.has(id)) continue;
+  for (const rawId of recentIds || []) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!id || seen.has(id)) continue;
     seen.add(id);
     const set = byId.get(id);
     if (set) out.push(set);
@@ -513,7 +569,7 @@ export const LernstudioView: React.FC<Props> = ({
     if (!resolvedMyName) return;
 
     sets.forEach((s) => {
-      if (!s || !s.id || s.isArchived || isBuiltinLernstudioSet(s)) return;
+      if (!s || !s.id || !isLiveLernstudioSet(s) || isBuiltinLernstudioSet(s)) return;
       if (s.createdByTeacherName?.trim()) return;
       // Army-learning #9: only stamp sets provably mine (uid matches).
       // Unattributed shared/imported sets are never claimed, and the
@@ -599,7 +655,7 @@ export const LernstudioView: React.FC<Props> = ({
       // `sets`, so a stale hash for one of them simply leaves the list open.
       setTeachPageSet((cur) => {
         if (cur && cur.id === id) return cur;
-        const found = (setsRef.current || []).find((s) => s.id === id);
+        const found = (setsRef.current || []).find((s) => s.id === id && isLiveLernstudioSet(s)); // R23 R10 dead set deep link
         return found || cur;
       });
     };
@@ -643,6 +699,26 @@ export const LernstudioView: React.FC<Props> = ({
 
   const [isWordsModalOpen, setIsWordsModalOpen] = useState(false);
   const [selectedSetForWordsModal, setSelectedSetForWordsModal] = useState<LernstudioSet | null>(null);
+  // Boody open_dictation_practice bridge (2026-12-21): the executor
+  // stamps a pending set id (sessionStorage, 30s) and fires an event;
+  // we open that set's words modal, which auto-opens dictation.
+  React.useEffect(() => {
+    const openPending = () => {
+      try {
+        const raw = sessionStorage.getItem('gluck_pending_dictation');
+        if (!raw) return;
+        const pend = JSON.parse(raw);
+        if (!pend?.setId || Date.now() - (pend.at || 0) > 30000) return;
+        const found = (setsRef.current || []).find((s) => s.id === pend.setId && isLiveLernstudioSet(s)); // R23 R10
+        if (!found) return;
+        setSelectedSetForWordsModal(found);
+        setIsWordsModalOpen(true);
+      } catch { /* bridge is best-effort */ }
+    };
+    openPending();
+    window.addEventListener('gluck-open-dictation', openPending);
+    return () => window.removeEventListener('gluck-open-dictation', openPending);
+  }, []);
 
   const [isHomeworkModalOpen, setIsHomeworkModalOpen] = useState(false);
   const [selectedSetForHomework, setSelectedSetForHomework] = useState<LernstudioSet | null>(null);
@@ -932,7 +1008,7 @@ export const LernstudioView: React.FC<Props> = ({
     // to show in raw insertion order, burying the set just created.
     () =>
       sortSetsNewestFirst(
-        sets.filter((s) => s && s.id && !s.isArchived && !isVerbGroupSet(s))
+        sets.filter((s) => s && s.id && isLiveLernstudioSet(s) && !isVerbGroupSet(s))
       ),
     [sets]
   );
@@ -1022,7 +1098,7 @@ export const LernstudioView: React.FC<Props> = ({
     const seenTitles = new Set<string>();
 
     return vocabSets.filter((set) => {
-      if (!set || !set.id || set.isArchived) return false;
+      if (!set || !set.id || !isLiveLernstudioSet(set)) return false;
 
       // Deduplicate by ID
       if (seenIds.has(set.id)) return false;
@@ -1368,6 +1444,9 @@ export const LernstudioView: React.FC<Props> = ({
       createdAt: new Date().toISOString(),
       updatedAt: Date.now()
     };
+    // R23 R10: legacy archive markers must not ride the fork either.
+    delete (forked as any).archived;
+    delete (forked as any).status;
     setSetToEdit(forked);
     setIsSetEditorOpen(true);
   };
@@ -2667,7 +2746,7 @@ export const LernstudioView: React.FC<Props> = ({
                 const hasGrammar = hasGrammarContent(set);
                 const rulesCount = set.grammarContent?.rules?.length || 0;
                 const grammarExCount = hasGrammar ? getGrammarLessonExercises(set).length : 0;
-                const assignedGroup = groups.find((g) => g.id === set.assignedGroupId);
+                const assignedGroup = groups.find((g) => g.id === set.assignedGroupId && !g.deleted && g.status !== 'archived' && (g as any).archived !== true); // R23 R10
                 const isCustom = !isBuiltinLernstudioSet(set);
                 const creatorTeacher = getEffectiveSetTeacherName(set);
                 const isNonOwned = isCustom && Boolean(set.createdByUid && activeAuthUid && set.createdByUid !== activeAuthUid);

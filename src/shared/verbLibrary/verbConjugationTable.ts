@@ -809,9 +809,11 @@ export function resolveStemPraesens(stemInfinitiveRaw: string): {
   forms: VerbPraesensForms;
   pattern: VerbValidationMetadata['conjugationPattern'];
 } {
-  const inf = stemInfinitiveRaw.trim().toLowerCase();
+  const inf = String(stemInfinitiveRaw || '').normalize('NFC').trim().toLowerCase();
 
-  if (EXACT_STEM_CONJUGATIONS[inf]) {
+  // R23 R13: own keys only — 'constructor'/'toString' resolved through
+  // the prototype chain and returned a function as the conjugation.
+  if (Object.prototype.hasOwnProperty.call(EXACT_STEM_CONJUGATIONS, inf)) {
     return EXACT_STEM_CONJUGATIONS[inf];
   }
 
@@ -820,7 +822,7 @@ export function resolveStemPraesens(stemInfinitiveRaw: string): {
     for (const prefix of INSEPARABLE_PREFIXES) {
       if (inf.startsWith(prefix)) {
         const remainder = inf.slice(prefix.length);
-        if (EXACT_STEM_CONJUGATIONS[remainder]) {
+        if (Object.prototype.hasOwnProperty.call(EXACT_STEM_CONJUGATIONS, remainder)) {
           const base = EXACT_STEM_CONJUGATIONS[remainder];
           return {
             forms: {
