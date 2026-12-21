@@ -153,7 +153,7 @@ check('P7: anchor is persisted on pay and set by the recurring modal', () => {
   const modal = read('src/components/finance/modals/AddFinanceRecurringModal.tsx');
   assert.ok((modal.match(/dueDayOfMonth,/g) || []).length >= 2, 'create+edit set the anchor');
   const inst = read('src/components/finance/FinanceInstallments.tsx');
-  assert.ok(inst.includes('advanceDueDateByFrequency(nextDue, inst.frequency, anchorDay)'),
+  assert.ok(inst.includes('advanceDueDateByFrequency(nextDue, freshest.frequency, anchorDay)'), // Team14: freshest record
     'installments anchor on firstDueDate');
 });
 

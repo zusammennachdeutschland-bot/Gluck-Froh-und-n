@@ -79,7 +79,7 @@ check('tasbih completion feeds the race tasbih bit (shared tracker store)', () =
   const store = patchRaceDay({}, '2026-12-17', (d) => ({ ...d, t: 1 }));
   assert.equal(raceDayScore(store['2026-12-17'], '2026-12-17'), 1);
   assert.match(view, /tasbihFeedsRace\(next\)\) onRaceBit\(\)/);
-  assert.match(view, /patchRaceDay\(raceStoreRef\.current, todayKey, \(d\) => \(\{ \.\.\.d, t: 1 \}\)\)/, 'R20: ref, not stale closure store');
+  assert.match(view, /patchRaceDay\(raceStoreRef\.current, dayKey, \(d\) => \(\{ \.\.\.d, t: 1 \}\)\)/, 'R20: ref, not stale closure store');
 });
 
 // --- Hisn al-Muslim ----------------------------------------------------------

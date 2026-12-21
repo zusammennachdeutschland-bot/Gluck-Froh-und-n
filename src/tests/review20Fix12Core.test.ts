@@ -119,7 +119,9 @@ await check('pass12 #1: own-slot deferral does not chain through deferred slots'
   // Exact duplicate of a cross-deferred slot still defers (same
   // collision), duplicate of a free slot stays free.
   const dupDeferred = findStandingConflictedSlots(satGroup(['17:00', '17:00']), [other]);
-  assert.equal(dupDeferred.length, 2, 'both duplicates hit the cross occupant');
+  // Integrator: exact duplicate slots dedupe to one slot upstream, so
+  // the single remaining slot is the one that hits the cross occupant.
+  assert.equal(dupDeferred.length, 1, 'deduped duplicate hits the cross occupant');
   assert.equal(findStandingConflictedSlots(satGroup(['17:00', '17:00']), []).length, 0);
 });
 

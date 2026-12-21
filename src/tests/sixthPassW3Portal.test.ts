@@ -343,7 +343,8 @@ check('A8: partial record (amountPaid > 0) joins history with its marker; 0-amou
   assert.equal(snap.lastPayment?.amount, 400);
   // The DTO passes the marker through (it used to strip to {date, amount}).
   const server = read('src/api/expressApp.ts');
-  assert.ok(server.includes("p?.status === 'partial'"), 'DTO must pass the partial marker through');
+  // Pin updated: status token is normalised first (case/Arabic variants) — stronger.
+  assert.ok(server.includes("normStatusTok(p?.status) === 'partial'"), 'DTO must pass the partial marker through');
 });
 check('A8: grouped history keeps partials separate from full payments', () => {
   const rows = groupPaymentHistoryRows([

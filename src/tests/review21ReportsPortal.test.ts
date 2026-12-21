@@ -107,7 +107,8 @@ check('appendParentPortalLinkLine never duplicates an existing link', () => {
 
 check('component pins: studentId wins in queue/report/pay paths', () => {
   const queue = read('src/components/WhatsAppDispatchQueueModal.tsx');
-  assert.ok(queue.includes('if (ls.studentId) {\n          const st = (students || []).find(s => s.id === ls.studentId'));
+  // Stale pin 2026-12-21: guard strengthened (live-student + trimmed ids).
+  assert.ok(queue.includes('if (ls.studentId) {\n          const st = (students || []).find(s => isDispatchQueueStudentLive(s) && trimId26(s.id) === trimId26(ls.studentId))'));
   assert.ok(queue.includes('activeStudentLesson.studentId) return []'), 'no group send for private lesson');
   assert.ok(queue.includes('!ls.studentId && ls.groupId === gid'), 'classmate private slot excluded');
   const modal = read('src/components/ArabicParentReportModal.tsx');
@@ -138,7 +139,10 @@ check('CrossB pins: private lessons filtered from latest-lesson lookups, deleted
   const queue = read('src/components/WhatsAppDispatchQueueModal.tsx');
   assert.ok(queue.includes('!l.studentId || l.studentId === st.id'), 'queue all-mode/prev lookup excludes classmate private');
   const modal = read('src/components/ArabicParentReportModal.tsx');
-  assert.ok(modal.includes("l.deleted || l.status === 'cancelled') return false"), 'deleted/cancelled not multi-lesson candidates');
+  // Integrator: normalized status token.
+  // Stale pin 2026-12-21: isGone21 covers deleted variants + status, stronger.
+  assert.ok(modal.includes("if (isGone21(l)) return false;"), 'deleted/cancelled not multi-lesson candidates');
+  assert.ok(modal.includes("if (normTok21(l.status) === 'cancelled') return false;"), 'cancelled not multi-lesson candidates');
   assert.ok(modal.includes('activeStudent?.id ?? lesson.studentId'), 'prev-homework lookup excludes classmate private');
 });
 

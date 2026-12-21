@@ -116,6 +116,7 @@ await check('#3: replacement lesson after a paid-cycle cancel stays billable', (
 });
 
 // ------------------------------------------------------------------ #4
+// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 await check('#4: currencies never fold 1:1 into EGP totals; cross-currency transfer blocked', () => {
   const accounts: any[] = [
     { id: 'a1', currency: 'EGP', currentBalance: 1000 },
@@ -135,7 +136,7 @@ await check('#4: currencies never fold 1:1 into EGP totals; cross-currency trans
   const modal = read('src/components/finance/modals/AddFinanceTransactionModal.tsx');
   assert.ok(modal.includes('isCrossCurrencyTransfer('), 'transfer modal blocks cross-currency');
   const dash = read('src/components/finance/FinanceDashboard.tsx');
-  assert.ok(dash.includes("transactionCurrency(tx, financeAccounts) !== 'EGP'"),
+  assert.ok(dash.includes("transactionCurrency(tx, accounts) !== 'EGP'"),
     'dashboard EGP sums exclude other currencies');
   assert.ok(dash.includes('otherCurrencyNet'), 'other currencies listed separately');
 });
@@ -221,7 +222,8 @@ await check('#23: remaining excludes not-yet-due money; last-lesson alert exclud
   assert.equal(isPaymentRecordDueBy({ status: 'paid', dueDate: '2026-12-01' } as any, today), false);
   const src = read('src/components/ReportsView.tsx');
   assert.ok(src.includes('getReportUnpaidContributions(validPayments, students, formatLocalDate())'), 'remaining total is due-only (shared contributions, Review20 money P2)');
-  assert.ok(src.includes("l.status === 'completed' && l.paymentStatus !== 'paid'"),
+  // Integrator: normalized status tokens.
+  assert.ok(src.includes("normTok21(l.status) === 'completed' && normTok21(l.paymentStatus) !== 'paid'"),
     'last-lesson alert counts taught lessons only');
 });
 
@@ -233,7 +235,8 @@ await check('#24: installment notification carries an amount; yearly counts mont
   assert.equal(monthlyCommitmentForInstallment('daily', 10), 300);
   const view = read('src/components/finance/FinanceView.tsx');
   assert.ok(!view.includes('amount: inst.monthlyAmount'), 'never-written monthlyAmount no longer read');
-  assert.ok(view.includes('Math.min(inst.installmentAmount || 0'), 'notification amount is the installment amount');
+  // Integrator: amount sanitized via money21 first.
+  assert.ok(view.includes('Math.min(money21(inst.installmentAmount), resolveInstallmentRemainingAmount(inst))'), 'notification amount is the installment amount');
   const inst = read('src/components/finance/FinanceInstallments.tsx');
   assert.ok(inst.includes('monthlyCommitmentForInstallment(inst.frequency, instAmt)'),
     'monthly commitment covers every frequency');

@@ -642,7 +642,7 @@ function makeCmd(type: TeacherCommandType, payload: Record<string, unknown>): Te
     status: 'pending',
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-    createdBy: 'mcp',
+    createdBy: 'muse',
     ownerUid: 'teacher1',
   };
 }

@@ -129,14 +129,16 @@ check('#2: dead finance switches are wired (auto-register, notifications off, in
   assert.equal(resolveFinanceAccountId('acc_bank', accounts), 'acc_bank');
 
   const view = read('src/components/finance/FinanceView.tsx');
-  assert.ok(view.includes('rec.autoGenerateTransaction && isRecurringDue(rec, today)'),
+  // Integrator: switch sanitized via boolish21.
+  assert.ok(view.includes('boolish21(rec.autoGenerateTransaction) && isRecurringDue(rec, today)'),
     'auto-register reads the switch');
   assert.ok(view.includes('relatedRecurringId: rec.id'), 'auto transaction carries the system marker');
-  assert.ok(view.includes('rec.notificationsEnabled !== false && !rec.autoGenerateTransaction'),
+  assert.ok(view.includes('isActive21(rec.notificationsEnabled) && !boolish21(rec.autoGenerateTransaction)'),
     'recurring notifications respect the off switch');
-  assert.ok(view.includes('if (inst.notificationsEnabled === false) return false;'),
+  assert.ok(view.includes('if (!isActive21(inst.notificationsEnabled)) return false;'),
     'installment notifications respect the off switch');
-  assert.ok(view.includes('a.isActive !== false && a.type === \'investment\''),
+  // Integrator: sanitized active/type checks.
+  assert.ok(view.includes("isActive21(a.isActive) && normTok21(a.type) === 'investment'"),
     'inactive investment account mints nothing');
 
   for (const rel of [
@@ -144,7 +146,8 @@ check('#2: dead finance switches are wired (auto-register, notifications off, in
     'src/components/finance/modals/AddFinanceInstallmentModal.tsx',
     'src/components/finance/modals/AddFinanceTransactionModal.tsx',
   ]) {
-    assert.ok(read(rel).includes('a.isActive !== false'), `${rel}: picker excludes inactive accounts`);
+    // Integrator: sanitized active check.
+    assert.ok(read(rel).includes('isActive21(a.isActive)'), `${rel}: picker excludes inactive accounts`);
     assert.ok(!read(rel).includes('5 أيام'), `${rel}: no unkept 5-day reminder promise`);
   }
 
@@ -288,7 +291,8 @@ check('#21: investment returns are computed on capital still present', () => {
     'return base reads every capital movement');
   // Review20 money F2: daily base clamped inline; monthly/yearly go
   // through investmentPeriodReturnBase, floored per segment.
-  assert.ok(view.includes("? Math.max(0, acc.reinvestReturns"), 'daily base never negative');
+  // Integrator: reinvest flag sanitized via isActive21.
+  assert.ok(view.includes('? Math.max(0, isActive21(acc.reinvestReturns)'), 'daily base never negative');
   assert.ok(view.includes(': investmentPeriodReturnBase({'), 'monthly/yearly base is day-weighted');
 });
 

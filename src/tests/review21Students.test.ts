@@ -180,9 +180,15 @@ Sunday|17:00
 // --- Source pins for component wiring --------------------------------------
 {
   const profile = src('../components/StudentProfileModal.tsx');
-  assert.ok(profile.includes("currentStudent.status === 'archived' && editStatus === 'archived'"),
+  // Integrator: effective-archived (wasArchived, incl. legacy
+  // archived:true) replaced the status-only check.
+  assert.ok(profile.includes("wasArchived && editStatus === 'archived'"),
     'archived re-save does not re-send status (group-restore batch preserved)');
-  assert.ok(profile.includes('l.deleted || l.status'), 'deleted lessons excluded from profile');
+  // Stale pin updated: profile lessons come from
+  // selectStudentProfileLessons — isGone26 (deleted AND archived
+  // variants) plus normalized cancelled — same exclusion, stronger.
+  assert.ok(profile.includes('if (!l || isGone26(l) || normTok26(l.status) === \'cancelled\') return false;'),
+    'deleted lessons excluded from profile');
   const groupProfile = src('../components/GroupProfileModal.tsx');
   assert.ok(groupProfile.includes('refuseArchivedGroup'), 'archived group enrolment/edit refused');
   assert.ok(groupProfile.includes('hasManualGender ? newStudentGender'), 'manual gender wins');
@@ -227,10 +233,14 @@ Sunday|17:00
   assert.ok(groupForm.includes('storedZoomLink') && groupForm.includes('presentPlatforms'),
     'CrossB: swapped/same-platform meeting links stored correctly');
   const studentProfile = src('../components/StudentProfileModal.tsx');
-  assert.ok(studentProfile.includes('!l.studentId || l.studentId === currentStudent.id'),
+  // Stale pins updated: ids are trimmed (trimId26) in
+  // selectStudentProfileLessons / selectGroupProfileLessons, so a
+  // padded classmate studentId cannot slip through — stronger.
+  assert.ok(studentProfile.includes('(!trimId26(l.studentId) || trimId26(l.studentId) === trimId26(student?.id))'),
     'CrossB: classmate private lesson not in student profile');
   const groupProfile = src('../components/GroupProfileModal.tsx');
-  assert.ok(groupProfile.includes('l.groupId === group.id && !l.studentId'),
+  assert.ok(groupProfile.includes('trimId26(l.groupId) === trimId26(groupId)')
+    && groupProfile.includes('&& !trimId26(l.studentId)'),
     'CrossB: private recordings not shared as group recordings');
   ok('CrossB neighbours');
 }

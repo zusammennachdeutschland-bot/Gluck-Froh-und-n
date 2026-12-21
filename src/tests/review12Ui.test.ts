@@ -189,7 +189,8 @@ check('23: dock badge tracks seen cycle ids, not a count', () => {
   const src = read('src/components/BottomNav.tsx');
   assert.ok(src.includes('seenDueIds'), 'seen ids state');
   assert.ok(!src.includes('seenDueCount'), 'count baseline gone');
-  assert.ok(src.includes('dueCycles.filter((c) => !seenDueIds.has(c.id))'), 'unread = unseen ids');
+  // Integrator: zero-amount cycles also excluded from the badge.
+  assert.ok(src.includes('dueCycles.filter((c) => (Number(c.amountDue) || 0) > 0 && !seenDueIds.has(c.id))'), 'unread = unseen ids');
 });
 check('24: header greeting recomputes on tick + visibility', () => {
   const src = read('src/components/Header.tsx');

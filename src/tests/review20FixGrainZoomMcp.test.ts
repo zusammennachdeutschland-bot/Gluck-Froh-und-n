@@ -297,7 +297,7 @@ async function main() {
         if (status === 'applied') throw new Error('PERMISSION_DENIED');
       },
       getCommand: async () => ({
-        id: 'cmd1', type: 'promote_students', status: 'pending', ownerUid: 'u1', createdBy: 'mcp',
+        id: 'cmd1', type: 'promote_students', status: 'pending', ownerUid: 'u1', createdBy: 'muse',
         payload: {}, createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 3600_000).toISOString()
       }) as any
@@ -306,7 +306,7 @@ async function main() {
     decidedStore: { load: () => ({}), save: () => {} }
   });
   (inbox as any).queue = [{
-    id: 'cmd1', type: 'promote_students', status: 'pending', ownerUid: 'u1', createdBy: 'mcp', payload: {},
+    id: 'cmd1', type: 'promote_students', status: 'pending', ownerUid: 'u1', createdBy: 'muse', payload: {},
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 3600_000).toISOString()
   }];

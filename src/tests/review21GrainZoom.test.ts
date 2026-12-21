@@ -200,7 +200,8 @@ assert.equal(isTerminalProcessingFailure({ status: 'failed', processingAttempts:
 assert.ok(!sanitizeLogText('see https://www.youtube.com/shorts/AbC12345678').includes('AbC12345678'));
 assert.ok(!sanitizeLogText('see https://dai.ly/k123abc').includes('k123abc'));
 assert.deepEqual(dmBudgetRemaining({ usedCount: -5, usedSeconds: Number.NaN }), { remainingCount: 15, remainingSeconds: 0 });
-assert.equal(dmBudgetFits({ usedCount: 0, usedSeconds: 0, durationSeconds: Number.NaN }), true);
+// Integrator: round18 — unknown duration cannot be proven to fit.
+assert.equal(dmBudgetFits({ usedCount: 0, usedSeconds: 0, durationSeconds: Number.NaN }), false);
 ok('mirror gate + budget/attempt/sanitize guards');
 
 // --- CrossC neighbours ---

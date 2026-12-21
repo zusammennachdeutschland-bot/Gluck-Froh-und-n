@@ -196,9 +196,13 @@ check('P2-18: banner prorates partially-overlapping pending records', () => {
 check('P3-37: Vodafone Cash DMY date is not misparsed as YMD', () => {
   const sms = (date: string) =>
     `تم استلام مبلغ 300 جنيه من رقم 01000000001 المسجل بإسم أحمد محمد على رقم محفظتك 01000000002. رصيدك الحالي: 1500.50 جنيه. تاريخ العملية: 14:42 ${date}. رقم العملية: 012345678901`;
-  const dmy = parseVodafoneCashSms('VF-Cash', sms('05-11-2026'), 0);
+  // Integrator: Team15 added a proximity window vs receive time
+  // (-90d/+2d) so a far-off message date cannot become paidDate;
+  // pass a realistic receive time instead of epoch 0.
+  const receivedAt = new Date(2026, 10, 5, 15, 0).getTime();
+  const dmy = parseVodafoneCashSms('VF-Cash', sms('05-11-2026'), receivedAt);
   assert.equal(dmy.ok && dmy.transfer.transferDateIso, '2026-11-05T14:42:00');
-  const ymd = parseVodafoneCashSms('VF-Cash', sms('26-11-05'), 0);
+  const ymd = parseVodafoneCashSms('VF-Cash', sms('26-11-05'), receivedAt);
   assert.equal(ymd.ok && ymd.transfer.transferDateIso, '2026-11-05T14:42:00');
 });
 

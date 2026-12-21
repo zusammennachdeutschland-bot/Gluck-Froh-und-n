@@ -125,10 +125,16 @@ async function run() {
 
   await check('24-1/2/3/6 DataHealth single scope, soft-deleted, busy/error, unique totals', () => {
     const s = read('src/components/DataHealthCenterModal.tsx');
-    assert.ok(s.includes('singleItemId ? l.id === singleItemId'), 'attendance/hw/exam single scope');
-    assert.ok(s.includes('l.deleted || !(l.status'), 'soft-deleted lessons excluded');
-    assert.ok(s.includes('pay.deleted || !isOrphan(pay.groupId)'), 'soft-deleted payments excluded');
-    assert.ok(s.includes('st.deleted || !isOrphan(st.groupId)'), 'soft-deleted students excluded');
+    // Integrator: scope predicate rewritten as (!singleItemId || ...)
+    // in every category; single-delete still honours singleItemId.
+    // Stale pin updated: single scope is now the shared inScope()
+    // predicate with trimmed ids (trimId33) used by attendance/hw/exam,
+    // and soft-delete checks are isDeletedRecord/isLiveActiveRecord
+    // (variant spellings, archived never purgeable) — stronger.
+    assert.ok(s.includes('(!singleItemId || trimId33(l.id) === trimId33(singleItemId))'), 'attendance/hw/exam single scope');
+    assert.ok(s.includes('!isDeletedRecord(l) && isOrphan(l.groupId)'), 'soft-deleted lessons excluded');
+    assert.ok(s.includes('!isDeletedRecord(pay) && isOrphan(pay.groupId)'), 'soft-deleted payments excluded');
+    assert.ok(s.includes('isLiveActiveRecord(st) && isOrphan(st.groupId)'), 'soft-deleted students excluded');
     assert.ok(s.includes('if (cleanupBusy) return;') && s.includes('setCleanupError('), 'busy guard + error');
     assert.ok(s.includes('disabled={cleanupBusy}'), 'confirm/cancel disabled while running');
     assert.ok(s.includes('const lessonIds = new Set<string>()'), 'unique orphan total');

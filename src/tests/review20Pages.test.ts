@@ -113,7 +113,10 @@ assert.ok(read('src/components/AiImportModal.tsx').includes('onBack={handleClose
   assert.ok(app.includes('soleOverlay.contains(topPage)'), 'ancestor STAY modal does not pre-empt its page');
   assert.ok(app.includes("actionId === 'DISMISS_WORSHIP'"), 'DISMISS_WORSHIP explicitly ignored');
   assert.ok(app.includes("case 'worship':"), 'deep-link worship case');
-  assert.ok(app.includes('setWorshipMasterEnabled(notificationSettings?.masterEnabled !== false)'), 'master switch wired to worship');
+  // R23 R30/R31: raw value to the worship parser — `!== false`
+  // coerced a persisted 'false'/'off'/0 back ON.
+  assert.ok(app.includes('setWorshipMasterEnabled(notificationSettings?.masterEnabled ?? null)'), 'master switch wired to worship');
+  assert.ok(!app.includes('notificationSettings?.masterEnabled !== false'), 'no !== false coercion left');
   const widget = read('src/services/widgetService.ts');
   assert.ok(widget.includes("'worship_widget_data'"), 'worship widget key cleared on wipe');
 }

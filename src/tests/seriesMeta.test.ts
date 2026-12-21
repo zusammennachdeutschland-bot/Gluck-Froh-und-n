@@ -211,8 +211,8 @@ assert.equal(getSetEdition(makeSet({ edition: '' })), undefined, 'empty edition 
 assert.equal(getSetEdition(makeSet({ edition: '   ' })), undefined, 'blank edition is undefined');
 assert.equal(
   getSetEdition(makeSet({ edition: 5 as unknown as string })),
-  undefined,
-  'non-string edition is undefined'
+  '5',
+  'numeric edition stringifies (R23 R29)'
 );
 assert.equal(getSetEdition(makeSet({})), undefined, 'missing edition is undefined');
 assert.equal(getSetEdition(null), undefined, 'null set has no edition');

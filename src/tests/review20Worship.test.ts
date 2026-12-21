@@ -300,7 +300,10 @@ await check('pass2 race cache: external wipe wins, no-storage unhealthy, pid sta
 await check('pass2 sync coalesce + master dedupe + partial native keeps Capacitor', () => {
   const sync = read('src/services/worship/worshipSync.ts');
   assert.ok(sync.includes('syncTrailing'), 'sync queue does not coalesce');
-  assert.ok(sync.includes('enabled !== effectiveBefore'), 'master no-change still syncs');
+  // Stale pin updated: raw value is parsed first (masterFlag:
+  // 'false'/'off'/0 variants), and the no-change dedupe compares the
+  // PARSED value — same dedupe, stronger (variant no-change also dedupes).
+  assert.ok(sync.includes('parsed !== effectiveBefore'), 'master no-change still syncs');
   assert.ok(sync.includes('nativeAdhanScheduled >= nativeAlarmsWanted'),
     'partial native schedule still silences Capacitor adhan');
   const view = read('src/components/WorshipView.tsx');

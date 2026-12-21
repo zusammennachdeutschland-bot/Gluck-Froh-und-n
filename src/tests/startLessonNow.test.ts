@@ -146,7 +146,8 @@ check('R1-7.6: LessonControl hides Grain/Zoom for a mistyped online lesson of an
     'R1-7/N22: LessonControl must compute effective online-ness from the shared helper'
   );
   assert.ok(
-    lessonUtilsSrc.includes("!(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
+    // Integrator: type tokens normalized (variant spellings).
+    lessonUtilsSrc.includes("!(isUntargetedGroupLesson && normToken(targetGroup?.type) === 'offline')"),
     'R1-7/N22: the shared helper keeps the rule — a group lesson of an offline group is never effectively online'
   );
   assert.ok(

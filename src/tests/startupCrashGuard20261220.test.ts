@@ -97,7 +97,9 @@ assert.equal(sanitizeIntegrationSyncState({ zoom: { updatedAt: 'x' } }), undefin
 assert.equal(sanitizeIntegrationSyncState([1, 2]), undefined);
 
 // Grain card cache: non-array recordingIds must not throw.
-assert.equal(buildGrainCardCacheKey('l1', 'rec1' as any), 'l1::');
+// Integrator: Team27 JSON-encoded the key ('::'/'+' joins collided
+// across lesson/id splits); non-array ids still degrade to [].
+assert.equal(buildGrainCardCacheKey('l1', 'rec1' as any), '["l1",[]]');
 assert.equal(getCachedGrainCard('l1', 'rec1' as any), null);
 assert.equal(getCachedGrainCard('l1', null as any), null);
 

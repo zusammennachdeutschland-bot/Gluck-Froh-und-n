@@ -42,12 +42,12 @@ await check('P2-1: no secret → legacy v1 key byte-for-byte (progress preserved
 
 await check('P2-1: with server secret → HMAC key, not computable from public ids', () => {
   const legacy = derivePortalCourseGuestKey('owner1', 'stu1', '');
-  const hmac = derivePortalCourseGuestKey('owner1', 'stu1', 'a-long-random-server-secret');
+  const hmac = derivePortalCourseGuestKey('owner1', 'stu1', 'a-long-random-server-secret-0123456789abcdef');
   assert.notEqual(hmac, legacy);
   assert.match(hmac, /^s[0-9a-f]{32}$/);
-  assert.equal(hmac, derivePortalCourseGuestKey('owner1', 'stu1', 'a-long-random-server-secret'));
-  assert.notEqual(hmac, derivePortalCourseGuestKey('owner1', 'stu2', 'a-long-random-server-secret'));
-  assert.notEqual(hmac, derivePortalCourseGuestKey('owner1', 'stu1', 'another-secret'));
+  assert.equal(hmac, derivePortalCourseGuestKey('owner1', 'stu1', 'a-long-random-server-secret-0123456789abcdef'));
+  assert.notEqual(hmac, derivePortalCourseGuestKey('owner1', 'stu2', 'a-long-random-server-secret-0123456789abcdef'));
+  assert.notEqual(hmac, derivePortalCourseGuestKey('owner1', 'stu1', 'another-long-random-secret-0123456789abcdef'));
   const src = read('src/api/expressApp.ts');
   assert.ok(src.includes('process.env.PORTAL_COURSE_GUEST_SECRET'));
   assert.ok(src.includes("crypto.createHmac('sha256', secret)"));
@@ -171,13 +171,20 @@ await check('P2-2: MCP regenerate refuses archived student, mints nothing', asyn
 
 await check('P2-2: profile + publisher archived guards (source)', () => {
   const modal = read('src/components/StudentProfileModal.tsx');
-  assert.ok(modal.includes("const portalArchived = currentStudent.status === 'archived'"));
+  // Stale pin updated: guard widened further to
+  // isStudentProfilePortalArchived = archived variants OR deleted
+  // variants (isDeleted26), not just deleted===true — stronger.
+  assert.ok(modal.includes('const portalArchived = isStudentProfilePortalArchived(currentStudent);'));
+  assert.ok(modal.includes('isStudentProfileArchived(student) || isDeleted26(student)'));
   assert.ok(modal.includes('if (portalArchived) return false;'), 'publish guard');
   assert.ok((modal.match(/if \(portalArchived\) return;/g) || []).length >= 2, 'create+regenerate guards');
   assert.ok(modal.includes('portalArchived ? ('), 'archived section renders instead of create/link actions');
   const pub = read('src/services/parentPortalSnapshotPublisher.ts');
   const nowAt = pub.indexOf('export async function publishParentPortalSnapshotForStudentNow');
-  const guardAt = pub.indexOf("status === 'archived'", nowAt);
+  // Stale pin updated: guard is archivedFlag34 || goneFlag34
+  // (archived AND deleted variant spellings/flags, not just
+  // status==='archived') — archived/deleted never publish, stronger.
+  const guardAt = pub.indexOf('if (archivedFlag34(student) || goneFlag34(student))', nowAt);
   const buildAt = pub.indexOf('buildParentPortalSnapshotForStudentWithMirrors(', nowAt);
   assert.ok(guardAt > nowAt && guardAt < buildAt, 'publisher refuses before building snapshot');
 });
@@ -272,23 +279,28 @@ await check('P2-3/P3-3: merge caps, outside-sibling, re-point, honest throws', (
   const svc = read('src/shared/parentPortalService.ts');
   assert.ok(svc.includes('MAX_PARENT_PORTAL_FAMILY_STUDENTS = 8'));
   assert.ok(svc.includes('ids.length > MAX_PARENT_PORTAL_FAMILY_STUDENTS'));
+  // Team30 (2026-12-21): the outside-sibling check moved INTO
+  // verifyFamilyMergeTokens (pure, unit-tested) and merge runs in one
+  // transaction re-verifying both docs; failure tracking is the
+  // partial-error detach result.
+  const tokenSrc = read('src/shared/parentPortalToken.ts');
   assert.ok(
-    svc.includes('!getFamilyStudentIds(keepDoc).every((id) => ids.includes(id))'),
-    'kept doc outside-sibling check'
+    tokenSrc.includes('!getFamilyStudentIds(keepDoc).every((id) => ids.includes(id))'),
+    'kept doc outside-sibling check inside verifyFamilyMergeTokens'
   );
-  assert.ok(svc.includes('{ studentIds: ids, studentId: ids[0] }'), 'primary re-pointed');
-  assert.ok(svc.includes('mergedRevokeFailed'), 'merge revoke failure tracked');
-  assert.ok(svc.includes('duplicateRevokeFailed'), 'duplicate revoke failure tracked');
+  assert.ok(svc.includes('studentIds: ids,'), 'family ids written');
+  assert.ok(svc.includes('studentId: ids[0]'), 'primary re-pointed');
+  assert.ok(svc.includes('cleanupFailed'), 'merge/duplicate detach failure tracked');
   assert.ok(svc.includes('الرابط القديم لسه شغال'), 'honest message names live old link');
   // throws happen after local map/republish in merge
   const mergeAt = svc.indexOf('export async function mergeParentPortalTokensIntoFamily');
   const localAt = svc.indexOf('setLocalParentPortalToken(id, keepToken)', mergeAt);
-  const throwAt = svc.indexOf('if (mergedRevokeFailed)', mergeAt);
+  const throwAt = svc.indexOf('if (cleanupFailed)', mergeAt);
   assert.ok(localAt > mergeAt && throwAt > localAt);
   const mgmt = read('src/pages/ParentPortalManagementPage.tsx');
   const confirmAt = mgmt.indexOf('const handleConfirmSiblings');
   const capAt = mgmt.indexOf('ids.length > 8', confirmAt);
-  const createAt = mgmt.indexOf('await createFor(id)', confirmAt);
+  const createAt = mgmt.indexOf('await createFor(id,', confirmAt);
   assert.ok(capAt > confirmAt && capAt < createAt, '>8 refused before creating tokens');
 });
 
@@ -314,8 +326,14 @@ await check('pass2 #2 service archived guard + report-modal guard', () => {
     'create + regenerate both guard in the service'
   );
   const modal = read('src/components/ArabicParentReportModal.tsx');
-  assert.ok(modal.includes("{ studentStatus: (activeStudent as { status?: string }).status }"));
-  assert.ok(modal.includes("status === 'archived'"), 'modal refuses archived before minting');
+  assert.ok(modal.includes("studentStatus: (activeStudent as { status?: string }).status"), 'modal passes status (Team30 also studentDeleted)');
+  // Stale pin updated: modal refuses via isArchived21 || isGone21
+  // (normalized/Arabic status, archived flags/stamps, deleted too)
+  // before minting, and passes studentArchived/studentDeleted to the
+  // service asserts — same refusal, stronger.
+  assert.ok(modal.includes('if (isArchived21(activeStudent) || isGone21(activeStudent))'),
+    'modal refuses archived before minting');
+  assert.ok(modal.includes('studentArchived: isArchived21(activeStudent)'));
 });
 
 await check('pass2 #6 student-target send + lesson map does not block parent report', async () => {

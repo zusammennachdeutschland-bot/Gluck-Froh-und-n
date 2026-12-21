@@ -230,7 +230,7 @@ async function run() {
     const java = read('android/app/src/main/java/com/glueck/app/ScheduleDayWidgetFactory.java');
     assert.ok(java.includes('parseTimeToMinutes(a.rawTime)'));
     assert.ok(!java.includes('a.rawTime.compareTo(b.rawTime)'));
-    assert.ok(read('src/services/widgetService.ts').includes('rawTime: formatTime(parseTime('));
+    assert.ok(read('src/services/widgetService.ts').includes('rawTime: formatTime(parseTimeForSort(')); // round5: corrupt time not clamped to 23:00
   });
 
   // ---------- 20: excluded OTA version vs post-download timers ----------

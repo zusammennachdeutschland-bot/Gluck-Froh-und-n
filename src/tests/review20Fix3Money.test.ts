@@ -127,7 +127,8 @@ check('#5: totals only grow for periods minted in this pass (contributions + ret
   assert.ok(!view.includes('bookedAmount'), 'existing-period amount no longer booked into totals');
   assert.ok(!view.includes('existingTx ? (existingTx.amount || 0) : dailyProfit'),
     'existing return no longer re-added to accumulatedReturns');
-  const contribAdd = view.indexOf('newContributions += Number(acc.recurringContributionAmount)');
+  // Integrator: contribution sanitized via money21.
+  const contribAdd = view.indexOf('newContributions += money21(acc.recurringContributionAmount)');
   const mintGuard = view.indexOf('if (!existingTx) {');
   assert.ok(mintGuard !== -1 && contribAdd > mintGuard, 'contribution total grows inside the mint branch');
   assert.ok(view.includes('newReturns += dailyProfit;'), 'return total grows only when minted');

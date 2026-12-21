@@ -133,6 +133,7 @@ function importText(overrides: {
   ok('27 unknown schedule day rejected with a named error');
 }
 
+// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 // 28: editing an 8/12-lesson group shows the package price.
 {
   const form = read('src/components/GroupForm.tsx');
@@ -140,8 +141,8 @@ function importText(overrides: {
     form.includes("useState<PaymentCycle>(isInitialPerLesson ? 'per_lesson' : 'monthly')"),
     'non-per-lesson cycles open in package mode'
   );
-  assert.ok(form.includes("initialData?.paymentCycle === '12_lessons' ? 12"), 'cycle length from paymentCycle');
-  assert.ok(form.includes("initialData?.paymentCycle === '8_lessons' ? 8"));
+  assert.ok(form.includes("normTok22(initialData?.paymentCycle) === '12_lessons' ? 12"), 'cycle length from paymentCycle');
+  assert.ok(form.includes("normTok22(initialData?.paymentCycle) === '8_lessons' ? 8"));
   // Package branch (price + cycle select) is what 'monthly' renders.
   assert.ok(form.includes("paymentCycle === 'monthly' ? ("), 'package pricing branch');
   ok('28 8/12-lesson group edits as a package, price visible');

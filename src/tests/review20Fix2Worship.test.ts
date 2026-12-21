@@ -182,8 +182,10 @@ check('P3-1/3/4/6/8/9/10 structural fixes present', () => {
   assert.ok(!view.includes('if (!verse && !verseError) return;'));
   // P3-10 tasbih reset hint + race Enter/confirm-clear.
   assert.ok(view.includes('تغيير الذكر أو الهدف بيبدأ عدّ الجولة من صفر'));
-  assert.ok(view.includes("if (e.key === 'Enter') e.currentTarget.blur();"));
-  assert.ok(view.includes('مسح الاسم هيخرجك من السباق'));
+  // Team36: editable race-name field is gone (forced «بودا»);
+  // exit copy is the honest local-exit confirm.
+  assert.ok(view.includes('اسمك في اللوحة (ثابت)'));
+  assert.ok(view.includes('اخرج من السباق'));
   // P3-7b/c settings neighbours.
   const settings = read('src/services/worship/worshipSettings.ts');
   assert.ok(settings.includes('snapToOptions'));

@@ -120,10 +120,12 @@ async function run() {
 
   // ---- Source pins: management create/regenerate publish + search label ----
   const mgmt = src('../pages/ParentPortalManagementPage.tsx');
-  assert.ok(mgmt.includes('const token = await createFor(studentId);') &&
+  // Integrator: create/regenerate now also pass the student's
+  // status/deleted so an archived/deleted student cannot get a link.
+  assert.ok(mgmt.includes('const token = await createFor(studentId, currentStudent(studentId)?.status, currentStudent(studentId)?.deleted, (currentStudent(studentId) as any)?.archived === true);') &&
     mgmt.includes('await publishNow(studentId, token)'),
     'creating a link publishes the snapshot immediately');
-  assert.ok(mgmt.includes('const token = await regenerateFor(studentId);'),
+  assert.ok(mgmt.includes('const token = await regenerateFor(studentId, currentStudent(studentId)?.status, currentStudent(studentId)?.deleted, (currentStudent(studentId) as any)?.archived === true);'),
     'regenerate re-stamps via publish');
   assert.ok(mgmt.includes('aria-label={t(\'search\')'), 'search input has a label, not placeholder-only');
 

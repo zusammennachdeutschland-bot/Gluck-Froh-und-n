@@ -185,20 +185,22 @@ async function run() {
   });
 
   // ---- broad-sync #7: auto-backup index lock ----
+  // Integrator: payloads carry a known backup section — Team25 now
+  // refuses unusable snapshot data ('{"a":1}' listed as restorable).
   await check('save/delete auto-backup race: index stays consistent', async () => {
     const snaps = await import('../services/autoBackupSnapshots');
     await snaps.saveAutoBackupSnapshot({
-      date: '2026-12-01', timestamp: 't1', data: '{"a":1}', retentionCount: 10
+      date: '2026-12-01', timestamp: 't1', data: '{"students":[]}', retentionCount: 10
     });
     await snaps.saveAutoBackupSnapshot({
-      date: '2026-12-02', timestamp: 't2', data: '{"b":2}', retentionCount: 10
+      date: '2026-12-02', timestamp: 't2', data: '{"groups":[]}', retentionCount: 10
     });
     // Fire delete + save concurrently; either order must leave a
     // listed snapshot restorable and the new one listed.
     await Promise.all([
       snaps.deleteAutoBackupSnapshot('2026-12-01'),
       snaps.saveAutoBackupSnapshot({
-        date: '2026-12-03', timestamp: 't3', data: '{"c":3}', retentionCount: 10
+        date: '2026-12-03', timestamp: 't3', data: '{"lessons":[]}', retentionCount: 10
       })
     ]);
     const metas = await snaps.listAutoBackupSnapshots();
@@ -210,7 +212,9 @@ async function run() {
     await storage.setItem(snaps.AUTO_BACKUP_HISTORY_INDEX_KEY, '{corrupt');
     await storage.flushPendingWrites();
     await assert.rejects(() => snaps.saveAutoBackupSnapshot({
-      date: '2026-12-04', timestamp: 't4', data: '{}', retentionCount: 10
+      // Integrator: usable payload, so the corrupt-index refusal is
+      // what rejects (Team25 unusable-data guard fires first on '{}').
+      date: '2026-12-04', timestamp: 't4', data: '{"students":[]}', retentionCount: 10
     }), /corrupt/);
     await assert.rejects(() => snaps.deleteAutoBackupSnapshot('2026-12-02'), /corrupt/);
   });

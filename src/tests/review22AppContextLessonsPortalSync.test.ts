@@ -115,12 +115,15 @@ check('cascade portal + calendar sync + revoke retry wiring', () => {
   const cascade = app.slice(app.indexOf('const cascadeDeleteGroup'), app.indexOf('// Student operations'));
   assert.ok(cascade.includes("status: 'archived' as const"), 'cascade stamps archived');
   assert.ok(cascade.includes("groupId: ''"), 'cascade clears groupId');
-  assert.ok(cascade.includes('revokePortalAccessForArchivedStudent(s.id)'), 'cascade revokes each');
+  assert.ok(cascade.includes('revokePortalAccessForArchivedStudents('), 'cascade revokes each (Team30 one-list bulk helper)');
   assert.ok(cascade.includes('requestPortalRepublish()'), 'cascade republishes for sweep retry');
   // Calendar series removal after session soft-delete: delete/archive/cascade (+ updateGroup).
   assert.ok((app.match(/triggerAutoCalendarSync\(\[id\]\)/g) || []).length >= 4, 'calendar sync in delete/archive/cascade/updateGroup');
   // Archive/delete student revokes republish (failed revoke retry).
-  assert.ok((app.match(/void revokePortalAccessForArchivedStudent\((id|studentId|s\.id)\);\s*\n\s*(requestPortalRepublish\(\)|}\);)/g) || []).length >= 3, 'revoke+republish sites');
+  // Team30: bulk sites use the plural helper and restore sites chain
+  // republish after the revoke lands (.then) — count every revoke site
+  // (singular or bulk) instead of one exact shape.
+  assert.ok((app.match(/void revokePortalAccessForArchivedStudents?\(/g) || []).length >= 8, 'revoke sites (singular + Team30 bulk)');
   const publisher = src('hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(publisher.includes('student.deleted || student.status ==='), 'publisher sweeps deleted like archived');
   assert.ok(publisher.includes('clean = await deleteParentPortalSnapshot(student.id)'), '!live branch deletes snapshot before clean');

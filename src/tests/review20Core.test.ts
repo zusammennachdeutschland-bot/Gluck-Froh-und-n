@@ -95,10 +95,10 @@ const ok = (name: string) => { n++; console.log(`✓ ${name}`); };
   assert.deepEqual(d.financeAccounts.map((a: any) => a.type), ['investment', 'credit']);
   assert.equal(d.financeTransactions[0].type, 'investment_return');
   assert.deepEqual([d.financeTransactions[1].type, d.financeTransactions[1].amount, d.financeTransactions[1].accountId], ['adjustment', -30, '']);
-  assert.equal(d.hodVisits[0].term, 'term2');
+  assert.equal(d.hodVisits[0].term, 'Term 2' /* Team35 canonical */);
   assert.equal(d.hodVisits[0].periodNumber, '3');
   assert.equal(d.hodVisits[0].updatedAt, Date.parse('2025-01-01T00:00:00Z'), 'data10 ISO updatedAt parsed, not now');
-  assert.equal(d.schoolSettings.currentTerm, 'term2');
+  assert.equal(d.schoolSettings.currentTerm, 'Term 2');
   assert.equal(d.schoolSettings.teachers[0].stage, 'prep');
   assert.deepEqual(d.schoolSettings.teachers[0].classes, ['5A']);
   assert.deepEqual(d.recentlyDeleted.groups[0].unlinkedStudentIds, ['st9']);
@@ -112,7 +112,7 @@ assert.equal(parseHumanNumber('١٥٠٠ جنيه'), 1500);
 assert.equal(parseHumanNumber('1,5'), 1.5);
 assert.ok(Number.isNaN(parseHumanNumber('abc')));
 assert.equal(parseUpdatedAt('1735689600000'), 1735689600000);
-assert.equal(normalizeTermValue('الفصل الدراسي الأول'), 'term1');
+assert.equal(normalizeTermValue('الفصل الدراسي الأول'), 'Term 1' /* Team35 canonical app term */);
 assert.equal(dedupeById([{ id: 'a' }, { id: 'a' }, { id: 'b' }]).length, 2);
 assert.equal(sanitizeStudentDocuments([{ url: 'https://x.test/a.pdf' }]).length, 1);
 ok('data7/10/11 helpers');
@@ -309,8 +309,8 @@ assert.equal(normalizeGrade('nonsense'), null);
   assert.ok(total <= 8_000_000, `avatar total capped: ${total}`);
   assert.equal(parseUpdatedAt(1735689600), 1735689600000, 'epoch seconds scaled');
   assert.equal(parseUpdatedAt('1735689600'), 1735689600000);
-  assert.equal(normalizeTermValue('الترم التاني'), 'term2');
-  assert.equal(normalizeTermValue('الفصل التاني'), 'term2');
+  assert.equal(normalizeTermValue('الترم التاني'), 'Term 2');
+  assert.equal(normalizeTermValue('الفصل التاني'), 'Term 2');
   const v = validateAndSanitizeBackupPayload({ version: '2.0.0', data: {
     financeAccounts: [{ id: 'a1', name: 'Cash', type: 'cash' }],
     financeTransactions: [

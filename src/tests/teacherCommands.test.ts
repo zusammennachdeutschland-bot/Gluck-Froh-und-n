@@ -108,7 +108,7 @@ function makeDoc(
     status: 'pending',
     createdAt: '2026-12-03T05:00:00.000Z',
     expiresAt: '2026-12-04T05:00:00.000Z',
-    createdBy: 'mcp-server',
+    createdBy: 'muse',
     ownerUid: 'teacher-uid-1',
     ...overrides,
   };
@@ -534,6 +534,7 @@ async function main(): Promise<void> {
         makeDoc('change_group_time', VALID_PAYLOADS.change_group_time, {
           id: 'cmd-old',
           createdAt: '2026-12-03T04:00:00.000Z',
+          expiresAt: '2026-12-04T04:00:00.000Z',
         }),
       ]);
       await flush();
@@ -566,7 +567,7 @@ async function main(): Promise<void> {
       const inbox = new TeacherCommandInbox(fakeCtx, { store, executor: exec.fn });
       inbox.start();
       store.emit([
-        makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { id: 'cmd-1', createdAt: '2026-12-03T04:00:00.000Z' }),
+        makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { id: 'cmd-1', createdAt: '2026-12-03T04:00:00.000Z', expiresAt: '2026-12-04T04:00:00.000Z' }),
         makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { id: 'cmd-2', createdAt: '2026-12-03T05:00:00.000Z' }),
       ]);
       await flush();

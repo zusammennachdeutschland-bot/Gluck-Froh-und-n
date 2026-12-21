@@ -407,11 +407,14 @@ await check('pass8 #3: core addStudent aligns (incl. just-created group); restor
   assert.ok(addGroup.includes('groupsRef.current = [...groupsRef.current'), 'addGroup writes ref synchronously');
   const addStudent = app.slice(app.indexOf('const addStudent = useCallback'), app.indexOf('const updateStudent = useCallback'));
   assert.ok(addStudent.includes('groupsRef.current'), 'addStudent sees just-created group');
-  assert.ok(addStudent.includes('alignStudentRecurrenceForGroup(studentData.scheduleRecurrence, assignedGroup.scheduleRecurrence)'), 'addStudent aligns to assigned group');
+  // Integrator: alignment now reads the LIVE assigned group (an
+  // archived/deleted group enrols ungrouped, never aligned to it).
+  assert.ok(addStudent.includes('alignStudentRecurrenceForGroup(studentData.scheduleRecurrence, liveAssignedGroup.scheduleRecurrence)'), 'addStudent aligns to assigned group');
   assert.ok(addStudent.includes('scheduleRecurrence: recurrenceAlignment.recurrence'), 'aligned label stored');
   const updateStudent = app.slice(app.indexOf('const updateStudent = useCallback'), app.indexOf('const cleanupDeletedStudentData'));
   assert.ok(updateStudent.includes('restoreAlignment'), 'restore alignment computed');
-  assert.ok(updateStudent.includes("existingStudent.status === 'archived'"), 'only archived->active aligns (deliberate edits untouched)');
+  // Integrator: effective-archived isArchivedRecord (legacy flag too).
+  assert.ok(updateStudent.includes('isArchivedRecord(existingStudent)'), 'only archived->active aligns (deliberate edits untouched)');
   assert.ok(updateStudent.includes('nextUpdates.scheduleRecurrence = restoreAlignment.recurrence'), 'aligned label written on restore');
   assert.ok(
     updateStudent.includes('بعد الاستعادة') && updateStudent.includes('after restore') && updateStudent.includes('angepasst'),

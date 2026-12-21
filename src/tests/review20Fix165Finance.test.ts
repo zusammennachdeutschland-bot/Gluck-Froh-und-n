@@ -218,8 +218,9 @@ check('29-P3 reinvest default: minting treats undefined as ON like the UI', () =
   const view = read('src/components/finance/FinanceView.tsx');
   assert.ok(!/acc\.reinvestReturns\s*\?/.test(view),
     'no truthy-only reinvest check left in minting');
-  assert.ok((view.match(/acc\.reinvestReturns !== false/g) || []).length >= 2,
-    'both minting sites use !== false');
+  // Integrator: undefined=ON via isActive21 at both minting sites.
+  assert.ok((view.match(/isActive21\(acc\.reinvestReturns\)/g) || []).length >= 2,
+    'both minting sites use isActive21 (undefined = ON)');
 });
 
 // ---- 04 P2/P3: string amounts + orphan transactions ----

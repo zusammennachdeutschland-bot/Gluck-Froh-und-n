@@ -8,6 +8,7 @@ import {
   deletePageImageRecord,
   serializePageImagesBundle,
   assertPageImagesBundleExportable,
+  computePageImageChecksum,
   PageImagesBundleExportError,
   MAX_PAGE_IMAGES_PER_BUNDLE,
   MAX_PAGE_IMAGES_BUNDLE_CHARS,
@@ -41,7 +42,9 @@ function fakeImage(id: string, base64Data: string) {
     base64Data,
     sizeBytes: Math.round((base64Data.length * 3) / 4),
     createdAt: 1,
-    checksum: 'x',
+    // R23 R30: export now refuses a stale/fake checksum (image_invalid)
+    // — the fixture must carry the real checksum like a stored record.
+    checksum: computePageImageChecksum(base64Data),
   };
 }
 function fakeBundle(images: ReturnType<typeof fakeImage>[]): PageImagesBundlePayload {

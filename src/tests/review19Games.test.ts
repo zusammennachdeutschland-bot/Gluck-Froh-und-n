@@ -75,7 +75,8 @@ const ult = read('../shared/components/games/LernstudioUltimateTicTacToeGame.tsx
 assert.ok(/\{matchVictory && \([\s\S]{0,300}SharedVictoryTrophyArt/.test(ult), 'ultimate trophy only on victory');
 assert.ok(ult.includes('setMatchVictory('), 'ultimate verdict set at match end');
 assert.ok(
-  ult.includes('decideUltimateTicTacToeMatchPassed({') && ult.includes("(args.opponentMode === 'pvp' && args.matchWinner !== null)"),
+  // Integrator: winner/mode normalized first (padded/cased restore).
+  ult.includes('decideUltimateTicTacToeMatchPassed({') && ult.includes("(mode === 'pvp' && winner !== null && winner !== undefined)"),
   'ultimate: AI win is never a victory, PvP either side can be'
 );
 assert.ok(!ult.includes('تعادل ملحمي'), 'draw is not praised as epic victory');

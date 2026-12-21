@@ -187,8 +187,11 @@ check('P3-49 unlink clears both slots when recording in both', () => {
 // P3-50: un-cancelling in place re-runs the picker effect.
 check('P3-50 picker effect depends on cancelled state', () => {
   const src = read('src/components/GrainTitlePicker.tsx');
+  // Stale pin updated: cancelled is now detected via
+  // normalizeModeToken(...) === 'cancelled' (variant/Arabic spellings
+  // also count) — same guard, stronger; dep array unchanged.
   assert.ok(
-    src.includes("selectedLesson.status === 'cancelled'") &&
+    src.includes("normalizeModeToken(selectedLesson.status) === 'cancelled'") &&
       /\}, \[selectedLesson\.id, isCancelledLesson\]\)/.test(src),
     'effect re-runs when cancelled flips'
   );

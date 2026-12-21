@@ -19,7 +19,10 @@ check('arabic search normalization used by neighbour pickers', () => {
 });
 check('12h time sort normalized at neighbour sites', () => {
   assert.ok((normalizeTime('10:00 AM') || '') < (normalizeTime('5:00 PM') || ''));
-  assert.ok(src('components/TodaysProgressTimeline.tsx').includes('(normalizeTime(a.time) || a.time)'));
+  // Integrator: timeline sorting moved into the shared
+  // getLessonsForDate/getPendingPastLessons helpers (they normalize
+  // dates/times); the component no longer sorts raw times itself.
+  assert.ok(src('components/TodaysProgressTimeline.tsx').includes('getPendingPastLessons'));
   assert.ok(src('components/ZoomIntegrationsManager.tsx').includes('(normalizeTime(a.startTime) || a.startTime)'));
   assert.ok(src('components/GroupWeeklySessionsPanel.tsx').includes('(normalizeTime(a.startTime) || a.startTime)'));
 });
