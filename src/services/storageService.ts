@@ -1,7 +1,10 @@
 import localforage from 'localforage';
 
 // Setup an in-memory storage fallback
-const memoryStore: Record<string, any> = {};
+// Review23 round6: null-prototype maps — a '__proto__'/'constructor'
+// storage key set the prototype / read back inherited members instead
+// of storing a value.
+const memoryStore: Record<string, any> = Object.create(null);
 
 let isLocalforageSupported = false;
 
@@ -34,10 +37,17 @@ export const HEAVY_EVICTABLE_LOCALSTORAGE_KEYS = [
   'dl_local_backup_data',
   'dl_restore_point_snapshot',
   'dl_lernstudio_sets',
+  'gluck_downloaded_files_registry_v1',
   'dl_web_scheduled_notifications'
 ];
 
 const LOCALFORAGE_ONLY_HEAVY_KEYS = new Set([
+  // Team 2 (2026-12-21): downloaded-files registry (up to 350 records
+  // with ~90 KB previews) — its localStorage mirror was one of the
+  // biggest quota consumers; IndexedDB holds the full registry and
+  // downloadedFilesService keeps only an in-memory sync view, with a
+  // preview-stripped localStorage ladder ONLY if IndexedDB fails.
+  'gluck_downloaded_files_registry_v1',
   'dl_auto_backup_history_snapshots',
   'dl_local_backup_data',
   // P1-4 (2026-12-15): the restore point is a full dataset; mirroring it
@@ -213,7 +223,7 @@ export const safeLocalStorageSetItem = (
   }
 };
 
-const writeDebounceTimers: Record<string, any> = {};
+const writeDebounceTimers: Record<string, any> = Object.create(null);
 
 // Real write debounce (P1-7): setItem used to clear timers that were never
 // set, so every write hit IndexedDB + a full JSON.stringify immediately.
@@ -245,13 +255,13 @@ interface PendingWrite {
   resolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
 }
 
-const pendingWrites: Record<string, PendingWrite> = {};
+const pendingWrites: Record<string, PendingWrite> = Object.create(null);
 
 // R13-48: bumped on every setItem/removeItem/clear for a key. getItem
 // captures it before its async primary read; if it changed while the
 // read was in flight, the value read is stale and must neither be
 // served nor cached over the newer memory value.
-const keyWriteGenerations: Record<string, number> = {};
+const keyWriteGenerations: Record<string, number> = Object.create(null);
 let storageClearGeneration = 0;
 const bumpKeyGeneration = (key: string): void => {
   keyWriteGenerations[key] = (keyWriteGenerations[key] || 0) + 1;
@@ -274,7 +284,7 @@ const keyGenerationOf = (key: string): string =>
 // while value B is queued+flushed for the same key used to let A land
 // AFTER B (primary, mirror and memory all regressed to A). Writes for
 // one key now run strictly in queue order; different keys stay parallel.
-const keyWriteChains: Record<string, Promise<void>> = {};
+const keyWriteChains: Record<string, Promise<void>> = Object.create(null);
 // P2-27: a clear() in progress — writes queued DURING it must land after
 // the wipe, not be deleted by it or resurrect wiped keys mid-clear.
 let storageClearBarrier: Promise<void> | null = null;
@@ -549,27 +559,61 @@ async function readDurableValue(
   return { found: false, value: null };
 }
 
-/** Stable (key-order-insensitive) equality for durable read-back.
- * Returns null when the values cannot be serialized for comparison
- * (circular/BigInt) — callers then fall back to presence only. */
+/** Key-order-insensitive equality for durable read-back.
+ * Returns null when the values cannot be compared (cycles) — callers
+ * then fall back to presence only.
+ * Review23 round7: the old JSON.stringify comparison called a Map
+ * equal to {} (both "{}"), a Set equal to any Set, NaN/Infinity
+ * equal to null, and dropped an own "__proto__" key entirely — a
+ * restore whose durable copy had lost those values still "verified".
+ * Compare structurally; only JSON-shaped loss the mirror is known to
+ * make (undefined-valued keys) is forgiven. */
 function durableValuesEqual(a: unknown, b: unknown): boolean | null {
-  if (a === b) return true;
-  const stable = (v: unknown): string | undefined => JSON.stringify(v, (_k, val) => {
-    if (val && typeof val === 'object' && !Array.isArray(val) && !(val instanceof Date)) {
-      const sorted: Record<string, unknown> = {};
-      for (const k of Object.keys(val).sort()) sorted[k] = val[k];
-      return sorted;
+  const seen = new WeakSet<object>();
+  const eq = (x: unknown, y: unknown): boolean | null => {
+    if (typeof x === 'number' && typeof y === 'number') {
+      return x === y || (Number.isNaN(x) && Number.isNaN(y));
     }
-    return val;
-  });
-  try {
-    const sa = stable(a);
-    const sb = stable(b);
-    if (sa === undefined || sb === undefined) return null;
-    return sa === sb;
-  } catch {
-    return null;
-  }
+    if (x === y) return true;
+    if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return false;
+    if (seen.has(x as object)) return null;
+    seen.add(x as object);
+    try {
+      if (x instanceof Date || y instanceof Date) {
+        return x instanceof Date && y instanceof Date && x.getTime() === y.getTime();
+      }
+      if (x instanceof Map || y instanceof Map) {
+        if (!(x instanceof Map) || !(y instanceof Map) || x.size !== y.size) return false;
+        for (const [k, v] of x) {
+          if (!y.has(k)) return false;
+          const r = eq(v, y.get(k));
+          if (r !== true) return r;
+        }
+        return true;
+      }
+      if (x instanceof Set || y instanceof Set) {
+        if (!(x instanceof Set) || !(y instanceof Set) || x.size !== y.size) return false;
+        for (const v of x) if (!y.has(v)) return false;
+        return true;
+      }
+      if (Array.isArray(x) !== Array.isArray(y)) return false;
+      if (Array.isArray(x) && (x as unknown[]).length !== (y as unknown[]).length) return false;
+      const xKeys = Object.keys(x as Record<string, unknown>)
+        .filter((k) => (x as Record<string, unknown>)[k] !== undefined);
+      const yKeys = Object.keys(y as Record<string, unknown>)
+        .filter((k) => (y as Record<string, unknown>)[k] !== undefined);
+      if (xKeys.length !== yKeys.length) return false;
+      for (const k of xKeys) {
+        if (!Object.prototype.hasOwnProperty.call(y, k)) return false;
+        const r = eq((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]);
+        if (r !== true) return r;
+      }
+      return true;
+    } finally {
+      seen.delete(x as object);
+    }
+  };
+  return eq(a, b);
 }
 
 export const storage = {
@@ -739,13 +783,17 @@ export const storage = {
    * (possibly corrupt/stale) mirror exists" (R13-21). */
   async hasPrimaryItem(key: string): Promise<boolean> {
     if (pendingWrites[key]) return true;
-    try {
-      if (simulatePrimaryDbForTests) return simulatedPrimaryDbStore.has(key);
-      if (isLocalforageSupported) {
-        const val = await localforage.getItem(key);
-        return val !== null && val !== undefined;
-      }
-    } catch { /* fall through */ }
+    // Review23 round13: a primary READ ERROR used to fall through to
+    // `false` — indistinguishable from "absent". Migration then
+    // copied the (possibly stale) localStorage mirror over the newer
+    // IndexedDB value it simply could not read. Throw instead; the
+    // only caller (migration) records the key for retry.
+    if (storageFailureHookForTests) storageFailureHookForTests('get', key);
+    if (simulatePrimaryDbForTests) return simulatedPrimaryDbStore.has(key);
+    if (isLocalforageSupported) {
+      const val = await localforage.getItem(key);
+      return val !== null && val !== undefined;
+    }
     return false;
   },
 
@@ -1021,10 +1069,16 @@ export const storage = {
     const considerHlc = (raw: unknown): void => {
       try {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && typeof parsed.pt === 'number' && Number.isFinite(parsed.pt)) {
+        // Round2-D: a poisoned HLC copy (pt=1e308 / counter beyond
+      // safe range) was preserved across the wipe verbatim and won
+      // every merge forever. Only plausible clock values survive
+      // (same bounds as hlcClock's HLC_MAX_PT_MS / HLC_MAX_COUNTER).
+      if (parsed && typeof parsed.pt === 'number' && Number.isFinite(parsed.pt)
+        && parsed.pt > 0 && parsed.pt <= Date.UTC(2100, 0, 1)) {
           const candidate = {
             pt: parsed.pt,
-            c: typeof parsed.c === 'number' && Number.isFinite(parsed.c) ? Math.max(0, parsed.c) : 0
+            c: typeof parsed.c === 'number' && Number.isFinite(parsed.c)
+              ? Math.min(1_000_000_000, Math.max(0, Math.floor(parsed.c))) : 0
           };
           if (!preservedHlc
             || candidate.pt > preservedHlc.pt
@@ -1059,16 +1113,45 @@ export const storage = {
         errors.push(e);
       }
     }
+    // Team24: preserved-key restore was fire-and-forget — a failed
+    // write silently orphaned the parked OTA bundle / Wi-Fi-only
+    // setting while the wipe reported success. Verify by read-back;
+    // failures fail the wipe loudly like the stores above (the HLC
+    // key is exempt when its primary-store restore below lands).
+    const preservedRestoreFailures: string[] = [];
     if (hasLocalStorageRuntime()) {
       try {
         localStorage.clear();
         for (const [k, v] of Object.entries(preserved)) {
-          try { localStorage.setItem(k, v); } catch { /* ignore */ }
+          try {
+            localStorage.setItem(k, v);
+            if (localStorage.getItem(k) !== v) preservedRestoreFailures.push(k);
+          } catch {
+            preservedRestoreFailures.push(k);
+          }
         }
       } catch (e) {
         console.warn('Error clearing localStorage:', e);
         errors.push(e);
       }
+    }
+    // Team6 2026-12-21: the Dexie cache DB ('gluck-cache-db') is a
+    // third store this wipe never touched. It now holds Grain
+    // recording metadata + Boody semantic vectors, so a danger-zone
+    // wipe / restore wipe left student-named recordings on device
+    // and stale matches resurrected after restore. Dynamic import
+    // keeps dexie out of storageService's static graph. A failed
+    // clear fails the wipe loudly, like the stores above; an absent
+    // IndexedDB has nothing to wipe.
+    try {
+      const { dexieCacheClearAll } = await import('./dexieCacheDb');
+      const dexieResult = await dexieCacheClearAll();
+      if (dexieResult === 'failed') {
+        errors.push(new Error('Dexie cache clear failed — cached recordings/memory may still be on device'));
+      }
+    } catch (e) {
+      console.warn('Error clearing Dexie cache:', e);
+      errors.push(e);
     }
     // R16-34: restore the HLC clock into the PRIMARY store too, not
     // only the localStorage seed — a quota-full localStorage restore
@@ -1085,17 +1168,29 @@ export const storage = {
         errors.push(e);
       }
     }
-    if (errors.length > 0) {
-      throw errors[0] instanceof Error
-        ? errors[0]
-        : new Error('Durable storage clear failed — wiped data may still be on device');
+    const fatalPreservedFailures = preservedRestoreFailures.filter(
+      (k) => !(k === HLC_KEY && preservedHlc)
+    );
+    if (fatalPreservedFailures.length > 0) {
+      errors.push(new Error(
+        `Preserved update state could not be restored after wipe: ${fatalPreservedFailures.join(', ')}`
+      ));
     }
-    // Clear memory store only once the durable wipe really landed.
+    // Round2-D: memory must clear even when a durable store failed.
+    // The other stores are already wiped by then; keeping the
+    // in-memory copy served the "erased" data for the rest of the
+    // session and any later write resurrected it into the cleared
+    // stores. The error still fails the wipe loudly below.
     for (const key in memoryStore) {
       delete memoryStore[key];
     }
     if (preservedHlc) memoryStore[HLC_KEY] = preservedHlc;
     confirmedInPrimaryDb.clear();
+    if (errors.length > 0) {
+      throw errors[0] instanceof Error
+        ? errors[0]
+        : new Error('Durable storage clear failed — wiped data may still be on device');
+    }
   }
 };
 
@@ -1119,8 +1214,19 @@ function sanitizePersistenceErrorMessage(err: unknown): string {
   return String(raw || 'Unknown storage persistence failure')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/grain_pat_[A-Za-z0-9._~+/=-]+/gi, 'grain_pat_[REDACTED]')
-    .replace(/(access_token|refresh_token|client_secret)=([^&\s]+)/gi, '$1=[REDACTED]')
+    // Round23: api_key=/password:/token= shapes leaked verbatim into
+    // diagnostics + console, and raw newlines forged extra log lines.
+    // Round24: JSON shape ("password":"…") has quotes around the
+    // label colon and value — the bare label regex missed it.
+    .replace(/\b(access_token|refresh_token|client_secret|api[_-]?key|password|passwd|secret|token)(["']?\s*[:=]\s*["']?)([^\s&,;"'}]+)/gi, '$1$2[REDACTED]')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .slice(0, 240);
+}
+
+function sanitizeDiagnosticLabel(value: unknown, maxLength: number): string {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .slice(0, maxLength);
 }
 
 export function recordStoragePersistenceFailure(
@@ -1129,11 +1235,12 @@ export function recordStoragePersistenceFailure(
   context?: string
 ): void {
   try {
-    const safeKey = String(key || 'unknown_key').slice(0, 120);
+    const safeKey = sanitizeDiagnosticLabel(key || 'unknown_key', 120);
+    const safeContext = context ? sanitizeDiagnosticLabel(context, 80) : '';
     const message = sanitizePersistenceErrorMessage(err);
     const entry: StoragePersistenceDiagnosticEntry = {
       key: safeKey,
-      ...(context ? { context: String(context).slice(0, 80) } : {}),
+      ...(safeContext ? { context: safeContext } : {}),
       message,
       recordedAt: new Date().toISOString()
     };
@@ -1141,7 +1248,7 @@ export function recordStoragePersistenceFailure(
     if (storagePersistenceDiagnostics.length > MAX_STORAGE_FAILURE_DIAGNOSTICS) {
       storagePersistenceDiagnostics.length = MAX_STORAGE_FAILURE_DIAGNOSTICS;
     }
-    console.warn(`[storage] Failed to persist "${safeKey}"${context ? ` (${context})` : ''}:`, message);
+    console.warn(`[storage] Failed to persist "${safeKey}"${safeContext ? ` (${safeContext})` : ''}:`, message);
   } catch {
     // Diagnostics recording must never throw or block callers
   }

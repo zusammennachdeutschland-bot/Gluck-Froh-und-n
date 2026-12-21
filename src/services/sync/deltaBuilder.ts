@@ -9,16 +9,40 @@ import {
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
 import { sanitizeEntityForGrainPrivacy } from '../grainService';
-import { parseTimestampMs } from './mergeEngine';
+import { parseTimestampMs, foldSyncedDigits, isDeletedSyncRecord } from './mergeEngine';
 
 // CROSS A: a huge-but-finite revision (1e308) poisoned watermarks
 // exactly like Infinity did, and a fractional revision (9.7) stayed
 // forever above its floored watermark (9). Only safe-integer
 // revisions count; fractional ones floor.
-function safeRevision(v: any): number {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
-  const floored = Math.floor(v);
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
+
+export function safeRevision(v: any): number {
+  // R29: numeric-string / Arabic-digit revision read 0, making the
+  // record unsendable by revision (same round-trip as timestamps).
+  const n = typeof v === 'string' && /^\d+(\.\d+)?$/.test(foldSyncedDigits(v.trim()))
+    ? Number(foldSyncedDigits(v.trim())) : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return 0;
+  const floored = Math.floor(n);
   return Number.isSafeInteger(floored) ? floored : 0;
+}
+
+// Review23 round4: watermark tables are two-level maps keyed by
+// peer/origin ids that arrive inside a peer payload. A crafted
+// {peerWatermarks:{__proto__:{x:5}}} polluted Object.prototype:
+// table['__proto__'] is the inherited prototype (truthy, so no fresh
+// bucket was created) and the origin assignment landed on it.
+// 'constructor'/'prototype' buckets pollute the same way one level
+// down. Real device ids are generated tokens, never these names.
+export function isDangerousWatermarkKey(key: unknown): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
 function parseRecordTimestampMs(record: any): number {
@@ -33,7 +57,7 @@ function isUnmodifiedBuiltinCurriculumSet(entityKey: string, record: any): boole
   if (entityKey !== 'lernstudioSets' || !record || typeof record.id !== 'string') return false;
   const isBuiltinId = record.id.startsWith('curric_') || record.id.startsWith('set_def_');
   if (!isBuiltinId) return false;
-  return !record.originRevision && !record.updatedByDeviceId && !record.createdByTeacherName && !record.deleted;
+  return !record.originRevision && !record.updatedByDeviceId && !record.createdByTeacherName && !isDeletedSyncRecord(record);
 }
 
 export interface RecordSendabilityInput {
@@ -77,7 +101,7 @@ export function isRecordSendableToPeer(
   }
   // M1: a record the peer explicitly deferred must be re-sent even when the
   // per-origin watermark already passed its revision.
-  if (input.forceIncludeIds?.has(record.id)) return true;
+  if (input.forceIncludeIds?.has(record.id) || input.forceIncludeIds?.has(String(record.id).trim())) return true;
   if (input.forceFull) return true;
 
   const originId = record.originDeviceId || input.localDeviceId || 'unknown';
@@ -86,7 +110,13 @@ export function isRecordSendableToPeer(
   // forever-newer (permanent pending) and an Infinity watermark made
   // revHigher permanently false. Only finite revisions count.
   const originRev = safeRevision(record.originRevision) || (recordTimeMs > 0 ? 1 : 0);
-  const peerLastSynced = Number.isFinite(input.peerLastSynced) ? (input.peerLastSynced || 0) : 0;
+  // Team7 2026-12-21: negative lastSynced made timeNewer always true.
+  // Review23 round2: a FUTURE lastSynced (corrupt import / peer clock
+  // far ahead) made timeNewer permanently false, so records whose
+  // revision the watermark had passed never re-sent. Treat it like
+  // no sync yet: one full transfer, then the stamp is rewritten.
+  const rawPeerLastSynced = Number.isFinite(input.peerLastSynced) ? Math.max(0, input.peerLastSynced || 0) : 0;
+  const peerLastSynced = rawPeerLastSynced > Date.now() + 5 * 60 * 1000 ? 0 : rawPeerLastSynced;
   const seenRevision = safeRevision(input.watermarkTable[input.targetPeerId]?.[originId]);
 
   // Multi-layer change detection to prevent missed sync:
@@ -99,7 +129,7 @@ export function isRecordSendableToPeer(
   const initialPeerTransfer = peerLastSynced === 0;
   // 4. Or tombstone / cancellation modified recently
   const isRecentTombstone =
-    (record.deleted || (record as any).status === 'cancelled') &&
+    (isDeletedSyncRecord(record) || normStatusTok((record as any).status) === 'cancelled') &&
     (peerLastSynced === 0 || recordTimeMs > (peerLastSynced - 60000));
 
   return revHigher || timeNewer || initialPeerTransfer || isRecentTombstone;
@@ -130,8 +160,10 @@ export function buildOutboundDelta(
   const isForceFull = !!options?.forceFull;
   const peerLastSynced = options?.peerLastSynced || 0;
 
-  for (const [key, items] of Object.entries(localData)) {
-    if (!Array.isArray(items)) continue;
+  for (const [key, items] of Object.entries(localData || {})) {
+    // Round8: a '__proto__' entity key assigned onto records set
+    // its prototype — totalCount counted records JSON never sent.
+    if (!Array.isArray(items) || isDangerousWatermarkKey(key)) continue;
 
     const filteredItems = items.filter((record) => {
       if (!record || !record.id) return false;
@@ -149,16 +181,33 @@ export function buildOutboundDelta(
     });
 
     if (filteredItems.length > 0) {
-      (records as any)[key] = filteredItems.map((item) => sanitizeEntityForGrainPrivacy(item));
-      totalCount += filteredItems.length;
+      // Team22: duplicate local ids rode the delta twice (and counted
+      // twice); keep the newer copy per trimmed id.
+      const byId = new Map<string, any>();
+      for (const item of filteredItems) {
+        if (typeof item.id !== 'string' || !item.id.trim()) continue;
+        const rid = item.id.trim();
+        const existing = byId.get(rid);
+        if (!existing
+          || parseRecordTimestampMs(item) > parseRecordTimestampMs(existing)
+          || (parseRecordTimestampMs(item) === parseRecordTimestampMs(existing)
+            && safeRevision((item as any).originRevision) >= safeRevision((existing as any).originRevision))) {
+          byId.set(rid, item);
+        }
+      }
+      const deduped = Array.from(byId.values());
+      (records as any)[key] = deduped.map((item) => sanitizeEntityForGrainPrivacy(item));
+      totalCount += deduped.length;
     }
   }
 
   const settingsList = Array.isArray(localData['settings']) ? (localData['settings'] as TeacherSettingsRecord[]) : [];
   const teacherSettings = settingsList.find(s => s && s.id === 'singleton_teacher_settings');
-  const purgedRecords = Array.isArray(teacherSettings?.recentlyDeleted?.purgedRecords)
+  // Team22: invalid tombstone entries ({id:''}) were sent as-is and
+  // counted as authority evidence below.
+  const purgedRecords = (Array.isArray(teacherSettings?.recentlyDeleted?.purgedRecords)
     ? teacherSettings!.recentlyDeleted!.purgedRecords!
-    : [];
+    : []).filter((t: any) => t && typeof t.id === 'string' && t.id.trim());
 
   // M1: never claim authoritative tombstones without evidence. An empty
   // purge list on first contact proves nothing — this device may simply
@@ -175,7 +224,9 @@ export function buildOutboundDelta(
   // Pairing/heartbeat stamps are set before any exchange and must not.
   const hasPriorExchangeWithPeer =
     options?.peerHasCompletedExchange === true ||
-    Object.keys(watermarkTable[targetPeerId] || {}).length > 0;
+    // Team22: a watermark table holding only poisoned values (Infinity/
+    // null from a corrupt import) is not exchange evidence.
+    Object.values(watermarkTable[targetPeerId] || {}).some((v) => safeRevision(v) > 0);
   const hasAuthoritativeTombstones = purgedRecords.length > 0 || hasPriorExchangeWithPeer;
 
   return {
@@ -226,7 +277,10 @@ export function splitDeltaByEntityType(delta: SyncDeltaPayload): SyncDeltaPayloa
     let currentBytes = 0;
     for (const item of items) {
       let itemBytes = 0;
-      try { itemBytes = JSON.stringify(item)?.length || 0; } catch { itemBytes = 0; }
+      // Round2-D: JSON .length counts UTF-16 code units — Arabic
+      // names/text are 2 bytes each in UTF-8, so chunks blew past
+      // the byte cap on the wire. Count real bytes.
+      try { itemBytes = utf8ByteLength(JSON.stringify(item) || ''); } catch { itemBytes = 0; }
       if (
         current.length > 0 &&
         (current.length >= SYNC_CHUNK_MAX_RECORDS || currentBytes + itemBytes > SYNC_CHUNK_MAX_BYTES)
@@ -273,6 +327,7 @@ export function splitDeltaByEntityType(delta: SyncDeltaPayload): SyncDeltaPayloa
  * later chunks winning; acks/deferrals union across chunks.
  */
 export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayload {
+  deltas = Array.isArray(deltas) ? deltas : [];
   const merged: SyncDeltaPayload = {
     ...(deltas[0] || {}),
     records: {},
@@ -289,32 +344,52 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
   for (const d of deltas) {
     if (!d) continue;
     for (const [key, items] of Object.entries(d.records || {})) {
+      // Round4: a '__proto__' entity key set merged.records' prototype
+      // instead of a bucket — the records vanished from every later
+      // Object.values/JSON pass. Entity keys are a fixed app list.
+      if (isDangerousWatermarkKey(key)) continue;
       if (!Array.isArray(items)) continue;
       const byId = new Map<string, any>();
       for (const existing of ((merged.records as any)[key] || [])) {
-        if (existing && existing.id) byId.set(existing.id, existing);
+        if (existing && typeof existing.id === 'string' && existing.id.trim()) byId.set(existing.id.trim(), existing);
       }
       for (const item of items) {
-        if (!item || !item.id) continue;
+        // Round8: whitespace-only ids all collapsed onto rid ''
+        // and merged into one record; non-string ids stringified
+        // objects into the same bucket.
+        if (!item || typeof item.id !== 'string' || !item.id.trim()) continue;
+        const rid = item.id.trim();
         // CROSS A: chunk order is not version order — an older copy
         // in a later chunk must not overwrite a newer record.
-        const existing = byId.get(item.id);
-        if (!existing) { byId.set(item.id, item); continue; }
+        const existing = byId.get(rid);
+        if (!existing) { byId.set(rid, item); continue; }
         const itemTime = parseRecordTimestampMs(item);
         const existingTime = parseRecordTimestampMs(existing);
-        if (itemTime > existingTime
-          || (itemTime === existingTime && safeRevision(item.originRevision) >= safeRevision(existing.originRevision))) {
-          byId.set(item.id, item);
+        const itemRev = safeRevision(item.originRevision);
+        const existingRev = safeRevision(existing.originRevision);
+        // Team22: on an exact time+revision tie a soft-deleted copy
+        // must beat a live one (chunk order decided before, so a
+        // deletion could resurrect depending on slice order).
+        const deletedWinsTie = itemTime === existingTime && itemRev === existingRev
+          && isDeletedSyncRecord(item) && !isDeletedSyncRecord(existing);
+        const liveLosesTie = itemTime === existingTime && itemRev === existingRev
+          && !isDeletedSyncRecord(item) && isDeletedSyncRecord(existing);
+        if (!liveLosesTie && (deletedWinsTie || itemTime > existingTime
+          || (itemTime === existingTime && itemRev > existingRev)
+          || (itemTime === existingTime && itemRev === existingRev && isDeletedSyncRecord(item) === isDeletedSyncRecord(existing)))) {
+          byId.set(rid, item);
         }
       }
       (merged.records as any)[key] = Array.from(byId.values());
     }
-    if (Array.isArray(d.appliedEventIds)) appliedEventIds.push(...d.appliedEventIds);
-    if (Array.isArray(d.deferredRecordIds)) deferredRecordIds.push(...d.deferredRecordIds);
+    // Round8: object/number ack ids rode into the merged delta and
+    // never matched a real event/record id downstream.
+    if (Array.isArray(d.appliedEventIds)) appliedEventIds.push(...d.appliedEventIds.filter((id) => typeof id === 'string' && id.trim()));
+    if (Array.isArray(d.deferredRecordIds)) deferredRecordIds.push(...d.deferredRecordIds.filter((id) => typeof id === 'string' && id.trim()));
     if (Array.isArray(d.purgedRecords)) {
       for (const tombstone of d.purgedRecords) {
-        if (!tombstone || !tombstone.id) continue;
-        const key = `${tombstone.type || ''}:${String(tombstone.id).trim()}`;
+        if (!tombstone || typeof tombstone.id !== 'string' || !tombstone.id.trim()) continue;
+        const key = `${typeof tombstone.type === 'string' ? tombstone.type : ''}:${tombstone.id.trim()}`;
         const existing = purgedByKey.get(key);
         // R21-sync: numeric-string / seconds-epoch stamps Date.parse
         // to NaN here, so a NEWER tombstone lost to an older chunk's.
@@ -330,15 +405,17 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
     }
     if (Array.isArray(d.syncEvents)) {
       for (const evt of d.syncEvents) {
-        if (evt && evt.id && !syncEventById.has(evt.id)) syncEventById.set(evt.id, evt);
+        if (evt && typeof evt.id === 'string' && evt.id.trim() && !syncEventById.has(evt.id)) syncEventById.set(evt.id, evt);
       }
     }
     if (d.hasAuthoritativeTombstones === true) hasAuthoritativeTombstones = true;
     if (d.peerWatermarks && typeof d.peerWatermarks === 'object') {
       for (const [peerId, origins] of Object.entries(d.peerWatermarks)) {
+        if (isDangerousWatermarkKey(peerId)) continue;
         if (!origins || typeof origins !== 'object') continue;
         if (!mergedWatermarks[peerId]) mergedWatermarks[peerId] = {};
         for (const [originId, rev] of Object.entries(origins as Record<string, number>)) {
+          if (isDangerousWatermarkKey(originId)) continue;
           const safeRev = safeRevision(rev);
           if (!safeRev) continue;
           mergedWatermarks[peerId][originId] = Math.max(mergedWatermarks[peerId][originId] || 0, safeRev);
@@ -353,6 +430,12 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
   if (appliedEventIds.length > 0) merged.appliedEventIds = Array.from(new Set(appliedEventIds));
   if (deferredRecordIds.length > 0) merged.deferredRecordIds = Array.from(new Set(deferredRecordIds));
   delete (merged as any).chunk;
+  // Team22: metadata kept the FIRST chunk's count, under-reporting
+  // every chunked exchange. Report the actual merged record count.
+  merged.metadata = {
+    ...(merged.metadata || {}),
+    totalEntitiesCount: countDeltaRecords(merged)
+  };
   return merged;
 }
 
@@ -411,6 +494,11 @@ export function assessChunkedResponseCompleteness(
   for (let i = 0; i < total; i++) {
     if (!indices.has(i)) missingIndices.push(i);
   }
+  // Round8: more slices than the agreed total (a duplicated index
+  // alongside full coverage) is two sets interleaved, not complete.
+  if (chunked.length > total) {
+    return { complete: false, total, missingIndices, inconsistent: true };
+  }
   return { complete: missingIndices.length === 0, total, missingIndices, inconsistent: false };
 }
 
@@ -424,10 +512,20 @@ export function assessChunkedResponseCompleteness(
 export const SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD = 250;
 
 /** Approximate JSON size of a delta's payload parts. */
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+function utf8ByteLength(text: string): number {
+  if (utf8Encoder) return utf8Encoder.encode(text).length;
+  // Fallback: 2 bytes per non-ASCII code unit is a safe over-estimate
+  // for chunking purposes (never under-counts Arabic).
+  let n = 0;
+  for (let i = 0; i < text.length; i++) n += text.charCodeAt(i) < 128 ? 1 : 2;
+  return n;
+}
+
 export function estimateDeltaBytes(delta: SyncDeltaPayload): number {
   let bytes = 0;
   const add = (v: unknown) => {
-    try { bytes += JSON.stringify(v)?.length || 0; } catch { /* unserializable: ignore */ }
+    try { bytes += utf8ByteLength(JSON.stringify(v) || ''); } catch { /* unserializable: ignore */ }
   };
   for (const items of Object.values(delta?.records || {})) {
     if (Array.isArray(items)) items.forEach(add);
@@ -460,14 +558,20 @@ export function updateWatermarks(
   const newTable: PeerWatermarkTable = JSON.parse(JSON.stringify(currentTable || {}));
   // CROSS A: sanitize pre-existing poisoned watermarks too (JSON
   // round-trip turns Infinity into null, huge finite stays huge).
-  for (const peer of Object.values(newTable)) {
+  for (const [peerId, peer] of Object.entries(newTable)) {
+    // Round4: strip pre-poisoned dangerous buckets/origins too — a
+    // persisted '__proto__' bucket re-armed the pollution on the
+    // next two-level assignment.
+    if (isDangerousWatermarkKey(peerId)) { delete newTable[peerId]; continue; }
     if (!peer || typeof peer !== 'object') continue;
     for (const originId of Object.keys(peer)) {
+      if (isDangerousWatermarkKey(originId)) { delete (peer as any)[originId]; continue; }
       const safe = safeRevision((peer as any)[originId]);
       if (safe) (peer as any)[originId] = safe; else delete (peer as any)[originId];
     }
   }
 
+  if (isDangerousWatermarkKey(targetPeerId)) return newTable;
   if (!newTable[targetPeerId]) {
     newTable[targetPeerId] = {};
   }
@@ -480,7 +584,7 @@ export function updateWatermarks(
     // R21-sync: never persist an Infinity/NaN watermark — it made
     // every later record from that origin unsendable by revision.
     const safeRev = safeRevision(originRev);
-    if (originId && safeRev) {
+    if (originId && !isDangerousWatermarkKey(originId) && safeRev) {
       const currentValue = safeRevision(newTable[targetPeerId][originId]);
       newTable[targetPeerId][originId] = Math.max(currentValue, safeRev);
     }
@@ -497,7 +601,12 @@ export function resetWatermarksForPeer(
   targetPeerId: string
 ): PeerWatermarkTable {
   const newTable: PeerWatermarkTable = JSON.parse(JSON.stringify(currentTable || {}));
-  newTable[targetPeerId] = {};
+  // Round4: resetting '__proto__' set the table's prototype instead
+  // of a bucket; dangerous buckets are poison, drop them.
+  for (const peerId of Object.keys(newTable)) {
+    if (isDangerousWatermarkKey(peerId)) delete newTable[peerId];
+  }
+  if (!isDangerousWatermarkKey(targetPeerId)) newTable[targetPeerId] = {};
   return newTable;
 }
 
@@ -556,12 +665,14 @@ export function calculatePendingOutbox(
       if (isUnsynced) {
         entityPendingCount++;
         
-        let title = (record as any).name || (record as any).title || (record as any).id || 'Record';
+        const safeTitleText = (v: any): string => (typeof v === 'string' ? v : '');
+        let title = safeTitleText((record as any).name) || safeTitleText((record as any).title) || String((record as any).id || 'Record');
         if (entityType === 'settings') {
           title = 'Teacher Profile & Settings';
         } else if (entityType === 'todos') {
           const todo = record as any;
-          title = `Task: ${todo.text ? (todo.text.length > 30 ? todo.text.substring(0, 30) + '...' : todo.text) : (todo.id || 'Todo')}`;
+          const todoText = typeof todo.text === 'string' ? todo.text : '';
+          title = `Task: ${todoText ? (todoText.length > 30 ? todoText.substring(0, 30) + '...' : todoText) : (todo.id || 'Todo')}`;
         } else if (entityType === 'hodStudents') {
           title = (record as any).nameAr || (record as any).nameEn || (record as any).name || 'HOD German Student';
         } else if (entityType === 'hodComplaints') {
@@ -575,11 +686,11 @@ export function calculatePendingOutbox(
         } else if (entityType === 'schoolNotes') {
           const noteType = (record as any).type || 'note';
           const target = (record as any).studentName || (record as any).className || 'Lesson';
-          title = `Note (${noteType} - ${target}): ${((record as any).text || '').substring(0, 25)}`;
+          title = `Note (${noteType} - ${target}): ${(typeof (record as any).text === 'string' ? (record as any).text : '').substring(0, 25)}`;
         } else if (entityType === 'lessons') {
           const lesson = record as any;
           const lTitle = lesson.groupName || lesson.subjectName || lesson.studentName || 'Lesson';
-          const isCancelled = lesson.status === 'cancelled';
+          const isCancelled = normStatusTok(lesson.status) === 'cancelled';
           const dateStr = lesson.date ? ` (${lesson.date}${lesson.startTime ? ' ' + lesson.startTime : ''})` : '';
           title = isCancelled 
             ? `🚫 Cancelled Session: ${lTitle}${dateStr}` 
@@ -608,7 +719,7 @@ export function calculatePendingOutbox(
           title,
           originRevision: originRev,
           updatedAt,
-          isDeleted: !!record.deleted
+          isDeleted: isDeletedSyncRecord(record)
         });
 
         if (oldestPendingTimestamp === null || updatedAt < oldestPendingTimestamp) {

@@ -13,6 +13,19 @@ export interface BenchmarkMetrics {
   performanceGrade: 'OPTIMAL' | 'ACCEPTABLE' | 'DEGRADED';
 }
 
+/** Round16: every phase counts toward the grade; junk time is degraded. */
+export function gradeSyncBenchmark(
+  deltaBuildTimeMs: number,
+  mergeExecutionTimeMs: number,
+  outboxCalculationTimeMs: number
+): BenchmarkMetrics['performanceGrade'] {
+  const times = [deltaBuildTimeMs, mergeExecutionTimeMs, outboxCalculationTimeMs];
+  if (times.some((t) => !Number.isFinite(t) || t < 0)) return 'DEGRADED';
+  if (times.every((t) => t < 50)) return 'OPTIMAL';
+  if (times.every((t) => t < 150)) return 'ACCEPTABLE';
+  return 'DEGRADED';
+}
+
 /**
  * Runs a performance and reliability stress test against the synchronization engine.
  * Simulates: 500 Students, 1000 Lessons, 500 Payments, 50 Groups across 5 devices.
@@ -149,10 +162,7 @@ export function runSyncStressBenchmark(): BenchmarkMetrics {
 
   const totalEntities = groups.length + students.length + lessons.length + payments.length;
 
-  const performanceGrade = 
-    (deltaBuildTimeMs < 50 && mergeExecutionTimeMs < 50 && outboxCalculationTimeMs < 50) 
-      ? 'OPTIMAL' 
-      : (deltaBuildTimeMs < 150 ? 'ACCEPTABLE' : 'DEGRADED');
+  const performanceGrade = gradeSyncBenchmark(deltaBuildTimeMs, mergeExecutionTimeMs, outboxCalculationTimeMs);
 
   return {
     totalEntities,

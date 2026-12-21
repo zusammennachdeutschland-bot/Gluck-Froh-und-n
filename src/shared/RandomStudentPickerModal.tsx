@@ -28,7 +28,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   const [customInput, setCustomInput] = useState('');
   const candidates = [
     ...(rosterHidden ? [] : students || [])
-      .filter((s) => s && s.status !== 'archived' && !(s as any).deleted && s.name?.trim())
+      .filter((s) => s && s.status !== 'archived' && (s as any).archived !== true && !(s as any).deleted && s.name?.trim())
       .map((s) => s.name),
     ...manualCandidates
   ];

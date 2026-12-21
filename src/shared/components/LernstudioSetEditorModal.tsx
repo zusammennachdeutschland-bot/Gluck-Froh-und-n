@@ -57,14 +57,19 @@ const EMPTY_CONJUGATION: VerbConjugationForms = {
   sie_Sie: ''
 };
 
+// R23 R15: NFC + collapsed spacing — an NFD re-import of 'schön' or
+// 'im  Park' is the same option, not a second identical-looking one.
+const grammarOptionKey = (v: unknown): string =>
+  String(v ?? '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+
 /** Parse the pipe-separated grammar options field (save-time shape). */
 export function parseGrammarOptionsText(text: string): string[] {
   const seen = new Set<string>();
-  return text
+  return String(text ?? '')
     .split('|')
     .map((part) => part.trim())
     .filter((part) => {
-      const key = part.toLowerCase().replace(/\s+/g, ' ');
+      const key = grammarOptionKey(part);
       if (!key || seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -72,9 +77,19 @@ export function parseGrammarOptionsText(text: string): string[] {
 }
 
 export function dedupeGrammarOptions(options: string[] | undefined, correctAnswer?: string): string[] {
-  const deduped = parseGrammarOptionsText((options || []).join(' | '));
+  // R23 R15: never join+re-split — an option containing '|' split into
+  // two options. Dedupe the array directly.
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const option of options || []) {
+    const clean = String(option ?? '').trim();
+    const key = grammarOptionKey(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(clean);
+  }
   const correct = (correctAnswer || '').trim();
-  if (correct && !deduped.some((o) => o.toLowerCase() === correct.toLowerCase())) {
+  if (correct && !seen.has(grammarOptionKey(correct))) {
     deduped.unshift(correct);
   }
   return deduped;
@@ -125,6 +140,21 @@ export function applySetItemGermanEdit(
   const isVerb = updates.wordType ? updates.wordType === 'verb' : item.wordType === 'verb' || Boolean(item.verbId);
   const verbMatch = isVerb && bareWord ? getVerbByInfinitive(bareWord) : null;
   const singleWord = bareWord && !/\s/.test(bareWord) ? bareWord : '';
+  // R23 R15: a case/spacing/article-only fix is the SAME word — its
+  // english/image/category must survive (they were cleared, losing the
+  // picture on a capitalization fix). And a stale field mentioning a
+  // different word that merely CONTAINS the new one (Haustier -> Haus)
+  // is not a mention: require a whole token or a plain inflection.
+  const bareKey = bareWord.normalize('NFC').toLowerCase();
+  const oldBareKey = item.german.trim().replace(/^(der|die|das)\s+/i, '').trim().normalize('NFC').toLowerCase();
+  const sameBareWord = Boolean(bareKey) && bareKey === oldBareKey;
+  const mentionsWord = (text: string | undefined): boolean => {
+    if (!bareKey || !text) return false;
+    const tokens = text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    if (bareKey.includes(' ')) return ` ${tokens.join(' ')} `.includes(` ${bareKey.replace(/\s+/g, ' ')} `);
+    return tokens.some((tok) => tok === bareKey
+      || (tok.startsWith(bareKey) && /^(e|en|er|es|s|n|st|t)$/.test(tok.slice(bareKey.length))));
+  };
   const derived: Partial<LernstudioItem> = {
     article: !isVerb && articleMatch
       ? (articleMatch[1].toLowerCase() as 'der' | 'die' | 'das')
@@ -134,46 +164,31 @@ export function applySetItemGermanEdit(
     // Syllables that no longer join back to the word are dropped;
     // downstream derives a split from the word itself.
     syllables:
-      item.syllables && item.syllables.join('') === bareWord ? item.syllables : undefined,
+      item.syllables && item.syllables.join('').normalize('NFC').toLowerCase() === bareKey ? item.syllables : undefined,
     // Review16 #21: plural/example of the old word are stale unless they
     // still mention the new bare word (typo-fix keeps them).
-    plural:
-      bareWord && item.plural && item.plural.toLowerCase().includes(bareWord.toLowerCase())
-        ? item.plural
-        : undefined,
-    exampleSentenceGerman:
-      bareWord &&
-      item.exampleSentenceGerman &&
-      item.exampleSentenceGerman.toLowerCase().includes(bareWord.toLowerCase())
-        ? item.exampleSentenceGerman
-        : undefined,
-    exampleSentenceArabic:
-      bareWord &&
-      item.exampleSentenceGerman &&
-      item.exampleSentenceGerman.toLowerCase().includes(bareWord.toLowerCase())
-        ? item.exampleSentenceArabic
-        : undefined,
+    plural: mentionsWord(item.plural) ? item.plural : undefined,
+    exampleSentenceGerman: mentionsWord(item.exampleSentenceGerman)
+      ? item.exampleSentenceGerman
+      : undefined,
+    exampleSentenceArabic: mentionsWord(item.exampleSentenceGerman)
+      ? item.exampleSentenceArabic
+      : undefined,
     // Review19 #30: the sentence-builder elements (and the legacy
     // `example` / embedded verbEntry) describe the OLD word too —
     // Katze -> Hund kept a builder sentence built around Katze.
-    sentence4Elements:
-      bareWord &&
-      item.sentence4Elements &&
-      item.sentence4Elements.join(' ').toLowerCase().includes(bareWord.toLowerCase())
-        ? item.sentence4Elements
-        : undefined,
-    example:
-      bareWord && item.example && item.example.toLowerCase().includes(bareWord.toLowerCase())
-        ? item.example
-        : undefined,
+    sentence4Elements: mentionsWord(item.sentence4Elements?.join(' '))
+      ? item.sentence4Elements
+      : undefined,
+    example: mentionsWord(item.example) ? item.example : undefined,
     verbEntry: undefined,
     // FIX165 #6: hidden fields describing the OLD word (not editable in
     // the editor) must not survive a German-word change — Katze->Hund
     // kept english "cat", the cat image and its category. Explicit
     // fields in the same update (auto-fill) still win via ...updates.
-    english: undefined,
-    imageUrl: undefined,
-    category: undefined,
+    english: sameBareWord ? item.english : undefined,
+    imageUrl: sameBareWord ? item.imageUrl : undefined,
+    category: sameBareWord ? item.category : undefined,
     // CROSS165-X9: the emoji is a clue (emoji_vocab / worksheets) for the
     // OLD word — Katze 🐱 -> Hund kept the cat. Reset to the generic
     // default on a real word change; a typo/article-only fix (same bare
@@ -243,6 +258,18 @@ export function applyGrammarExerciseEdit(
   if (answerChanged && patch.acceptedAnswers === undefined) {
     next.acceptedAnswers = undefined;
   }
+  // R23 R16: options still held the OLD answer and not the new one —
+  // an unwinnable multiple-choice exercise. Swap old -> new in place
+  // (append only when the old answer was never an option).
+  if (answerChanged && patch.options === undefined && Array.isArray(next.options) && next.options.length > 0) {
+    const key = (v: unknown) => String(v || '').normalize('NFC').trim().toLowerCase();
+    if (!next.options.some((o) => key(o) === key(next.correctAnswer))) {
+      const oldIdx = next.options.findIndex((o) => key(o) === key(ex.correctAnswer));
+      next.options = oldIdx >= 0
+        ? next.options.map((o, i) => (i === oldIdx ? next.correctAnswer : o))
+        : [...next.options, next.correctAnswer];
+    }
+  }
   // CROSS165-X9: hidden explanation variants describe the OLD
   // question/answer and are shown after answering (GameRunner) — drop
   // them like the other stale fields. explanationAr stays: it is the
@@ -292,6 +319,14 @@ export function applyGrammarRuleEdit(
     if (patch.summaryDe === undefined) next.summaryDe = undefined;
     if (patch.summaryEn === undefined) next.summaryEn = undefined;
   }
+  // R23 R16: German/English summary edits kept tips describing the
+  // old summary (only the Arabic path dropped its tip).
+  if (patch.summaryDe !== undefined && patch.summaryDe !== rule.summaryDe) {
+    if (patch.tipDe === undefined) next.tipDe = undefined;
+  }
+  if (patch.summaryEn !== undefined && patch.summaryEn !== rule.summaryEn) {
+    if (patch.tipEn === undefined) next.tipEn = undefined;
+  }
   return next;
 }
 
@@ -302,10 +337,18 @@ export function applyGrammarExampleEdit(
 ): GrammarExample {
   const next: GrammarExample = { ...example, ...patch };
   if (patch.german !== undefined && patch.german !== example.german) {
-    if (
-      patch.highlight === undefined &&
-      !(next.highlight && patch.german.toLowerCase().includes(next.highlight.toLowerCase()))
-    )
+    // R23 R16: substring kept a highlight inside a different compound
+    // word (Haus in Hausaufgabenheft); NFD text dropped a valid one.
+    // The highlight must survive as a whole word, NFC-compared.
+    const highlightSurvives = (() => {
+      if (!next.highlight) return false;
+      const hay = patch.german.normalize('NFC').toLowerCase();
+      const needle = next.highlight.normalize('NFC').trim().toLowerCase();
+      if (!needle) return false;
+      const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(hay);
+    })();
+    if (patch.highlight === undefined && !highlightSurvives)
       next.highlight = undefined;
     if (patch.english === undefined) next.english = undefined;
     if (patch.noteAr === undefined) next.noteAr = undefined;
@@ -338,6 +381,18 @@ export function describeKindSwitchLosses(input: {
 }): string[] {
   const losses: string[] = [];
   const grammarBits: string[] = [];
+  // R23 R16: NaN/Infinity/fractional counts printed verbatim in the
+  // confirm dialog (or suppressed the warning entirely).
+  const count = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+  input = {
+    ...input,
+    validItemCount: count(input.validItemCount),
+    verbItemCount: count(input.verbItemCount),
+    grammarExerciseCount: count(input.grammarExerciseCount),
+    grammarRuleCount: count(input.grammarRuleCount),
+    grammarExampleCount: count(input.grammarExampleCount),
+    customExerciseCount: count(input.customExerciseCount)
+  };
   if (input.hasGrammarExplanation) grammarBits.push(input.isRtl ? 'شرح القاعدة' : 'the grammar explanation');
   if (input.grammarRuleCount > 0) grammarBits.push(input.isRtl ? `${input.grammarRuleCount} قاعدة` : `${input.grammarRuleCount} rule(s)`);
   if (input.grammarExampleCount > 0) grammarBits.push(input.isRtl ? `${input.grammarExampleCount} مثال` : `${input.grammarExampleCount} example(s)`);
@@ -373,8 +428,10 @@ export function resolveSetTranslationUpdates(
   if (!setToEdit) return {};
   const updates: Partial<Pick<LernstudioSet, 'titleTranslations' | 'topicTranslations' | 'descriptionTranslations'>> = {};
   const originalTitle = (setToEdit.title || '').trim();
-  if (next.title !== originalTitle) {
-    if (next.isNonOwnedFork && next.title === `${originalTitle}${next.copySuffix}` && setToEdit.titleTranslations) {
+  // R23 R16: a whitespace-only "rename" dropped every translation.
+  const nextTitle = (next.title || '').trim();
+  if (nextTitle !== originalTitle) {
+    if (next.isNonOwnedFork && nextTitle === `${originalTitle}${next.copySuffix}`.trim() && setToEdit.titleTranslations) {
       updates.titleTranslations = Object.fromEntries(
         Object.entries(setToEdit.titleTranslations).map(([lang, value]) => [
           lang,
@@ -394,10 +451,10 @@ export function resolveSetTranslationUpdates(
       ])
     ) as LernstudioSet['titleTranslations'];
   }
-  if (next.topic !== (setToEdit.topic || '').trim() && setToEdit.topicTranslations) {
+  if ((next.topic || '').trim() !== (setToEdit.topic || '').trim() && setToEdit.topicTranslations) {
     updates.topicTranslations = undefined;
   }
-  if ((next.description || '') !== (setToEdit.description || '').trim() && setToEdit.descriptionTranslations) {
+  if ((next.description || '').trim() !== (setToEdit.description || '').trim() && setToEdit.descriptionTranslations) {
     updates.descriptionTranslations = undefined;
   }
   return updates;
@@ -906,6 +963,8 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
               publishedAt: undefined,
               isArchived: undefined,
               deleted: undefined,
+              // R23 R10: legacy archive markers must not ride the fork.
+              ...({ archived: undefined, status: undefined } as any),
               version: undefined,
               originDeviceId: undefined,
               originRevision: undefined,

@@ -74,6 +74,17 @@ export const updateAlertDismissedKey = (versionCode: number): string =>
 export const updateAlertDismissedAtKey = (versionCode: number): string =>
   `gluck_update_alert_dismissed_at_${versionCode}`;
 
+/** Round8: NaN/fractional/huge versionCodes minted un-prunable
+ * keys (`..._NaN`, `..._1e+21` never match the prune regex) and a
+ * NaN current version pruned EVERY version's keys. Only a real
+ * positive integer build number may touch storage. */
+function isValidAlertVersionCode(versionCode: number): boolean {
+  return Number.isSafeInteger(versionCode) && versionCode > 0;
+}
+function saneAlertNow(now: number): number {
+  return Number.isFinite(now) && now > 0 ? now : Date.now();
+}
+
 export type AlertStorage =
   | (Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
       Partial<Pick<Storage, 'length' | 'key'>>)
@@ -87,6 +98,7 @@ export function pruneUpdateAlertKeys(
   storage: AlertStorage = defaultStorage()
 ): void {
   try {
+    if (!isValidAlertVersionCode(currentVersionCode)) return;
     if (!storage || typeof storage.length !== 'number' || typeof storage.key !== 'function') return;
     const stale: string[] = [];
     for (let i = 0; i < storage.length; i++) {
@@ -99,8 +111,16 @@ export function pruneUpdateAlertKeys(
   } catch {}
 }
 
-const defaultStorage = (): AlertStorage =>
-  typeof localStorage !== 'undefined' ? localStorage : null;
+const defaultStorage = (): AlertStorage => {
+  // Round14: merely touching localStorage throws in denied-storage
+  // WebViews, and default parameters evaluate before the try blocks
+  // inside each helper — the watcher crashed instead of checking.
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+};
 
 function readFlag(key: string, storage: AlertStorage): boolean {
   try {
@@ -110,10 +130,12 @@ function readFlag(key: string, storage: AlertStorage): boolean {
   }
 }
 
-function writeFlag(key: string, storage: AlertStorage): void {
+function writeFlag(key: string, storage: AlertStorage): boolean {
   try {
-    storage?.setItem(key, '1');
-  } catch {}
+    if (!storage) return false;
+    storage.setItem(key, '1');
+    return true;
+  } catch { return false; }
 }
 
 /** When the teacher dismissed ("later") this version's banner, in ms since epoch — null when never dismissed or the stored value is invalid. */
@@ -121,6 +143,7 @@ export function getUpdateAlertDismissedAt(
   versionCode: number,
   storage: AlertStorage = defaultStorage()
 ): number | null {
+  if (!isValidAlertVersionCode(versionCode)) return null;
   try {
     const raw = storage?.getItem(updateAlertDismissedAtKey(versionCode));
     const at = raw ? Number(raw) : 0;
@@ -144,6 +167,8 @@ export function isUpdateAlertDismissed(
   storage: AlertStorage = defaultStorage(),
   now: number = Date.now()
 ): boolean {
+  if (!isValidAlertVersionCode(versionCode)) return false;
+  now = saneAlertNow(now);
   if (!readFlag(updateAlertDismissedKey(versionCode), storage)) return false;
   const dismissedAt = getUpdateAlertDismissedAt(versionCode, storage);
   if (dismissedAt === null) return false;
@@ -156,11 +181,22 @@ export function markUpdateAlertDismissed(
   storage: AlertStorage = defaultStorage(),
   now: number = Date.now()
 ): void {
+  if (!isValidAlertVersionCode(versionCode)) return;
   pruneUpdateAlertKeys(versionCode, storage);
-  writeFlag(updateAlertDismissedKey(versionCode), storage);
+  // Round14: write the timestamp FIRST. Flag-first with a quota-
+  // failed timestamp left an orphan flag that read as an expired
+  // dismiss — the banner nagged again immediately. If either write
+  // fails, leave neither behind.
   try {
-    storage?.setItem(updateAlertDismissedAtKey(versionCode), String(now));
-  } catch {}
+    // Round8: NaN/Infinity now wrote a stamp that read back as
+    // expired — the reminder nagged immediately instead of in 7 days.
+    storage?.setItem(updateAlertDismissedAtKey(versionCode), String(saneAlertNow(now)));
+  } catch {
+    return;
+  }
+  if (!writeFlag(updateAlertDismissedKey(versionCode), storage)) {
+    try { storage?.removeItem(updateAlertDismissedAtKey(versionCode)); } catch {}
+  }
 }
 
 /** True once the OS notification already fired for this version. */
@@ -168,13 +204,14 @@ export function wasUpdateAlertNotified(
   versionCode: number,
   storage: AlertStorage = defaultStorage()
 ): boolean {
-  return readFlag(updateAlertNotifiedKey(versionCode), storage);
+  return isValidAlertVersionCode(versionCode) && readFlag(updateAlertNotifiedKey(versionCode), storage);
 }
 
 export function markUpdateAlertNotified(
   versionCode: number,
   storage: AlertStorage = defaultStorage()
 ): void {
+  if (!isValidAlertVersionCode(versionCode)) return;
   pruneUpdateAlertKeys(versionCode, storage);
   writeFlag(updateAlertNotifiedKey(versionCode), storage);
 }
@@ -189,7 +226,7 @@ export function shouldNotifyForVersion(
   storage: AlertStorage = defaultStorage(),
   now: number = Date.now()
 ): boolean {
-  if (!Number.isFinite(versionCode) || versionCode <= 0) return false;
+  if (!isValidAlertVersionCode(versionCode)) return false;
   return !isUpdateAlertDismissed(versionCode, storage, now) && !wasUpdateAlertNotified(versionCode, storage);
 }
 
@@ -206,6 +243,7 @@ export function shouldRunUpdateCheck(
   now: number = Date.now(),
   storage: AlertStorage = defaultStorage()
 ): boolean {
+  now = saneAlertNow(now);
   try {
     const rawErr = storage?.getItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY);
     const lastErr = rawErr ? Number(rawErr) : 0;
@@ -238,7 +276,7 @@ export function markUpdateCheckRan(
   storage: AlertStorage = defaultStorage()
 ): void {
   try {
-    storage?.setItem(UPDATE_ALERT_LAST_CHECK_KEY, String(now));
+    storage?.setItem(UPDATE_ALERT_LAST_CHECK_KEY, String(saneAlertNow(now)));
   } catch {}
 }
 
@@ -248,7 +286,7 @@ export function markUpdateCheckErrored(
   storage: AlertStorage = defaultStorage()
 ): void {
   try {
-    storage?.setItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY, String(now));
+    storage?.setItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY, String(saneAlertNow(now)));
   } catch {}
 }
 

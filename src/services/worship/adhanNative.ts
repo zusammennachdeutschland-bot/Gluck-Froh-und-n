@@ -65,15 +65,18 @@ export function rememberNativeAlarmSchedule(
   fingerprint: string, scheduled: number,
 ): void {
   nativeAlarmFingerprint = fingerprint;
-  nativeAlarmScheduledCount = scheduled;
+  nativeAlarmScheduledCount =
+    Number.isFinite(scheduled) && scheduled > 0 ? Math.floor(scheduled) : 0;
 }
 
 /** True only when this exact alarm list is still natively scheduled. */
 export function nativeAlarmScheduleCovers(
   fingerprint: string, wanted: number,
 ): boolean {
+  // R23 R12: wanted 0/negative was trivially "covered" by any count.
   return fingerprint !== ''
     && fingerprint === nativeAlarmFingerprint
+    && Number.isFinite(wanted) && wanted > 0
     && nativeAlarmScheduledCount >= wanted;
 }
 

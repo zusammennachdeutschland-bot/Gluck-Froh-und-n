@@ -47,7 +47,25 @@ export function negotiateProtocol(remoteHeader?: ProtocolHeader): NegotiationRes
   }
 
   const remoteVersion = remoteHeader.protocolVersion;
-  const remoteMinSupported = remoteHeader.minSupportedVersion || 1;
+  const remoteMinSupported = remoteHeader.minSupportedVersion ?? 1;
+
+  // Review23 round5: PeerJS structured-clone can carry NaN/Infinity
+  // (JSON cannot). Every comparison against NaN is false, so a NaN
+  // version sailed through both boundary checks below and negotiated
+  // "compatible" at version NaN; Infinity/fractional versions and a
+  // NaN minSupported did the same. A present-but-invalid version is
+  // not a legacy peer — refuse it instead of guessing.
+  const isValidVersion = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  if (!isValidVersion(remoteVersion) || !isValidVersion(remoteMinSupported)) {
+    return {
+      negotiatedVersion: 0,
+      agreedCapabilities: [],
+      status: 'incompatible',
+      isLegacy: false,
+      message: 'Remote device sent an invalid sync protocol version.'
+    };
+  }
 
   // Check version support boundaries
   if (remoteVersion < MIN_SUPPORTED_SYNC_PROTOCOL_VERSION) {
@@ -74,7 +92,9 @@ export function negotiateProtocol(remoteHeader?: ProtocolHeader): NegotiationRes
   const negotiatedVersion = Math.min(CURRENT_SYNC_PROTOCOL_VERSION, remoteVersion);
 
   // Compute capability intersection
-  const remoteCapabilities = Array.isArray(remoteHeader.capabilities) ? remoteHeader.capabilities : ['core_entities'];
+  // Round14: a present header with non-array capabilities granted
+  // core_entities the peer never claimed. Invalid shape = no caps.
+  const remoteCapabilities = Array.isArray(remoteHeader.capabilities) ? remoteHeader.capabilities : [];
   const agreedCapabilities = DEFAULT_CAPABILITIES.filter(cap => remoteCapabilities.includes(cap));
 
   return {
@@ -130,9 +150,7 @@ export function adaptOutboundPayloadForPeer(
     ...(payload.deferredRecordIds ? { deferredRecordIds: payload.deferredRecordIds } : {}),
     ...(payload.syncEvents ? { syncEvents: payload.syncEvents } : {}),
     ...(payload.requestFullSync ? { requestFullSync: true } : {}),
-    metadata: {
-      totalEntitiesCount: Object.values(payload.records).reduce((acc, curr) => acc + (curr ? curr.length : 0), 0)
-    }
+    metadata: { totalEntitiesCount: 0 }
   };
 
   // If settings_sync is not supported by the peer, exclude settings to prevent peer ingestion errors,
@@ -145,6 +163,14 @@ export function adaptOutboundPayloadForPeer(
   if (!isCapabilitySupported(agreedCapabilities, 'todos_sync') && adaptedPayload.records.todos) {
     delete adaptedPayload.records.todos;
   }
+
+  // Round14: count AFTER capability stripping — the receiver's
+  // completeness check compared against a count that included
+  // settings/todos buckets that were never sent.
+  // Review23 round5: a missing/non-array bucket must not crash the
+  // adapt (or count a string bucket's characters as entities).
+  adaptedPayload.metadata.totalEntitiesCount = Object.values(adaptedPayload.records ?? {}).reduce(
+    (acc, curr) => acc + (Array.isArray(curr) ? curr.length : 0), 0);
 
   return adaptedPayload;
 }
@@ -161,8 +187,13 @@ export function findAuthenticatedPeer(
     return undefined;
   }
   const clean = deviceIdOrLegacyToken.trim();
-  return (pairedPeers || []).find(
-    (p) => !p.requiresRePairing && (p.deviceId === clean || (Boolean(p.pairingToken) && p.pairingToken === clean))
+  // Round14: junk peer rows (null/primitives from corrupt storage)
+  // crashed the auth lookup; padded stored ids/tokens never matched.
+  return (Array.isArray(pairedPeers) ? pairedPeers : []).find(
+    (p) => !!p && typeof p === 'object' && !p.requiresRePairing && (
+      (typeof p.deviceId === 'string' && p.deviceId.trim() === clean) ||
+      (typeof p.pairingToken === 'string' && p.pairingToken.trim() !== '' && p.pairingToken.trim() === clean)
+    )
   );
 }
 

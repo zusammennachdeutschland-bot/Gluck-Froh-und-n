@@ -55,40 +55,56 @@ export class PresenceService {
     this.pulseGeneration += 1;
   }
 
+  // Review23 round7: snapshots were shallow — a consumer mutating a
+  // state object (isOnline=false) rewrote the service's own record.
+  private snapshot(): Map<string, DevicePresenceState> {
+    return new Map(Array.from(this.activePresences, ([id, s]) => [id, { ...s }]));
+  }
+
   public subscribe(listener: PresenceListener): () => void {
     this.listeners.add(listener);
-    listener(new Map(this.activePresences));
+    try { listener(this.snapshot()); } catch (err) {
+      console.warn('[PresenceService] Listener error:', err);
+    }
     return () => {
       this.listeners.delete(listener);
     };
   }
 
   public getPresences(): Map<string, DevicePresenceState> {
-    return new Map(this.activePresences);
+    return this.snapshot();
   }
 
   public getDevicePresence(deviceId: string): DevicePresenceState | null {
-    return this.activePresences.get(deviceId) || null;
+    const state = this.activePresences.get(deviceId);
+    return state ? { ...state } : null;
   }
 
   public updatePresenceManually(deviceId: string, isOnline: boolean, latencyMs?: number) {
-    if (!deviceId) return;
-    const existing = this.activePresences.get(deviceId);
+    // Round7: non-string/whitespace ids and NaN/Infinity/negative
+    // latencies were stored verbatim; arbitrary ids also grew the
+    // map without bound (ghost prune only runs inside a pulse).
+    const cleanId = typeof deviceId === 'string' ? deviceId.trim().slice(0, 256) : '';
+    if (!cleanId) return;
+    const cleanLatency = typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
+      ? Math.min(latencyMs, 10 * 60 * 1000) : undefined;
+    const existing = this.activePresences.get(cleanId);
     if (existing) {
       existing.isOnline = isOnline;
       existing.lastHeartbeat = isOnline ? Date.now() : existing.lastHeartbeat;
-      if (typeof latencyMs === 'number') {
-        existing.latencyMs = latencyMs;
+      if (cleanLatency !== undefined) {
+        existing.latencyMs = cleanLatency;
       } else if (!isOnline) {
         existing.latencyMs = undefined;
       }
     } else {
-      this.activePresences.set(deviceId, {
-        deviceId,
+      if (this.activePresences.size >= 500) return;
+      this.activePresences.set(cleanId, {
+        deviceId: cleanId,
         deviceName: 'Companion Device',
         isOnline,
         lastHeartbeat: isOnline ? Date.now() : 0,
-        latencyMs
+        latencyMs: cleanLatency
       });
     }
     this.notify();
@@ -111,7 +127,15 @@ export class PresenceService {
 
   private async pulseInner(getPeers: () => PairedPeer[], generation: number) {
     const isCurrent = () => generation === this.pulseGeneration && this.isRunning;
-    const peers = getPeers() || [];
+    // Round7: a throwing/non-array getPeers or null peer rows crashed
+    // the pulse (unhandled rejection, presence frozen stale).
+    let peers: PairedPeer[] = [];
+    try {
+      const rawPeers = getPeers();
+      peers = Array.isArray(rawPeers) ? rawPeers.filter((p) => p && typeof p === 'object') : [];
+    } catch {
+      peers = [];
+    }
     const now = Date.now();
 
     let changed = false;
@@ -135,7 +159,8 @@ export class PresenceService {
     await Promise.all(
       peers.map(async (peer) => {
         if (!isCurrent()) return;
-        if (!peer.deviceId || isLegacyLanOnlyPeer(peer)) {
+        if (!peer.deviceId) return; // Round7: no presence row keyed by ''/undefined
+        if (isLegacyLanOnlyPeer(peer)) {
           const offlineState: DevicePresenceState = {
             deviceId: peer.deviceId,
             deviceName: peer.deviceName,
@@ -207,10 +232,11 @@ export class PresenceService {
   }
 
   private notify() {
-    const snapshot = new Map(this.activePresences);
     for (const listener of this.listeners) {
       try {
-        listener(snapshot);
+        // Fresh snapshot per listener: one mutating consumer must
+        // not rewrite what the next listener sees.
+        listener(this.snapshot());
       } catch (err) {
         console.warn('[PresenceService] Listener error:', err);
       }

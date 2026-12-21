@@ -19,7 +19,11 @@ export function reconcileSyncStateAfterRestore(
   let maxFoundRevision = 0;
   let totalEntitiesScanned = 0;
 
-  for (const items of Object.values(restoredData)) {
+  // Review23 round12: a null/corrupt backup payload crashed the
+  // restore safeguard instead of reconciling to an empty scan.
+  const safeData = restoredData && typeof restoredData === 'object'
+    && !Array.isArray(restoredData) ? restoredData : {};
+  for (const items of Object.values(safeData)) {
     if (!Array.isArray(items)) continue;
 
     for (const item of items) {

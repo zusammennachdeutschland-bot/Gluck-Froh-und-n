@@ -13,18 +13,21 @@ export async function copyText(text: string): Promise<boolean> {
     }
     throw new Error('clipboard API unavailable');
   } catch {
+    let ta: HTMLTextAreaElement | null = null;
     try {
-      const ta = document.createElement('textarea');
+      ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
+      return document.execCommand('copy');
     } catch {
       return false;
+    } finally {
+      // Round18: the textarea may hold a portal link — never leave it
+      // in the DOM when select/execCommand throws.
+      try { ta?.remove(); } catch { /* already gone */ }
     }
   }
 }

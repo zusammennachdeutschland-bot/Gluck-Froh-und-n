@@ -5,6 +5,7 @@ import {
   ZoomMeetingRecord
 } from '../types';
 import { storage } from './storageService';
+import { isDeletedRecord } from '../utils/studentGroupGuards'; // Round33
 import {
   CalendarCleanupEventDecision,
   GoogleCalendarCleanupEvent,
@@ -31,6 +32,15 @@ import {
   deriveDeterministicGoogleEventId,
   extractNumericZoomMeetingId
 } from './zoomSessionStandardizer';
+
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
 
 export const CLEANUP_REBUILD_OPERATION_STORAGE_KEY = 'glueck_zoom_cleanup_rebuild_op_v1';
 export const CLEANUP_RECOVERY_SNAPSHOTS_STORAGE_KEY = 'glueck_zoom_cleanup_recovery_snapshots_v1';
@@ -231,7 +241,19 @@ export function selectBlockingRemainingZoomMeetings<T extends { id: string; isLi
   zoomDeletions: ZoomDeletionCheckpointItem[],
   newlyCreatedIds: Set<string> = new Set()
 ): T[] {
-  const byId = new Map((zoomDeletions || []).map((z) => [z.meetingId, z]));
+  // Review23 round12: duplicate checkpoint rows for one meeting —
+  // Map last-wins let a skipped_kept twin hide the planned deletion
+  // (verification passed while the old meeting remained). A planned/
+  // live-associated entry always wins over a kept/excluded twin.
+  const byId = new Map<string, ZoomDeletionCheckpointItem>();
+  for (const z of zoomDeletions || []) {
+    if (!z?.meetingId) continue;
+    const prev = byId.get(z.meetingId);
+    if (!prev || (!isPlannedOrLiveAssociatedDeletion(prev)
+      && isPlannedOrLiveAssociatedDeletion(z))) {
+      byId.set(z.meetingId, z);
+    }
+  }
   return (meetings || []).filter((m) => {
     if (newlyCreatedIds.has(m.id)) return false;
     const entry = byId.get(m.id);
@@ -418,12 +440,17 @@ async function writeStorageKey(key: string, value: any): Promise<void> {
     return;
   }
   if (typeof window !== 'undefined') {
-    try {
-      await storage.setItem(key, sanitized);
-    } catch {
-      // Ignore storage quota errors; in-memory fallback remains intact
-    }
+    // Team28: FAIL CLOSED. This write is the recovery snapshot /
+    // operation checkpoint that must be durable BEFORE any Zoom or
+    // Calendar deletion. Swallowing a quota error here let execution
+    // delete meetings with no durable checkpoint — a process death
+    // mid-cleanup then lost the snapshot and the operation. The
+    // in-memory fallback is already set by callers; the throw stops
+    // the run before the next destructive step.
+    await storage.setItem(key, sanitized);
+    return;
   }
+  throw new Error('Cleanup checkpoint storage is unavailable; refusing to proceed without a durable recovery snapshot.');
 }
 
 export async function loadCleanupRebuildOperation(): Promise<CleanupRebuildOperationRecord | null> {
@@ -599,8 +626,11 @@ function collectHistoricalZoomReferences(params: {
       s.zoomJoinUrl ? extractNumericZoomMeetingId(s.zoomJoinUrl) : undefined
     ].filter((v): v is string => Boolean(v));
     for (const rawId of ids) {
-      const clean = rawId.replace(/[^0-9]/g, '');
-      if (clean.length >= 8) {
+      // Team28: exact numeric ID / validated Zoom URL only — never
+      // strip-and-concatenate digits out of arbitrary text, which
+      // could associate a real meeting with cleanup deletion.
+      const clean = extractNumericZoomMeetingId(rawId) || '';
+      if (clean) {
         historicalIds.add(clean);
         idToSession.set(clean, { session: s, group: g, source: 'active_session' });
       }
@@ -610,8 +640,8 @@ function collectHistoricalZoomReferences(params: {
 
   for (const r of params.records || []) {
     if (!r) continue;
-    const clean = String(r.zoomMeetingId || '').replace(/[^0-9]/g, '');
-    if (clean.length >= 8) {
+    const clean = extractNumericZoomMeetingId(r.zoomMeetingId) || '';
+    if (clean) {
       historicalIds.add(clean);
       if (!idToSession.has(clean)) {
         idToSession.set(clean, {
@@ -627,8 +657,8 @@ function collectHistoricalZoomReferences(params: {
   for (const h of params.history || []) {
     if (!h) continue;
     for (const rawId of [h.previousZoomMeetingId, h.newZoomMeetingId]) {
-      const clean = String(rawId || '').replace(/[^0-9]/g, '');
-      if (clean.length >= 8) {
+      const clean = extractNumericZoomMeetingId(rawId) || '';
+      if (clean) {
         historicalIds.add(clean);
         if (!idToSession.has(clean)) {
           idToSession.set(clean, {
@@ -1563,7 +1593,7 @@ async function executeZoomCalendarCleanupRebuildInner(
             retryDelayMs
           });
 
-          if (delRes.ok && delRes.deleted) {
+          if (delRes.ok && isDeletedRecord(delRes)) {
             item.status = delRes.alreadyDeleted ? 'already_deleted' : 'succeeded';
             item.lastError = undefined;
             item.completedAtIso = new Date().toISOString();
@@ -1631,7 +1661,7 @@ async function executeZoomCalendarCleanupRebuildInner(
             }
           });
 
-          if (delCalRes.ok && delCalRes.deleted) {
+          if (delCalRes.ok && isDeletedRecord(delCalRes)) {
             cItem.status = delCalRes.alreadyDeleted ? 'already_deleted' : 'succeeded';
             cItem.lastError = undefined;
             cItem.completedAtIso = new Date().toISOString();
@@ -1736,7 +1766,7 @@ async function executeZoomCalendarCleanupRebuildInner(
             maxRetries: 2,
             retryDelayMs
           });
-          if (delStraggler.ok && delStraggler.deleted) {
+          if (delStraggler.ok && isDeletedRecord(delStraggler)) {
             entry.status = delStraggler.alreadyDeleted ? 'already_deleted' : 'succeeded';
             entry.lastError = undefined;
             entry.completedAtIso = new Date().toISOString();
@@ -1844,7 +1874,7 @@ async function executeZoomCalendarCleanupRebuildInner(
       }
 
       workingRecords = workingRecords.map((r) =>
-        targetSessionIds.has(r.sessionId) && r.status === 'active'
+        targetSessionIds.has(r.sessionId) && normStatusTok(r.status) === 'active'
           ? { ...r, status: 'deleted' as const, updatedAt: nowMs }
           : r
       );
@@ -2183,8 +2213,8 @@ async function verifyCleanupAndRebuildOutcome(params: {
         !saved ||
         saved.zoomMeetingId !== r.newZoomMeetingId ||
         saved.zoomJoinUrl !== r.newZoomJoinUrl ||
-        saved.meetingSource !== 'zoom_api' ||
-        saved.syncState !== 'synced'
+        normStatusTok(saved.meetingSource) !== 'zoom_api' ||
+        normStatusTok(saved.syncState) !== 'synced'
       ) {
         allNewLinksSavedInGluck = false;
       }

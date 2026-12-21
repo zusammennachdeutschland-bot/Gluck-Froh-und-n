@@ -29,6 +29,8 @@
  *    increments `khatmas`. `daily.count` resets on a new local day.
  */
 
+import { normalizeDateStr } from './prayerTimes';
+
 // --- constants --------------------------------------------------------------
 
 export const TOTAL_AYAHS = 6236;
@@ -205,12 +207,33 @@ export const SURAHS: readonly SurahMeta[] = (() => {
 })();
 
 export function revelationLabelArabic(revelation: RevelationType): string {
-  return revelation === 'Makki' ? 'مكية' : 'مدنية';
+  // R23 R17: junk revelation invented 'مدنية' instead of no label.
+  // R23 R35: Arabic/fullwidth/English spellings ('مكية', 'Meccan',
+  // 'ｍａｋｋｉ') lost their label.
+  const clean = typeof revelation === 'string'
+    ? revelation.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase() : '';
+  if (['makki', 'makkah', 'meccan', 'مكي', 'مكية'].includes(clean)) return 'مكية';
+  if (['madani', 'madinah', 'medinan', 'مدني', 'مدنية'].includes(clean)) return 'مدنية';
+  return '';
 }
 
+// R23 R27: surah/ayah numbers arrive as strings from synced state,
+// URL params and cached API payloads ('2', '٢٥٥') and threw instead
+// of resolving. Accept numeric strings (Arabic/Persian digits too);
+// junk still throws.
+const quranInt = (v: unknown): number => {
+  if (typeof v === 'number') return v;
+  if (typeof v !== 'string' || !v.trim()) return NaN;
+  // R23 R35: fullwidth digits ('２') resolved to NaN and threw.
+  return Number(v.normalize('NFKC').trim()
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)));
+};
+
 function assertSurah(surah: number): SurahMeta {
-  const meta = SURAHS[surah - 1];
-  if (!meta || !Number.isInteger(surah)) {
+  const clean = quranInt(surah);
+  const meta = SURAHS[clean - 1];
+  if (!meta || !Number.isInteger(clean)) {
     throw new RangeError(`Surah must be an integer 1..${TOTAL_SURAHS}, got ${surah}`);
   }
   return meta;
@@ -231,19 +254,21 @@ export interface SurahAyahRef {
 
 export function surahAyahToGlobal(surah: number, ayah: number): number {
   const meta = assertSurah(surah);
-  if (!Number.isInteger(ayah) || ayah < 1 || ayah > meta.ayahCount) {
+  const cleanAyah = quranInt(ayah);
+  if (!Number.isInteger(cleanAyah) || cleanAyah < 1 || cleanAyah > meta.ayahCount) {
     throw new RangeError(
-      `Ayah must be an integer 1..${meta.ayahCount} for surah ${surah}, got ${ayah}`,
+      `Ayah must be an integer 1..${meta.ayahCount} for surah ${meta.number}, got ${ayah}`,
     );
   }
-  return meta.firstGlobalAyah + ayah - 1;
+  return meta.firstGlobalAyah + cleanAyah - 1;
 }
 
 export function globalToSurahAyah(globalAyah: number): SurahAyahRef {
+  const cleanGlobal = quranInt(globalAyah);
   if (
-    !Number.isInteger(globalAyah) ||
-    globalAyah < 1 ||
-    globalAyah > TOTAL_AYAHS
+    !Number.isInteger(cleanGlobal) ||
+    cleanGlobal < 1 ||
+    cleanGlobal > TOTAL_AYAHS
   ) {
     throw new RangeError(
       `Global ayah must be an integer 1..${TOTAL_AYAHS}, got ${globalAyah}`,
@@ -254,13 +279,13 @@ export function globalToSurahAyah(globalAyah: number): SurahAyahRef {
   let hi = SURAHS.length - 1;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (SURAHS[mid].firstGlobalAyah <= globalAyah) lo = mid;
+    if (SURAHS[mid].firstGlobalAyah <= cleanGlobal) lo = mid;
     else hi = mid - 1;
   }
   const meta = SURAHS[lo];
   return {
     surah: meta.number,
-    ayah: globalAyah - meta.firstGlobalAyah + 1,
+    ayah: cleanGlobal - meta.firstGlobalAyah + 1,
     surahNameArabic: meta.nameArabic,
   };
 }
@@ -268,13 +293,15 @@ export function globalToSurahAyah(globalAyah: number): SurahAyahRef {
 /** Approximate Madani-mushaf page (1..604) for a global ayah. */
 export function approxPageForGlobalAyah(globalAyah: number): number {
   globalToSurahAyah(globalAyah); // validates range
-  return Math.min(TOTAL_PAGES, Math.max(1, Math.ceil((globalAyah / TOTAL_AYAHS) * TOTAL_PAGES)));
+  return Math.min(TOTAL_PAGES, Math.max(1, Math.ceil((quranInt(globalAyah) / TOTAL_AYAHS) * TOTAL_PAGES)));
 }
 
 /** Approximate pages covered by `ayahCount` ayahs (1 decimal). */
 export function approxPagesForAyahCount(ayahCount: number): number {
-  if (!Number.isFinite(ayahCount) || ayahCount <= 0) return 0;
-  return Math.round((ayahCount / TOTAL_AYAHS) * TOTAL_PAGES * 10) / 10;
+  const clean = quranInt(ayahCount);
+  if (!Number.isFinite(clean) || clean <= 0) return 0;
+  // R23 R7: a corrupt daily count reported millions of pages.
+  return Math.min(TOTAL_PAGES, Math.round((clean / TOTAL_AYAHS) * TOTAL_PAGES * 10) / 10);
 }
 
 // --- audio ------------------------------------------------------------------
@@ -285,18 +312,30 @@ export interface AyahAudioOptions {
 }
 
 /** Streaming URL for one ayah (Mishary Alafasy, 128 kbps by default). */
+// R23 R9: edition/bitrate were interpolated raw — '../../etc?x=1'
+// escaped the audio path. Only slug-shaped editions and known
+// bitrates may reach the URL; anything else falls back to defaults.
+function safeAudioEdition(edition: unknown): string {
+  const clean = typeof edition === 'string' ? edition.trim() : '';
+  return /^[a-z0-9][a-z0-9._-]*$/i.test(clean) ? clean : QURAN_AUDIO_EDITION;
+}
+function safeAudioBitrate(bitrate: unknown): number {
+  const clean = quranInt(bitrate);
+  return [32, 40, 48, 64, 96, 128, 192].includes(clean)
+    ? clean
+    : QURAN_AUDIO_BITRATE;
+}
+
 export function ayahAudioUrl(globalAyah: number, options: AyahAudioOptions = {}): string {
   globalToSurahAyah(globalAyah); // validates range
-  const bitrate = options.bitrate ?? QURAN_AUDIO_BITRATE;
-  const edition = options.edition ?? QURAN_AUDIO_EDITION;
-  return `https://cdn.islamic.network/quran/audio/${bitrate}/${edition}/${globalAyah}.mp3`;
+  const opts = options && typeof options === 'object' ? options : {};
+  return `https://cdn.islamic.network/quran/audio/${safeAudioBitrate(opts.bitrate)}/${safeAudioEdition(opts.edition)}/${quranInt(globalAyah)}.mp3`;
 }
 
 export function surahAudioUrl(surah: number, options: AyahAudioOptions = {}): string {
-  assertSurah(surah);
-  const bitrate = options.bitrate ?? QURAN_AUDIO_BITRATE;
-  const edition = options.edition ?? QURAN_AUDIO_EDITION;
-  return `https://cdn.islamic.network/quran/audio-surah/${bitrate}/${edition}/${surah}.mp3`;
+  const meta = assertSurah(surah);
+  const opts = options && typeof options === 'object' ? options : {};
+  return `https://cdn.islamic.network/quran/audio-surah/${safeAudioBitrate(opts.bitrate)}/${safeAudioEdition(opts.edition)}/${meta.number}.mp3`;
 }
 
 // --- ayah text fetch + IndexedDB cache --------------------------------------
@@ -326,12 +365,18 @@ export function alQuranCloudSurahUrl(
   surah: number,
   edition: string = QURAN_TEXT_EDITION,
 ): string {
-  assertSurah(surah);
-  return `https://api.alquran.cloud/v1/surah/${surah}/${edition}`;
+  const meta = assertSurah(surah);
+  const cleanEdition = typeof edition === 'string' ? edition.trim() : '';
+  const safeEdition = /^[a-z0-9][a-z0-9._-]*$/i.test(cleanEdition)
+    ? cleanEdition
+    : QURAN_TEXT_EDITION;
+  return `https://api.alquran.cloud/v1/surah/${meta.number}/${safeEdition}`;
 }
 
 function cacheKey(surah: number, edition: string): string {
-  return `${edition}:${surah}`;
+  const cleanEdition = typeof edition === 'string' && edition.trim()
+    ? edition.trim() : QURAN_TEXT_EDITION;
+  return `${cleanEdition}:${quranInt(surah)}`;
 }
 
 /**
@@ -347,7 +392,7 @@ export function parseAlQuranCloudSurahResponse(
   const data = (json as { data?: unknown } | null)?.data as
     | { number?: unknown; ayahs?: unknown }
     | undefined;
-  if (!data || data.number !== surah || !Array.isArray(data.ayahs)) {
+  if (!data || quranInt(data.number) !== meta.number || !Array.isArray(data.ayahs)) {
     throw new Error(`Unexpected AlQuran Cloud response for surah ${surah}`);
   }
   if (data.ayahs.length !== meta.ayahCount) {
@@ -356,18 +401,18 @@ export function parseAlQuranCloudSurahResponse(
     );
   }
   return data.ayahs.map((raw, i) => {
-    const a = raw as { number?: unknown; numberInSurah?: unknown; text?: unknown };
+    const a = (raw && typeof raw === 'object' ? raw : {}) as { number?: unknown; numberInSurah?: unknown; text?: unknown };
     const ayah = i + 1;
     const globalAyah = meta.firstGlobalAyah + i;
     if (
-      a.numberInSurah !== ayah ||
-      a.number !== globalAyah ||
+      quranInt(a.numberInSurah) !== ayah ||
+      quranInt(a.number) !== globalAyah ||
       typeof a.text !== 'string' ||
       !a.text.trim()
     ) {
       throw new Error(`Surah ${surah} ayah ${ayah}: malformed ayah record`);
     }
-    return { globalAyah, surah, ayah, text: a.text, audioUrl: ayahAudioUrl(globalAyah) };
+    return { globalAyah, surah: meta.number, ayah, text: a.text, audioUrl: ayahAudioUrl(globalAyah) };
   });
 }
 
@@ -450,13 +495,30 @@ export function wrapQuranCacheEntry(payload: unknown, now: number = Date.now()):
 export function unwrapQuranCacheEntry(
   entry: unknown, now: number = Date.now(),
 ): { payload: unknown; fresh: boolean; legacy: boolean } | null {
-  if (!entry || typeof entry !== 'object') return null;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
   const r = entry as { cachedAt?: unknown; payload?: unknown };
-  if (typeof r.cachedAt === 'number' && 'payload' in r) {
+  // R23 R31: a string/ISO/Arabic-digit cachedAt (synced cache) fell
+  // into the legacy branch — the wrapper itself became the payload
+  // and read fresh forever, so the surah text never refetched.
+  const cachedAtMs = typeof r.cachedAt === 'number' ? r.cachedAt
+    : typeof r.cachedAt === 'string' && r.cachedAt.trim()
+      ? (() => {
+          const digits = r.cachedAt.trim()
+            .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+          const asNum = Number(digits);
+          return Number.isFinite(asNum) && asNum > 0 ? asNum : Date.parse(digits);
+        })()
+      : NaN;
+  if ('payload' in r && (typeof r.cachedAt === 'number'
+    || (typeof r.cachedAt === 'string' && r.cachedAt.trim()))) {
+    // R23 R15: an undefined payload unwrapped as a usable entry; a
+    // NaN clock must read stale, never fresh.
+    if (r.payload === undefined || r.payload === null) return null;
     return {
       payload: r.payload,
-      fresh: Number.isFinite(r.cachedAt) && now - r.cachedAt < QURAN_CACHE_TTL_MS
-        && r.cachedAt <= now,
+      fresh: Number.isFinite(cachedAtMs) && Number.isFinite(now)
+        && now - cachedAtMs < QURAN_CACHE_TTL_MS
+        && cachedAtMs <= now,
       legacy: false,
     };
   }
@@ -662,6 +724,9 @@ export interface QuranStorageLike {
 
 /** Cairo day (review20 P3-12): daily wird count shares the race day. */
 function localDateKey(now: Date): string {
+  // Review23 R5: invalid Date produced 'NaN-NaN-NaN' as the day key
+  // (azkarProgress already guards this; quran did not).
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -691,25 +756,49 @@ export function normalizeQuranReadingState(
   const today = localDateKey(now);
   if (!raw || typeof raw !== 'object') return emptyQuranReadingState(now);
   const r = raw as Partial<QuranReadingState>;
+  // R23 R25: string counts ('100') reset the khatma position to 0,
+  // a padded daily date reset today's count, and an epoch updatedAt
+  // was dropped.
+  // R23 R33: Arabic/fullwidth digit counts ('٦٢٣٦') read NaN and
+  // reset the khatma to 0; an Arabic-digit daily date reset the
+  // wird. Booleans are not counts.
+  const foldDigits = (v: string): string => v.normalize('NFKC')
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
   const clampInt = (v: unknown, min: number, max: number): number => {
-    const n = typeof v === 'number' ? Math.floor(v) : NaN;
+    const raw = typeof v === 'number' ? v
+      : typeof v === 'string' && v.trim() ? Number(foldDigits(v.trim())) : NaN;
+    const n = Math.floor(raw);
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min;
   };
+  const dailyDate = normalizeDateStr(r.daily?.date) ?? '';
+  const updatedRaw = typeof r.updatedAt === 'string'
+    ? foldDigits(r.updatedAt.trim()) : r.updatedAt;
+  const updatedMs = typeof updatedRaw === 'number' ? updatedRaw
+    : typeof updatedRaw === 'string' && /^\d+$/.test(updatedRaw)
+      ? Number(updatedRaw)
+      : typeof updatedRaw === 'string' ? Date.parse(updatedRaw) : NaN;
   return {
     version: 1,
     lastReadGlobal: clampInt(r.lastReadGlobal, 0, TOTAL_AYAHS),
     khatmas: clampInt(r.khatmas, 0, Number.MAX_SAFE_INTEGER),
     daily:
-      r.daily?.date === today
-        ? { date: today, count: clampInt(r.daily.count, 0, Number.MAX_SAFE_INTEGER) }
+      dailyDate === today
+        ? { date: today, count: clampInt(r.daily?.count, 0, Number.MAX_SAFE_INTEGER) }
         : { date: today, count: 0 },
-    updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : null,
+    // R23 R17: a junk updatedAt string ('not-a-date') survived normalize.
+    updatedAt:
+      Number.isFinite(updatedMs) && updatedMs > 0 && updatedMs <= Date.now() + 86400000
+        ? new Date(updatedMs).toISOString()
+        : null,
   };
 }
 
 /** Next ayah to read (ayah-by-ayah mode's current ayah). */
 export function currentGlobalAyah(state: QuranReadingState): number {
-  return state.lastReadGlobal >= TOTAL_AYAHS ? 1 : state.lastReadGlobal + 1;
+  // R23 R17: null/NaN state crashed or produced NaN ayah lookups.
+  const pos = Number((state as QuranReadingState | null)?.lastReadGlobal);
+  const clean = Number.isFinite(pos) ? Math.max(0, Math.min(TOTAL_AYAHS, Math.floor(pos))) : 0;
+  return clean >= TOTAL_AYAHS ? 1 : clean + 1;
 }
 
 function withDailyBump(state: QuranReadingState, now: Date): QuranReadingState['daily'] {
@@ -725,16 +814,23 @@ function withDailyBump(state: QuranReadingState, now: Date): QuranReadingState['
  * the new khatma at ayah 1. Pure.
  */
 export function markAyahRead(
-  state: QuranReadingState,
+  stateInput: QuranReadingState,
   now: Date = new Date(),
 ): QuranReadingState {
+  // F3: normalize first — a corrupt record (negative position /
+  // khatmas / daily count) used to advance from the corrupt value
+  // and persist it again.
+  // R23 R17: invalid `now` threw RangeError from toISOString (the
+  // setLastRead path was fixed in R5; this one was not).
+  const safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const state = normalizeQuranReadingState(stateInput, safeNow);
   const read = currentGlobalAyah(state);
   return {
     ...state,
     lastReadGlobal: read,
     khatmas: state.khatmas + (read === TOTAL_AYAHS ? 1 : 0),
-    daily: withDailyBump(state, now),
-    updatedAt: now.toISOString(),
+    daily: withDailyBump(state, safeNow),
+    updatedAt: safeNow.toISOString(),
   };
 }
 
@@ -744,10 +840,16 @@ export function setLastRead(
   globalAyah: number,
   now: Date = new Date(),
 ): QuranReadingState {
-  if (!Number.isInteger(globalAyah) || globalAyah < 0 || globalAyah > TOTAL_AYAHS) {
+  const cleanGlobal = quranInt(globalAyah);
+  if (!Number.isInteger(cleanGlobal) || cleanGlobal < 0 || cleanGlobal > TOTAL_AYAHS) {
     throw new RangeError(`Last-read must be an integer 0..${TOTAL_AYAHS}, got ${globalAyah}`);
   }
-  return { ...state, lastReadGlobal: globalAyah, updatedAt: now.toISOString() };
+  // Review23 R5: normalize like markAyahRead (F3) — a corrupt record
+  // (negative khatmas/daily) was carried through the jump and
+  // re-persisted; an invalid `now` threw RangeError from toISOString.
+  const safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const normalized = normalizeQuranReadingState(state, safeNow);
+  return { ...normalized, lastReadGlobal: cleanGlobal, updatedAt: safeNow.toISOString() };
 }
 
 /** Jump ayah-by-ayah mode so `globalAyah` becomes the current ayah. Pure. */
@@ -757,7 +859,7 @@ export function setCurrentAyah(
   now: Date = new Date(),
 ): QuranReadingState {
   globalToSurahAyah(globalAyah); // validates 1..6236
-  return setLastRead(state, globalAyah - 1, now);
+  return setLastRead(state, quranInt(globalAyah) - 1, now);
 }
 
 export function khatmaProgress(
@@ -823,9 +925,16 @@ export function loadQuranReadingState(
 
 /** Returns false when storage is missing/full — caller keeps in-memory state. */
 export function saveQuranReadingState(
-  state: QuranReadingState,
+  stateInput: QuranReadingState,
   storage: QuranStorageLike | null = defaultStorage(),
 ): boolean {
+  const dailyDate = stateInput?.daily?.date;
+  // Review23 R5: shape-only check let 2026-02-31 roll over to
+  // 2026-03-03 and persist that invented day (azkar save fixed the
+  // same class with isRealDateStr). Impossible date -> today.
+  const cleanDaily = normalizeDateStr(dailyDate);
+  const state = normalizeQuranReadingState(stateInput,
+    cleanDaily ? new Date(`${cleanDaily}T12:00:00Z`) : undefined);
   readingCacheStorage = storage;
   cachedReading = state;
   if (!storage) return false;

@@ -141,6 +141,26 @@ export function writeReadyApkRecord(
     || !Number.isFinite(record.versionCode) || record.versionCode < 0)) {
     record = null;
   }
+  if (record) {
+    // Review23 round12: write accepted what read would normalize —
+    // fractional bytes/versionCode, a padded tag, and a non-hex
+    // sha256 lived in session memory and storage verbatim, so the
+    // ready record never matched its release (redownload loop).
+    const tag = typeof record.tag === 'string' ? record.tag.trim() : '';
+    const bytes = Math.floor(record.bytes);
+    if (!tag || bytes <= 0) {
+      record = null;
+    } else {
+      record = {
+        tag,
+        versionCode: Math.floor(record.versionCode),
+        bytes,
+        sha256: typeof record.sha256 === 'string'
+          && /^[a-f0-9]{64}$/i.test(record.sha256)
+          ? record.sha256.toLowerCase() : null,
+      };
+    }
+  }
   readyApkMemory = record;
   readyApkMemorySet = true;
   try {
@@ -162,18 +182,20 @@ export function readReadyApkRecord(
   storage: Pick<Storage, 'getItem'> | null | undefined =
     typeof localStorage !== 'undefined' ? localStorage : null
 ): ReadyApkRecord | null {
-  if (readyApkMemorySet) return readyApkMemory; // R20P2-3 session truth
+  // Round12: hand out a copy — a caller mutating the returned
+  // record corrupted session truth for every later reader.
+  if (readyApkMemorySet) return readyApkMemory ? { ...readyApkMemory } : null;
   try {
     const raw = storage?.getItem(READY_APK_STORAGE_KEY);
-    if (!raw) return readyApkMemory; // R20-sync12 session fallback
+    if (!raw) return readyApkMemory ? { ...readyApkMemory } : null; // R20-sync12 session fallback
     const j = JSON.parse(raw);
-    if (!j || typeof j.tag !== 'string' || !j.tag) return null;
-    if (typeof j.bytes !== 'number' || !Number.isFinite(j.bytes) || !(j.bytes > 0)) return null;
+    if (!j || typeof j.tag !== 'string' || !j.tag.trim()) return null;
+    if (typeof j.bytes !== 'number' || !Number.isFinite(j.bytes) || Math.floor(j.bytes) < 1) return null;
     return {
-      tag: j.tag,
+      tag: j.tag.trim(),
       versionCode: typeof j.versionCode === 'number' && Number.isFinite(j.versionCode) && j.versionCode >= 0
         ? Math.floor(j.versionCode) : 0,
-      bytes: j.bytes,
+      bytes: Math.floor(j.bytes),
       sha256: typeof j.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(j.sha256) ? j.sha256.toLowerCase() : null
     };
   } catch {

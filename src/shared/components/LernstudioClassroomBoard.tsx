@@ -144,8 +144,12 @@ export function computeClassroomMaxScore(
 ): number {
   const list = tiles || [];
   const questionTiles = list.filter((t) => !t.isPowerCard);
+  // R23 R13: Infinity/negative tile points made an infinite/negative
+  // cap (score <= maxScore meaningless); only finite positive counts.
+  const finitePoints = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
   let cap =
-    questionTiles.reduce((sum, t) => sum + (t.points || 0), 0) +
+    questionTiles.reduce((sum, t) => sum + finitePoints(t.points), 0) +
     Math.max(0, questionTiles.length - 1) * 5; // streak bonuses
   let doubles = 0;
   for (const t of list) {
@@ -156,12 +160,12 @@ export function computeClassroomMaxScore(
     else if (t.powerType === 'double_score') doubles += 1;
   }
   cap *= Math.pow(2, doubles);
-  return Math.max(1, cap, bestScore || 0);
+  return Math.max(1, cap, finitePoints(bestScore));
 }
 
 /** S8-135: victory/pass only at >=60% correct (all-games rule). */
 export function classroomPassed(correct: number, total: number): boolean {
-  return total > 0 && correct / total >= 0.6;
+  return Number.isFinite(correct) && Number.isFinite(total) && total > 0 && correct / total >= 0.6;
 }
 
 /** CrossA P2: pass/accuracy denominator is the whole question deck —
@@ -175,7 +179,9 @@ export function classroomQuestionCount(
 
 /** Accuracy 0-100; an unanswered game is 0%, never a free 100%. */
 export function classroomAccuracy(correct: number, total: number): number {
-  return total > 0 ? Math.min(100, Math.round((correct / total) * 100)) : 0;
+  // R23 R13: NaN correct stored NaN accuracy; negative went below 0.
+  if (!Number.isFinite(correct) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.floor((correct / total) * 100))); // F2: floor, no rounding into >=60%
 }
 
 const COLOR_PALETTES = [
@@ -207,12 +213,23 @@ export function getPowerCardLocalized(type: PowerCardType, t: LernstudioTranslat
     give_15: { title: t.powerGiveTitle, desc: t.powerGiveDesc, emoji: '💖', bg: 'from-pink-500 via-rose-500 to-red-500 text-white', isPositive: false },
     skip_turn: { title: t.powerSkipTitle, desc: t.powerSkipDesc, emoji: '🐊', bg: 'from-emerald-600 via-teal-600 to-cyan-800 text-white', isPositive: false }
   };
-  return cardsMap[type];
+  // R23 R16: an unknown power type returned undefined and the board
+  // crashed reading .bg/.emoji off it.
+  return (
+    cardsMap[type] ?? {
+      title: /[\u0600-\u06FF]/.test(t?.hubTitle || '') ? 'بطاقة قوة' : 'Power Card',
+      desc: '',
+      emoji: '🃏',
+      bg: 'from-slate-600 via-slate-700 to-slate-900 text-white',
+      isPositive: false
+    }
+  );
 }
 
 export function cleanTeamDisplayName(teamName: string): string {
   if (!teamName) return '';
-  const match = teamName.match(/^[^(]+\(([^)]+)\)$/);
+  // R23 R16: a trailing space defeated the anchored match.
+  const match = teamName.trim().match(/^[^(]+\(([^)]+)\)$/);
   if (match && match[1]) {
     return match[1].replace(/^(تيم|Team)\s+/gi, '').trim();
   }
@@ -252,8 +269,9 @@ export function mergeClassroomTeamScores<
       // student names on the teams. Same-source rebuilds (sync) keep
       // a teacher-renamed name.
       name: preserveNames ? previous.name || team.name : team.name,
-      score: previous.score,
-      streak: previous.streak
+      // R23 R16: NaN/negative preserved scores poisoned the board.
+      score: Number.isFinite(previous.score) ? Math.max(0, previous.score) : 0,
+      streak: Number.isFinite(previous.streak) ? Math.max(0, Math.floor(previous.streak)) : 0
     };
   });
 }
@@ -301,6 +319,8 @@ export function buildChoicesForItem(
   // every duplicate check below — pool labels and fallback top-ups.
   const normWord = (s: string) =>
     String(s || '')
+      // R23 R16: NFD twin of the target survived as a second option.
+      .normalize('NFC')
       .toLowerCase()
       .replace(/^(der|die|das)\s+/, '')
       .replace(/^ال/, '')
@@ -530,7 +550,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
     if (
       selectedGroupId &&
       groups.length > 0 &&
-      !groups.some((g) => g.id === selectedGroupId && !g.deleted && g.status !== 'archived')
+      !groups.some((g) => g.id === selectedGroupId && !g.deleted && g.status !== 'archived' && (g as any).archived !== true)
     ) {
       setSelectedGroupId('');
     }
@@ -815,7 +835,8 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
         if (resolvedPrompt === 'verb_sentence' && verbEntry) {
           const gapEx = buildVerbSentenceGapExercise(
             verbEntry,
-            resolvedVerbPool.length >= 4 ? resolvedVerbPool : ALL_VERBS
+            // R23 R20: kids cap A2 — fallback distractor pool never B1.
+            resolvedVerbPool.length >= 4 ? resolvedVerbPool : ALL_VERBS.filter((v) => v.level !== 'B1')
           );
           const choices: MagicChoiceOption[] = gapEx.options.map((opt, optIdx) => ({
             id: `vsent_${idx}_${optIdx}`,

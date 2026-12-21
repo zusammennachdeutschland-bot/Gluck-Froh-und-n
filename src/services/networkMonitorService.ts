@@ -62,6 +62,14 @@ class NetworkMonitorService {
   private isRunning = false;
   private isPinging = false;
   private endpointIndex = 0;
+  // Review23 round13: stop() used to just flip flags while a ping was
+  // in flight — the stale ping then landed in the RESTARTED session's
+  // metrics, cleared the new ping's isPinging flag, and its cycle
+  // scheduled a second permanent timer chain. A generation + ping id
+  // make every pre-stop completion a no-op.
+  private generation = 0;
+  private pingSeq = 0;
+  private activePingId = 0;
 
   private metrics: NetworkMetrics = {
     currentPing: null,
@@ -107,8 +115,16 @@ class NetworkMonitorService {
    * Subscribe to real-time metrics updates.
    */
   public subscribe(listener: MetricsListener): () => void {
+    if (typeof listener !== 'function') return () => {};
     this.listeners.add(listener);
-    listener(this.getMetrics());
+    try {
+      listener(this.getMetrics());
+    } catch (err) {
+      // Round13: a throwing first snapshot used to propagate out of
+      // subscribe(), so the caller never got the unsubscribe and the
+      // listener leaked for the session.
+      console.warn('[NetworkMonitor] Listener error:', err);
+    }
     return () => {
       this.listeners.delete(listener);
     };
@@ -134,8 +150,10 @@ class NetworkMonitorService {
     if (!conn) return {};
     return {
       effectiveType: conn.effectiveType ? String(conn.effectiveType).toUpperCase() : undefined,
-      downlink: typeof conn.downlink === 'number' ? conn.downlink : undefined,
-      rttEstimated: typeof conn.rtt === 'number' ? conn.rtt : undefined
+      downlink: typeof conn.downlink === 'number' && Number.isFinite(conn.downlink) && conn.downlink >= 0
+        ? conn.downlink : undefined,
+      rttEstimated: typeof conn.rtt === 'number' && Number.isFinite(conn.rtt) && conn.rtt >= 0
+        ? conn.rtt : undefined
     };
   }
 
@@ -169,7 +187,11 @@ class NetworkMonitorService {
    */
   public async performPing() {
     if (this.isPinging) return;
+    const generation = this.generation;
+    const pingId = ++this.pingSeq;
+    this.activePingId = pingId;
     this.isPinging = true;
+    const stale = () => generation !== this.generation || this.activePingId !== pingId;
 
     // 1. Check browser-level offline status
     const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -184,7 +206,7 @@ class NetworkMonitorService {
         lastCheckedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
         ...this.getNetworkInfo()
       };
-      this.isPinging = false;
+      if (this.activePingId === pingId) this.isPinging = false;
       this.notify();
       return;
     }
@@ -274,6 +296,10 @@ class NetworkMonitorService {
       }
     }
 
+    // Round13: stopped (and possibly restarted) while in flight —
+    // this result belongs to the old session; touch nothing.
+    if (stale()) return;
+
     // Fallback: If HTTP probes were blocked by a strict local firewall, but the browser has an estimated RTT
     const networkInfo = this.getNetworkInfo();
     if (!success && typeof networkInfo.rttEstimated === 'number' && networkInfo.rttEstimated > 0 && !isBrowserOffline) {
@@ -317,7 +343,7 @@ class NetworkMonitorService {
       };
     }
 
-    this.isPinging = false;
+    if (this.activePingId === pingId) this.isPinging = false;
     this.notify();
   }
 
@@ -335,11 +361,14 @@ class NetworkMonitorService {
    */
   private async runPingCycle() {
     if (!this.isRunning) return;
+    const generation = this.generation;
     await this.performPing();
-    if (!this.isRunning) return;
+    // Round13: a stop/start during the ping must not let the old
+    // cycle schedule a duplicate timer chain alongside the new one.
+    if (!this.isRunning || generation !== this.generation) return;
 
     this.timerId = setTimeout(() => {
-      this.runPingCycle();
+      if (generation === this.generation) this.runPingCycle();
     }, this.getProbeIntervalMs());
   }
 
@@ -348,6 +377,7 @@ class NetworkMonitorService {
    */
   public start() {
     if (this.isRunning) return; // Already running
+    this.generation += 1;
     this.isRunning = true;
 
     // Reset session metrics
@@ -384,6 +414,8 @@ class NetworkMonitorService {
    * Immediately stops diagnostics and cleans up resources.
    */
   public stop() {
+    this.generation += 1;
+    this.activePingId = 0;
     this.isRunning = false;
     this.isPinging = false;
 

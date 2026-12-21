@@ -1,3 +1,4 @@
+import { isLiveActiveRecord } from '../utils/studentGroupGuards'; // Round33
 /**
  * AI lecture summary for the lesson report — REBUILT 2026-12-11.
  *
@@ -197,9 +198,19 @@ function cleanGrainTitleLineLocal(text: string): string {
 export function buildParticipantInstruction(participants: string[]): string {
   // CROSS165-X4: prompt inputs beside the capped template sections
   // were unbounded — cap names/count like every other prompt input.
+  // Round8: the same student listed twice (duplicate record) read
+  // as a group lesson, and a name carrying newlines could inject
+  // prompt lines. Dedupe case-insensitively, flatten controls.
+  const seenNames = new Set<string>();
   const names = (participants || [])
-    .map((n) => String(n || '').trim().slice(0, 80))
-    .filter(Boolean)
+    .map((n) => String(n || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80))
+    .filter((n) => {
+      if (!n) return false;
+      const key = n.toLowerCase();
+      if (seenNames.has(key)) return false;
+      seenNames.add(key);
+      return true;
+    })
     .slice(0, 40);
   if (names.length === 1) {
     return `الحصة فردية لطالب واحد اسمه «${names[0]}» — اكتب الملخص باسمه (مثال: «شرح ${names[0]}…» أو «تدرّب ${names[0]} على…») ولا تستخدم كلمة «الطلاب» أبداً.`;
@@ -217,7 +228,10 @@ function buildEvaluationSection(evaluations: LectureStudentEvaluation[]): string
     .slice(0, 40);
   if (list.length === 0) return [];
   const lines = list.map(
-    (e) => `- ${e.name.trim().slice(0, 80)}: ${e.evaluationAr.trim().slice(0, 1000)}`
+    // Round8: flatten newlines/controls in the name label so it
+    // cannot forge extra prompt lines (evaluation text itself is
+    // the teacher's own words and stays as entered).
+    (e) => `- ${e.name.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80)}: ${e.evaluationAr.trim().slice(0, 1000)}`
   );
   const solo = list.length === 1;
   return [
@@ -260,7 +274,9 @@ export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
       Math.min(MAX_TEMPLATE_SECTION_CHARS, sectionsBudget)
     );
     sections.push({
-      title: String(s.title || '').slice(0, 200),
+      // Round14: section title is one prompt line, like the lesson
+      // title — newlines in it forged extra prompt instructions.
+      title: String(s.title || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200),
       content: capped.length < content.length ? `${capped}\n[…حُذف باقي القسم لطوله…]` : capped
     });
     sectionsBudget -= capped.length;
@@ -277,7 +293,8 @@ export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
     '- إذا كانت المادة ضعيفة جداً ولا تكفي لجملتين، اكتب جملة واحدة صادقة بما هو موجود فقط.',
     `- ${buildParticipantInstruction(input.participants || [])}`,
     '--- المحاضرة ---',
-    `العنوان: ${String(input.title || '').slice(0, 300)}`,
+    // Round8: title is one prompt line — flatten controls/newlines.
+    `العنوان: ${String(input.title || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 300)}`,
     `ملخص Grain: ${aiSummary || '(لا يوجد ملخص بعد)'}`,
     ...(sections.length > 0
       ? sections.map((s) => `قسم «${s.title}»: ${s.content}`)
@@ -350,14 +367,18 @@ export function parseLectureTitleOptions(raw: unknown): string[] {
     // FIX165-I (team22 P3): validate the UNtruncated title — slicing
     // first let a 9-word title pass cut mid-word; Arabic-script
     // titles are not German titles and never enter the report field.
-    const title = cleanSentence(String(item || ''));
+    // Round14: non-string items stringified to "[object Object]" /
+    // "123456" and passed as German titles into the report field.
+    if (typeof item !== 'string') continue;
+    const title = cleanSentence(item);
     if (title.length < 3 || title.length > MAX_TITLE_CHARS) continue;
     if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(title)) continue;
     const words = title.split(/\s+/).filter(Boolean);
     if (words.length < 2 || words.length > MAX_TITLE_OPTION_WORDS) continue;
     const lowered = title.toLowerCase();
     if (TITLE_OPTION_HOMEWORK_WORDS.some((w) => lowered.includes(w))) continue;
-    const key = lowered;
+    // Team26: "Die Schule." and "Die Schule" are one option, not two.
+    const key = lowered.replace(/[.!?؟:;،]+$/, '').trim();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(title);
@@ -483,7 +504,15 @@ export function parseLectureHomeworkOptions(raw: unknown): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of items) {
-    const option = cleanSentence(String(item || '')).slice(0, MAX_HOMEWORK_OPTION_CHARS);
+    // Team26: over-long options trim to the cap at a WORD boundary —
+    // a raw slice cut the last word mid-way into the report field.
+    if (typeof item !== 'string') continue;
+    const cleanedOption = cleanSentence(item);
+    const option =
+      cleanedOption.length > MAX_HOMEWORK_OPTION_CHARS
+        ? cleanedOption.slice(0, cleanedOption.lastIndexOf(' ', MAX_HOMEWORK_OPTION_CHARS)).trim() ||
+          cleanedOption.slice(0, MAX_HOMEWORK_OPTION_CHARS)
+        : cleanedOption;
     if (option.length < 3) continue;
     // Review21: homework options are Egyptian Arabic — a non-Arabic
     // line is not a homework option for the report field.
@@ -583,7 +612,9 @@ export function resolveLectureParticipantNames(
   if (!lesson) return [];
   if (lesson.groupId) {
     const groupStudents = (students || []).filter(
-      (s) => s && !s.deleted && s.status !== 'archived' && s.groupId === lesson.groupId
+      // Round14: archived spelling variants (' ARCHIVED ', archived:
+      // 'true') leaked the student into the prompt participant list.
+      (s) => s && isLiveActiveRecord(s) && s.groupId === lesson.groupId // Round33
     );
     const names = groupStudents.map((s) => String(s.name || '').trim()).filter(Boolean);
     if (names.length > 0) return names;
@@ -625,13 +656,19 @@ export function formatStudentEvaluationAr(
   homeworkDone?: 'yes' | 'no' | 'none' | string | undefined | null
 ): string | null {
   const parts: string[] = [];
-  const levelLabel = performance?.level ? LECTURE_PERFORMANCE_LEVEL_AR[performance.level] : '';
+  // Round14: 'constructor'/'__proto__' levels resolved through the
+  // prototype chain and printed a function into the prompt.
+  const levelLabel = performance?.level &&
+    Object.prototype.hasOwnProperty.call(LECTURE_PERFORMANCE_LEVEL_AR, performance.level)
+    ? LECTURE_PERFORMANCE_LEVEL_AR[performance.level] : '';
   if (levelLabel) parts.push(`المستوى: ${levelLabel}`);
   const scores: string[] = [];
   for (const { key, label } of LECTURE_SKILL_LABELS_AR) {
     const v = performance?.[key];
     if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-      scores.push(`${label} ${v}/10`);
+      // Round14: corrupt scores printed "999/10" / "7.555/10" — the
+      // scale is 0-10, clamp and round to what the slider can hold.
+      scores.push(`${label} ${Math.min(10, Math.round(v * 10) / 10)}/10`);
     }
   }
   if (scores.length > 0) parts.push(scores.join('، '));
@@ -655,6 +692,7 @@ export function buildStudentEvaluationTexts(
 ): LectureStudentEvaluation[] {
   const out: LectureStudentEvaluation[] = [];
   for (const st of lessonStudents || []) {
+    if (!st || typeof st !== 'object') continue;
     const evaluationAr = formatStudentEvaluationAr(
       performance?.[st.id],
       notes?.[st.id],

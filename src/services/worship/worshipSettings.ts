@@ -6,7 +6,7 @@
  * never sent anywhere. If a write fails (quota), the in-memory copy
  * still applies for the session.
  */
-import { AsrMethod, DEFAULT_CITY_ID, getCityById } from './prayerTimes';
+import { AsrMethod, DEFAULT_CITY_ID, EGYPTIAN_CITIES, getCityById } from './prayerTimes';
 
 export const WORSHIP_SETTINGS_STORAGE_KEY = 'dl_worship_settings_v1';
 
@@ -57,14 +57,42 @@ export const DEFAULT_WORSHIP_SETTINGS: WorshipSettings = {
   weatherAnimationEnabled: true,
 };
 
+// R23 R28: Arabic-Indic digit numbers ('١٥') read as NaN everywhere.
+const settingNumber = (value: unknown): number =>
+  typeof value === 'number' ? value
+  : typeof value === 'string' && value.trim() !== ''
+    ? Number(value.trim()
+        .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
+        .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0)))
+    : NaN;
+
 const clampInt = (value: unknown, min: number, max: number, fallback: number): number => {
-  const n = typeof value === 'number' ? value : Number(value);
+  // R23 R7: Number(null)/Number('') === 0 — a null stored hour became
+  // 0 (azkar window 0-0 = all day) instead of the default.
+  const n = settingNumber(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
 };
 
-const boolOr = (value: unknown, fallback: boolean): boolean =>
-  typeof value === 'boolean' ? value : fallback;
+const boolOr = (value: unknown, fallback: boolean): boolean => {
+  // R23 R26: a synced/hand-edited 'false' toggle fell back to the
+  // default — adhan the teacher turned OFF came back ON.
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const k = value.trim().toLowerCase();
+    // R23 R28: an 'off'/'no' toggle fell back to the default — the
+    // adhan the teacher turned OFF came back ON.
+    if (['true', '1', 'yes', 'on'].includes(k)) return true;
+    if (['false', '0', 'no', 'off'].includes(k)) return false;
+    // R23 R32: Arabic toggles ('لا'/'نعم') fell back to the default —
+    // the adhan the teacher turned OFF came back ON, like 'off' in R28.
+    if (['نعم', 'ايوه', 'أيوه', 'مفتوح', 'مفعّل', 'مفعل'].includes(k)) return true;
+    if (['لا', 'لأ', 'مغلق', 'مقفول', 'معطّل', 'معطل'].includes(k)) return false;
+  }
+  if (value === 1) return true;
+  if (value === 0) return false;
+  return fallback;
+};
 
 // CrossC P3-7a: minute settings snap to the UI option lists — a
 // legacy/hand-edited off-list value rendered a blank controlled
@@ -75,7 +103,7 @@ export const SAHOOR_MINUTE_OPTIONS = [15, 30, 45, 60, 90, 120] as const;
 const snapToOptions = (
   value: unknown, options: readonly number[], fallback: number,
 ): number => {
-  const n = typeof value === 'number' ? value : Number(value);
+  const n = settingNumber(value);
   if (!Number.isFinite(n)) return fallback;
   return options.reduce((best, o) =>
     (Math.abs(o - n) < Math.abs(best - n) ? o : best), options[0]);
@@ -89,7 +117,12 @@ export function normalizeWorshipSettings(
   const r = raw || {};
   return {
     cityId: getCityById(typeof r.cityId === 'string' ? r.cityId : d.cityId).id,
-    asrMethod: r.asrMethod === 'hanafi' ? 'hanafi' : 'shafi',
+    // R23 R26: padded/cased ' Hanafi ' silently became Shafi Asr.
+    // R23 R31: 'حنفي' silently became Shafi Asr too.
+    asrMethod: typeof r.asrMethod === 'string'
+      && ['hanafi', 'hanafy', 'حنفي', 'الحنفي', 'حنفية', 'الحنفية'].includes(
+        r.asrMethod.trim().toLowerCase().replace(/['’]/g, ''))
+      ? 'hanafi' : 'shafi',
     adhanEnabled: boolOr(r.adhanEnabled, d.adhanEnabled),
     beforePrayerEnabled: boolOr(r.beforePrayerEnabled, d.beforePrayerEnabled),
     beforePrayerMinutes: snapToOptions(r.beforePrayerMinutes, BEFORE_PRAYER_MINUTE_OPTIONS, d.beforePrayerMinutes),
@@ -97,11 +130,23 @@ export function normalizeWorshipSettings(
     azkarIntervalMinutes: snapToOptions(r.azkarIntervalMinutes, AZKAR_INTERVAL_OPTIONS, d.azkarIntervalMinutes),
     azkarStartHour: clampInt(r.azkarStartHour, 0, 23, d.azkarStartHour),
     azkarEndHour: clampInt(r.azkarEndHour, 0, 23, d.azkarEndHour),
-    quietUntil: typeof r.quietUntil === 'number' && Number.isFinite(r.quietUntil) && r.quietUntil > 0
-      ? r.quietUntil : 0,
+    // Team36: a far-future quietUntil (hand-edit/corrupt) suppressed
+    // periodic azkar for years with no visible cause. Cap at 7 days.
+    // R23 R26: numeric-string quietUntil from sync was dropped.
+    quietUntil: (() => {
+      const rawQ: unknown = r.quietUntil;
+      // R23 R28: an ISO quietUntil was dropped, so azkar fired
+      // during the lesson quiet mode was meant to cover.
+      let q = settingNumber(rawQ);
+      if (!Number.isFinite(q) && typeof rawQ === 'string' && rawQ.trim()) {
+        q = Date.parse(rawQ.trim());
+      }
+      return Number.isFinite(q) && q > 0
+        ? Math.min(q, Date.now() + 7 * 24 * 60 * 60000) : 0;
+    })(),
     sahoorEnabled: boolOr(r.sahoorEnabled, d.sahoorEnabled),
     sahoorMinutesBeforeFajr: snapToOptions(r.sahoorMinutesBeforeFajr, SAHOOR_MINUTE_OPTIONS, d.sahoorMinutesBeforeFajr),
-    fullAdhanEnabled: typeof r.fullAdhanEnabled === 'boolean' ? r.fullAdhanEnabled : d.fullAdhanEnabled,
+    fullAdhanEnabled: boolOr(r.fullAdhanEnabled, d.fullAdhanEnabled),
     weatherAnimationEnabled: boolOr(r.weatherAnimationEnabled, d.weatherAnimationEnabled),
   };
 }
@@ -178,7 +223,57 @@ export function getWorshipSettings(): WorshipSettings {
  * schedule-related should then call rescheduleWorshipNotifications().
  */
 export function updateWorshipSettings(patch: Partial<WorshipSettings>): WorshipSettings {
-  const next = normalizeWorshipSettings({ ...getWorshipSettings(), ...patch });
+  // Review23: a patch carrying undefined/invalid values (e.g. Boody's
+  // optional action fields) must keep the CURRENT setting — normalize
+  // merges onto defaults, so {cityId: undefined} silently reset the
+  // city to Cairo and {adhanEnabled: undefined} re-enabled the adhan.
+  const current = getWorshipSettings();
+  const clean: Partial<WorshipSettings> = {};
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (value === undefined) continue;
+    // R23 R26: padded/cased city/asr and 'false'-string toggles in a
+    // patch were skipped, so the change silently never landed.
+    let v: unknown = value;
+    if (key === 'cityId') {
+      // R23 R31: an Arabic city name in a patch was skipped, so the
+      // change silently never landed. Junk still keeps current:
+      // getCityById falls back to Cairo, so only accept Cairo when
+      // the input actually names it.
+      if (typeof v !== 'string' || !v.trim()) continue;
+      // R23 R32: v is unknown — narrowing died inside the .some arrow
+      // (tsc TS2339 line 243). Bind the trimmed key once.
+      const cityKey = v.trim().toLowerCase();
+      const city = getCityById(v);
+      const namesCairo = ['cairo', 'القاهرة', 'قاهرة'].includes(cityKey);
+      if (city.id === DEFAULT_CITY_ID && !namesCairo
+        && !EGYPTIAN_CITIES.some((c) => c.id === cityKey)) continue;
+      v = city.id;
+    }
+    if (key === 'asrMethod') {
+      const k = typeof v === 'string'
+        ? v.trim().toLowerCase().replace(/['’]/g, '') : '';
+      if (['hanafi', 'hanafy', 'حنفي', 'الحنفي', 'حنفية', 'الحنفية'].includes(k)) v = 'hanafi';
+      else if (['shafi', 'shafii', 'شافعي', 'الشافعي', 'شافعية', 'الشافعية'].includes(k)) v = 'shafi';
+      else continue;
+    }
+    const currentValue = current[key as keyof WorshipSettings];
+    if (typeof currentValue === 'boolean') {
+      const b = boolOr(v, currentValue);
+      if (typeof v !== 'boolean' && b === currentValue
+        && !(typeof v === 'string' && ['true','false','1','0','yes','no','on','off','نعم','ايوه','أيوه','مفتوح','مفعّل','مفعل','لا','لأ','مغلق','مقفول','معطّل','معطل'].includes(v.trim().toLowerCase()))
+        && v !== 1 && v !== 0) continue;
+      v = b;
+    }
+    if (typeof currentValue === 'number') {
+      let n = settingNumber(v);
+      if (!Number.isFinite(n) && key === 'quietUntil' &&
+          typeof v === 'string' && v.trim()) n = Date.parse(v.trim());
+      if (!Number.isFinite(n)) continue;
+      v = n;
+    }
+    (clean as Record<string, unknown>)[key] = v;
+  }
+  const next = normalizeWorshipSettings({ ...current, ...clean });
   cache = next;
   try {
     if (typeof localStorage !== 'undefined') {
@@ -207,13 +302,25 @@ export function isQuietNow(
   settings: WorshipSettings = getWorshipSettings(),
   now: Date = new Date(),
 ): boolean {
-  return settings.quietUntil > now.getTime();
+  // R23 R15: null settings crashed; an invalid clock read as
+  // not-quiet (azkar during the lesson); Infinity quieted forever.
+  const quietUntil = settingNumber((settings as any)?.quietUntil);
+  if (!settings || !Number.isFinite(quietUntil)) return false;
+  const nowMs = now instanceof Date && Number.isFinite(now.getTime())
+    ? now.getTime() : Date.now();
+  return quietUntil > nowMs;
 }
 
 /** Turn quiet mode on for `minutes` from now (e.g. during a lesson). */
 export function setQuietForMinutes(minutes: number, now: Date = new Date()): WorshipSettings {
-  const safe = Math.max(1, Math.round(minutes) || 1);
-  return updateWorshipSettings({ quietUntil: now.getTime() + safe * 60000 });
+  // Team36: Infinity/huge minutes became quietUntil 0 (normalize
+  // rejected it) or years of silence. Clamp to a day, like Boody.
+  const base = now instanceof Date && Number.isFinite(now.getTime())
+    ? now.getTime() : Date.now();
+  const mins = settingNumber(minutes);
+  const safe = Number.isFinite(mins)
+    ? Math.min(1440, Math.max(1, Math.round(mins))) : 60;
+  return updateWorshipSettings({ quietUntil: base + safe * 60000 });
 }
 
 export function clearQuiet(): WorshipSettings {

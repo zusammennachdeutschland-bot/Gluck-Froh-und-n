@@ -67,6 +67,9 @@ export function isPairingTimestampExpired(
 ): boolean {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return true;
   if (timestamp - now > PAIRING_QR_CLOCK_SKEW_MS) return true;
+  // Review23 round6: NaN/negative maxAge made every QR immortal
+  // (age > NaN is false); an invalid TTL is expired, never infinite.
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || !Number.isFinite(now)) return true;
   return now - timestamp > maxAgeMs;
 }
 
@@ -96,14 +99,28 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
       return { valid: false, error: 'Malformed pairing metadata' };
     }
 
-    const pin = (parsed.pin || parsed.pairingPin || '').toString().replace(/\D/g, '').slice(0, 6);
-    if (!pin || pin.length < 6) {
+    // Team7 2026-12-21: a foreign app's QR, or a mangled PIN
+    // (letters around digits / 7 digits), must not pair — stripping
+    // and truncating silently manufactured a valid-looking code.
+    if (parsed.app !== undefined && parsed.app !== 'glueck') {
+      return { valid: false, error: 'Unrecognized QR code format. Please scan an authentic pairing code.' };
+    }
+    const rawPin = (parsed.pin ?? parsed.pairingPin ?? '').toString().trim();
+    const pin = /^\d{6}$/.test(rawPin) ? rawPin : '';
+    if (!pin) {
       return { valid: false, error: 'Missing or invalid 6-digit security PIN in QR code' };
     }
 
-    const deviceId = (parsed.deviceId || parsed.id || '').toString().trim();
-    const deviceName = (parsed.deviceName || parsed.name || 'Companion Device').toString().trim();
-    const version = Number(parsed.v || parsed.version || 2);
+    // Review23 round6: object ids stringified to "[object Object]"
+    // and unbounded names/versions rode into pairing + storage.
+    const rawDeviceId = typeof parsed.deviceId === 'string' ? parsed.deviceId
+      : typeof parsed.id === 'string' ? parsed.id : '';
+    const deviceId = rawDeviceId.trim().slice(0, 128);
+    const rawDeviceName = typeof parsed.deviceName === 'string' ? parsed.deviceName
+      : typeof parsed.name === 'string' ? parsed.name : 'Companion Device';
+    const deviceName = (rawDeviceName.trim() || 'Companion Device').slice(0, 80);
+    const rawVersion = Number(parsed.v || parsed.version || 2);
+    const version = Number.isSafeInteger(rawVersion) && rawVersion > 0 && rawVersion <= 100 ? rawVersion : 2;
     const timestamp = Number(parsed.ts || parsed.timestamp);
     // R18-37: a future timestamp never expired (age stayed negative),
     // and a missing/invalid one defaulted to now. Both are expired;
@@ -122,13 +139,17 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
       }
     };
   } catch {
-    if (trimmed.startsWith('glueck://') || trimmed.includes('pin=')) {
+    // Review23 round2: the URL fallback kept the old strip/truncate
+    // behaviour the JSON path dropped (pin=1234567 or pin=abc123456
+    // manufactured a valid code) and accepted any foreign URL that
+    // merely contained pin=. Only our scheme + an exact 6-digit PIN.
+    if (trimmed.startsWith('glueck://')) {
       try {
-        const urlStr = trimmed.startsWith('glueck://') ? trimmed.replace('glueck://', 'http://glueck/') : trimmed;
+        const urlStr = trimmed.replace('glueck://', 'http://glueck/');
         const url = new URL(urlStr);
-        const pin = (url.searchParams.get('pin') || '').replace(/\D/g, '').slice(0, 6);
-        const deviceId = url.searchParams.get('id') || url.searchParams.get('deviceId') || '';
-        const deviceName = url.searchParams.get('name') || 'Companion Device';
+        const pin = (url.searchParams.get('pin') || '').trim();
+        const deviceId = (url.searchParams.get('id') || url.searchParams.get('deviceId') || '').trim().slice(0, 128);
+        const deviceName = ((url.searchParams.get('name') || 'Companion Device').trim() || 'Companion Device').slice(0, 80);
         const ts = Number(url.searchParams.get('ts'));
 
         if (/^\d{6}$/.test(pin)) {
@@ -170,6 +191,10 @@ export function createQrMatrix(text: string): boolean[][] {
 }
 
 export function generateQrSvg(text: string, size = 200): string {
+  // Round9: NaN/Infinity/negative size produced a broken NaN-viewBox
+  // svg instead of a scannable pairing code.
+  if (!Number.isFinite(size) || size <= 0) size = 200;
+  size = Math.min(2048, Math.max(32, Math.round(size)));
   let matrix: boolean[][];
   try {
     matrix = createQrMatrix(text);

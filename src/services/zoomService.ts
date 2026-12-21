@@ -33,10 +33,13 @@ import {
   normalizeCanonicalZoomJoinUrl,
   parseIsoDateWeekday,
   reconcileGroupWeeklySessions,
+  isOfflineWeeklySession,
+  normalizeModeToken,
   toZoomWeeklyDayNumber
 } from './zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
-import { findStandingConflictedSlots } from '../utils/scheduleUtils';
+import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards'; // Round33
+import { findStandingConflictedSlots, normalizeScheduleRecurrence } from '../utils/scheduleUtils';
 import { storage } from './storageService';
 
 export type ZoomRuntimeType = 'android' | 'electron' | 'web';
@@ -168,6 +171,7 @@ export interface ZoomBulkMigrationResult {
   processedSessionIds: string[];
   persistenceVerified?: boolean;
   persistenceError?: string;
+  checkpointError?: string;
 }
 
 export const ZOOM_UI_META_STORAGE_KEY = 'glueck_zoom_ui_meta_v1';
@@ -212,6 +216,62 @@ export type ZoomProxyFetchFn = (url: string, init?: RequestInit) => Promise<{
 let customZoomProxyFetchForTesting: ZoomProxyFetchFn | null = null;
 let inMemoryZoomUiMetaFallback: ZoomUiMetaState | null = null;
 
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
+
+// Round30: boolean-string meta flags must not Boolean()-flip true,
+// and stamp shapes (numeric, numeric-string, seconds-epoch,
+// Firestore, Arabic digits) normalize to ISO instead of dropping.
+const boolishFlag = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return t === 'true' ? true : (t === 'false' ? false : undefined);
+};
+const foldStampDigits = (s: string): string =>
+  s.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
+  });
+const stampMsShape = (v: unknown): number | null => {
+  const norm = (n: number): number | null => {
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const ms = n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+    // Sane window only: a far-future/past junk stamp is no evidence.
+    return ms >= Date.UTC(2000, 0, 1) && ms <= Date.now() + 10 * 365 * 86400_000 ? ms : null;
+  };
+  const asNum = (x: unknown): number | null => {
+    if (typeof x === 'number') return Number.isFinite(x) ? x : null;
+    if (typeof x === 'string' && /^\d+(\.\d+)?$/.test(foldStampDigits(x.trim()))) {
+      return Number(foldStampDigits(x.trim()));
+    }
+    return null;
+  };
+  if (typeof v === 'number' || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(foldStampDigits(v.trim())))) {
+    const n = asNum(v);
+    return n === null ? null : norm(n);
+  }
+  if (typeof v === 'string' && v.trim()) return norm(Date.parse(foldStampDigits(v.trim())));
+  if (v && typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    const seconds = asNum(rec.seconds) ?? asNum(rec._seconds);
+    if (seconds !== null && seconds > 0) {
+      const nanos = asNum(rec.nanoseconds) ?? asNum(rec._nanoseconds) ?? 0;
+      return norm(seconds * 1000 + nanos / 1e6);
+    }
+  }
+  return null;
+};
+const stampIsoOrNull = (v: unknown): string | null => {
+  const ms = stampMsShape(v);
+  return ms === null ? null : new Date(ms).toISOString();
+};
+
 export function __setZoomProxyFetchForTesting(fn: ZoomProxyFetchFn | null): void {
   customZoomProxyFetchForTesting = fn;
 }
@@ -245,6 +305,15 @@ export function normalizeZoomCredentialInput(rawInput: unknown): string {
     .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00A0]/g, '')
     .trim();
   str = str.replace(/^["'`]+|["'`]+$/g, '').trim();
+  // Review23 round13: a labelled paste (`Client Secret: abc`,
+  // `account_id = xyz`) had its spaces stripped and was saved as
+  // `ClientSecret:abc` — a credential that can never authenticate.
+  str = str.replace(
+    /^(account[\s_-]?id|client[\s_-]?id|client[\s_-]?secret|api[\s_-]?key|secret|authorization)\s*[:=]\s*/i,
+    '',
+  ).trim();
+  str = str.replace(/^Bearer\s+/i, '').trim();
+  str = str.replace(/^["'`]+|["'`]+$/g, '').trim();
   return str.replace(/\s+/g, '');
 }
 
@@ -270,9 +339,15 @@ export function detectZoomRuntime(): ZoomRuntimeType {
 export function redactZoomSecrets(input: unknown): string {
   const raw = typeof input === 'string' ? input : String((input as any)?.message || input || '');
   return raw
-    .replace(/([?&]zak=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/(Bearer\s+)[a-zA-Z0-9._-]+/gi, '$1[REDACTED]')
-    .replace(/(client_?secret["':=\s]+)[^\s"',}]+/gi, '$1[REDACTED]');
+    // Review23 round6: bare `zak=…` (log line, JSON value) leaked —
+    // only the ?zak=/&zak= URL shape was covered. Bearer tokens with
+    // +/= were only partly redacted, and access/refresh tokens in
+    // JSON error echoes survived entirely.
+    .replace(/(\bzak=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[a-zA-Z0-9._~+/=-]+/gi, '$1[REDACTED]')
+    .replace(/(client_?secret["':=\s]+)[^\s"',}]+/gi, '$1[REDACTED]')
+    // Round24: JSON password/token/secret/api_key labels survived.
+    .replace(/\b(access_token|refresh_token|api[_-]?key|password|passwd|token|secret)(["']?\s*[:=]\s*["']?)[^"'\s&,}]+/gi, '$1$2[REDACTED]');
 }
 
 export function getDefaultZoomUiMeta(): ZoomUiMetaState {
@@ -299,38 +374,80 @@ export function loadZoomUiMeta(): ZoomUiMetaState {
   }
   try {
     const raw = localStorage.getItem(ZOOM_UI_META_STORAGE_KEY);
-    if (!raw) return base;
+    // Team28: missing/corrupt stored meta is exactly the quota-full
+    // case where saveZoomUiMeta's write silently failed — the
+    // in-memory fallback it set is the truth for this session.
+    // Returning defaults flipped `connected` false mid-session and
+    // stopped auto-sync.
+    if (!raw) return inMemoryZoomUiMetaFallback ? { ...inMemoryZoomUiMetaFallback } : base;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return base;
+    if (!parsed || typeof parsed !== 'object') {
+      return inMemoryZoomUiMetaFallback ? { ...inMemoryZoomUiMetaFallback } : base;
+    }
     return {
       ...base,
-      defaultTimezone: typeof parsed.defaultTimezone === 'string' && parsed.defaultTimezone.trim()
+      // Review23 round6: a poisoned stored zone rode every Zoom
+      // create/reschedule and failed server-side; only a real IANA
+      // name may load (save path already validates).
+      defaultTimezone: typeof parsed.defaultTimezone === 'string' && isValidIanaTimezone(parsed.defaultTimezone.trim())
         ? parsed.defaultTimezone.trim()
         : DEFAULT_ZOOM_TIMEZONE,
-      connected: Boolean(parsed.connected),
-      hasCredentials: Boolean(parsed.hasCredentials),
+      connected: boolishFlag(parsed.connected) === true, // Round30
+      hasCredentials: boolishFlag(parsed.hasCredentials) === true,
       maskedAccountId: typeof parsed.maskedAccountId === 'string' ? redactZoomSecrets(parsed.maskedAccountId) : null,
       maskedClientId: typeof parsed.maskedClientId === 'string' ? redactZoomSecrets(parsed.maskedClientId) : null,
-      planType: parsed.planType === 'basic' || parsed.planType === 'licensed' ? parsed.planType : 'unknown',
-      isBasicPlan: Boolean(parsed.isBasicPlan),
-      maxMeetingMinutes: typeof parsed.maxMeetingMinutes === 'number' ? parsed.maxMeetingMinutes : null,
+      planType: normStatusTok(parsed.planType) === 'basic' || normStatusTok(parsed.planType) === 'licensed'
+        ? (normStatusTok(parsed.planType) as 'basic' | 'licensed') : 'unknown', // Round30 padded/cased
+      isBasicPlan: boolishFlag(parsed.isBasicPlan) === true,
+      // Review23 round6: Infinity/negative/fractional minutes from
+      // corrupt meta disabled the basic-plan cut warning forever.
+      maxMeetingMinutes: (() => { // Round30: numeric-string/Arabic shapes
+        const n = typeof parsed.maxMeetingMinutes === 'number'
+          ? parsed.maxMeetingMinutes
+          : (typeof parsed.maxMeetingMinutes === 'string'
+            && /^\d+(\.\d+)?$/.test(foldStampDigits(parsed.maxMeetingMinutes.trim()))
+            ? Number(foldStampDigits(parsed.maxMeetingMinutes.trim())) : NaN);
+        return Number.isFinite(n) && n > 0 && n <= 24 * 60 ? Math.floor(n) : null;
+      })(),
       hostEmail: typeof parsed.hostEmail === 'string' ? parsed.hostEmail : null,
-      lastTestedAt: typeof parsed.lastTestedAt === 'string' ? parsed.lastTestedAt : null,
-      lastMigrationAt: typeof parsed.lastMigrationAt === 'string' ? parsed.lastMigrationAt : null,
+      lastTestedAt: stampIsoOrNull(parsed.lastTestedAt), // Round30 shapes
+      lastMigrationAt: stampIsoOrNull(parsed.lastMigrationAt),
       lastError: typeof parsed.lastError === 'string' ? redactZoomSecrets(parsed.lastError) : null
     };
   } catch {
-    return base;
+    return inMemoryZoomUiMetaFallback ? { ...inMemoryZoomUiMetaFallback } : base;
   }
 }
 
 export function saveZoomUiMeta(patch: Partial<ZoomUiMetaState>): ZoomUiMetaState {
   const current = loadZoomUiMeta();
+  // Review23 round7: the save path trusted the patch verbatim while
+  // load sanitized — a bogus timezone / Infinity minutes / unredacted
+  // masked id lived in the in-memory fallback (served whenever the
+  // localStorage write failed on quota) and in the returned state.
+  // Sanitize the merged result with the same rules load applies.
+  const merged: ZoomUiMetaState = { ...current, ...patch };
+  const cleanText = (v: unknown, max: number): string | null =>
+    typeof v === 'string' && v ? redactZoomSecrets(v).slice(0, max) : null;
   const next: ZoomUiMetaState = {
-    ...current,
-    ...patch,
-    defaultTimezone: (patch.defaultTimezone !== undefined ? patch.defaultTimezone : current.defaultTimezone) || DEFAULT_ZOOM_TIMEZONE,
-    lastError: patch.lastError !== undefined ? (patch.lastError ? redactZoomSecrets(patch.lastError) : null) : current.lastError
+    defaultTimezone: typeof merged.defaultTimezone === 'string' && isValidIanaTimezone(merged.defaultTimezone.trim())
+      ? merged.defaultTimezone.trim() : DEFAULT_ZOOM_TIMEZONE,
+    connected: Boolean(merged.connected),
+    hasCredentials: Boolean(merged.hasCredentials),
+    maskedAccountId: cleanText(merged.maskedAccountId, 128),
+    maskedClientId: cleanText(merged.maskedClientId, 128),
+    planType: merged.planType === 'basic' || merged.planType === 'licensed' ? merged.planType : 'unknown',
+    isBasicPlan: Boolean(merged.isBasicPlan),
+    maxMeetingMinutes: typeof merged.maxMeetingMinutes === 'number'
+      && Number.isFinite(merged.maxMeetingMinutes)
+      && merged.maxMeetingMinutes > 0 && merged.maxMeetingMinutes <= 24 * 60
+      ? Math.floor(merged.maxMeetingMinutes) : null,
+    hostEmail: typeof merged.hostEmail === 'string' && merged.hostEmail
+      ? merged.hostEmail.slice(0, 320) : null,
+    lastTestedAt: typeof merged.lastTestedAt === 'string' ? merged.lastTestedAt.slice(0, 64) : null,
+    lastMigrationAt: typeof merged.lastMigrationAt === 'string' ? merged.lastMigrationAt.slice(0, 64) : null,
+    lastError: cleanText(merged.lastError, 500),
+    ...(merged.vaultCleared !== undefined ? { vaultCleared: Boolean(merged.vaultCleared) } : {})
   };
 
   inMemoryZoomUiMetaFallback = { ...next };
@@ -364,30 +481,38 @@ export function saveZoomUiMeta(patch: Partial<ZoomUiMetaState>): ZoomUiMetaState
 export function sanitizeZoomRecordForStorage<T>(item: T): T {
   if (!item || typeof item !== 'object') return item;
   const clone: Record<string, any> = {};
+  // Team28: compare NORMALIZED key names (lowercase, separators
+  // stripped) — the old camelCase-only set let snake_case server
+  // records (access_token, client_secret, account_id, client_id)
+  // and case variants persist their values. Names only; no values
+  // are inspected here.
   const forbidden = new Set([
-    'startUrl',
-    'start_url',
-    'zoomClientSecret',
-    'clientSecret',
-    'zoomAccessToken',
-    'accessToken',
-    'refreshToken',
-    'refresh_token',
-    'idToken',
-    'id_token',
-    'oauthCode',
-    'zoomAccountId',
-    'accountId',
-    'clientId',
+    'starturl',
+    'zoomclientsecret',
+    'clientsecret',
+    'zoomaccesstoken',
+    'accesstoken',
+    'refreshtoken',
+    'idtoken',
+    'oauthcode',
+    'zoomaccountid',
+    'accountid',
+    'clientid',
     'zak',
     'transcript',
-    'rawTranscript',
-    'transcriptText',
-    'plainText',
-    'grainApiToken'
+    'rawtranscript',
+    'transcripttext',
+    'plaintext',
+    'grainapitoken',
+    'password',
+    'meetingpassword',
+    'zoompassword',
+    'secret',
+    'apikey',
+    'authorization'
   ]);
   for (const [k, v] of Object.entries(item as Record<string, any>)) {
-    if (forbidden.has(k)) continue;
+    if (forbidden.has(k.toLowerCase().replace(/[_\-\s]/g, ''))) continue;
     if (typeof v === 'string') {
       clone[k] = redactZoomSecrets(v);
     } else if (Array.isArray(v)) {
@@ -423,8 +548,11 @@ export async function loadGroupWeeklySessions(): Promise<GroupWeeklySession[]> {
 
 export async function saveGroupWeeklySessions(items: GroupWeeklySession[]): Promise<GroupWeeklySession[]> {
   const clean = (Array.isArray(items) ? items : []).map(sanitizeZoomRecordForStorage);
-  await storage.setItem(GROUP_WEEKLY_SESSIONS_STORAGE_KEY, clean);
+  // Team28: set the in-memory fallback BEFORE the durable write so an
+  // explicit clear ([]) sticks for this session even when storage
+  // throws — otherwise load resurrects the pre-clear rows.
   inMemorySessionsFallback = clean;
+  await storage.setItem(GROUP_WEEKLY_SESSIONS_STORAGE_KEY, clean);
   return clean;
 }
 
@@ -441,8 +569,8 @@ export async function loadZoomMeetingRecords(): Promise<ZoomMeetingRecord[]> {
 
 export async function saveZoomMeetingRecords(items: ZoomMeetingRecord[]): Promise<ZoomMeetingRecord[]> {
   const clean = (Array.isArray(items) ? items : []).map(sanitizeZoomRecordForStorage);
-  await storage.setItem(ZOOM_MEETING_RECORDS_STORAGE_KEY, clean);
   inMemoryRecordsFallback = clean;
+  await storage.setItem(ZOOM_MEETING_RECORDS_STORAGE_KEY, clean);
   return clean;
 }
 
@@ -459,8 +587,8 @@ export async function loadZoomMeetingHistory(): Promise<ZoomMeetingHistory[]> {
 
 export async function saveZoomMeetingHistory(items: ZoomMeetingHistory[]): Promise<ZoomMeetingHistory[]> {
   const clean = (Array.isArray(items) ? items : []).map(sanitizeZoomRecordForStorage);
-  await storage.setItem(ZOOM_MEETING_HISTORY_STORAGE_KEY, clean);
   inMemoryHistoryFallback = clean;
+  await storage.setItem(ZOOM_MEETING_HISTORY_STORAGE_KEY, clean);
   return clean;
 }
 
@@ -508,7 +636,17 @@ export function mergeAutoSyncRowsPreservingNewerLocal<T extends { id: string; up
       rows.push(resultRow);
       continue;
     }
-    if (Number(current.updatedAt || 0) > Number(resultRow.updatedAt || 0)) {
+    // Team28: a same-millisecond local edit used to lose to the sync
+    // snapshot (strictly-newer check). On an updatedAt tie with
+    // DIFFERENT content the local row wins and preservedIds makes the
+    // caller re-run the sync, so the sync result is reapplied on top
+    // of the edit instead of silently reverting it.
+    const currentMs = Number(current.updatedAt || 0);
+    const resultMs = Number(resultRow.updatedAt || 0);
+    if (
+      currentMs > resultMs ||
+      (currentMs === resultMs && JSON.stringify(current) !== JSON.stringify(resultRow))
+    ) {
       preservedIds.push(resultRow.id);
       rows.push(current);
     } else {
@@ -558,16 +696,33 @@ export async function persistZoomWorkspaceDurably(snapshot: {
         cleanSessions,
         (expected, actual) => {
           if (!Array.isArray(actual)) return false;
+          // Team28: the old comparator checked only syncState/source/
+          // meeting ID/join URL of non-deleted rows, so a time change
+          // could be claimed durably verified while storage still
+          // held the old weekday/time — and deleted rows, extra rows
+          // and duplicates were never checked at all.
+          if (actual.length !== expected.length) return false;
           const actualById = new Map<string, GroupWeeklySession>();
           for (const row of actual) {
-            if (row && row.id) actualById.set(row.id, row);
+            if (!row || !row.id || actualById.has(row.id)) return false;
+            actualById.set(row.id, row);
           }
           for (const exp of expected) {
-            if (!exp || exp.deleted) continue;
+            if (!exp || !exp.id) return false;
             const persisted = actualById.get(exp.id);
-            if (!persisted || persisted.deleted) return false;
+            if (!persisted) return false;
+            if (isDeletedRecord(persisted) !== isDeletedRecord(exp)) return false;
+            if (persisted.groupId !== exp.groupId) return false;
+            if (persisted.weekday !== exp.weekday) return false;
+            if ((persisted.startTime || '') !== (exp.startTime || '')) return false;
+            if (Number(persisted.durationMinutes || 0) !== Number(exp.durationMinutes || 0)) return false;
+            if ((persisted.standardizedTitle || '') !== (exp.standardizedTitle || '')) return false;
+            if ((persisted.timezone || '') !== (exp.timezone || '')) return false;
+            if ((persisted.recurrence || '') !== (exp.recurrence || '')) return false;
             if (persisted.syncState !== exp.syncState) return false;
             if (persisted.meetingSource !== exp.meetingSource) return false;
+            if ((persisted.calendarSyncStatus || '') !== (exp.calendarSyncStatus || '')) return false;
+            if ((persisted.googleCalendarEventId || '') !== (exp.googleCalendarEventId || '')) return false;
             if ((persisted.zoomMeetingId || '') !== (exp.zoomMeetingId || '')) return false;
             if ((persisted.zoomJoinUrl || '').trim() !== (exp.zoomJoinUrl || '').trim()) return false;
           }
@@ -612,6 +767,16 @@ export async function persistZoomWorkspaceDurably(snapshot: {
 
     if (cleanMatches !== undefined) {
       await storage.setItem(GRAIN_RECORDING_MATCHES_STORAGE_KEY, cleanMatches);
+      // Team28: matches were the one collection with no read-back
+      // verification at all.
+      const matchesOk = await storage.verifyDurableReadBack([GRAIN_RECORDING_MATCHES_STORAGE_KEY]);
+      if (!matchesOk) {
+        return {
+          ok: false,
+          verified: false,
+          error: 'Durable read-back verification failed for Grain recording matches.'
+        };
+      }
       inMemoryMatchesFallback = cleanMatches;
     }
 
@@ -1015,9 +1180,14 @@ export async function getZoomConnectionStatus(): Promise<ZoomUiMetaState> {
     return loadZoomUiMeta();
   }
   const d = res.data;
+  // Team28: /status only proves credentials are STORED, not that
+  // they still work. Setting connected = hasCredentials enabled
+  // auto-sync against dead credentials. Keep a previously tested/
+  // connected state; a fresh device must connect/test once first.
+  const priorMeta = loadZoomUiMeta();
   return saveZoomUiMeta({
     hasCredentials: Boolean(d.hasCredentials),
-    connected: Boolean(d.hasCredentials),
+    connected: Boolean(d.hasCredentials) && Boolean(priorMeta.connected || priorMeta.lastTestedAt),
     maskedAccountId: d.maskedAccountId || null,
     maskedClientId: d.maskedClientId || null,
     defaultTimezone: d.defaultTimezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE,
@@ -1098,6 +1268,10 @@ export async function testZoomConnection(): Promise<{ ok: boolean; state: ZoomUi
 export function isValidIanaTimezone(tz: string): boolean {
   const clean = String(tz || '').trim();
   if (!clean || clean.length > 64) return false;
+  // Round23: Intl also accepts raw UTC offsets ('+02:00'), which are
+  // not IANA names — Zoom's timezone field rejects them upstream, so
+  // saving one here only deferred the failure to meeting creation.
+  if (/^[+-]\d/.test(clean)) return false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: clean });
     return true;
@@ -1136,18 +1310,75 @@ export const ZOOM_SERIES_MAX_OCCURRENCES = 50;
 export function computeZoomSeriesExpiresAt(
   startIsoLocal: string,
   repeatIntervalWeeks: number,
-  occurrences = ZOOM_SERIES_MAX_OCCURRENCES
+  occurrences = ZOOM_SERIES_MAX_OCCURRENCES,
+  timezone?: string
 ): string | undefined {
-  const startMs = Date.parse(startIsoLocal);
-  if (!Number.isFinite(startMs)) return undefined;
   const interval = repeatIntervalWeeks === 2 ? 2 : 1;
   // Review21: NaN occurrences threw RangeError from toISOString;
   // cap at Zoom's series maximum.
   const occ = Number.isFinite(occurrences)
     ? Math.min(ZOOM_SERIES_MAX_OCCURRENCES, Math.max(1, Math.floor(occurrences)))
     : ZOOM_SERIES_MAX_OCCURRENCES;
+  // Team28: startIsoLocal is a WALL time in the session timezone.
+  // Date.parse read it in the DEVICE timezone and fixed-millisecond
+  // weeks drifted across DST, so the expiry warning fired hours/days
+  // off. Add calendar weeks to the wall date, then convert that
+  // wall time to UTC in the session zone.
+  const wall = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(startIsoLocal || '').trim());
+  // Review23 round6: month 13 / day 99 / hour 99 rolled over via
+  // Date.UTC into a DIFFERENT date's expiry instead of no expiry,
+  // and trailing junk/offset text was silently ignored.
+  const wallValid = !!wall
+    && Number(wall[2]) >= 1 && Number(wall[2]) <= 12
+    && Number(wall[3]) >= 1 && Number(wall[3]) <= 31
+    && Number(wall[4]) <= 23 && Number(wall[5]) <= 59
+    && Number(wall[6] || 0) <= 59
+    && new Date(Date.UTC(Number(wall[1]), Number(wall[2]) - 1, Number(wall[3]))).getUTCDate() === Number(wall[3]);
+  if (wall && wallValid && timezone) {
+    const lastDate = new Date(Date.UTC(
+      Number(wall[1]), Number(wall[2]) - 1,
+      Number(wall[3]) + (occ - 1) * interval * 7
+    ));
+    const lastWallUtcMs = Date.UTC(
+      lastDate.getUTCFullYear(), lastDate.getUTCMonth(), lastDate.getUTCDate(),
+      Number(wall[4]), Number(wall[5]), Number(wall[6] || 0)
+    );
+    const zonedMs = wallTimeMsInTimezoneToUtcMs(lastWallUtcMs, timezone);
+    if (zonedMs !== null) return new Date(zonedMs).toISOString();
+  }
+  if (wall && !wallValid) return undefined;
+  const startMs = Date.parse(startIsoLocal);
+  if (!Number.isFinite(startMs)) return undefined;
   const lastMs = startMs + (occ - 1) * interval * 7 * 24 * 60 * 60 * 1000;
   return new Date(lastMs).toISOString();
+}
+
+/** Interprets a wall-clock time (encoded as if UTC) in `timezone`
+ * and returns the real UTC instant, or null for an unknown zone. */
+function wallTimeMsInTimezoneToUtcMs(wallAsUtcMs: number, timezone: string): number | null {
+  try {
+    const offsetAt = (utcMs: number): number => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hourCycle: 'h23'
+      }).formatToParts(new Date(utcMs));
+      const map: Record<string, string> = {};
+      for (const part of parts) map[part.type] = part.value;
+      const asUtc = Date.UTC(
+        Number(map.year), Number(map.month) - 1, Number(map.day),
+        Number(map.hour === '24' ? '0' : map.hour), Number(map.minute), Number(map.second)
+      );
+      return asUtc - utcMs;
+    };
+    // Two passes settle DST-transition offsets.
+    let utcMs = wallAsUtcMs - offsetAt(wallAsUtcMs);
+    utcMs = wallAsUtcMs - offsetAt(utcMs);
+    return Number.isFinite(utcMs) ? utcMs : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Sessions whose Zoom series ends within `withinDays` (or already
@@ -1159,13 +1390,46 @@ export function findExpiringZoomSeries(
   nowMs = Date.now(),
   withinDays = 28
 ): Array<{ session: GroupWeeklySession; expiresAt: string; expired: boolean }> {
-  const horizon = nowMs + (Number.isFinite(withinDays) ? Math.max(0, withinDays) : 28) * 24 * 60 * 60 * 1000;
+  // Review23 round13: NaN nowMs made the horizon NaN and silenced
+  // every warning; duplicate session rows warned twice; offline
+  // sessions and blank meeting ids warned about a Zoom series that
+  // does not exist; a non-ISO expiry string was Date.parse-guessed.
+  const now = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const horizon = now + (Number.isFinite(withinDays) ? Math.max(0, withinDays) : 28) * 24 * 60 * 60 * 1000;
+  const seenIds = new Set<string>();
+  const foldDigits = (v: string) => v.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
+  });
   return (sessions || [])
-    .filter((sess) => sess && !sess.deleted && sess.zoomMeetingId && sess.zoomSeriesExpiresAt)
     .map((sess) => ({
+      sess,
+      // Round30: numeric/seconds/Arabic expiry shapes normalize to
+      // ISO; ISO strings keep the R29 digit-folded form.
+      expiresAt: sess && typeof sess.zoomSeriesExpiresAt === 'string'
+        && /^\d{4}-\d{2}-\d{2}T/.test(foldDigits(sess.zoomSeriesExpiresAt.trim()))
+        ? foldDigits(sess.zoomSeriesExpiresAt.trim())
+        // Strings stay ISO-or-numeric only (R13: no Date.parse guessing).
+        : (sess && (typeof sess.zoomSeriesExpiresAt !== 'string'
+            || /^\d+(\.\d+)?$/.test(foldDigits(sess.zoomSeriesExpiresAt.trim())))
+          ? stampIsoOrNull(sess.zoomSeriesExpiresAt) ?? '' : ''),
+    }))
+    .filter(({ sess, expiresAt }) => {
+      // R29: deleted:'false' (string) silenced the warning while a
+      // deletedAt/status tombstone still warned; Arabic-digit ISO
+      // expiry failed the shape regex and silenced it too.
+      if (!sess || isDeletedRecord(sess) || isOfflineWeeklySession(sess)) return false;
+      const meetingId = typeof sess.zoomMeetingId === 'string' ? sess.zoomMeetingId.trim() : '';
+      if (!meetingId || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(expiresAt)) return false;
+      const id = typeof sess.id === 'string' ? sess.id : '';
+      if (id && seenIds.has(id)) return false;
+      if (id) seenIds.add(id);
+      return true;
+    })
+    .map(({ sess, expiresAt }) => ({
       session: sess,
-      expiresAt: sess.zoomSeriesExpiresAt as string,
-      expired: Date.parse(sess.zoomSeriesExpiresAt as string) < nowMs
+      expiresAt,
+      expired: Date.parse(expiresAt) < now
     }))
     .filter((x) => Number.isFinite(Date.parse(x.expiresAt)) && Date.parse(x.expiresAt) <= horizon)
     .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
@@ -1213,7 +1477,10 @@ export async function fetchHostStartUrlForSession(
   if (!res.ok) {
     return {
       ok: false,
-      exists: res.status !== 404,
+      // Team28: a 401/429/500/network failure proves nothing about
+      // existence — only a 404 proves absence. `exists: true` for
+      // every non-404 misled callers into trusting a dead meeting.
+      exists: res.status === 404 ? false : undefined,
       error: res.error || 'Could not retrieve fresh host start link.'
     };
   }
@@ -1241,19 +1508,27 @@ export function appendZoomHistoryEntry(
     nowMs?: number;
   }
 ): ZoomMeetingHistory[] {
-  const nowMs = params.nowMs || Date.now();
+  // Round13: NaN/Infinity nowMs threw RangeError from toISOString;
+  // the history audit copy also kept the join `pwd=` passcode
+  // forever (synced + backed up) although history is never used to
+  // join — live join URLs keep pwd, history must not.
+  const nowMs = typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) && params.nowMs >= 0
+    ? params.nowMs : Date.now();
+  const redactHistoryUrl = (url?: string): string | undefined => (url
+    ? redactZoomSecrets(url).replace(/([?&](?:pwd|passcode|password)=)[^&\s"']+/gi, '$1[REDACTED]')
+    : undefined);
   const entry: ZoomMeetingHistory = {
-    id: `zmh_${params.session.id}_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
-    sessionId: params.session.id,
-    groupId: params.session.groupId,
+    id: `zmh_${params.session?.id || 'unknown'}_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+    sessionId: params.session?.id,
+    groupId: params.session?.groupId,
     action: params.action,
     previousZoomMeetingId: params.previousZoomMeetingId,
-    previousJoinUrl: params.previousJoinUrl ? redactZoomSecrets(params.previousJoinUrl) : undefined,
+    previousJoinUrl: redactHistoryUrl(params.previousJoinUrl),
     previousTopic: params.previousTopic,
     newZoomMeetingId: params.newZoomMeetingId,
-    newJoinUrl: params.newJoinUrl ? redactZoomSecrets(params.newJoinUrl) : undefined,
+    newJoinUrl: redactHistoryUrl(params.newJoinUrl),
     newTopic: params.newTopic,
-    reason: params.reason,
+    reason: params.reason ? redactZoomSecrets(params.reason) : params.reason,
     recordedAt: new Date(nowMs).toISOString(),
     updatedAt: nowMs,
     originDeviceId: params.deviceId || 'local_device',
@@ -1314,7 +1589,7 @@ export function setManualZoomLinkForSession(params: {
   }
 
   const zoomChangedForCalendar =
-    Boolean(params.session.googleCalendarEventId || params.session.calendarSyncStatus === 'synced') &&
+    Boolean(params.session.googleCalendarEventId || normStatusTok(params.session.calendarSyncStatus) === 'synced') &&
     (parsed.canonicalUrl !== params.session.zoomJoinUrl || parsed.meetingId !== params.session.zoomMeetingId);
 
   const updatedSession: GroupWeeklySession = {
@@ -1324,6 +1599,12 @@ export function setManualZoomLinkForSession(params: {
     zoomPasscode: parsed.passcode,
     meetingSource: 'manual',
     syncState: 'manual',
+    // Team28: a manual meeting has no API series — clear the old
+    // series expiry/last-synced/plan warning so findExpiringZoomSeries
+    // cannot warn about this manual link using the old series' dates.
+    zoomSeriesExpiresAt: undefined,
+    lastSyncedAt: undefined,
+    planWarning40Min: undefined,
     ...(zoomChangedForCalendar ? { calendarSyncStatus: 'needs_update' as const } : {}),
     lastError: undefined,
     updatedAt: nowMs,
@@ -1331,9 +1612,13 @@ export function setManualZoomLinkForSession(params: {
     originRevision: (params.session.originRevision || 1) + 1
   };
 
-  const nextSessions = params.sessions.map((s) => (s.id === updatedSession.id ? updatedSession : s));
+  // Team28: upsert — an absent session used to report ok:true while
+  // the manual link was silently dropped (create/link already upsert).
+  const nextSessions = params.sessions.some((s) => s.id === updatedSession.id)
+    ? params.sessions.map((s) => (s.id === updatedSession.id ? updatedSession : s))
+    : [...params.sessions, updatedSession];
   const nextRecords = params.records.map((r) =>
-    r.sessionId === updatedSession.id && r.status === 'active'
+    r.sessionId === updatedSession.id && normStatusTok(r.status) === 'active'
       ? { ...r, status: 'superseded' as const, supersededByMeetingId: parsed.meetingId, updatedAt: nowMs }
       : r
   );
@@ -1383,7 +1668,7 @@ export async function createOrReplaceZoomMeetingForSession(params: {
     undefined,
     params.session.recurrence
   );
-  const repeatInterval = params.session.recurrence === 'biweekly_a' || params.session.recurrence === 'biweekly_b' ? 2 : 1;
+  const repeatInterval = normalizeScheduleRecurrence(params.session.recurrence).startsWith('biweekly') ? 2 : 1;
 
   const res = await callZoomProxyJson('/api/zoom/meetings/create', {
     method: 'POST',
@@ -1403,18 +1688,36 @@ export async function createOrReplaceZoomMeetingForSession(params: {
     })
   });
 
-  if (!res.ok || !res.data?.zoomMeetingId || !res.data?.joinUrl) {
+  // Team28: never bind whatever the bridge/proxy returned verbatim.
+  // A host-start (/s/?zak=), recording, or foreign-host URL — or a
+  // non-numeric/mismatched meeting ID — must not be stored, marked
+  // synced, and sent to parents. The old link is preserved and the
+  // next sync's inventory verification can still adopt the meeting
+  // that may have been created remotely.
+  const returnedMeetingId = extractNumericZoomMeetingId(String(res.data?.zoomMeetingId ?? ''));
+  const returnedJoin = normalizeCanonicalZoomJoinUrl(String(res.data?.joinUrl ?? ''));
+  const returnedJoinIsValid = Boolean(
+    res.ok &&
+    returnedMeetingId &&
+    returnedJoin.valid &&
+    returnedJoin.canonicalUrl &&
+    returnedJoin.meetingId === returnedMeetingId
+  );
+  if (!returnedJoinIsValid) {
     const nowMs = Date.now();
+    const invalidResponseError = res.ok
+      ? 'Zoom returned an invalid meeting link; the previous link was kept. Please sync again.'
+      : res.error || 'Failed to create Zoom meeting.';
     const erroredSession: GroupWeeklySession = {
       ...params.session,
       syncState: 'error',
-      lastError: res.error || 'Failed to create Zoom meeting.',
+      lastError: invalidResponseError,
       updatedAt: nowMs
     };
     return {
       ok: false,
       rateLimited: res.status === 429 || res.code === 'RATE_LIMITED',
-      error: res.error || 'Failed to create Zoom meeting.',
+      error: invalidResponseError,
       sessions: params.sessions.map((s) => (s.id === params.session.id ? erroredSession : s)),
       records: params.records,
       history: params.history,
@@ -1434,7 +1737,7 @@ export async function createOrReplaceZoomMeetingForSession(params: {
       session: params.session,
       action:
         params.actionType ||
-        (params.session.meetingSource === 'manual' || params.session.meetingSource === 'legacy_migrated'
+        (normStatusTok(params.session.meetingSource) === 'manual' || normStatusTok(params.session.meetingSource) === 'legacy_migrated'
           ? 'migrated_replace'
           : 'regenerated'),
       previousZoomMeetingId: prevId,
@@ -1463,7 +1766,7 @@ export async function createOrReplaceZoomMeetingForSession(params: {
     params.deletePreviousRemote &&
     prevId &&
     prevId !== String(res.data.zoomMeetingId) &&
-    params.session.meetingSource === 'zoom_api'
+    normStatusTok(params.session.meetingSource) === 'zoom_api'
   ) {
     await callZoomProxyJson(`/api/zoom/meetings/${encodeURIComponent(prevId)}`, { method: 'DELETE' });
   }
@@ -1471,11 +1774,14 @@ export async function createOrReplaceZoomMeetingForSession(params: {
   const uiMeta = loadZoomUiMeta();
   const planWarning40Min = Boolean(res.data.planWarning40Min || (uiMeta.isBasicPlan && params.session.durationMinutes >= 41));
 
-  const newJoinUrl = String(res.data.joinUrl);
-  const newMeetingId = String(res.data.zoomMeetingId);
-  const newPasscode = typeof res.data.meetingPasscode === 'string' ? res.data.meetingPasscode : undefined;
+  const newJoinUrl = returnedJoin.canonicalUrl as string;
+  const newMeetingId = returnedMeetingId as string;
+  const newPasscode =
+    typeof res.data.meetingPasscode === 'string' && res.data.meetingPasscode
+      ? res.data.meetingPasscode
+      : returnedJoin.passcode;
   const zoomChangedForCalendar =
-    Boolean(params.session.googleCalendarEventId || params.session.calendarSyncStatus === 'synced') &&
+    Boolean(params.session.googleCalendarEventId || normStatusTok(params.session.calendarSyncStatus) === 'synced') &&
     (newJoinUrl !== params.session.zoomJoinUrl ||
       newMeetingId !== params.session.zoomMeetingId ||
       newPasscode !== params.session.zoomPasscode);
@@ -1490,7 +1796,7 @@ export async function createOrReplaceZoomMeetingForSession(params: {
     meetingSource: 'zoom_api',
     syncState: 'synced',
     lastSyncedAt: new Date(nowMs).toISOString(),
-    zoomSeriesExpiresAt: computeZoomSeriesExpiresAt(startTimeIsoLocal, repeatInterval),
+    zoomSeriesExpiresAt: computeZoomSeriesExpiresAt(startTimeIsoLocal, repeatInterval, ZOOM_SERIES_MAX_OCCURRENCES, tz),
     ...(zoomChangedForCalendar ? { calendarSyncStatus: 'needs_update' as const } : {}),
     lastError: undefined,
     planWarning40Min,
@@ -1514,19 +1820,34 @@ export async function createOrReplaceZoomMeetingForSession(params: {
   const baseSessions = hasTargetSession ? params.sessions : [...params.sessions, updatedSession];
   const nextSessions = baseSessions.map((s) => {
     if (s.id === updatedSession.id) return updatedSession;
-    if (!replaceWholeGroup || s.groupId !== updatedSession.groupId || s.deleted) return s;
-    const calendarNeedsUpdate = Boolean(s.googleCalendarEventId || s.calendarSyncStatus === 'synced');
+    if (!replaceWholeGroup || s.groupId !== updatedSession.groupId || isDeletedRecord(s)) return s;
+    const calendarNeedsUpdate = Boolean(s.googleCalendarEventId || normStatusTok(s.calendarSyncStatus) === 'synced');
+    // Team28: the copied meeting carries ONE slot's topic/weekday/
+    // time. Marking a different slot 'synced' with it approves a
+    // wrong-titled meeting for that slot and breaks title-based
+    // recording matching. Only an identical slot is synced; a
+    // mismatched slot keeps the shared link but as an honest error
+    // (needs_update would PATCH the shared meeting to this slot and
+    // ping-pong), so the next sync creates its own meeting.
+    const sameSlot =
+      s.weekday === updatedSession.weekday &&
+      normalize24HourTime(s.startTime, '') === normalize24HourTime(updatedSession.startTime, '') &&
+      s.standardizedTitle === updatedSession.standardizedTitle;
     return {
       ...s,
       zoomMeetingId: newMeetingId,
       zoomJoinUrl: newJoinUrl,
       zoomPasscode: newPasscode,
       zoomHostEmail: updatedSession.zoomHostEmail,
+      zoomSeriesExpiresAt: updatedSession.zoomSeriesExpiresAt,
+      planWarning40Min,
       meetingSource: 'zoom_api' as const,
-      syncState: 'synced' as const,
-      lastSyncedAt: new Date(nowMs).toISOString(),
+      syncState: sameSlot ? ('synced' as const) : ('error' as const),
+      lastSyncedAt: sameSlot ? new Date(nowMs).toISOString() : s.lastSyncedAt,
       ...(calendarNeedsUpdate ? { calendarSyncStatus: 'needs_update' as const } : {}),
-      lastError: undefined,
+      lastError: sameSlot
+        ? undefined
+        : 'Shared group Zoom meeting belongs to another weekly slot; sync this slot to create its own meeting.',
       updatedAt: nowMs,
       version: (s.version || 1) + 1,
       originRevision: (s.originRevision || 1) + 1
@@ -1534,7 +1855,7 @@ export async function createOrReplaceZoomMeetingForSession(params: {
   });
   const groupHistory = replaceWholeGroup
     ? params.sessions
-        .filter((s) => s.groupId === updatedSession.groupId && s.id !== updatedSession.id && !s.deleted && (s.zoomMeetingId || s.zoomJoinUrl))
+        .filter((s) => s.groupId === updatedSession.groupId && s.id !== updatedSession.id && !isDeletedRecord(s) && (s.zoomMeetingId || s.zoomJoinUrl))
         .reduce((history, previousSession) => appendZoomHistoryEntry(history, {
           session: previousSession,
           action: 'regenerated',
@@ -1549,14 +1870,21 @@ export async function createOrReplaceZoomMeetingForSession(params: {
         }), nextHistory)
     : nextHistory;
   const nextRecords = [
-    ...params.records.map((r) => {
-      const matchesTarget = replaceWholeGroup
-        ? r.groupId === updatedSession.groupId
-        : r.sessionId === updatedSession.id;
-      return matchesTarget && r.status === 'active'
-        ? { ...r, status: 'superseded' as const, supersededByMeetingId: createdRecord.zoomMeetingId, updatedAt: nowMs }
-        : r;
-    }),
+    ...params.records
+      .map((r) => {
+        const matchesTarget = replaceWholeGroup
+          ? r.groupId === updatedSession.groupId
+          : r.sessionId === updatedSession.id;
+        return matchesTarget && normStatusTok(r.status) === 'active'
+          ? { ...r, status: 'superseded' as const, supersededByMeetingId: createdRecord.zoomMeetingId, updatedAt: nowMs }
+          : r;
+      })
+      // Team28: record IDs are deterministic (session+meeting), so
+      // recreating the same meeting produced a superseded record and
+      // an active record with the SAME id — ID-keyed merge/storage
+      // could drop the active one. History already archives the old
+      // binding; drop the same-ID residue.
+      .filter((r) => r.id !== createdRecord.id),
     createdRecord
   ];
 
@@ -1666,10 +1994,25 @@ function extractZonedWeekdayAndTime(
 
 function parseZoomWeeklyDays(raw?: string): number[] {
   if (!raw) return [];
-  return String(raw)
-    .split(/[,\s]+/)
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7);
+  // Team28: dedupe — "2,2" is one weekday, not extra weekdays.
+  return [...new Set(
+    String(raw)
+      .split(/[,\s]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7)
+  )];
+}
+
+/** Canonical IANA name for a timezone alias (Egypt -> Africa/Cairo),
+ * or the trimmed input when unknown. Team28 finding 18. */
+function canonicalTimezoneName(tz: string): string {
+  const clean = String(tz || '').trim();
+  if (!clean) return clean;
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: clean }).resolvedOptions().timeZone || clean;
+  } catch {
+    return clean;
+  }
 }
 
 /**
@@ -1691,7 +2034,7 @@ export function evaluateRemoteZoomMeetingMatch(
   const expectedZoomDay = toZoomWeeklyDayNumber(session.weekday);
   const expectedTimeHm = normalize24HourTime(session.startTime, session.startTime);
   const expectedRepeatInterval: 1 | 2 =
-    session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b' ? 2 : 1;
+    normalizeScheduleRecurrence(session.recurrence).startsWith('biweekly') ? 2 : 1;
   const sessionTz = session.timezone || fallbackTimezone || DEFAULT_ZOOM_TIMEZONE;
   const remoteTz = (remote.timezone || '').trim();
   // army21 P3-4: compare the remote start in the SESSION timezone.
@@ -1703,18 +2046,36 @@ export function evaluateRemoteZoomMeetingMatch(
   const effectiveTz = sessionTz;
 
   const weeklyDays = parseZoomWeeklyDays(remote.recurrence?.weeklyDays);
-  const rawOccurrenceStart = remote.startTime || remote.occurrences?.[0]?.startTime;
+  // Team28: occurrences[0] may be past or deleted (a moved/deleted
+  // occurrence has a different start). Prefer the next live one.
+  const liveOccurrences = (remote.occurrences || []).filter((o) => o && o.status !== 'deleted');
+  const nextOccurrence =
+    liveOccurrences.find((o) => {
+      const ms = Date.parse(String(o.startTime || ''));
+      return Number.isFinite(ms) && ms >= Date.now() - 60 * 60 * 1000;
+    }) || liveOccurrences[0];
+  const rawOccurrenceStart = remote.startTime || nextOccurrence?.startTime;
   const isWallClockStart = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(String(rawOccurrenceStart || '').trim());
-  const remoteTzDiffers = Boolean(remoteTz && remoteTz !== sessionTz);
+  const remoteTzDiffers = Boolean(
+    remoteTz && canonicalTimezoneName(remoteTz) !== canonicalTimezoneName(sessionTz)
+  );
   const zonedStart = extractZonedWeekdayAndTime(rawOccurrenceStart, effectiveTz);
   const remoteDuration =
     typeof remote.duration === 'number' && remote.duration > 0
       ? remote.duration
-      : typeof remote.occurrences?.[0]?.duration === 'number' && remote.occurrences[0].duration > 0
-      ? remote.occurrences[0].duration
+      : typeof nextOccurrence?.duration === 'number' && nextOccurrence.duration > 0
+      ? nextOccurrence.duration
       : undefined;
 
-  const hasJoinUrl = Boolean((remote.joinUrl || '').trim());
+  // Team28: verified_strong requires a real canonical join URL for
+  // THIS meeting — any non-empty string (host-start, recording,
+  // foreign host) used to pass.
+  const parsedRemoteJoin = normalizeCanonicalZoomJoinUrl(remote.joinUrl || '');
+  const hasJoinUrl = Boolean(
+    parsedRemoteJoin.valid &&
+    parsedRemoteJoin.canonicalUrl &&
+    (!parsedRemoteJoin.meetingId || parsedRemoteJoin.meetingId === remote.zoomMeetingId)
+  );
   const isRecurringType8 = remote.type === 8;
   const typeMismatch = typeof remote.type === 'number' && remote.type !== 8;
   if (typeMismatch) reasons.push(`Meeting type is ${remote.type} (expected recurring type 8)`);
@@ -1793,8 +2154,8 @@ export function evaluateRemoteZoomMeetingMatch(
 
   // Review20 #18: biweekly phase — repeat_interval=2 in the wrong
   // A/B week is a different schedule.
-  if ((session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b') && zonedStart?.dateYmd) {
-    const expectedWeek = session.recurrence === 'biweekly_a' ? 'A' : 'B';
+  if ((normalizeScheduleRecurrence(session.recurrence).startsWith('biweekly')) && zonedStart?.dateYmd) {
+    const expectedWeek = normalizeScheduleRecurrence(session.recurrence) === 'biweekly_a' ? 'A' : 'B';
     if (getAlternatingWeekFromYmdUtc(zonedStart.dateYmd) !== expectedWeek) {
       scheduleMismatch = true;
       reasons.push(`Biweekly phase mismatch (remote starts in week ${getAlternatingWeekFromYmdUtc(zonedStart.dateYmd)}, expected ${expectedWeek})`);
@@ -1813,7 +2174,7 @@ export function evaluateRemoteZoomMeetingMatch(
   // meeting (with a matching schedule) to schedule_mismatch and
   // invite a duplicate. A MANUAL link still needs the standardized
   // topic: replacing it is the migration's whole point.
-  if (topicMatch || (sameIdAsSession && session.meetingSource === 'zoom_api')) {
+  if (topicMatch || (sameIdAsSession && normStatusTok(session.meetingSource) === 'zoom_api')) {
     const hasStrongScheduleProof =
       isRecurringType8 &&
       weekdayConfirmed &&
@@ -1960,8 +2321,9 @@ export function linkVerifiedZoomMeetingToSession(params: {
   history: ZoomMeetingHistory[];
   timezone?: string;
   reason?: string;
-}): {
+ }): {
   ok: boolean;
+  error?: string;
   updatedSession: GroupWeeklySession;
   linkedRecord: ZoomMeetingRecord;
   sessions: GroupWeeklySession[];
@@ -1972,14 +2334,38 @@ export function linkVerifiedZoomMeetingToSession(params: {
   const nowMs = Date.now();
   const uiMeta = loadZoomUiMeta();
   const tz = params.timezone || params.meeting.timezone || params.session.timezone || uiMeta.defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
-  const cleanMeetingId = extractNumericZoomMeetingId(params.meeting.zoomMeetingId) || params.meeting.zoomMeetingId;
+  const cleanMeetingId = extractNumericZoomMeetingId(params.meeting.zoomMeetingId);
   const parsedUrl = normalizeCanonicalZoomJoinUrl(params.meeting.joinUrl);
-  const canonicalJoinUrl = parsedUrl.canonicalUrl || redactZoomSecrets(params.meeting.joinUrl);
+  // Team28: reject non-join URLs / non-numeric or mismatched IDs
+  // instead of storing them raw and marking the session synced.
+  // Collections return unchanged; callers must check `ok`.
+  if (
+    !cleanMeetingId ||
+    !parsedUrl.valid ||
+    !parsedUrl.canonicalUrl ||
+    (parsedUrl.meetingId && parsedUrl.meetingId !== cleanMeetingId)
+  ) {
+    return {
+      ok: false,
+      error: 'The selected Zoom meeting link is not a valid join link; nothing was linked.',
+      updatedSession: params.session,
+      linkedRecord: buildZoomMeetingRecordFromSession(params.session, {
+        zoomMeetingId: params.session.zoomMeetingId || '',
+        joinUrl: params.session.zoomJoinUrl || '',
+        nowMs
+      }),
+      sessions: params.sessions,
+      records: params.records,
+      history: params.history,
+      planWarning40Min: false
+    };
+  }
+  const canonicalJoinUrl = parsedUrl.canonicalUrl;
   const passcode = params.meeting.meetingPasscode || parsedUrl.passcode || params.session.zoomPasscode;
   const planWarning40Min = Boolean(uiMeta.isBasicPlan && params.session.durationMinutes >= 41);
 
   const zoomChangedForCalendar =
-    Boolean(params.session.googleCalendarEventId || params.session.calendarSyncStatus === 'synced') &&
+    Boolean(params.session.googleCalendarEventId || normStatusTok(params.session.calendarSyncStatus) === 'synced') &&
     (canonicalJoinUrl !== params.session.zoomJoinUrl || cleanMeetingId !== params.session.zoomMeetingId);
 
   const updatedSession: GroupWeeklySession = {
@@ -2029,10 +2415,15 @@ export function linkVerifiedZoomMeetingToSession(params: {
 
   const nextRecords = [
     ...params.records.map((r) =>
-      r.sessionId === updatedSession.id && r.status === 'active' && r.zoomMeetingId !== cleanMeetingId
+      r.sessionId === updatedSession.id && normStatusTok(r.status) === 'active' && r.zoomMeetingId !== cleanMeetingId
         ? { ...r, status: 'superseded' as const, supersededByMeetingId: cleanMeetingId, updatedAt: nowMs }
         : r
-    ).filter((r) => !(r.sessionId === updatedSession.id && r.zoomMeetingId === cleanMeetingId && r.status === 'active')),
+    ).filter((r) =>
+      // Team28: also drop any same-ID residue (deterministic record
+      // ID) so exactly one record carries linkedRecord.id.
+      r.id !== linkedRecord.id &&
+      !(r.sessionId === updatedSession.id && r.zoomMeetingId === cleanMeetingId && normStatusTok(r.status) === 'active')
+    ),
     linkedRecord
   ];
 
@@ -2069,7 +2460,7 @@ export async function verifyAndRecoverZoomMeetingForSession(params: {
   const tz = params.timezone || params.session.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
   const otherBoundMeetingIds = new Set<string>(
     (params.sessions || [])
-      .filter((s) => s && !s.deleted && s.id !== params.session.id && s.meetingSource === 'zoom_api' && s.syncState === 'synced' && s.zoomMeetingId)
+      .filter((s) => s && !isDeletedRecord(s) && s.id !== params.session.id && normStatusTok(s.meetingSource) === 'zoom_api' && normStatusTok(s.syncState) === 'synced' && s.zoomMeetingId)
       .map((s) => extractNumericZoomMeetingId(s.zoomMeetingId) || '')
       .filter(Boolean)
   );
@@ -2080,6 +2471,16 @@ export async function verifyAndRecoverZoomMeetingForSession(params: {
     const inspected = await inspectZoomMeetingDetails(existingId);
     if (inspected.rateLimited) {
       return { outcome: 'error', rateLimited: true, error: inspected.error };
+    }
+    // Team28: a transient inspect failure (500/401/network) on a
+    // KNOWN meeting ID must never fall through to inventory ->
+    // not_found -> create, which minted a duplicate while the old
+    // meeting still existed. Only a proven 404 may proceed.
+    if (!inspected.ok && inspected.status !== 404) {
+      return {
+        outcome: 'error',
+        error: inspected.error || 'Could not verify the existing Zoom meeting; nothing was created.'
+      };
     }
     if (inspected.ok && inspected.detail) {
       const evaluated = evaluateRemoteZoomMeetingMatch(params.session, inspected.detail, tz);
@@ -2235,9 +2636,9 @@ export async function syncOrRecoverZoomSession(params: {
 
   // Genuine schedule/title change on an already API-managed session -> PATCH update
   if (
-    params.session.meetingSource === 'zoom_api' &&
+    normStatusTok(params.session.meetingSource) === 'zoom_api' &&
     params.session.zoomMeetingId &&
-    params.session.syncState === 'needs_update'
+    normStatusTok(params.session.syncState) === 'needs_update'
   ) {
     const upd = await updateZoomMeetingForSession({
       session: params.session,
@@ -2285,6 +2686,18 @@ export async function syncOrRecoverZoomSession(params: {
       timezone: tz,
       reason: 'Verified existing recurring Zoom meeting and recovered binding without creating a duplicate'
     });
+    if (!linked.ok) {
+      return {
+        ok: false,
+        outcome: 'error',
+        error: linked.error || 'Verified Zoom meeting could not be linked.',
+        sessions: params.sessions,
+        records: params.records,
+        history: params.history,
+        archivedPrevious: false,
+        planWarning40Min: false
+      };
+    }
     return {
       ok: true,
       outcome: 'linked_existing',
@@ -2372,7 +2785,7 @@ export async function updateZoomMeetingForSession(params: {
   records: ZoomMeetingRecord[];
   history: ZoomMeetingHistory[];
 }> {
-  if (!params.session.zoomMeetingId || params.session.meetingSource !== 'zoom_api') {
+  if (!params.session.zoomMeetingId || normStatusTok(params.session.meetingSource) !== 'zoom_api') {
     const created = await createOrReplaceZoomMeetingForSession({
       ...params,
       actionType: 'migrated_replace',
@@ -2400,7 +2813,7 @@ export async function updateZoomMeetingForSession(params: {
     params.session.recurrence
   );
   const repeatInterval: 1 | 2 =
-    params.session.recurrence === 'biweekly_a' || params.session.recurrence === 'biweekly_b' ? 2 : 1;
+    normalizeScheduleRecurrence(params.session.recurrence).startsWith('biweekly') ? 2 : 1;
 
   const res = await callZoomProxyJson(`/api/zoom/meetings/${encodeURIComponent(params.session.zoomMeetingId)}`, {
     method: 'PATCH',
@@ -2451,21 +2864,50 @@ export async function updateZoomMeetingForSession(params: {
   }
 
   const nowMs = Date.now();
-  const patchedJoinUrl = typeof res.data?.joinUrl === 'string' ? res.data.joinUrl : params.session.zoomJoinUrl;
+  // Team28: validate the join URL we are about to approve as synced
+  // (returned or previously stored) and take the passcode from the
+  // PATCH response when Zoom rotated it. An invalid final link is an
+  // honest error with the session left needs_update for retry,
+  // never a synced session pointing parents at a non-join URL.
+  const rawPatchedJoinUrl =
+    typeof res.data?.joinUrl === 'string' && res.data.joinUrl.trim()
+      ? res.data.joinUrl
+      : params.session.zoomJoinUrl;
+  const parsedPatchedJoin = normalizeCanonicalZoomJoinUrl(rawPatchedJoinUrl || '');
+  const boundMeetingId = extractNumericZoomMeetingId(params.session.zoomMeetingId);
+  if (
+    !parsedPatchedJoin.valid ||
+    !parsedPatchedJoin.canonicalUrl ||
+    (parsedPatchedJoin.meetingId && boundMeetingId && parsedPatchedJoin.meetingId !== boundMeetingId)
+  ) {
+    return {
+      ok: false,
+      error: 'Zoom returned an invalid meeting link after the update; the session was not marked synced.',
+      sessions: params.sessions,
+      records: params.records,
+      history: params.history
+    };
+  }
+  const patchedJoinUrl = parsedPatchedJoin.canonicalUrl;
+  const patchedPasscode =
+    typeof res.data?.meetingPasscode === 'string' && res.data.meetingPasscode
+      ? res.data.meetingPasscode
+      : parsedPatchedJoin.passcode || params.session.zoomPasscode;
   const timezoneChanged = tz !== params.session.timezone;
   const joinUrlChanged = patchedJoinUrl !== params.session.zoomJoinUrl;
   const updatedSession: GroupWeeklySession = {
     ...params.session,
     timezone: tz,
-    ...(patchedJoinUrl ? { zoomJoinUrl: patchedJoinUrl } : {}),
+    zoomJoinUrl: patchedJoinUrl,
+    zoomPasscode: patchedPasscode,
     meetingSource: 'zoom_api',
     syncState: 'synced',
     lastSyncedAt: new Date(nowMs).toISOString(),
     // PATCH re-sends recurrence end_times:50 from the new start, so
     // the horizon moves with it (renewal path for calendar #8).
-    zoomSeriesExpiresAt: computeZoomSeriesExpiresAt(startTimeIsoLocal, repeatInterval),
+    zoomSeriesExpiresAt: computeZoomSeriesExpiresAt(startTimeIsoLocal, repeatInterval, ZOOM_SERIES_MAX_OCCURRENCES, tz),
     ...((timezoneChanged || joinUrlChanged) &&
-    (params.session.googleCalendarEventId || params.session.calendarSyncStatus === 'synced')
+    (params.session.googleCalendarEventId || normStatusTok(params.session.calendarSyncStatus) === 'synced')
       ? { calendarSyncStatus: 'needs_update' as const }
       : {}),
     lastError: undefined,
@@ -2483,7 +2925,7 @@ export async function updateZoomMeetingForSession(params: {
     ? params.sessions.map((s) => (s.id === updatedSession.id ? updatedSession : s))
     : [...params.sessions, updatedSession];
   const nextRecords = params.records.map((r) =>
-    r.sessionId === updatedSession.id && r.status === 'active'
+    r.sessionId === updatedSession.id && normStatusTok(r.status) === 'active'
       ? {
           ...r,
           joinUrl: updatedSession.zoomJoinUrl || r.joinUrl,
@@ -2598,7 +3040,7 @@ export async function patchZoomMeetingForLessonReschedule(params: {
 }> {
   const meetingId = extractNumericZoomMeetingId(params.session.zoomMeetingId);
   const joinUrl = (params.session.zoomJoinUrl || '').trim();
-  if (!meetingId || params.session.meetingSource !== 'zoom_api') {
+  if (!meetingId || normStatusTok(params.session.meetingSource) !== 'zoom_api') {
     return {
       ok: false,
       zoomMeetingId: meetingId || '',
@@ -2608,13 +3050,51 @@ export async function patchZoomMeetingForLessonReschedule(params: {
     };
   }
 
+  // Team7 2026-12-21: fail closed on an invalid new date/time BEFORE
+  // any inspect/PATCH — an impossible date (2026-02-30) or time
+  // (25:99) used to reach Zoom while the program kept the old slot,
+  // splitting program/Zoom/Calendar apart.
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(params.newDate || '').trim());
+  const timeMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|ص|م)?$/i.exec(String(params.newTime || '').trim());
+  const realDate = dateMatch
+    ? (() => { const d = new Date(Date.UTC(+dateMatch[1], +dateMatch[2] - 1, +dateMatch[3]));
+        return d.getUTCFullYear() === +dateMatch[1] && d.getUTCMonth() === +dateMatch[2] - 1 && d.getUTCDate() === +dateMatch[3]; })()
+    : false;
+  // Review23 round2: match normalize24HourTime semantics (Team E) —
+  // a redundant meridiem beside a 24h hour ("13:00 PM") and "0:30 PM"
+  // (noon) are accepted everywhere else; rejecting them here split
+  // Zoom from program/Calendar. Seconds must be real too: "10:00:99"
+  // used to pass and silently move to 10:00.
+  const realTime = timeMatch
+    ? +timeMatch[1] <= 23 && +timeMatch[2] <= 59 && (timeMatch[3] === undefined || +timeMatch[3] <= 59)
+    : false;
+  if (!realDate || !realTime) {
+    return {
+      ok: false,
+      zoomMeetingId: meetingId,
+      joinUrl,
+      error: 'Invalid lesson date/time for the Zoom move; nothing was moved.'
+    };
+  }
+
   const tz = params.session.timezone || params.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
   const cleanTime = normalize24HourTime(params.newTime, params.session.startTime);
-  const duration =
-    Number.isFinite(params.durationMinutes) && params.durationMinutes > 0
-      ? params.durationMinutes
-      : params.session.durationMinutes;
-
+  // Team28: reject fractional/unbounded durations and non-zero
+  // seconds instead of silently sending/dropping them.
+  if (
+    !Number.isInteger(params.durationMinutes) ||
+    params.durationMinutes < 1 ||
+    params.durationMinutes > 1440 ||
+    (timeMatch?.[3] !== undefined && Number(timeMatch[3]) !== 0)
+  ) {
+    return {
+      ok: false,
+      zoomMeetingId: meetingId,
+      joinUrl,
+      error: 'Invalid lesson duration/time for the Zoom move; nothing was moved.'
+    };
+  }
+  const duration = params.durationMinutes;
   const moveSeries = params.scope === 'series';
   if (moveSeries && (params.originalDate || params.originalTime)) {
     return {
@@ -2656,6 +3136,12 @@ export async function patchZoomMeetingForLessonReschedule(params: {
   // 404 on inspect: fall through to PATCH, which reports the same
   // 404 — a deleted meeting cannot have its series moved either.
 
+  // Team28: series weekday derives from newDate, not the (possibly
+  // stale) session weekday — a different-weekday date with the old
+  // weeklyDay sent a mismatched recurrence to Zoom.
+  const newDateWeekday = new Date(Date.UTC(
+    Number(dateMatch![1]), Number(dateMatch![2]) - 1, Number(dateMatch![3])
+  )).getUTCDay();
   const res = await callZoomProxyJson(`/api/zoom/meetings/${encodeURIComponent(meetingId)}`, {
     method: 'PATCH',
     body: JSON.stringify({
@@ -2670,11 +3156,14 @@ export async function patchZoomMeetingForLessonReschedule(params: {
       // they rewrite the whole series.
       ...(moveSeries
         ? {
-            weeklyDay: toZoomWeeklyDayNumber(params.session.weekday),
+            weeklyDay: toZoomWeeklyDayNumber(newDateWeekday),
             repeatInterval:
-              params.session.recurrence === 'biweekly_a' || params.session.recurrence === 'biweekly_b' ? 2 : 1
+              normalizeScheduleRecurrence(params.session.recurrence).startsWith('biweekly') ? 2 : 1
           }
         : {}),
+      // Deliberate app policy (OLD-ZOOM-REC): every app-managed
+      // meeting keeps waiting room off + cloud auto-recording, also
+      // on an occurrence move.
       waitingRoom: false,
       autoRecording: 'cloud'
     })
@@ -2723,8 +3212,8 @@ export function buildZoomMigrationPreview(params: {
   const groupsMissingSchedule: Array<{ groupId: string; groupName: string }> = [];
 
   const candidateGroups = (params.groups || []).filter((g) => {
-    if (!g || g.deleted || g.type !== 'online') return false;
-    if (!params.includePausedOrArchived && g.status === 'archived') return false;
+    if (!g || isDeletedRecord(g) || g.type !== 'online') return false;
+    if (!params.includePausedOrArchived && !isLiveActiveRecord(g)) return false; // Round33 variant archived/deleted
     // BUG-13: Meet groups run on Google Meet — never create Zoom meetings for them.
     // (Same exclusion the automatic sync path applies; see autoSyncPendingZoomSessions.)
     if (isMeetGroup(g)) return false;
@@ -2766,7 +3255,7 @@ export function buildZoomMigrationPreview(params: {
   const candidateGroupIds = new Set(candidateGroups.map((g) => g.id));
   const groupById = new Map((params.groups || []).filter(Boolean).map((g) => [g.id, g]));
   const activeSessionsForOnline = workingSessions.filter(
-    (s) => s && !s.deleted && candidateGroupIds.has(s.groupId)
+    (s) => s && !isDeletedRecord(s) && candidateGroupIds.has(s.groupId)
       && !deferredExactSessionKeys.has(`${s.groupId}_${s.weekday}_${normalize24HourTime(s.startTime, '')}`)
   );
 
@@ -2774,10 +3263,10 @@ export function buildZoomMigrationPreview(params: {
     const hasExistingUrlOrId = Boolean(s.zoomJoinUrl || s.zoomMeetingId);
     let action: ZoomMigrationPreviewItem['action'] = 'create_new';
 
-    if (s.meetingSource === 'zoom_api' && s.zoomMeetingId && s.zoomJoinUrl) {
-      if (s.syncState === 'synced') {
+    if (normStatusTok(s.meetingSource) === 'zoom_api' && s.zoomMeetingId && s.zoomJoinUrl) {
+      if (normStatusTok(s.syncState) === 'synced') {
         action = 'already_standardized';
-      } else if (s.syncState === 'pending') {
+      } else if (normStatusTok(s.syncState) === 'pending') {
         action = 'verify_existing_pending';
       } else {
         action = 'update_standardized';
@@ -2891,6 +3380,7 @@ export async function executeBulkZoomMigration(params: {
   let archivedPreviousCount = 0;
   let rateLimited = false;
   let aborted = false;
+  let checkpointError: string | undefined;
   const errors: Array<{ sessionId: string; title: string; error: string }> = [];
   const ambiguousItems: ZoomAmbiguousMatchItem[] = [];
   const processedSessionIds: string[] = [];
@@ -2937,8 +3427,16 @@ export async function executeBulkZoomMigration(params: {
 
     const currentSession = workingSessions.find((s) => s.id === item.sessionId);
     if (!currentSession) {
+      // Team28: this item was in `total`, so counting it skipped too
+      // double-counted (skipped already = items - total). It is a
+      // failure with a named error.
       completed++;
-      skippedCount++;
+      failedCount++;
+      errors.push({
+        sessionId: item.sessionId,
+        title: item.standardizedTitle,
+        error: 'Session not found in the reconciled workspace; nothing was synced for it.'
+      });
       continue;
     }
 
@@ -2992,23 +3490,42 @@ export async function executeBulkZoomMigration(params: {
       });
       if (stepRes.rateLimited) {
         rateLimited = true;
-        break;
       }
     }
 
+    // Team28: the rate-limited item is completed + checkpointed too
+    // (it used to break before both), and a checkpoint that reports
+    // {ok:false} — or throws — aborts the run and marks it
+    // not-completed instead of being silently ignored while later
+    // meetings are created on an unpersisted base.
     completed++;
-    await params.onCheckpoint?.({
-      sessions: workingSessions,
-      records: workingRecords,
-      history: workingHistory,
-      processedSessionIds: [...processedSessionIds]
-    });
+    try {
+      const ckptRes = await params.onCheckpoint?.({
+        sessions: workingSessions,
+        records: workingRecords,
+        history: workingHistory,
+        processedSessionIds: [...processedSessionIds]
+      });
+      if (ckptRes && ckptRes.ok === false) {
+        checkpointError = ckptRes.error || 'Checkpoint persistence failed.';
+      }
+    } catch (err: any) {
+      checkpointError = redactZoomSecrets(err?.message || 'Checkpoint persistence failed.');
+    }
+    if (checkpointError) {
+      errors.push({ sessionId: item.sessionId, title: item.standardizedTitle, error: checkpointError });
+      break;
+    }
+    if (rateLimited) break;
   }
 
   let persistenceVerified: boolean | undefined;
   let persistenceError: string | undefined;
 
-  if (params.persistDurably && succeededCount > 0) {
+  // Team28: persist the reconciled workspace even when nothing
+  // succeeded (all ambiguous/failed) — preview time changes must not
+  // vanish while the run reports its counts. Caller opted in.
+  if (params.persistDurably) {
     const persistRes = await persistZoomWorkspaceDurably({
       sessions: workingSessions,
       records: workingRecords,
@@ -3029,6 +3546,7 @@ export async function executeBulkZoomMigration(params: {
     !noOp &&
     !aborted &&
     !rateLimited &&
+    !checkpointError &&
     failedCount === 0 &&
     ambiguousCount === 0 &&
     succeededCount > 0 &&
@@ -3054,7 +3572,8 @@ export async function executeBulkZoomMigration(params: {
     errors,
     processedSessionIds,
     persistenceVerified,
-    persistenceError
+    persistenceError,
+    checkpointError
   };
 }
 
@@ -3128,7 +3647,7 @@ export async function autoSyncPendingZoomSessions(params: {
   if (!loadZoomUiMeta().connected) return unchanged;
 
   const zoomGroups = (params.groups || []).filter(
-    (g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived' && !isMeetGroup(g)
+    (g) => g && isLiveActiveRecord(g) && normalizeModeToken(g.type) === 'online' && !isMeetGroup(g) // Round33
   );
   if (zoomGroups.length === 0) return unchanged;
 
@@ -3198,7 +3717,7 @@ export async function disableWaitingRoomForExistingZoomMeetings(params: {
   let workingHistory = [...(params.history || [])];
 
   const targets = workingSessions.filter(
-    (s) => s && !s.deleted && s.meetingSource === 'zoom_api' && Boolean(s.zoomMeetingId)
+    (s) => s && !isDeletedRecord(s) && normStatusTok(s.meetingSource) === 'zoom_api' && Boolean(s.zoomMeetingId)
   );
 
   let completed = 0;
@@ -3214,17 +3733,19 @@ export async function disableWaitingRoomForExistingZoomMeetings(params: {
       currentTitle: session.standardizedTitle
     });
 
-    const res = await updateZoomMeetingForSession({
-      session,
-      sessions: workingSessions,
-      records: workingRecords,
-      history: workingHistory,
-      timezone: tz
-    });
-
-    workingSessions = res.sessions;
-    workingRecords = res.records;
-    workingHistory = res.history;
+    // Team28: PATCH ONLY waiting_room. Routing through
+    // updateZoomMeetingForSession resent topic/start/duration/
+    // recurrence and marked needs_update/error sessions synced —
+    // applying a pending schedule change and resetting the series
+    // anchor as a side effect of a settings toggle. Sessions and
+    // their syncState are deliberately untouched here.
+    const meetingId = extractNumericZoomMeetingId(session.zoomMeetingId);
+    const res = meetingId
+      ? await callZoomProxyJson(`/api/zoom/meetings/${encodeURIComponent(meetingId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ waitingRoom: false })
+        })
+      : { ok: false, status: 400, error: 'Invalid numeric Zoom meeting ID.' };
 
     if (res.ok) {
       updatedCount++;
@@ -3235,8 +3756,9 @@ export async function disableWaitingRoomForExistingZoomMeetings(params: {
         title: session.standardizedTitle,
         error: res.error || 'Failed to disable Waiting Room'
       });
-      if (res.rateLimited) {
+      if (res.status === 429) {
         rateLimited = true;
+        completed++;
         break;
       }
     }
@@ -3327,7 +3849,15 @@ function sleepMs(ms: number): Promise<void> {
 
 function normalizeListedZoomMeeting(raw: any, forceLive = false): ZoomScheduledMeetingItem | null {
   if (!raw || typeof raw !== 'object') return null;
-  const id = String(raw.id ?? raw.zoomMeetingId ?? '').replace(/[^0-9]/g, '');
+  // Team28: exact numeric ID only — never concatenate digits out of
+  // a malformed inventory id into a different meeting's ID. The ID
+  // comes from Zoom's own inventory, so an exact digit string of any
+  // length >= 8 is preserved verbatim (64-bit IDs included); the
+  // stricter 8-13 extraction still governs user-supplied text/links.
+  const rawId = String(raw.id ?? raw.zoomMeetingId ?? '').trim();
+  const id = /^[\d\s]+$/.test(rawId) && rawId.replace(/\s+/g, '').length >= 8
+    ? rawId.replace(/\s+/g, '')
+    : extractNumericZoomMeetingId(rawId);
   if (!id) return null;
   const typeNum = Number(raw.type) || 0;
   const statusStr = typeof raw.status === 'string' ? raw.status.trim() : undefined;
@@ -3343,11 +3873,14 @@ function normalizeListedZoomMeeting(raw: any, forceLive = false): ZoomScheduledM
     duration: typeof raw.duration === 'number' ? raw.duration : undefined,
     timezone: typeof raw.timezone === 'string' ? raw.timezone : undefined,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : typeof raw.created_at === 'string' ? raw.created_at : undefined,
-    joinUrl: typeof raw.joinUrl === 'string'
-      ? redactZoomSecrets(raw.joinUrl)
-      : typeof raw.join_url === 'string'
-      ? redactZoomSecrets(raw.join_url)
-      : '',
+    // Team28: canonical join URL only; a host-start/recording/
+    // foreign URL in inventory becomes '' rather than a link that
+    // could be adopted and sent to parents.
+    joinUrl:
+      normalizeCanonicalZoomJoinUrl(
+        typeof raw.joinUrl === 'string' ? raw.joinUrl
+        : typeof raw.join_url === 'string' ? raw.join_url : ''
+      ).canonicalUrl || '',
     status: statusStr,
     isLive
   };
@@ -3618,7 +4151,12 @@ export async function inspectZoomMeetingRemote(
   permissionError?: boolean;
   error?: string;
 }> {
-  const cleanId = extractNumericZoomMeetingId(meetingId) || String(meetingId || '').replace(/[^0-9]/g, '');
+  const cleanId =
+    extractNumericZoomMeetingId(meetingId) ||
+    (/^[\d\s]+$/.test(String(meetingId || '').trim()) &&
+    String(meetingId).replace(/\s+/g, '').length >= 8
+      ? String(meetingId).replace(/\s+/g, '')
+      : ''); // Team28: exact digits only, never digit-concatenate arbitrary text
   if (cleanId.length < 8) {
     return { ok: false, status: 400, exists: false, error: 'Valid numeric Zoom meetingId is required.' };
   }
@@ -3678,7 +4216,12 @@ export async function deleteZoomMeetingSeriesRemote(
   meetingId: string,
   options: { maxRetries?: number; retryDelayMs?: number } = {}
 ): Promise<ZoomDeleteMeetingResult> {
-  const cleanId = extractNumericZoomMeetingId(meetingId) || String(meetingId || '').replace(/[^0-9]/g, '');
+  const cleanId =
+    extractNumericZoomMeetingId(meetingId) ||
+    (/^[\d\s]+$/.test(String(meetingId || '').trim()) &&
+    String(meetingId).replace(/\s+/g, '').length >= 8
+      ? String(meetingId).replace(/\s+/g, '')
+      : ''); // Team28: exact digits only, never digit-concatenate arbitrary text
   if (cleanId.length < 8) {
     return {
       ok: false,

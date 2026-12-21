@@ -1,7 +1,33 @@
 import { Lesson, Group, Student, PaymentRecord, FinanceTransaction, PurgedRecordTombstone } from '../types';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
-import { isGroupPerLesson, normalizeTime, lessonCarriesTeacherData } from '../utils/lessonUtils';
-import { normalizeDateToISO } from '../utils/timeUtils';
+import { isGroupPerLesson, normalizeTime, lessonCarriesTeacherData, isGoneLessonRow, isGoneEntityRow } from '../utils/lessonUtils';
+import { normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
+// R34: Arabic/variant tokens + human money on every cleanup read —
+// مدفوع proof missed, معلق never blocked, Arabic due>paid pruned as
+// settled, boolean money invented 1, deleted:'false' read tombstone.
+const AR34: Record<string, string> = {
+  'مدفوع': 'paid', 'مدفوعة': 'paid', 'معلق': 'pending', 'جزئي': 'partial',
+  'معفي': 'exempted', 'معفى': 'exempted', 'مكتملة': 'completed',
+  'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled',
+  'مجدولة': 'scheduled', 'مؤرشف': 'archived', 'محذوف': 'deleted',
+  'دخل': 'income', 'إيراد': 'income',
+};
+const tok34 = (v: unknown): string => {
+  const t = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR34[t] || t;
+};
+const money34 = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const stamp34 = (v: unknown): boolean =>
+  (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== ''
+    && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+const falseFlag34 = (v: unknown): boolean => v === false || v === 0
+  || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0', 'لا'].includes(v.trim().toLowerCase()));
 import { calculateStudentDueBannerTotals } from './financeService';
 import { storage } from './storageService';
 
@@ -29,6 +55,9 @@ export interface PrunedTombstoneRepairReport {
   keptDeletedOrCancelledIds: string[];
   uncertainReviewIds: string[];
   keptHistoricalIdsCount: number;
+  /** Team40: repair refused to run (evidence store unreadable). */
+  aborted?: boolean;
+  abortReason?: string;
 }
 
 export interface LessonCleanupAnalysis {
@@ -106,21 +135,57 @@ function readPrunedIdsFromLocalStorageKey(key: string): Set<string> {
 // hydration merges the IndexedDB copy into memory after boot.
 let memoryPrunedIds: Set<string> | null = null;
 let prunedHydrationStarted = false;
+let prunedHydrationDone = false;
+let prunedHydrationPromise: Promise<Set<string>> | null = null;
+// Team40: bumped by every exact-set write. If one lands while the
+// IndexedDB hydration read is in flight, the hydration must NOT merge
+// its (older) snapshot back over the newer exact set.
+let prunedExactWriteGeneration = 0;
+// Team40: serializes IndexedDB tombstone writes so an add (union) and
+// an exact set can never land out of order and shrink the set.
+let prunedIdbWriteQueue: Promise<void> = Promise.resolve();
+
+function parsePrunedIdsValue(v: any): string[] {
+  const arr = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return []; } })() : v;
+  return Array.isArray(arr) ? arr.filter((id) => typeof id === 'string') : [];
+}
+
 export function hydratePrunedLessonIds(): Promise<Set<string>> {
-  if (!prunedHydrationStarted) {
-    prunedHydrationStarted = true;
-    return storage.getItem(PRUNED_LESSON_IDS_STORAGE_KEY)
-      .then((v: any) => {
-        const arr = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return []; } })() : v;
-        if (Array.isArray(arr)) {
-          if (!memoryPrunedIds) memoryPrunedIds = new Set();
-          for (const id of arr) if (typeof id === 'string') memoryPrunedIds.add(id);
+  if (prunedHydrationDone) return Promise.resolve(getPrunedLessonIds());
+  if (prunedHydrationPromise) return prunedHydrationPromise;
+  prunedHydrationStarted = true;
+  const generationAtStart = prunedExactWriteGeneration;
+  prunedHydrationPromise = storage.getItem(PRUNED_LESSON_IDS_STORAGE_KEY)
+    .then((v: any) => {
+      prunedHydrationDone = true;
+      if (generationAtStart === prunedExactWriteGeneration) {
+        const storedIds = parsePrunedIdsValue(v);
+        if (!memoryPrunedIds) memoryPrunedIds = new Set();
+        let grew = false;
+        for (const id of storedIds) {
+          if (!memoryPrunedIds.has(id)) { memoryPrunedIds.add(id); grew = true; }
         }
-        return getPrunedLessonIds();
-      })
-      .catch(() => getPrunedLessonIds());
-  }
-  return Promise.resolve(getPrunedLessonIds());
+        // Team40: ids added before hydration landed were written to
+        // IndexedDB as a subset; persist the union so the fuller set
+        // is what survives a restart (the add path also unions at
+        // write time — this heals writes from before that guard).
+        const storedSet = new Set(storedIds);
+        if ([...memoryPrunedIds].some((id) => !storedSet.has(id))) {
+          writePrunedLessonIds(new Set(memoryPrunedIds), true);
+        } else if (grew) {
+          dispatchPrunedLessonIdsChanged();
+        }
+      }
+      return getPrunedLessonIds();
+    })
+    .catch(() => {
+      // Team40: a failed hydration must retry on the next read/add,
+      // not latch forever with a possibly-shrunken set.
+      prunedHydrationStarted = false;
+      prunedHydrationPromise = null;
+      return getPrunedLessonIds();
+    });
+  return prunedHydrationPromise;
 }
 export function getPrunedLessonIds(): Set<string> {
   if (typeof window === 'undefined') return new Set(memoryPrunedIds ?? []);
@@ -139,7 +204,7 @@ export function getPrunedLessonIds(): Set<string> {
  * can never diverge again. The storage write is fire-and-forget — the
  * localStorage mirrors are already durable for this tick.
  */
-function writePrunedLessonIds(next: Set<string>): void {
+function writePrunedLessonIds(next: Set<string>, unionWithStored = false): void {
   // R20-sync15: memory first — sync readers see the new set even when
   // every localStorage mirror throws quota.
   memoryPrunedIds = new Set(next);
@@ -154,11 +219,49 @@ function writePrunedLessonIds(next: Set<string>): void {
   } catch {
     // Ignore storage quota
   }
-  try {
-    void storage.setItem(PRUNED_LESSON_IDS_STORAGE_KEY, arr).catch(() => {});
-  } catch {
-    // Ignore storage errors — the localStorage mirrors already hold the set.
+  // Team40: the IndexedDB write is serialized and, for add-style
+  // writes, unions with whatever is already stored before writing —
+  // a pre-hydration add can no longer overwrite the fuller stored
+  // set with its subset (tombstones vanishing = lessons resurrect).
+  // Exact-set writes (repair/restore) replace, but still queue
+  // behind pending adds so ordering is preserved. A failed write
+  // retries once; memory + localStorage mirrors hold the set meanwhile.
+  if (!unionWithStored) {
+    // Exact set: write through the storage service immediately so
+    // its debounced pending value replaces any stale add-write
+    // still pending for the key (the queue below re-writes it in
+    // order; a superseded add is generation-skipped).
+    try { void storage.setItem(PRUNED_LESSON_IDS_STORAGE_KEY, arr).catch(() => {}); } catch {}
   }
+  const generationAtWrite = prunedExactWriteGeneration;
+  prunedIdbWriteQueue = prunedIdbWriteQueue.then(async () => {
+    // Team40: a newer exact-set write supersedes this queued write —
+    // landing it now would resurrect ids the exact set removed
+    // (and regress the localStorage mirror sync readers union).
+    if (generationAtWrite !== prunedExactWriteGeneration) return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        let toStore = arr;
+        if (unionWithStored) {
+          const existing = parsePrunedIdsValue(await storage.getItem(PRUNED_LESSON_IDS_STORAGE_KEY));
+          const union = new Set([...existing, ...arr]);
+          toStore = Array.from(union);
+          if (memoryPrunedIds && toStore.some((id) => !memoryPrunedIds!.has(id))) {
+            for (const id of toStore) memoryPrunedIds.add(id);
+            dispatchPrunedLessonIdsChanged();
+          }
+        }
+        if (generationAtWrite !== prunedExactWriteGeneration) return;
+        await storage.setItem(PRUNED_LESSON_IDS_STORAGE_KEY, toStore);
+        return;
+      } catch {
+        if (attempt === 1) {
+          // Leave memory/localStorage as the record; the next add or
+          // hydration re-persists the union.
+        }
+      }
+    }
+  }).catch(() => {});
 }
 
 /**
@@ -193,7 +296,7 @@ export function addPrunedLessonIds(ids: string[]): void {
   const beforeSize = current.size;
   ids.forEach((id) => current.add(id));
   if (current.size === beforeSize) return;
-  writePrunedLessonIds(current);
+  writePrunedLessonIds(current, true);
   dispatchPrunedLessonIdsChanged();
 }
 
@@ -202,6 +305,7 @@ export function setPrunedLessonIds(ids: Iterable<string>): void {
   const unique = new Set(Array.from(ids).filter(Boolean));
   const current = getPrunedLessonIds();
   if (current.size === unique.size && Array.from(unique).every((id) => current.has(id))) return;
+  prunedExactWriteGeneration++;
   writePrunedLessonIds(unique);
   dispatchPrunedLessonIdsChanged();
 }
@@ -237,7 +341,7 @@ export function isTombstonedLessonStillPrunable(
   referenceDate: Date = new Date()
 ): boolean {
   if (!lesson || !lesson.id) return true;
-  if (lesson.deleted) return true;
+  if (isGoneLessonRow(lesson)) return true; // R34
   // Review21: regex alone accepted impossible dates (2026-02-31,
   // 2026-13-01) and string comparison then pruned them as future/
   // historical. Only a real calendar date places a lesson in a window.
@@ -260,8 +364,9 @@ export function isTombstonedLessonStillPrunable(
   // content (notes/recording/homework) is not still-prunable.
   if (
     dateStr < thirtyDaysAgoStr &&
-    lesson.status === 'completed' &&
-    !(lesson as any).restoredAt &&
+    tok34(lesson.status) === 'completed' && // R34 مكتملة
+    !stamp34((lesson as any).restoredAt) && // R34 'لا' is no stamp
+    !(lesson.studentPayments && Object.keys(lesson.studentPayments).length > 0) &&
     !hasLessonUserContent(lesson)
   ) {
     return true;
@@ -329,7 +434,11 @@ export function repairFutureAutoLessonTombstones(options: TombstoneRepairOptions
       if (alreadyDone === 'true') {
         const cachedReportRaw = localStorage.getItem(FUTURE_TOMBSTONE_REPAIR_REPORT_KEY);
         if (cachedReportRaw) {
-          return JSON.parse(cachedReportRaw);
+          const cached = JSON.parse(cachedReportRaw);
+          // Team40: the cached verdict is only valid for its own day —
+          // as today advances, formerly-future tombstones enter the
+          // window and must be re-evaluated, not served stale forever.
+          if (cached && cached.todayStr === todayStr) return cached;
         }
       }
     } catch {
@@ -343,16 +452,16 @@ export function repairFutureAutoLessonTombstones(options: TombstoneRepairOptions
 
   const registerBlockedLesson = (l?: Partial<Lesson> | null, forceDeleted: boolean = false) => {
     if (!l) return;
-    const isBlocked = forceDeleted || l.deleted === true || l.status === 'cancelled';
+    const isBlocked = forceDeleted || isGoneLessonRow(l) || tok34(l.status) === 'cancelled'; // R34
     if (!isBlocked) return;
     if (l.id) {
-      intentionallyDeletedOrCancelledIds.add(l.id);
+      intentionallyDeletedOrCancelledIds.add(trimId34(l.id)); // R34 padded
     }
     if (l.groupId && l.date && l.time) {
       const isoDate = normalizeDateToISO(l.date) || l.date.trim();
       const normTime = normalizeTime(l.time) || l.time.trim();
       if (isoDate && normTime) {
-        intentionallyDeletedOrCancelledSlots.add(`${l.groupId}_${isoDate}_${normTime}`);
+        intentionallyDeletedOrCancelledSlots.add(`${trimId34(l.groupId)}_${isoDate}_${normTime}`); // R34
       }
     }
   };
@@ -484,12 +593,46 @@ export function repairFutureAutoLessonTombstones(options: TombstoneRepairOptions
 export async function repairFutureAutoLessonTombstonesFromStorage(
   options?: Partial<TombstoneRepairOptions>
 ): Promise<PrunedTombstoneRepairReport> {
+  // Team40: repair reads the tombstone set and then exact-writes it —
+  // it must start from the hydrated (full) set, never a subset.
+  await hydratePrunedLessonIds().catch(() => {});
+  // Team40: a FAILED evidence read is not empty evidence. The old
+  // .catch(() => null) let repair un-tombstone verified bloat while
+  // the trash/purge store that might block it was unreadable, then
+  // set the permanent done-flag. Any failed read aborts the repair
+  // (tombstones untouched, no done-flag) so it retries next boot.
+  const readErrors: string[] = [];
+  const readStore = async <T,>(key: string): Promise<T | null> => {
+    try {
+      return await storage.getItem<T>(key);
+    } catch {
+      readErrors.push(key);
+      return null;
+    }
+  };
   const [storedLessonsFromDb, storedRecentlyDeleted, storedPrunedArchive, storedDismissed] = await Promise.all([
-    storage.getItem<Lesson[]>('dl_lessons').catch(() => null),
-    storage.getItem<{ lessons?: any[]; purgedRecords?: PurgedRecordTombstone[] }>('dl_recently_deleted').catch(() => null),
-    storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY).catch(() => null),
-    storage.getItem<string[]>('dl_dismissed_dashboard_lessons').catch(() => null)
+    readStore<Lesson[]>('dl_lessons'),
+    readStore<{ lessons?: any[]; purgedRecords?: PurgedRecordTombstone[] }>('dl_recently_deleted'),
+    readStore<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY),
+    readStore<string[]>('dl_dismissed_dashboard_lessons')
   ]);
+
+  if (readErrors.length > 0) {
+    const kept = getPrunedLessonIds();
+    return {
+      repairedAt: new Date().toISOString(),
+      todayStr: options?.todayStr || formatLocalDateStr(new Date()),
+      removedCount: 0,
+      keptCount: kept.size,
+      removedIds: [],
+      keptFutureIds: [],
+      keptDeletedOrCancelledIds: [],
+      uncertainReviewIds: [],
+      keptHistoricalIdsCount: kept.size,
+      aborted: true,
+      abortReason: `evidence-read-failed:${readErrors.join(',')}`
+    };
+  }
 
   const combinedStoredLessons: Lesson[] = [
     ...(Array.isArray(storedLessonsFromDb) ? storedLessonsFromDb : []),
@@ -526,32 +669,35 @@ export async function repairFutureAutoLessonTombstonesFromStorage(
 /**
  * Checks if a historical lesson is strictly 100% paid and free of any student debts.
  * Requires explicit proof of settlement; never defaults to true when payment data is missing.
+ * Team40: a 'paid' label never overrides due > paid, at any level.
  */
 export function isLessonFullySettled(
   lesson: Lesson,
   groups: Group[] = [],
   payments: PaymentRecord[] = []
 ): boolean {
-  if (lesson.deleted) return true;
+  if (isGoneLessonRow(lesson)) return true; // R34 tombstone only, deleted:'false' live
 
   // If explicitly pending or partial at lesson or report level, it is NOT settled
-  if (lesson.paymentStatus === 'pending' || lesson.paymentStatus === 'partial') {
+  const lessonPayTok = tok34(lesson.paymentStatus); // R34
+  if (lessonPayTok === 'pending' || lessonPayTok === 'partial') {
     return false;
   }
-  const reportPaymentStatus = (lesson.report as any)?.paymentStatus;
+  const reportPaymentStatus = tok34((lesson.report as any)?.paymentStatus);
   if (reportPaymentStatus === 'pending' || reportPaymentStatus === 'partial') {
     return false;
   }
 
   // If amountDue is greater than amountPaid, it's not settled
-  if (typeof lesson.amountDue === 'number' && typeof lesson.amountPaid === 'number') {
-    if (lesson.amountDue > 0 && lesson.amountPaid < lesson.amountDue && lesson.paymentStatus !== 'exempted') {
-      return false;
-    }
+  // R34: Arabic/grouped money counts, boolean is 0 never 1.
+  const due34 = money34(lesson.amountDue);
+  const paid34 = money34(lesson.amountPaid);
+  if (due34 > 0 && paid34 < due34 && lessonPayTok !== 'exempted') {
+    return false;
   }
 
   // Individual lesson check: only per-lesson individual lessons (or lessons explicitly covered by a paid PaymentRecord) are eligible
-  const group = groups.find((g) => g.id === lesson.groupId);
+  const group = groups.find((g) => trimId34(g.id) === trimId34(lesson.groupId)); // R34 padded
   const isIndividualLesson =
     Boolean(lesson.studentId) ||
     Boolean((group as any)?.isIndividual);
@@ -560,10 +706,10 @@ export function isLessonFullySettled(
     Array.isArray(payments) &&
     payments.some(
       (p) =>
-        !p.deleted &&
-        p.status === 'paid' &&
+        !isGoneEntityRow(p) && // R34
+        tok34(p.status) === 'paid' &&
         Array.isArray(p.lessonIds) &&
-        p.lessonIds.includes(lesson.id)
+        p.lessonIds.some((x: any) => trimId34(x) === trimId34(lesson.id)) // R34 padded
     );
 
   if (
@@ -578,8 +724,8 @@ export function isLessonFullySettled(
   let hasExplicitSettlementProof = false;
 
   if (
-    lesson.paymentStatus === 'paid' ||
-    lesson.paymentStatus === 'exempted' ||
+    lessonPayTok === 'paid' ||
+    lessonPayTok === 'exempted' ||
     reportPaymentStatus === 'paid' ||
     reportPaymentStatus === 'exempted' ||
     isCoveredByPaidPaymentRecord
@@ -587,12 +733,7 @@ export function isLessonFullySettled(
     hasExplicitSettlementProof = true;
   }
 
-  if (
-    typeof lesson.amountDue === 'number' &&
-    lesson.amountDue > 0 &&
-    typeof lesson.amountPaid === 'number' &&
-    lesson.amountPaid >= lesson.amountDue
-  ) {
+  if (due34 > 0 && paid34 >= due34) { // R34 human money, 0 never proof
     hasExplicitSettlementProof = true;
   }
 
@@ -602,13 +743,14 @@ export function isLessonFullySettled(
     if (entries.length > 0) {
       let allEntriesSettled = true;
       for (const [_, sp] of entries) {
-        const status = (sp as any)?.paymentStatus || (sp as any)?.status;
+        const status = tok34((sp as any)?.paymentStatus || (sp as any)?.status); // R34
         if (status === 'pending' || status === 'partial') {
           return false;
         }
-        const due = Number((sp as any)?.amountDue ?? (sp as any)?.amount ?? 0);
-        const paid = Number((sp as any)?.amountPaid ?? 0);
-        if (due > 0 && paid < due && status !== 'exempted' && status !== 'paid') {
+        const due = money34((sp as any)?.amountDue ?? (sp as any)?.amount); // R34 Arabic/boolean
+        const paid = money34((sp as any)?.amountPaid);
+        // Team40: 'paid' label never overrides due>paid (same as lesson level)
+        if (due > 0 && paid < due && status !== 'exempted') {
           return false;
         }
         const entrySettled =
@@ -631,13 +773,14 @@ export function isLessonFullySettled(
     if (entries.length > 0) {
       let allEntriesSettled = true;
       for (const [_, sp] of entries) {
-        const status = (sp as any)?.paymentStatus || (sp as any)?.status;
+        const status = tok34((sp as any)?.paymentStatus || (sp as any)?.status); // R34
         if (status === 'pending' || status === 'partial') {
           return false;
         }
-        const due = Number((sp as any)?.amountDue ?? (sp as any)?.amount ?? 0);
-        const paid = Number((sp as any)?.amountPaid ?? 0);
-        if (due > 0 && paid < due && status !== 'exempted' && status !== 'paid') {
+        const due = money34((sp as any)?.amountDue ?? (sp as any)?.amount); // R34 Arabic/boolean
+        const paid = money34((sp as any)?.amountPaid);
+        // Team40: 'paid' label never overrides due>paid (same as lesson level)
+        if (due > 0 && paid < due && status !== 'exempted') {
           return false;
         }
         const entrySettled =
@@ -702,12 +845,12 @@ export function hasLessonUserContent(lesson: Lesson): boolean {
  * Date window is the caller's check.
  */
 export function isPrunableFutureBloatLesson(lesson: Lesson): boolean {
-  if (!lesson || lesson.deleted) return false;
-  if ((lesson as any).restoredAt) return false;
-  if (lesson.isAutoGenerated === false) return false;
-  if (Number(lesson.totalSessionsInPackage) === 1) return false;
-  if (!String(lesson.id || '').startsWith('l_auto_')) return false;
-  if (lesson.status !== 'scheduled') return false;
+  if (!lesson || isGoneLessonRow(lesson)) return false; // R34
+  if (stamp34((lesson as any).restoredAt)) return false; // R34
+  if (falseFlag34(lesson.isAutoGenerated)) return false; // R34 'false' manual
+  if (money34(lesson.totalSessionsInPackage) === 1) return false; // R34 Arabic ١
+  if (!String(lesson.id || '').trim().startsWith('l_auto_')) return false;
+  if (tok34(lesson.status) !== 'scheduled') return false; // R34 مجدولة
   if (lesson.report && Object.keys(lesson.report).length > 0) return false;
   if (lesson.studentPayments && Object.keys(lesson.studentPayments).length > 0) return false;
   if (hasLessonUserContent(lesson)) return false;
@@ -747,7 +890,7 @@ export function analyzeLessonCleanup(
   const futureBloatToPrune: Lesson[] = [];
   let futureProtectedCount = 0;
 
-  const activeStudents = (students || []).filter((s) => !s.deleted && s.status !== 'archived'); // Review21: deleted = archived rule
+  const activeStudents = (students || []).filter((s) => !isGoneEntityRow(s)); // R34 gone variants
 
   // Pre-calculate student balances before cleanup using Glück's canonical due payment calculator
   let preUnpaidBalancesTotal = 0;
@@ -766,16 +909,16 @@ export function analyzeLessonCleanup(
 
   // Pre-calculate revenue & payments
   const preTotalRevenue = financeTransactions
-    .filter((tx) => !tx.deleted && tx.type === 'income')
-    .reduce((sum, tx) => sum + (tx.amount || 0), 0);
+    .filter((tx) => !isGoneEntityRow(tx) && tok34(tx.type) === 'income') // R34
+    .reduce((sum, tx) => sum + money34(tx.amount), 0); // R34 Arabic/boolean
 
   const preTotalPayments = payments
-    .filter((p) => !p.deleted && (p.status === 'paid' || (p.amountPaid && p.amountPaid > 0)))
-    .reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+    .filter((p) => !isGoneEntityRow(p) && (tok34(p.status) === 'paid' || money34(p.amountPaid) > 0))
+    .reduce((sum, p) => sum + money34(p.amountPaid), 0); // R34
 
   // Group lessons by criteria
   lessons.forEach((l) => {
-    if (l.deleted) return;
+    if (isGoneLessonRow(l)) return; // R34
 
     // Review21: normalize + validate the calendar date (see
     // isTombstonedLessonStillPrunable) — 2026-02-31 is dateless here.
@@ -805,7 +948,7 @@ export function analyzeLessonCleanup(
     // 2. Historical lessons older than 30 days
     if (lessonDate < thirtyDaysAgoStr) {
       // Safe to prune ONLY if completed AND 100% fully paid / settled
-      const isCompleted = l.status === 'completed';
+      const isCompleted = tok34(l.status) === 'completed'; // R34
       const isFullySettled = isLessonFullySettled(l, groups, payments);
 
       if (isCompleted && isFullySettled) {
@@ -816,7 +959,11 @@ export function analyzeLessonCleanup(
         if (hasPortalFeedingReport(l)) {
           historicalProtectedCount++;
           historicalProtectedByReportCount++;
-        } else if ((l as any).restoredAt || hasLessonUserContent(l)) {
+        } else if (stamp34((l as any).restoredAt) || hasLessonUserContent(l) // R34
+          // Team40: per-student payment evidence is archived away on a
+          // settled verdict — a lesson carrying studentPayments (no
+          // report needed) is protected like a portal-feeding one.
+          || (l.studentPayments && Object.keys(l.studentPayments).length > 0)) {
           // Pass11 cleanup audit: explicitly restored history and
           // lessons carrying notes/recording/homework (no report)
           // are kept — pruning them defeats the restore / loses
@@ -834,6 +981,37 @@ export function analyzeLessonCleanup(
     // Within active window (-30 days to +14 days) -> Protected
     futureProtectedCount++;
   });
+
+  // Team40: duplicate lesson ids — if ANY row sharing an id is
+  // protected (or deleted/dateless), the id is not prunable at all:
+  // execution filters by id and would drop the protected twin too.
+  // Eligible lists are deduped by id; totals count ROWS, matching
+  // what execution actually removes.
+  const eligibleIdSet = new Set([
+    ...historicalEligibleToPrune.map((l) => l.id),
+    ...futureBloatToPrune.map((l) => l.id)
+  ]);
+  const protectedTwinIds = new Set<string>();
+  for (const l of lessons) {
+    if (!eligibleIdSet.has(l.id)) continue;
+    const inHistorical = historicalEligibleToPrune.some((e) => e === l);
+    const inFuture = futureBloatToPrune.some((e) => e === l);
+    if (!inHistorical && !inFuture) protectedTwinIds.add(l.id);
+  }
+  const dedupeById = (list: Lesson[]) => {
+    const seen = new Set<string>();
+    return list.filter((l) => {
+      if (protectedTwinIds.has(l.id) || seen.has(l.id)) return false;
+      seen.add(l.id);
+      return true;
+    });
+  };
+  const historicalDeduped = dedupeById(historicalEligibleToPrune);
+  const futureDeduped = dedupeById(futureBloatToPrune);
+  historicalEligibleToPrune.length = 0;
+  historicalEligibleToPrune.push(...historicalDeduped);
+  futureBloatToPrune.length = 0;
+  futureBloatToPrune.push(...futureDeduped);
 
   const prunableIds = new Set([
     ...historicalEligibleToPrune.map((l) => l.id),
@@ -872,7 +1050,7 @@ export function analyzeLessonCleanup(
     preTotalRevenue === postTotalRevenue &&
     preTotalPayments === postTotalPayments;
 
-  const totalToPrune = prunableIds.size;
+  const totalToPrune = lessons.length - simulatedRemainingLessons.length; // Team40: rows removed, duplicates included
   const totalRemaining = simulatedRemainingLessons.length;
 
   return {
@@ -1002,18 +1180,82 @@ export async function exportArchiveLessonsBackupJson(): Promise<number> {
  * 3. Adds IDs to the tombstone set to prevent re-import from Firestore caches.
  * 4. Returns the cleaned lessons array.
  */
+export interface LessonCleanupRevalidationContext {
+  groups?: Group[];
+  students?: Student[];
+  payments?: PaymentRecord[];
+  financeTransactions?: FinanceTransaction[];
+  referenceDate?: Date;
+}
+
+// Team40: archive read-modify-write is serialized — two concurrent
+// cleanups could each read the old archive and the second write
+// dropped the first run's archived lessons.
+let cleanupArchiveQueue: Promise<unknown> = Promise.resolve();
+
 export async function executeLessonCleanup(
   currentLessons: Lesson[],
   analysis: LessonCleanupAnalysis,
-  onPersist?: (cleanedLessons: Lesson[]) => Promise<void>
+  onPersist?: (cleanedLessons: Lesson[]) => Promise<void>,
+  revalidation?: LessonCleanupRevalidationContext
 ): Promise<LessonCleanupResult> {
   if (!analysis.financialInvarianceVerified) {
     throw new Error('Cannot execute lesson cleanup: financial invariance verification failed.');
   }
 
+  // Team40: never trust a stale analysis. Re-check every candidate
+  // against the CURRENT rows — a lesson that gained a report,
+  // payment evidence, user content, or a terminal status after the
+  // analysis is protected. With a revalidation context the fresh
+  // analysis is authoritative; without one, the same per-row
+  // criteria are re-applied against the analysis thresholds.
+  const historicalCandidateIds = new Set(analysis.historicalEligibleToPrune.map((l) => l.id));
+  const futureCandidateIds = new Set(analysis.futureBloatToPrune.map((l) => l.id));
+  let stillHistoricalIds: Set<string>;
+  let stillFutureIds: Set<string>;
+  if (revalidation && (revalidation.groups || revalidation.students || revalidation.payments)) {
+    const fresh = analyzeLessonCleanup(
+      currentLessons,
+      revalidation.groups || [],
+      revalidation.students || [],
+      revalidation.payments || [],
+      revalidation.financeTransactions || [],
+      revalidation.referenceDate || new Date()
+    );
+    if (!fresh.financialInvarianceVerified) {
+      throw new Error('Cannot execute lesson cleanup: financial invariance verification failed on revalidation.');
+    }
+    stillHistoricalIds = new Set(fresh.historicalEligibleToPrune.map((l) => l.id));
+    stillFutureIds = new Set(fresh.futureBloatToPrune.map((l) => l.id));
+  } else {
+    const rowStillHistorical = (l: Lesson) => {
+      const dateStr = normalizeDateToISO(typeof l.date === 'string' ? l.date : '');
+      return Boolean(dateStr) && dateStr < analysis.thirtyDaysAgoStr
+        && tok34(l.status) === 'completed' // R34
+        && !stamp34((l as any).restoredAt)
+        && !hasPortalFeedingReport(l)
+        && !hasLessonUserContent(l)
+        && !(l.studentPayments && Object.keys(l.studentPayments).length > 0)
+        && isLessonFullySettled(l, [], []);
+    };
+    const rowStillFuture = (l: Lesson) => {
+      const dateStr = normalizeDateToISO(typeof l.date === 'string' ? l.date : '');
+      return Boolean(dateStr) && dateStr > analysis.fourteenDaysAheadStr
+        && isPrunableFutureBloatLesson(l);
+    };
+    // A protected/deleted twin sharing the id protects every row.
+    stillHistoricalIds = new Set([...historicalCandidateIds].filter((id) => {
+      const rows = currentLessons.filter((l) => l.id === id);
+      return rows.length > 0 && rows.every((l) => !isGoneLessonRow(l) && rowStillHistorical(l)); // R34
+    }));
+    stillFutureIds = new Set([...futureCandidateIds].filter((id) => {
+      const rows = currentLessons.filter((l) => l.id === id);
+      return rows.length > 0 && rows.every((l) => !isGoneLessonRow(l) && rowStillFuture(l)); // R34
+    }));
+  }
   const prunableIds = new Set([
-    ...analysis.historicalEligibleToPrune.map((l) => l.id),
-    ...analysis.futureBloatToPrune.map((l) => l.id)
+    ...[...historicalCandidateIds].filter((id) => stillHistoricalIds.has(id)),
+    ...[...futureCandidateIds].filter((id) => stillFutureIds.has(id))
   ]);
 
   const prunedLessons = currentLessons.filter((l) => prunableIds.has(l.id));
@@ -1021,7 +1263,7 @@ export async function executeLessonCleanup(
 
   // 1. Save to local storage archive BEFORE deleting any lessons. If archiving fails, abort cleanup!
   if (prunedLessons.length > 0) {
-    try {
+    const archiveWrite = cleanupArchiveQueue.then(async () => {
       const existingArchive = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
       // Review21: a re-pruned lesson (restored, worked on, pruned
       // again) must archive its CURRENT row — keeping the first
@@ -1038,6 +1280,10 @@ export async function executeLessonCleanup(
       // and the write below already aborts the cleanup if it fails — so
       // the whole archive is kept.
       await storage.setItem(PRUNED_LESSONS_BACKUP_KEY, combinedArchive);
+    });
+    cleanupArchiveQueue = archiveWrite.catch(() => {});
+    try {
+      await archiveWrite;
     } catch (err: any) {
       throw new Error(
         `Failed to save pruned lessons archive before deletion (${err?.message || 'Storage error'}). Cleanup aborted.`
@@ -1045,14 +1291,20 @@ export async function executeLessonCleanup(
     }
   }
 
-  if (onPersist) {
-    await onPersist(cleanedLessons);
-  }
-
-  // 2. Record tombstone IDs ONLY for historicalEligibleToPrune so future auto lessons remain regenerable when entering the 14-day window (C36.A)
-  const historicalIdsToTombstone = analysis.historicalEligibleToPrune.map((l) => l.id);
+  // 2. Team40: tombstones BEFORE onPersist — the old order left a
+  // crash window where lessons were gone but un-tombstoned and a
+  // peer copy could resurrect them. If onPersist then fails, the
+  // archive + tombstone still describe a deliberate prune, and
+  // isTombstonedLessonStillPrunable keeps any worked-on row loading.
+  // Only historical ids are tombstoned so future auto lessons remain
+  // regenerable when entering the 14-day window (C36.A).
+  const historicalIdsToTombstone = [...historicalCandidateIds].filter((id) => prunableIds.has(id));
   if (historicalIdsToTombstone.length > 0) {
     addPrunedLessonIds(historicalIdsToTombstone);
+  }
+
+  if (onPersist) {
+    await onPersist(cleanedLessons);
   }
 
   // 3. Mark last cleanup date

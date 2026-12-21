@@ -3,6 +3,7 @@ import {
   DEFAULT_CAPABILITIES,
   P2pSyncErrorCode,
   PairedPeer,
+  SyncCapability,
   SyncDeltaPayload
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
@@ -208,7 +209,13 @@ export async function pairWithPeer(
   latencyMs?: number;
 }> {
   const cleanTargetId = String(targetDeviceId || '').trim();
-  const cleanPin = String(pin || '').replace(/\D/g, '').slice(0, 6);
+  // Review23 round13: `.slice(0, 6)` silently turned a 7-digit entry
+  // into a DIFFERENT valid PIN (burning lockout attempts / pairing
+  // with whoever held that PIN), and letters were stripped away.
+  // Grouped digits (`123 456`) are fine; anything else is invalid.
+  const rawPin = String(pin || '').trim();
+  const pinDigits = rawPin.replace(/\D/g, '');
+  const cleanPin = /^[\d\s-]+$/.test(rawPin) && pinDigits.length === 6 ? pinDigits : '';
 
   if (!localDevice?.deviceId) {
     return {
@@ -271,10 +278,12 @@ export async function pairWithPeer(
       // S7-46: when the expected device is known, the responder must BE
       // that device — a different holder of the PIN must not be paired
       // under the expected identity.
+      const resDeviceId = typeof res?.deviceId === 'string' ? res.deviceId.trim() : '';
+      const resAuthToken = typeof res?.authToken === 'string' ? res.authToken.trim() : '';
       if (
-        res && res.ok && res.deviceId && res.authToken &&
+        res && res.ok && resDeviceId && resAuthToken &&
         cleanTargetId && cleanTargetId !== cleanPin &&
-        String(res.deviceId) !== cleanTargetId
+        resDeviceId !== cleanTargetId
       ) {
         recordP2pDiagnosticAttempt({
           operation: 'pair',
@@ -299,7 +308,7 @@ export async function pairWithPeer(
 
       // R18-32: the responder claims to BE this device — refuse the
       // self-pairing record even with a valid-looking token.
-      if (res && res.ok && String(res.deviceId || '') === String(localDevice.deviceId).trim()) {
+      if (res && res.ok && resDeviceId && resDeviceId === String(localDevice.deviceId).trim()) {
         return {
           ok: false,
           errorCode: 'UNAUTHORIZED_DEVICE',
@@ -308,7 +317,11 @@ export async function pairWithPeer(
         };
       }
 
-      if (!res || !res.ok || !res.deviceId || !res.authToken) {
+      // Round13: a whitespace-only authToken/deviceId counted as a
+      // pairing — the stored peer could never authenticate again
+      // yet showed requiresRePairing:false.
+      if (!res || !res.ok || !resDeviceId || resDeviceId.length > 256
+        || !resAuthToken || resAuthToken.length > 1024) {
         recordP2pDiagnosticAttempt({
           operation: 'pair',
           targetPeerId: candidate.label,
@@ -327,11 +340,12 @@ export async function pairWithPeer(
 
       const now = Date.now();
       const peer: PairedPeer = {
-        deviceId: String(res.deviceId),
-        deviceName: String(res.deviceName || 'Companion Device'),
+        deviceId: resDeviceId,
+        deviceName: String(res.deviceName || 'Companion Device')
+          .replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) || 'Companion Device',
         lastKnownIp: 'P2P (WebRTC)',
         port: 0,
-        pairingToken: String(res.authToken),
+        pairingToken: resAuthToken,
         hasStoredAuthToken: true,
         requiresRePairing: false,
         // S8-34: pairing is not an exchange — no sync stamp yet.
@@ -339,11 +353,19 @@ export async function pairWithPeer(
         hasCompletedExchange: false,
         isOnline: true,
         lastHeartbeat: now,
-        protocolVersion: Number(res.protocolVersion) || CURRENT_SYNC_PROTOCOL_VERSION,
-        capabilities:
-          Array.isArray(res.capabilities) && res.capabilities.length > 0
-            ? res.capabilities
-            : DEFAULT_CAPABILITIES,
+        protocolVersion:
+          Number.isSafeInteger(res.protocolVersion) && res.protocolVersion > 0
+            ? res.protocolVersion
+            : CURRENT_SYNC_PROTOCOL_VERSION,
+        capabilities: (() => {
+          const known = new Set<string>([...DEFAULT_CAPABILITIES, 'binary_compression']);
+          const caps: SyncCapability[] = Array.isArray(res.capabilities)
+            ? Array.from(new Set(res.capabilities.filter(
+              (c: unknown): c is SyncCapability =>
+                typeof c === 'string' && known.has(c))))
+            : [];
+          return caps.length > 0 ? caps : DEFAULT_CAPABILITIES;
+        })(),
         iceCandidateType: peerNetwork.lastIceCandidateType || undefined
       };
 
@@ -397,7 +419,11 @@ export async function sendHeartbeat(
   errorCode?: P2pSyncErrorCode;
   message?: string;
 }> {
-  if (!peer || isLegacyLanOnlyPeer(peer)) {
+  // Round13: a null peer / non-string deviceId crashed on
+  // formatDevicePeerId's .trim() before the try — callers got a
+  // throw instead of the documented { ok: false } result.
+  if (!peer || typeof peer.deviceId !== 'string' || !peer.deviceId.trim()
+    || isLegacyLanOnlyPeer(peer)) {
     return {
       ok: false,
       errorCode: 'UNAUTHORIZED_DEVICE',
@@ -406,7 +432,7 @@ export async function sendHeartbeat(
   }
 
   const startedAt = Date.now();
-  const targetPeerId = formatDevicePeerId(peer.deviceId);
+  const targetPeerId = formatDevicePeerId(peer.deviceId.trim());
   try {
     await authenticateResponder({
       targetDeviceId: peer.deviceId,
@@ -637,7 +663,15 @@ export async function exchangeDeltas(
   const isForeignDelta = (d?: SyncDeltaPayload): boolean =>
     Boolean(d?.exchangeId && d.exchangeId !== exchangeId);
   const startedAt = Date.now();
-  const targetPeerId = formatDevicePeerId(peer.deviceId);
+  if (!peer || typeof peer.deviceId !== 'string' || !peer.deviceId.trim()) {
+    return {
+      ok: false,
+      errorCode: 'UNAUTHORIZED_DEVICE',
+      message: 'Paired device is missing its device ID.',
+      latencyMs: 0
+    };
+  }
+  const targetPeerId = formatDevicePeerId(peer.deviceId.trim());
   // F24 (fourth pass): a force-full sync is a single unchunked request
   // with a 25 s budget and no resume — a large dataset may never
   // complete it. Above the record threshold the delta is paginated by

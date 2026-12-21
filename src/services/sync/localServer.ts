@@ -58,7 +58,17 @@ export function resolveResponseSlice(args: {
   const exchangeId = typeof args.exchangeId === 'string' && args.exchangeId
     ? args.exchangeId.slice(0, 128)
     : '';
-  const cacheKey = exchangeId ? `${args.peerId}\n${exchangeId}` : args.peerId;
+  // Review23 round12: newline-joined keys collided across
+  // (peer, exchange) pairs — one exchange could read another's
+  // cached slices. JSON pair key cannot collide.
+  const cacheKey = exchangeId ? JSON.stringify([args.peerId, exchangeId]) : args.peerId;
+  // Round12: a fractional/NaN continuation index returned
+  // slices[1.5] (undefined) or fell through and re-served slice 0
+  // while the initiator advanced its watermark past slice 1.
+  if (args.isContinuation
+    && (!Number.isInteger(args.wantedIndex) || args.wantedIndex < 0)) {
+    return null;
+  }
   const cached = responseSliceCache.get(cacheKey);
   if (
     args.isContinuation && cached &&
@@ -281,13 +291,24 @@ export function subscribeP2pHostStatus(listener: (status: P2pHostStartResult) =>
 }
 
 export function getLocalHostStatus(): P2pHostStartResult {
-  if (lastKnownHostStatus) {
-    return lastKnownHostStatus;
-  }
+  // Team21 one-action: never hand back the cached status verbatim.
+  // It outlived the PIN (10-min TTL, no notify on expiry) and broker
+  // drops, so the overview kept showing a dead code as valid and
+  // SyncCenter's "start hosting if disconnected" check never fired.
+  // Reconcile pin/broker against the live peer network every read.
   const hasPin =
     peerNetwork.brokerConnected &&
     Boolean(peerNetwork.currentPairingPin) &&
     peerNetwork.currentPairingPinExpiresAt > Date.now();
+  if (lastKnownHostStatus) {
+    return {
+      ...lastKnownHostStatus,
+      listening: hasPin,
+      brokerConnected: Boolean(peerNetwork.brokerConnected),
+      pin: hasPin ? peerNetwork.currentPairingPin! : '',
+      pinExpiresAt: hasPin ? peerNetwork.currentPairingPinExpiresAt : 0
+    };
+  }
   return {
     listening: Boolean(peerNetwork.brokerConnected),
     brokerConnected: Boolean(peerNetwork.brokerConnected),
@@ -385,6 +406,52 @@ async function persistPairingPin(
 }
 
 /**
+ * Team21 one-action: a live pairing code must always be on screen —
+ * expiry used to strand the teacher on "tap New Code" (and the
+ * overview kept showing the dead code). When the active PIN expires
+ * while signalling is healthy, rotate to a fresh one automatically
+ * and notify listeners; the only action left is reading the code on
+ * one device and entering/scanning it on the other. A newer PIN
+ * (manual New Code, pairing rotation) replaces this timer via
+ * enablePairingPinWithRenewal, and a broker-down expiry is left to
+ * SyncCenter's reopen check instead of spinning here.
+ */
+let pinAutoRenewTimer: any = null;
+
+function schedulePairingPinAutoRenew(pin: string, pinExpiresAt: number): void {
+  if (pinAutoRenewTimer) {
+    clearTimeout(pinAutoRenewTimer);
+    pinAutoRenewTimer = null;
+  }
+  // Clamp: a corrupt far-future expiry overflowed setTimeout and
+  // fired immediately; the TTL is minutes, never days.
+  const delayMs = Math.min(Math.max(0, pinExpiresAt - Date.now()) + 50, PAIRING_PIN_TTL_MS + 60_000);
+  pinAutoRenewTimer = setTimeout(() => {
+    pinAutoRenewTimer = null;
+    // A different PIN is live now — it owns its own renewal timer.
+    if (peerNetwork.currentPairingPin && peerNetwork.currentPairingPin !== pin) return;
+    if (!activeDataSource) return;
+    // Round2-D: broker down at the expiry instant (or a failed
+    // regenerate) consumed the one-shot timer and stranded the
+    // teacher with a dead code until they tapped New Code — the
+    // exact failure auto-renew exists to prevent. Retry on a slow
+    // cadence; stopLocalServer clears this same timer, and a live
+    // different PIN takes over above. regeneratePairingPin itself
+    // re-attempts host start, so recovery needs no tap.
+    const retry = () => {
+      if (!activeDataSource) return;
+      if (peerNetwork.currentPairingPin && peerNetwork.currentPairingPin !== pin) return;
+      schedulePairingPinAutoRenew(pin, Date.now() + 30_000);
+    };
+    if (!peerNetwork.brokerConnected) { retry(); return; }
+    void regeneratePairingPin(undefined, activeDataSource)
+      .then((res) => { if (!res.pin) retry(); })
+      .catch(retry);
+  }, delayMs);
+  if (typeof pinAutoRenewTimer?.unref === 'function') pinAutoRenewTimer.unref();
+}
+
+/**
  * S7-46: enable a PIN listener, renewing to a fresh PIN when the ID is
  * held by another session (ID_IN_USE). The shown/persisted PIN is always
  * the one whose listener actually opened; other failures surface as-is.
@@ -400,6 +467,7 @@ async function enablePairingPinWithRenewal(
     const ttlMs = Math.max(1000, currentExpiresAt - Date.now());
     const enableRes = await peerNetwork.enablePairingPin(currentPin, ttlMs);
     if (enableRes.ok || enableRes.errorCode !== 'ID_IN_USE' || attempt === 2) {
+      if (enableRes.ok) schedulePairingPinAutoRenew(currentPin, currentExpiresAt);
       return { pin: currentPin, pinExpiresAt: currentExpiresAt, enableRes };
     }
     let nextPin = generateSixDigitPin();
@@ -911,6 +979,10 @@ export async function regeneratePairingPin(
 }
 
 export function stopLocalServer(): void {
+  if (pinAutoRenewTimer) {
+    clearTimeout(pinAutoRenewTimer);
+    pinAutoRenewTimer = null;
+  }
   responseSliceCache.clear();
   peerNetwork.destroy();
   const stopped: P2pHostStartResult = {

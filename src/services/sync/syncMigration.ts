@@ -1,4 +1,5 @@
 import { storage } from '../storageService';
+import { isDeletedSyncRecord } from './mergeEngine'; // Round33
 import {
   SyncStateMetadata,
   TeacherSettingsRecord,
@@ -30,6 +31,31 @@ const MIGRATION_KEYS = [
   'dl_finance_notifications'
 ];
 
+/** Round8: negative/fractional/NaN ports read as "not LAN" in
+ * isLegacyLanOnlyPeer (port > 0 was the only check) yet un-paired a
+ * valid P2P peer in migrateLegacyPeerRecords (port === 0 required).
+ * One normalization: a real TCP port, else 0 (P2P). */
+function normalizePeerPort(value: unknown): number {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 && n <= 65535 ? n : 0;
+}
+
+/** Round8: duplicate deviceId rows (corrupt import / double pair)
+ * were dialed twice and discovery counted one device twice. Keep
+ * the row with the newest sync stamp per deviceId. */
+function dedupePeersByDeviceId(peers: PairedPeer[]): PairedPeer[] {
+  const byId = new Map<string, PairedPeer>();
+  const noId: PairedPeer[] = [];
+  for (const peer of peers) {
+    const id = typeof peer.deviceId === 'string' ? peer.deviceId.trim() : '';
+    if (!id) { noId.push(peer); continue; }
+    const existing = byId.get(id);
+    const stamp = (x: PairedPeer) => Number.isFinite(Number(x.lastSyncedTimestamp)) ? Number(x.lastSyncedTimestamp) : 0;
+    if (!existing || stamp(peer) > stamp(existing)) byId.set(id, peer);
+  }
+  return [...byId.values(), ...noId];
+}
+
 function isNumericIpv4(value?: string): boolean {
   if (!value) return false;
   return /^(\d{1,3}\.){3}\d{1,3}$/.test(value.trim());
@@ -44,7 +70,7 @@ export function isLegacyLanOnlyPeer(peer: PairedPeer | null | undefined): boolea
   if (peer.requiresRePairing) return true;
 
   const ip = String(peer.lastKnownIp || '').trim();
-  const port = Number(peer.port || 0);
+  const port = normalizePeerPort(peer.port);
   if (port > 0) return true;
 
   const isP2pMarker = ip === 'P2P (WebRTC)' || ip === 'P2P';
@@ -66,12 +92,26 @@ export function isLegacyLanOnlyPeer(peer: PairedPeer | null | undefined): boolea
  */
 export function sanitizeSyncStateForStorage(state: SyncStateMetadata): SyncStateMetadata {
   if (!state) return state;
+  // Round2-D: a null/primitive peer entry (corrupt dl_sync_state)
+  // crashed sanitize — which runs on every sync-state persist, so
+  // pairing/watermarks could never save again. Drop non-objects;
+  // port Infinity/NaN persisted as null and read back as legacy.
   const cleanPeers: PairedPeer[] = Array.isArray(state.pairedPeers)
-    ? state.pairedPeers.map((p) => ({
-        ...p,
-        port: Number(p.port || 0),
-        hasStoredAuthToken: Boolean(p.pairingToken || p.hasStoredAuthToken)
-      }))
+    ? dedupePeersByDeviceId(state.pairedPeers
+        .filter((p) => p && typeof p === 'object')
+        .map((p) => ({
+          ...p,
+          port: normalizePeerPort(p.port),
+          // A non-string token object can never authenticate; do not
+          // let it claim a stored token exists.
+          // Round14: a whitespace token claimed a stored credential
+          // that could never authenticate.
+          pairingToken: typeof p.pairingToken === 'string' && p.pairingToken.trim()
+            ? p.pairingToken.trim() : undefined,
+          hasStoredAuthToken: Boolean(
+            (typeof p.pairingToken === 'string' && p.pairingToken.trim()) || p.hasStoredAuthToken
+          )
+        })))
     : [];
 
   return {
@@ -90,8 +130,16 @@ export function redactSyncStateForDiagnostics(state: SyncStateMetadata | null | 
     ...restState,
     ...(typeof state.pairingPin === 'string' && state.pairingPin ? { pairingPin: '[REDACTED]' } : {}),
     pairedPeers: Array.isArray(state.pairedPeers)
-      ? state.pairedPeers.map((peer) => {
-          const { pairingToken, ...restPeer } = peer;
+      ? state.pairedPeers.filter((peer) => peer && typeof peer === 'object').map((peer) => {
+          const { pairingToken, ...restPeer } = peer as any;
+          // Round14: secret-shaped keys beyond pairingToken
+          // (authToken/clientSecret from corrupt/imported records)
+          // leaked whole into diagnostics exports.
+          for (const k of Object.keys(restPeer)) {
+            if (/token|secret|password|pin/i.test(k) && k !== 'hasStoredAuthToken') {
+              restPeer[k] = restPeer[k] ? '[REDACTED]' : restPeer[k];
+            }
+          }
           return {
             ...restPeer,
             ...(pairingToken ? { pairingToken: '[REDACTED]' } : {}),
@@ -117,17 +165,21 @@ function generateDeviceId(): string {
  */
 function extractTimestamp(item: any): number {
   if (!item) return 0;
+  // Round2-D: Infinity/far-future stamps were stamped onto migrated
+  // records verbatim and won every merge forever.
+  const sane = (ms: number): number =>
+    Number.isFinite(ms) && ms > 0 && ms <= Date.now() + 5 * 60 * 1000 ? ms : 0;
 
   let timeValue: string | number | undefined;
 
   if (item.updatedAt) {
     // R20-data15: numeric-string epoch ('1735689600000') through
     // new Date() gave year 123 (negative, truthy) — parse as epoch.
-    if (typeof item.updatedAt === 'number') return item.updatedAt;
+    if (typeof item.updatedAt === 'number') return sane(item.updatedAt);
     const t = String(item.updatedAt).trim();
-    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    if (/^\d+(\.\d+)?$/.test(t)) return sane(Number(t));
     const parsed = new Date(t).getTime();
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    return sane(parsed);
   } else if (item.createdAt) {
     timeValue = item.createdAt;
   } else if (item.joinedDate) {
@@ -138,11 +190,11 @@ function extractTimestamp(item: any): number {
 
   if (timeValue !== undefined) {
     if (typeof timeValue === 'number') {
-      return timeValue;
+      return sane(timeValue);
     }
     const parsed = new Date(timeValue).getTime();
     if (!isNaN(parsed)) {
-      return parsed;
+      return sane(parsed);
     }
   }
 
@@ -215,10 +267,19 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
   }
 
   let didChange = false;
-  const upgradedPeers: PairedPeer[] = state.pairedPeers.map((rawPeer) => {
+  const objectPeers = state.pairedPeers
+    .filter((rawPeer) => rawPeer && typeof rawPeer === 'object');
+  const upgradedPeers: PairedPeer[] = objectPeers
+    .map((rawPeer) => {
     const ip = String(rawPeer.lastKnownIp || '').trim();
-    const port = Number(rawPeer.port || 0);
-    const hasToken = Boolean(rawPeer.pairingToken);
+    const port = normalizePeerPort(rawPeer.port);
+    // Round14: a token held only in secure storage (Electron
+    // KeyStore) has no pairingToken in the JS record — treating it
+    // as tokenless flagged a paired device requiresRePairing and
+    // cleared hasStoredAuthToken on every boot migration.
+    const hasToken =
+      (typeof rawPeer.pairingToken === 'string' && rawPeer.pairingToken.trim().length > 0) ||
+      rawPeer.hasStoredAuthToken === true;
     const wasP2p =
       (ip === 'P2P (WebRTC)' || ip === 'P2P' || rawPeer.legacyMigratedFrom === 'P2P (WebRTC)' || rawPeer.legacyMigratedFrom === 'P2P') &&
       port === 0;
@@ -273,9 +334,21 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
       };
     }
 
-    return rawPeer;
-  });
+      return rawPeer;
+    });
 
+  // Round2-D: dropped null peers are a change worth persisting.
+  if (upgradedPeers.length !== state.pairedPeers.length) didChange = true;
+  // Round14: normalization-only upgrades ('P2P' -> 'P2P (WebRTC)',
+  // port '0' -> 0, hasStoredAuthToken filled) returned didChange
+  // false, so the original un-normalized state was handed back and
+  // the cleanup never persisted.
+  if (upgradedPeers.some((peer, i) => JSON.stringify(peer) !== JSON.stringify(objectPeers[i]))) {
+    didChange = true;
+  }
+  // Round8: duplicate deviceId rows are a change worth persisting
+  // (sanitize dedupes, but only runs when didChange is set).
+  if (dedupePeersByDeviceId(upgradedPeers).length !== upgradedPeers.length) didChange = true;
   if (!didChange) {
     return { migratedState: state, didChange: false };
   }
@@ -316,7 +389,8 @@ export async function runSyncMigration(): Promise<void> {
           sanitizeSyncStateForStorage({
             ...migratedState,
             localDeviceId,
-            protocolVersion: Math.max(CURRENT_SYNC_PROTOCOL_VERSION, migratedState.protocolVersion || 0)
+            protocolVersion: Math.max(CURRENT_SYNC_PROTOCOL_VERSION,
+              Number.isFinite(migratedState.protocolVersion) ? migratedState.protocolVersion : 0)
           })
         );
       }
@@ -370,7 +444,7 @@ export async function runSyncMigration(): Promise<void> {
           updatedByDeviceId: localDeviceId,
           originDeviceId: localDeviceId,
           originRevision: 1,
-          deleted: !!item?.deleted,
+          deleted: isDeletedSyncRecord(item), // Round33: 'false' string migrated as deleted:true
           version: 1
         }];
       });

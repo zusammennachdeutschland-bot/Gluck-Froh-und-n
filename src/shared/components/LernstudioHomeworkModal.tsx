@@ -61,6 +61,7 @@ import {
 } from '../firebaseCloudSync';
 import { inAppConfirm, inAppToast } from '../inAppDialog';
 import { filterSelectableGroups, isSelectableGroup } from '../../utils/lessonUtils';
+import { parseRecordingStartMs } from '../recordingStartTime';
 import {
   ALL_VERBS,
   BUILTIN_VERB_GROUPS,
@@ -77,6 +78,7 @@ import {
 import {
   buildSelectableHomeworkSets,
   filterAndSortHomeworkSets,
+  isLiveLernstudioSet,
   HomeworkSetKindFilter
 } from '../lernstudioTranslations';
 import { buildWhatsAppUrl } from '../../utils/phoneUtils';
@@ -203,8 +205,13 @@ export function countMissingSelectedIds(
   availableIds: Iterable<string>
 ): number {
   if (!selectedIds || selectedIds.length === 0) return 0;
-  const available = new Set(availableIds);
-  return [...new Set(selectedIds)].filter((id) => !available.has(id)).length;
+  // R23 R16: padded ids counted as missing (false "deleted" warning);
+  // blank ids are not selections at all.
+  const clean = (id: unknown) => (typeof id === 'string' ? id.trim() : '');
+  const available = new Set([...availableIds].map(clean).filter(Boolean));
+  return [...new Set(selectedIds.map(clean).filter(Boolean))].filter(
+    (id) => !available.has(id)
+  ).length;
 }
 
 export const LernstudioHomeworkModal: React.FC<Props> = ({
@@ -236,14 +243,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   // buildSelectableHomeworkSets) — keep them out of every picker list
   // and fallback below.
   const grammarSets = useMemo(
-    () => sets.filter((s) => !s.isArchived && (isGrammarSet(s) || hasGrammarContent(s))),
+    () => sets.filter((s) => isLiveLernstudioSet(s) && (isGrammarSet(s) || hasGrammarContent(s))),
     [sets]
   );
   const vocabSets = useMemo(
-    () => sets.filter((s) => !s.isArchived && !isVerbGroupSet(s) && !isPureGrammarSet(s)),
+    () => sets.filter((s) => isLiveLernstudioSet(s) && !isVerbGroupSet(s) && !isPureGrammarSet(s)),
     [sets]
   );
-  const customVerbGroups = useMemo(() => extractVerbGroupsFromLernstudioSets(sets.filter((s) => !s.isArchived)), [sets]);
+  const customVerbGroups = useMemo(() => extractVerbGroupsFromLernstudioSets(sets.filter((s) => isLiveLernstudioSet(s))), [sets]);
   const allVerbGroups = useMemo<VerbGroupDefinition[]>(
     () =>
       // Review21: B1-only groups are above the A2 cap — not offered.
@@ -266,7 +273,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   );
   const [selectedSetId, setSelectedSetId] = useState(() => {
     if (defaultSet && !isVerbGroupSet(defaultSet)) return defaultSet.id;
-    return vocabSets[0]?.id || grammarSets[0]?.id || sets.find((s) => !s.isArchived)?.id || '';
+    return vocabSets[0]?.id || grammarSets[0]?.id || sets.find((s) => isLiveLernstudioSet(s))?.id || '';
   });
   const [selectedVerbGroupIds, setSelectedVerbGroupIds] = useState<string[]>(() => {
     if (isVerbGroupSet(defaultSet) && defaultSet?.id) return [defaultSet.id];
@@ -417,7 +424,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const activeSelectedGroupStudents = useMemo(() => {
     if (audienceMode !== 'group' || !selectedGroupId) return [];
     return students.filter(
-      (s) => !s.deleted && s.status !== 'archived' && s.groupId === selectedGroupId
+      (s) => !s.deleted && s.status !== 'archived' && (s as any).archived !== true && s.groupId === selectedGroupId
     );
   }, [audienceMode, selectedGroupId, students]);
 
@@ -460,16 +467,16 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     if (contentSource === 'grammar') {
       return (
         grammarSets.find((s) => s.id === selectedSetId) ||
-        (defaultSet && !defaultSet.isArchived && (isGrammarSet(defaultSet) || hasGrammarContent(defaultSet)) ? defaultSet : null) ||
+        (defaultSet && isLiveLernstudioSet(defaultSet) && (isGrammarSet(defaultSet) || hasGrammarContent(defaultSet)) ? defaultSet : null) ||
         grammarSets[0] ||
-        sets.find((s) => !s.isArchived)
+        sets.find((s) => isLiveLernstudioSet(s))
       );
     }
     return (
       selectableSetsForSource.find((s) => s.id === selectedSetId) ||
-      (defaultSet && !defaultSet.isArchived && !isVerbGroupSet(defaultSet) ? defaultSet : null) ||
+      (defaultSet && isLiveLernstudioSet(defaultSet) && !isVerbGroupSet(defaultSet) ? defaultSet : null) ||
       vocabSets[0] ||
-      sets.find((s) => !s.isArchived)
+      sets.find((s) => isLiveLernstudioSet(s))
     );
   }, [contentSource, grammarSets, vocabSets, selectableSetsForSource, sets, selectedSetId, defaultSet]);
 
@@ -627,7 +634,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       return;
     }
     const groupStudents = studentsRef.current.filter(
-      (s) => !s.deleted && s.status !== 'archived' && s.groupId === selectedGroupId
+      (s) => !s.deleted && s.status !== 'archived' && (s as any).archived !== true && s.groupId === selectedGroupId
     );
     if (groupStudents.length === 0) {
       setReviewWords([]);
@@ -2582,7 +2589,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       >
                         {selectableGroups.map((g) => {
                           const groupCount = students.filter(
-                            (st) => !st.deleted && st.status !== 'archived' && st.groupId === g.id
+                            (st) => !st.deleted && st.status !== 'archived' && (st as any).archived !== true && st.groupId === g.id
                           ).length;
                           return (
                             <option key={g.id} value={g.id}>
@@ -2621,7 +2628,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       {groupRecordings.map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.title}
-                          {r.startDatetime ? ` — ${r.startDatetime.slice(0, 10)}` : ''}
+                          {(() => { const ms = parseRecordingStartMs(r.startDatetime); if (!ms) return ''; const d = new Date(ms); return ` — ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })()}
                           {r.sourcePlatform === 'google_meet' ? ' (Meet)' : r.sourcePlatform === 'zoom' ? ' (Zoom)' : ''}
                         </option>
                       ))}

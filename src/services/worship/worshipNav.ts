@@ -10,14 +10,20 @@ const KEY = 'gluck.worship.openSection';
 const SECTIONS: WorshipSection[] = ['tracker', 'race', 'prayer', 'hisn', 'quran', 'tasbih', 'settings'];
 
 export function requestWorshipSection(section: WorshipSection): void {
-  try { sessionStorage.setItem(KEY, section); } catch { /* private mode: default section */ }
+  // R23 R9: Boody passes an arbitrary sub-tab string; a junk section
+  // overwrote a valid pending intent and landed on the default tab.
+  // R23 R17: padded/cased valid sections (' Quran ') were dropped too.
+  const clean = typeof section === 'string' ? section.trim().toLowerCase() : '';
+  if (!SECTIONS.includes(clean as WorshipSection)) return;
+  try { sessionStorage.setItem(KEY, clean); } catch { /* private mode: default section */ }
 }
 
 export function consumeWorshipSection(): WorshipSection | null {
   try {
     const value = sessionStorage.getItem(KEY);
     sessionStorage.removeItem(KEY);
-    return SECTIONS.includes(value as WorshipSection) ? (value as WorshipSection) : null;
+    const clean = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return SECTIONS.includes(clean as WorshipSection) ? (clean as WorshipSection) : null;
   } catch {
     return null;
   }

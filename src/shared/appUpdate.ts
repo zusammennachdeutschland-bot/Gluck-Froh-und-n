@@ -55,6 +55,7 @@ export interface GitHubReleaseAsset {
 export interface GitHubRelease {
   tag_name: string;
   prerelease?: boolean;
+  draft?: boolean;
   published_at?: string;
   assets?: GitHubReleaseAsset[];
 }
@@ -87,7 +88,11 @@ export function parseApkReleaseNumber(tag: string): number | null {
   const m = /^apk-(\d+)$/.exec((tag || '').trim());
   if (!m) return null;
   const n = Number(m[1]);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
+  // Review23 round7: apk-9007199254740991 parsed "valid" and its
+  // versionCode (base + n) left safe-integer range — every later
+  // build compared equal to it. Android versionCode caps at
+  // 2_100_000_000; a run number past that is not a real release.
+  return Number.isSafeInteger(n) && n > 0 && VERSION_CODE_BASE + n <= 2_100_000_000 ? n : null;
 }
 
 /**
@@ -99,9 +104,15 @@ export function parseApkReleaseNumber(tag: string): number | null {
 export function validateApkDownloadUrl(url: string): boolean {
   try {
     const u = new URL(url);
+    // Review23 round6: userinfo/query/fragment have no place in a
+    // release-asset URL (userinfo disguises the real host in logs/UI).
     return (
       u.protocol === 'https:' &&
       u.hostname === 'github.com' &&
+      // Round7: an explicit non-default port (github.com:8443) is not
+      // GitHub's release download endpoint; URL normalizes :443 away.
+      !u.port &&
+      !u.username && !u.password && !u.search && !u.hash &&
       u.pathname.startsWith(`/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/`) &&
       u.pathname.endsWith(`/${APK_ASSET_NAME}`)
     );
@@ -121,14 +132,26 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
   let best: ApkReleaseInfo | null = null;
   for (const r of releases as GitHubRelease[]) {
     if (!r || typeof r.tag_name !== 'string') continue;
+    // Integrator: draft releases are never offered, but prerelease MUST
+    // stay eligible — build-apk.yml publishes every apk-N release with
+    // prerelease:true (only apk-latest is prerelease:false, and its tag
+    // does not parse), so skipping prereleases finds no update ever.
+    if (r.draft === true) continue;
     const runNumber = parseApkReleaseNumber(r.tag_name);
     if (runNumber === null) continue;
     const assets = Array.isArray(r.assets) ? r.assets : [];
+    // Review23 round6: the asset URL must name THIS release's tag.
+    // A apk-999 release whose asset URL pointed at apk-1's file was
+    // offered as build 999 and installed the old APK (downgrade loop
+    // when GitHub reported no digest to catch the mismatch).
+    // Round13: pick the first asset row that is actually usable — a
+    // junk duplicate row first used to hide the real asset.
     const apk = assets.find(
       (a) => a && a.name === APK_ASSET_NAME && typeof a.browser_download_url === 'string'
+        && validateApkDownloadUrl(a.browser_download_url)
+        && a.browser_download_url.includes(`/releases/download/${r.tag_name}/${APK_ASSET_NAME}`)
     );
     if (!apk) continue;
-    if (!validateApkDownloadUrl(apk.browser_download_url)) continue;
     const versionCode = VERSION_CODE_BASE + runNumber;
     if (!best || versionCode > best.versionCode) {
       best = {
@@ -136,8 +159,14 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
         versionCode,
         tag: r.tag_name,
         downloadUrl: apk.browser_download_url,
-        publishedAt: typeof r.published_at === 'string' ? r.published_at : null,
-        sizeBytes: typeof apk.size === 'number' && apk.size > 0 ? apk.size : null,
+        // Round7: an unparseable/unbounded published_at rode into the
+        // update UI verbatim; only a real timestamp is displayable.
+        publishedAt: typeof r.published_at === 'string' && r.published_at.length <= 64
+          && Number.isFinite(Date.parse(r.published_at)) ? r.published_at : null,
+        // Review23 round6: Infinity (JSON 1e999) / fractional sizes
+        // poisoned progress + size binding; real assets are bytes.
+        sizeBytes: typeof apk.size === 'number' && Number.isFinite(apk.size) && apk.size > 0 && apk.size <= 512 * 1024 * 1024
+          ? Math.floor(apk.size) : null,
         sha256: parseAssetSha256(apk.digest)
       };
     }
@@ -147,7 +176,10 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
 
 /** An update exists only when the newest release build is strictly newer. */
 export function isUpdateAvailable(currentBuildNumber: number, latestVersionCode: number): boolean {
-  if (!Number.isFinite(currentBuildNumber) || !Number.isFinite(latestVersionCode)) return false;
+  // Round7: fractional/negative build numbers compared as real
+  // builds (999.5 "newer" than 999 offered a phantom update).
+  if (!Number.isSafeInteger(currentBuildNumber) || !Number.isSafeInteger(latestVersionCode)) return false;
+  if (currentBuildNumber < 0 || latestVersionCode <= 0) return false;
   return latestVersionCode > currentBuildNumber;
 }
 
@@ -187,12 +219,20 @@ export async function checkForAppUpdate(
   fetchImpl: FetchLike = fetch,
   timeoutMs = 20000
 ): Promise<UpdateCheckResult> {
+  // Round13: a NaN/negative build number compared "not newer"
+  // against everything and the check reported up-to-date; a NaN
+  // timeout aborted every fetch instantly. Fail honestly, free.
+  if (!Number.isSafeInteger(currentBuildNumber) || currentBuildNumber < 0) {
+    return { status: 'error', message: 'bad-response' };
+  }
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(timeoutMs, 120000) : 20000;
   let controller: AbortController | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     if (typeof AbortController !== 'undefined') {
       controller = new AbortController();
-      timer = setTimeout(() => controller!.abort(), timeoutMs);
+      timer = setTimeout(() => controller!.abort(), safeTimeoutMs);
     }
     const init = {
       headers: { Accept: 'application/vnd.github+json' },

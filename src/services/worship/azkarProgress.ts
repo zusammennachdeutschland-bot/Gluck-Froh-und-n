@@ -12,7 +12,8 @@
  * the load/save wrappers take an injectable storage and never throw
  * (a full/blocked localStorage must not break the counter UI).
  */
-import { AZKAR_BY_PERIOD, getZikr, type AzkarPeriod } from './azkarData';
+import { getAzkar, getZikr, type AzkarPeriod } from './azkarData';
+import { normalizeDateStr } from './prayerTimes';
 
 export const AZKAR_PROGRESS_STORAGE_KEY = 'gluck.worship.azkarProgress.v1';
 
@@ -47,6 +48,8 @@ export interface AzkarStorageLike {
  * boundary as the race tracker they feed (review20 P3-12). Name kept
  * for existing callers/tests. */
 export function localDateKey(now: Date = new Date()): string {
+  // Team36: invalid Date produced 'NaN-NaN-NaN' as the day key.
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -60,7 +63,7 @@ export function localDateKey(now: Date = new Date()): string {
 }
 
 export function emptyAzkarProgress(date: string = localDateKey()): AzkarProgress {
-  return { date, morning: {}, evening: {} };
+  return { date: normalizeDateStr(date) ?? localDateKey(), morning: {}, evening: {} };
 }
 
 function sanitizeCounts(period: AzkarPeriod, raw: unknown): Record<string, number> {
@@ -69,9 +72,11 @@ function sanitizeCounts(period: AzkarPeriod, raw: unknown): Record<string, numbe
   for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
     const zikr = getZikr(period, id);
     if (!zikr) continue; // unknown/renamed id: drop, don't carry junk forever
-    const n = typeof value === 'number' ? Math.floor(value) : NaN;
+    // R23 R24: padded stored id key was kept verbatim (reader looks up
+    // the clean id, count lost) and a numeric-string count dropped.
+    const n = Math.floor(azkarNum(value));
     if (!Number.isFinite(n) || n <= 0) continue;
-    out[id] = Math.min(n, zikr.repeat);
+    out[zikr.id] = Math.max(out[zikr.id] || 0, Math.min(n, zikr.repeat));
   }
   return out;
 }
@@ -87,7 +92,13 @@ export function normalizeAzkarProgress(
 ): AzkarProgress {
   if (!raw || typeof raw !== 'object') return emptyAzkarProgress(today);
   const r = raw as Partial<AzkarProgress>;
-  if (r.date !== today) return emptyAzkarProgress(today);
+  // R23 R26: a padded stored date read as another day and wiped
+  // today's counts (tasbih got this fix in R24, azkar did not).
+  // R23 R27: Arabic-digit stored/today keys too (normalizeDateStr).
+  const storedDate = normalizeDateStr(r.date) ?? '';
+  const cleanToday = normalizeDateStr(today) ?? localDateKey();
+  if (storedDate !== cleanToday) return emptyAzkarProgress(cleanToday);
+  today = cleanToday;
   return {
     date: today,
     morning: sanitizeCounts('morning', r.morning),
@@ -95,12 +106,48 @@ export function normalizeAzkarProgress(
   };
 }
 
+// R23 R19: getZikr/getAzkar canonicalize period/id (R16), but the
+// writers/readers here used the raw values — a padded period created
+// a stray ' Morning ' key in the stored record and the real counter
+// never moved; a null progress threw; counts above the repeat target
+// were reported verbatim.
+// R23 R34: getAzkar learned Arabic periods in R29 but the progress
+// helpers did not — 'صباح' counts read 0 and taps were no-ops;
+// Arabic-digit counts ('٢') dropped in sanitize/set.
+const azkarNum = (v: unknown): number =>
+  typeof v === 'number' ? v
+  : typeof v === 'string' && v.trim()
+    ? Number(v.normalize('NFKC').trim()
+        .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)))
+    : NaN;
+const cleanPeriod = (period: unknown): AzkarPeriod | null => {
+  const key = typeof period === 'string'
+    ? period.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['morning', 'صباح', 'الصباح', 'أذكار الصباح', 'اذكار الصباح', 'أذكار صباح', 'اذكار صباح'].includes(key)) return 'morning';
+  if (['evening', 'مساء', 'المساء', 'أذكار المساء', 'اذكار المساء', 'أذكار مساء', 'اذكار مساء'].includes(key)) return 'evening';
+  return null;
+};
+const cleanId = (id: unknown): string =>
+  typeof id === 'string'
+    ? id.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+
 export function azkarCount(
   progress: AzkarProgress,
   period: AzkarPeriod,
   id: string,
 ): number {
-  return progress[period][id] ?? 0;
+  const clean = cleanPeriod(period);
+  if (!clean) return 0;
+  // Team36: a corrupt count (negative/NaN/float) flowed into
+  // completion percents (negative %) and ate the next tap.
+  const bucket = progress?.[clean] && typeof progress[clean] === 'object'
+    ? progress[clean] : {};
+  const rawCount = bucket[cleanId(id)]
+    ?? Object.entries(bucket).find(([k]) => cleanId(k) === cleanId(id))?.[1];
+  const n = Math.floor(azkarNum(rawCount) || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const zikr = getZikr(clean, cleanId(id));
+  return zikr ? Math.min(n, zikr.repeat) : n;
 }
 
 export function isZikrDone(
@@ -119,13 +166,24 @@ export function setAzkarCount(
   id: string,
   count: number,
 ): AzkarProgress {
-  const zikr = getZikr(period, id);
-  if (!zikr) return progress;
-  const clamped = Math.max(0, Math.min(Math.floor(count) || 0, zikr.repeat));
-  const next = { ...progress[period] };
-  if (clamped === 0) delete next[id];
-  else next[id] = clamped;
-  return { ...progress, [period]: next };
+  const clean = cleanPeriod(period);
+  const zikr = clean ? getZikr(clean, cleanId(id)) : undefined;
+  if (!clean || !zikr) return progress;
+  const base = normalizeAzkarProgress(
+    progress,
+    normalizeDateStr(progress?.date) ?? undefined,
+  );
+  // Team36: NaN count silently DELETED the entry; junk is a no-op.
+  // R23 R26: a numeric-string count (sync) was a silent no-op too.
+  const numCount = azkarNum(count);
+  if (typeof numCount !== 'number' || Number.isNaN(numCount)) {
+    return progress && typeof progress === 'object' ? progress : base;
+  }
+  const clamped = Math.max(0, Math.min(Math.floor(numCount) || 0, zikr.repeat));
+  const next = { ...base[clean] };
+  if (clamped === 0) delete next[zikr.id];
+  else next[zikr.id] = clamped;
+  return { ...base, [clean]: next };
 }
 
 /** One tap on the counter. Stays at the target once done. Pure. */
@@ -152,15 +210,24 @@ export function resetAzkarProgress(
   progress: AzkarProgress,
   period?: AzkarPeriod,
 ): AzkarProgress {
-  if (period) return { ...progress, [period]: {} };
-  return emptyAzkarProgress(progress.date);
+  // R23 R7: a junk period added a stray key to the stored record.
+  const clean = cleanPeriod(period);
+  const base = normalizeAzkarProgress(
+    progress,
+    normalizeDateStr(progress?.date) ?? undefined,
+  );
+  if (clean) return { ...base, [clean]: {} };
+  if (period) return progress && typeof progress === 'object' ? progress : base;
+  return emptyAzkarProgress(base.date);
 }
 
 export function azkarCompletion(
   progress: AzkarProgress,
   period: AzkarPeriod,
 ): AzkarCompletion {
-  const list = AZKAR_BY_PERIOD[period];
+  // R23 R14: direct indexing bypassed getAzkar's prototype guard —
+  // '__proto__'/'constructor' resolved to a non-iterable and threw.
+  const list = getAzkar(period);
   let done = 0;
   let completedRepeats = 0;
   let totalRepeats = 0;
@@ -228,9 +295,13 @@ export function loadAzkarProgress(
 
 /** Returns false when storage is missing/full — caller keeps in-memory state. */
 export function saveAzkarProgress(
-  progress: AzkarProgress,
+  progressInput: AzkarProgress,
   storage: AzkarStorageLike | null = defaultStorage(),
 ): boolean {
+  // Team36: shape-only check kept an impossible date (2026-02-31)
+  // as the record day; load then reset it as "another day".
+  const progress = normalizeAzkarProgress(progressInput,
+    normalizeDateStr(progressInput?.date) ?? undefined);
   cacheStorage = storage;
   cachedProgress = progress;
   if (!storage) return false;

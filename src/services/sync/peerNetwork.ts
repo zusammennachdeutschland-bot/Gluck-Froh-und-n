@@ -51,15 +51,26 @@ export function isP2pErrorCode(err: unknown, code: P2pSyncErrorCode): boolean {
   return Boolean(err && typeof err === 'object' && (err as any).errorCode === code);
 }
 
+const KNOWN_P2P_ERROR_CODES = new Set<string>([
+  'PEER_OFFLINE', 'PIN_EXPIRED', 'PIN_INVALID', 'PIN_LOCKED', 'BROKER_DOWN',
+  'ICE_FAILED', 'ID_IN_USE', 'TIMEOUT', 'DEVICE_ID_MISSING',
+  'UNAUTHORIZED_DEVICE', 'PROTOCOL_VERSION_MISMATCH', 'INVALID_PAYLOAD',
+  'STORAGE_SAVE_FAILED',
+]);
+
 export function getP2pErrorCode(err: unknown, fallback: P2pSyncErrorCode = 'PEER_OFFLINE'): P2pSyncErrorCode {
-  if (err && typeof err === 'object' && typeof (err as any).errorCode === 'string') {
+  // Review23 round12: an arbitrary errorCode string rode through the
+  // cast verbatim (diagnostics/UI switches never matched it), and
+  // msg.includes('ice') matched devICE/servICE — 'device id missing'
+  // classified ICE_FAILED and the DEVICE_ID_MISSING branch was dead.
+  if (err && typeof err === 'object' && KNOWN_P2P_ERROR_CODES.has((err as any).errorCode)) {
     return (err as any).errorCode as P2pSyncErrorCode;
   }
   const msg = String((err as any)?.message || err || '').toLowerCase();
   if (msg.includes('expired')) return 'PIN_EXPIRED';
   if (msg.includes('invalid pin') || msg.includes('wrong pin')) return 'PIN_INVALID';
   if (msg.includes('timed out') || msg.includes('timeout')) return 'TIMEOUT';
-  if (msg.includes('ice')) return 'ICE_FAILED';
+  if (/\bice\b/.test(msg)) return 'ICE_FAILED';
   if (msg.includes('device id missing')) return 'DEVICE_ID_MISSING';
   if (msg.includes('unauthorized') || msg.includes('not paired') || msg.includes('revoked')) return 'UNAUTHORIZED_DEVICE';
   if (msg.includes('protocol')) return 'PROTOCOL_VERSION_MISMATCH';

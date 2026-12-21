@@ -25,6 +25,7 @@ import { generateRecurringSchoolScheduleIcs } from '../utils/schoolScheduleIcsUt
 import { escapeHtml } from '../utils/securityUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from './downloadedFilesService';
 import { wirePrintWindow } from '../utils/printWindow';
+import { resolveCertificateTeacherName } from '../utils/teacherUtils';
 
 export type SchoolScheduleExportFormat = 'png' | 'jpeg' | 'pdf' | 'ics';
 export type SchoolScheduleExportTheme = 'clean_light' | 'brand_accent';
@@ -320,7 +321,9 @@ export function buildSchoolScheduleExportModel(
   return {
     title,
     subtitle,
-    teacherName: profile?.displayName || '',
+    // Team34: branding always shows — empty profile name blanked the
+    // teacher line (and PDF author) on the schedule export.
+    teacherName: resolveCertificateTeacherName({ teacherName: profile?.displayName }, lang),
     schoolPresenceTimes: firstActivePresence,
     exportDateFormatted,
     filenameBase,

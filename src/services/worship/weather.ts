@@ -9,7 +9,11 @@
  * Refresh every 30 minutes while visible; attribution shown on
  * the card (Open-Meteo data, CC BY 4.0).
  */
-import type { EgyptianCity } from './prayerTimes';
+import { DEFAULT_CITY, type EgyptianCity } from './prayerTimes';
+import {
+  dexieCachePutVerified, migrateLocalStorageJsonToDexie,
+  safeLocalStorageRead, safeLocalStorageRemove, safeLocalStorageWrite,
+} from '../dexieCacheDb';
 
 // 30min (was 15): Open-Meteo's free API is non-commercial-use
 // terms; cache hard and attribute (small-safe-batch 2026-12-20).
@@ -56,7 +60,24 @@ export const WEATHER_LABELS: Record<WeatherKind, { ar: string; en: string; de: s
 
 /** WMO weather-code table (Open-Meteo), grouped for icon/animation. */
 export function weatherKind(code: number, isDay: boolean): WeatherKind {
-  if (code === 0 || code === 1) return isDay ? 'clear-day' : 'clear-night';
+  // R23 R19: a junk-typed code/isDay from a cached payload ('0',
+  // 'false') read as cloudy / clear-day at night.
+  const rawCode: unknown = code;
+  const rawIsDay: unknown = isDay;
+  // R23 R34: Arabic-digit code ('٠'/'٩٥') read cloudy; نعم/لا isDay
+  // read as night/day wrongly.
+  const cleanCode = typeof rawCode === 'string' && rawCode.trim() !== ''
+    ? Number(rawCode.normalize('NFKC').trim()
+        .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)))
+    : rawCode;
+  // R23 R26: padded/cased ' TRUE ' read as night.
+  const isDayKey = typeof rawIsDay === 'string'
+    ? rawIsDay.normalize('NFKC').trim().toLowerCase() : '';
+  const cleanIsDay = rawIsDay === true || rawIsDay === 1 ||
+    isDayKey === '1' || isDayKey === '١' || isDayKey === 'true' ||
+    isDayKey === 'yes' || isDayKey === 'نعم';
+  code = typeof cleanCode === 'number' && Number.isFinite(cleanCode) ? cleanCode : -1;
+  if (code === 0 || code === 1) return cleanIsDay ? 'clear-day' : 'clear-night';
   if (code === 2) return 'partly-cloudy';
   if (code === 3) return 'cloudy';
   if (code === 45 || code === 48) return 'fog';
@@ -70,9 +91,21 @@ export function weatherKind(code: number, isDay: boolean): WeatherKind {
 }
 
 export function buildWeatherUrl(city: EgyptianCity): string {
+  // R23 R19: a null/junk city threw or sent latitude=NaN to the API.
+  // R23 R26: string coords from a synced city fell back to Cairo.
+  // R23 R31: Arabic-digit coords fell back to Cairo weather.
+  const coord = (v: unknown) => (typeof v === 'string' && v.trim()
+    ? Number(v.trim()
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+      .replace('٫', '.'))
+    : v);
+  const lat = coord(city?.latitude);
+  const lon = coord(city?.longitude);
+  const valid = typeof lat === 'number' && Number.isFinite(lat) && lat >= -90 && lat <= 90 &&
+    typeof lon === 'number' && Number.isFinite(lon) && lon >= -180 && lon <= 180;
   const params = new URLSearchParams({
-    latitude: String(city.latitude),
-    longitude: String(city.longitude),
+    latitude: String(valid ? lat : DEFAULT_CITY.latitude),
+    longitude: String(valid ? lon : DEFAULT_CITY.longitude),
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day',
     daily: 'temperature_2m_max,temperature_2m_min',
     timezone: 'Africa/Cairo',
@@ -83,8 +116,13 @@ export function buildWeatherUrl(city: EgyptianCity): string {
 }
 
 const numIn = (value: unknown, min: number, max: number): number | null => {
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  // Review23 R4: Number(null)/Number('')/Number(false) are all 0, so a
+  // payload with null fields parsed as a plausible 0°C/clear/humidity-0
+  // reading (and a cached todayMax:null rehydrated as 0°) instead of
+  // being rejected. Only real numbers count.
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+    ? value
+    : null;
 };
 
 /** Validate an Open-Meteo payload; null on anything implausible. */
@@ -101,12 +139,29 @@ export function parseWeather(
   const code = numIn(current.weather_code, 0, 99);
   if (temperature === null || apparent === null || humidity === null
     || wind === null || code === null) return null;
-  const isDay = current.is_day === 1 || current.is_day === true;
+  // Review23 R23: a fractional WMO code (0.6) rounded into a
+  // different condition, and a string is_day ('1' from a cached/
+  // synced payload) read as night — weatherKind already accepted
+  // the string form, parseWeather did not.
+  if (!Number.isInteger(code)) return null;
+  const isDayKey = typeof current.is_day === 'string'
+    ? current.is_day.trim().toLowerCase() : '';
+  const isDay = current.is_day === 1 || current.is_day === true
+    || isDayKey === '1' || isDayKey === 'true';
   const daily = root?.daily;
   const maxArr = Array.isArray(daily?.temperature_2m_max) ? daily.temperature_2m_max : [];
   const minArr = Array.isArray(daily?.temperature_2m_min) ? daily.temperature_2m_min : [];
+  // F3: an inverted range (max < min) is corrupt data, not a range
+  // to render — drop both ends instead of showing «15° / 25°».
+  let todayMax = numIn(maxArr[0], -60, 60);
+  let todayMin = numIn(minArr[0], -60, 60);
+  if (todayMax !== null && todayMin !== null && todayMax < todayMin) {
+    todayMax = null;
+    todayMin = null;
+  }
   return {
-    cityId,
+    // R23 R26: padded cityId stored verbatim never matched the cache key.
+    cityId: typeof cityId === 'string' ? cityId.trim().toLowerCase() : cityId,
     temperature,
     apparentTemperature: apparent,
     humidity,
@@ -114,43 +169,126 @@ export function parseWeather(
     weatherCode: Math.round(code),
     isDay,
     kind: weatherKind(Math.round(code), isDay),
-    todayMax: numIn(maxArr[0], -60, 60),
-    todayMin: numIn(minArr[0], -60, 60),
-    fetchedAt,
+    todayMax,
+    todayMin,
+    fetchedAt: Number.isFinite(fetchedAt) && fetchedAt > 0 ? fetchedAt : Date.now(),
   };
 }
 
-export function readCachedWeather(cityId: string): WeatherNow | null {
+// Team 2 (2026-12-21): the per-city weather cache moved to Dexie
+// (IndexedDB). localStorage is essentially full; this cache is
+// rewritten every refresh and read on every card mount. The sync
+// read API is unchanged for callers (PrayerHomeCard, Boody): it
+// serves the in-memory copy, seeded synchronously from any legacy
+// localStorage copy on first read, while Dexie hydration/migration
+// runs behind it. The legacy copy is removed only after a verified
+// Dexie read-back (migrateLocalStorageJsonToDexie).
+const memoryWeather = new Map<string, WeatherNow>();
+const weatherHydration = new Map<string, Promise<WeatherNow | null>>();
+// A fetch that lands while hydration is in flight is newer than
+// whatever hydration reads; the generation guard stops hydration
+// from overwriting it with the older cached value.
+const weatherGeneration = new Map<string, number>();
+
+// R23 R27: parseWeather canonicalises the stored cityId (R26) but
+// the cache readers keyed/compared the raw id — a padded/cased
+// city missed its own cache, and a cached entry carrying a padded
+// cityId or string fetchedAt was rejected outright.
+const cleanWeatherCityId = (cityId: unknown): string =>
+  typeof cityId === 'string' ? cityId.trim().toLowerCase().replace(/_/g, '-') : '';
+
+function validateCachedWeather(parsed: Partial<WeatherNow> | null, cityId: string): WeatherNow | null {
+  const cleanCity = cleanWeatherCityId(cityId);
+  const rawFetchedAt: unknown = parsed?.fetchedAt;
+  const fetchedAt = typeof rawFetchedAt === 'string' && rawFetchedAt.trim()
+    ? Number(rawFetchedAt) : rawFetchedAt;
+  if (!parsed || cleanWeatherCityId(parsed.cityId) !== cleanCity
+    || typeof fetchedAt !== 'number') return null;
+  parsed = { ...parsed, fetchedAt };
+  // Review23: a future fetchedAt (clock skew / corrupt cache) never
+  // went stale and kept driving the scene/label indefinitely.
+  if (!Number.isFinite(parsed.fetchedAt) || parsed.fetchedAt <= 0
+    || parsed.fetchedAt > Date.now() + 5 * 60 * 1000) return null;
+  const num = (v: unknown): unknown =>
+    typeof v === 'string' && v.trim() ? Number(v) : v;
+  return parseWeather({
+    current: {
+      temperature_2m: num(parsed.temperature),
+      apparent_temperature: num(parsed.apparentTemperature),
+      relative_humidity_2m: num(parsed.humidity),
+      wind_speed_10m: num(parsed.windKmh),
+      weather_code: num(parsed.weatherCode),
+      // R23 R27: 'false' is truthy — pre-converting here read a
+      // cached night as day; parseWeather already parses the raw
+      // string/boolean forms.
+      is_day: parsed.isDay,
+    },
+    daily: {
+      temperature_2m_max: [num(parsed.todayMax)],
+      temperature_2m_min: [num(parsed.todayMin)],
+    },
+  }, cleanCity, parsed.fetchedAt);
+}
+
+function readLegacyWeather(cityId: string): WeatherNow | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(CACHE_PREFIX + cityId);
+    const raw = safeLocalStorageRead(CACHE_PREFIX + cityId);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<WeatherNow>;
-    if (parsed.cityId !== cityId || typeof parsed.fetchedAt !== 'number') return null;
-    // Re-validate through the same ranges via a synthetic payload.
-    return parseWeather({
-      current: {
-        temperature_2m: parsed.temperature,
-        apparent_temperature: parsed.apparentTemperature,
-        relative_humidity_2m: parsed.humidity,
-        wind_speed_10m: parsed.windKmh,
-        weather_code: parsed.weatherCode,
-        is_day: parsed.isDay ? 1 : 0,
-      },
-      daily: {
-        temperature_2m_max: [parsed.todayMax],
-        temperature_2m_min: [parsed.todayMin],
-      },
-    }, cityId, parsed.fetchedAt);
+    return validateCachedWeather(JSON.parse(raw) as Partial<WeatherNow>, cityId);
   } catch {
     return null;
   }
 }
 
+/** Hydrate one city from Dexie (migrating the legacy copy). Exported
+ * so the card can await it once instead of showing no weather until
+ * the next fetch when only the Dexie copy exists. */
+export function hydrateCachedWeather(cityId: string): Promise<WeatherNow | null> {
+  cityId = cleanWeatherCityId(cityId);
+  const pending = weatherHydration.get(cityId);
+  if (pending) return pending;
+  const generationAtStart = weatherGeneration.get(cityId) || 0;
+  const run = (async (): Promise<WeatherNow | null> => {
+    const { value } = await migrateLocalStorageJsonToDexie(CACHE_PREFIX + cityId);
+    const fromDexie = validateCachedWeather(value as Partial<WeatherNow> | null, cityId);
+    if (fromDexie && (weatherGeneration.get(cityId) || 0) === generationAtStart) {
+      const current = memoryWeather.get(cityId);
+      if (!current || fromDexie.fetchedAt >= current.fetchedAt) {
+        memoryWeather.set(cityId, fromDexie);
+      }
+    }
+    return memoryWeather.get(cityId) ?? null;
+  })().catch(() => memoryWeather.get(cityId) ?? null);
+  weatherHydration.set(cityId, run);
+  return run;
+}
+
+export function readCachedWeather(cityId: string): WeatherNow | null {
+  cityId = cleanWeatherCityId(cityId);
+  const memory = memoryWeather.get(cityId);
+  if (memory) return memory;
+  const legacy = readLegacyWeather(cityId);
+  if (legacy) memoryWeather.set(cityId, legacy);
+  void hydrateCachedWeather(cityId);
+  return legacy;
+}
+
 function cacheWeather(weather: WeatherNow): void {
-  try {
-    localStorage?.setItem(CACHE_PREFIX + weather.cityId, JSON.stringify(weather));
-  } catch { /* quota full: card still shows the live value */ }
+  memoryWeather.set(weather.cityId, weather);
+  weatherGeneration.set(weather.cityId, (weatherGeneration.get(weather.cityId) || 0) + 1);
+  const key = CACHE_PREFIX + weather.cityId;
+  void (async () => {
+    // Wait for any in-flight hydration/migration so this newer value
+    // is not overwritten by the migration of the older legacy copy.
+    await weatherHydration.get(weather.cityId)?.catch(() => null);
+    if (await dexieCachePutVerified(key, weather)) {
+      safeLocalStorageRemove(key);
+    } else {
+      // IndexedDB unavailable: guarded localStorage fallback (a full
+      // store just keeps the in-memory copy for this session).
+      safeLocalStorageWrite(key, JSON.stringify(weather));
+    }
+  })().catch(() => { /* cache only */ });
 }
 
 export async function fetchWeather(
@@ -167,7 +305,12 @@ export async function fetchWeather(
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) throw new Error(`weather ${response.status}`);
-    const parsed = parseWeather(await response.json(), city.id);
+    // Review23 R23: buildWeatherUrl falls back to Cairo for a junk
+    // city, but reading city.id here threw for the same input.
+    const parsed = parseWeather(
+      await response.json(),
+      typeof city?.id === 'string' && city.id ? city.id : DEFAULT_CITY.id,
+    );
     if (!parsed) throw new Error('weather payload');
     cacheWeather(parsed);
     return parsed;
@@ -178,4 +321,11 @@ export async function fetchWeather(
 
 export const weatherIsStale = (
   weather: WeatherNow | null, now: number = Date.now(),
-): boolean => !weather || now - weather.fetchedAt >= WEATHER_REFRESH_MS;
+): boolean => !weather
+  // R23 R15: NaN fetchedAt/clock compared false both ways — the
+  // reading never went stale and never refreshed.
+  || !Number.isFinite(weather.fetchedAt)
+  || !Number.isFinite(now)
+  // F3: a future fetchedAt (clock skew) never went stale.
+  || weather.fetchedAt > now + 5 * 60 * 1000
+  || now - weather.fetchedAt >= WEATHER_REFRESH_MS;

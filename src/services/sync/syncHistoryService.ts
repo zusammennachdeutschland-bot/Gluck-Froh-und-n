@@ -5,12 +5,54 @@ const SYNC_HISTORY_STORAGE_KEY = 'dl_sync_history_v2';
 const MAX_HISTORY_RECORDS = 100;
 const RETENTION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
+/** Round34: stored-row shape parity — ISO/epoch-s/Arabic timestamps were
+ * pruned as corrupt, string/Arabic counts zeroed, boolean counts could
+ * invent, status ' Failed ' read back as success, padded duplicate ids
+ * both survived. Same spellings as the other sync readers. */
+const foldHistDigits = (t: string): string => t.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
+  const c = d.charCodeAt(0);
+  return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
+});
+const histNum = (v: unknown): number | undefined => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+  const t = foldHistDigits(v.trim()).replace(/[,\s]/g, '');
+  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : undefined;
+};
+const histCount = (v: unknown): number => {
+  const n = histNum(v);
+  return n !== undefined && n > 0 ? Math.floor(n) : 0;
+};
+const histTs = (v: unknown): number => {
+  const n = histNum(v);
+  if (n !== undefined && n > 0) return n < 1e11 ? n * 1000 : n;
+  if (typeof v === 'string' && v.trim()) {
+    const parsed = Date.parse(foldHistDigits(v.trim()));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = histNum((v as any).seconds ?? (v as any)._seconds);
+    if (sec !== undefined && sec > 0) return sec * 1000;
+  }
+  return 0;
+};
+const histStatus = (v: unknown): SyncHistoryEntry['status'] => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return t === 'failed' || t === 'partial' ? t : 'success';
+};
+const histId = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
 class SyncHistoryService {
   private inMemoryCache: SyncHistoryEntry[] | null = null;
   // R21-sync: a failed load must never let addEntry persist its
   // single-entry view over the unread stored history (same fail-closed
   // rule as the outgoing event queue, R19-19).
   private loadFailed = false;
+  // Review23 round12: entries added while the stored history was
+  // unread were returned to the caller but kept NOWHERE — the next
+  // successful load silently dropped them. Retain them here and
+  // merge + persist on the first successful load.
+  private pendingEntries: SyncHistoryEntry[] = [];
   // R17-36: every read-modify-write runs through one chain. Two
   // concurrent cycles both computed `updated` from the same snapshot
   // and the second write silently dropped the first entry; a clear
@@ -55,10 +97,22 @@ class SyncHistoryService {
         }
       }
 
-      records = records || [];
-      const pruned = this.pruneRecords(records);
+      // Review23 round6: a non-array stored value (corrupt/imported)
+      // crashed pruneRecords, marked loadFailed, and history could
+      // never persist again. It is empty history, not a load failure.
+      if (!Array.isArray(records)) records = [];
+      const pending = this.pendingEntries;
+      const pruned = this.pruneRecords([...pending, ...records]);
       this.inMemoryCache = pruned;
       this.loadFailed = false;
+      if (pending.length > 0) {
+        this.pendingEntries = [];
+        try {
+          await storage.setItem(SYNC_HISTORY_STORAGE_KEY, pruned);
+        } catch (err) {
+          console.warn('[SyncHistoryService] Failed to persist merged history:', err);
+        }
+      }
       return pruned;
     } catch (err) {
       console.warn('[SyncHistoryService] Failed to load history:', err);
@@ -86,7 +140,7 @@ class SyncHistoryService {
     const entryId = report.id || ('hist_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
 
     // Check if an entry for the same report ID or identical peer + timestamp window already exists (#18)
-    const duplicateExisting = existing.find(
+    const duplicateExisting = [...this.pendingEntries, ...existing].find(
       item =>
         item.id === entryId ||
         (item.peerId === report.peerId &&
@@ -101,21 +155,28 @@ class SyncHistoryService {
         ? trigger
         : duplicateExisting?.trigger || trigger;
 
+    // Round12: a far-future / long-expired report stamp was pruned
+    // out of the very history addEntry claimed to have written.
+    // The cycle just ran — an out-of-retention stamp is a bad clock,
+    // so record it at now instead of dropping it.
+    const rawTs = histTs(report.timestamp);
+    const entryTs = rawTs >= Date.now() - RETENTION_PERIOD_MS
+      && rawTs <= Date.now() + 5 * 60 * 1000 && rawTs > 0 ? rawTs : Date.now();
     const newEntry: SyncHistoryEntry = {
       id: effectiveId,
-      timestamp: report.timestamp || Date.now(),
+      timestamp: entryTs,
       trigger: effectiveTrigger,
       peerId: report.peerId,
       peerName: report.peerName,
-      durationMs: report.durationMs || 0,
-      uploadedCount: uploadedCount || duplicateExisting?.uploadedCount || 0,
-      downloadedCount: downloadedCount || duplicateExisting?.downloadedCount || 0,
-      conflictCount: report.conflictsResolved || 0,
-      status: report.status,
-      summary: report.status === 'failed' 
+      durationMs: histCount(report.durationMs),
+      uploadedCount: histCount(uploadedCount) || duplicateExisting?.uploadedCount || 0,
+      downloadedCount: histCount(downloadedCount) || duplicateExisting?.downloadedCount || 0,
+      conflictCount: histCount(report.conflictsResolved),
+      status: histStatus(report.status),
+      summary: histStatus(report.status) === 'failed'
         ? `Failed: ${report.errorMessage || 'Unknown error'}`
-        : `${report.totalRecordsTransferred} records synced (${report.conflictsResolved} conflicts)`,
-      transferredCount: report.totalRecordsTransferred,
+        : `${histCount(report.totalRecordsTransferred)} records synced (${histCount(report.conflictsResolved)} conflicts)`,
+      transferredCount: histCount(report.totalRecordsTransferred),
       report
     };
 
@@ -128,6 +189,10 @@ class SyncHistoryService {
       // persisting now would erase every stored entry. Next load
       // retries (cache stays null).
       console.warn('[SyncHistoryService] History unread; entry kept in memory, stored history untouched.');
+      this.pendingEntries = [
+        newEntry,
+        ...this.pendingEntries.filter((e) => e.id !== newEntry.id),
+      ];
       return newEntry;
     }
     this.inMemoryCache = pruned;
@@ -157,6 +222,7 @@ class SyncHistoryService {
       }
       this.inMemoryCache = [];
       this.loadFailed = false;
+      this.pendingEntries = [];
     });
   }
 
@@ -166,23 +232,39 @@ class SyncHistoryService {
     const seenIds = new Set<string>();
 
     // Filter valid records, deduplicate by ID, sort by descending timestamp, and cap at MAX_HISTORY_RECORDS
-    return records
+    return (Array.isArray(records) ? records : [])
+      .map(r => (r && typeof r === 'object' ? { ...r, timestamp: histTs((r as any).timestamp) } : r))
       .filter(r => {
         // R21-sync: NaN timestamps passed `timestamp < cutoff` (false)
         // and poisoned the sort; Infinity never aged out.
         // CROSS A: a far-future timestamp never ages out and pins
         // itself at the top of the history forever.
-        if (!r || typeof r.timestamp !== 'number' || !Number.isFinite(r.timestamp)
+        if (!r || !r.timestamp
           || r.timestamp < cutoffTime || r.timestamp > now + 5 * 60 * 1000) {
           return false;
         }
-        const recordId = r.id || `hist_${r.timestamp}`;
+        const recordId = histId(r.id) || `hist_${r.timestamp}`;
         if (seenIds.has(recordId)) {
           return false;
         }
         seenIds.add(recordId);
         return true;
       })
+      // Review23 round6: object/NaN fields from corrupt stored rows
+      // reached the history UI (React object-child crash, NaN counts).
+      .map(r => ({
+        ...r,
+        id: histId(r.id) || `hist_${r.timestamp}`,
+        peerId: histId(r.peerId) || 'unknown',
+        peerName: typeof r.peerName === 'string' && r.peerName.trim() ? r.peerName.trim().slice(0, 120) : 'Peer Device',
+        summary: typeof r.summary === 'string' ? r.summary.slice(0, 300) : 'Synced records',
+        status: histStatus(r.status),
+        durationMs: histCount(r.durationMs),
+        uploadedCount: histCount(r.uploadedCount),
+        downloadedCount: histCount(r.downloadedCount),
+        conflictCount: histCount(r.conflictCount),
+        transferredCount: histCount(r.transferredCount),
+      }))
       .sort((a, b) => b.timestamp - a.timestamp)
       .slice(0, MAX_HISTORY_RECORDS);
   }

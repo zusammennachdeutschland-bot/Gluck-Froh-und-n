@@ -32,8 +32,13 @@ export async function runForceFullSyncForPeers(
 ): Promise<{ syncedPeerIds: string[]; failures: { peerId: string; error: string }[] }> {
   const syncedPeerIds: string[] = [];
   const failures: { peerId: string; error: string }[] = [];
+  // Review23 round5: duplicate paired-peer rows ran the same peer's
+  // force-full sync twice (and reported it twice); whitespace ids
+  // were dialed as peers. One run per real peer id.
+  const seenPeerIds = new Set<string>();
   for (const peerId of peerIds) {
-    if (!peerId) continue;
+    if (!peerId || !peerId.trim() || seenPeerIds.has(peerId)) continue;
+    seenPeerIds.add(peerId);
     try {
       const res: any = await runOne(peerId);
       if (res && res.success === false) {
@@ -329,6 +334,14 @@ class AutoSyncEngine {
   }
 
   private async flushPendingSyncs(trigger: SyncTriggerSource) {
+    // Review23 round5: disabling auto-sync only cancelled the pending
+    // debounce — a flush already in flight kept syncing every
+    // remaining peer, and its busy-requeue timer fired after the
+    // toggle-off. The toggle must stop the loop, not just the timer.
+    if (!this.isAutoSyncEnabled) {
+      this.pendingPeersToSync.clear();
+      return;
+    }
     if (!this.dataSource || this.pendingPeersToSync.size === 0) return;
     if (this.isLocked()) {
       // Retry in 3 seconds if locked
@@ -342,7 +355,15 @@ class AutoSyncEngine {
     this.pendingPeersToSync.clear();
 
     for (const peerId of peerIds) {
+      if (!this.isAutoSyncEnabled) {
+        this.pendingPeersToSync.clear();
+        return;
+      }
       const { report } = await this.executeSync(peerId, trigger, false);
+      if (!this.isAutoSyncEnabled) {
+        this.pendingPeersToSync.clear();
+        return;
+      }
       // FIX165-E (07-5): the queue was cleared up front, so a peer
       // that lost the lock to a manual/background cycle between
       // peers was silently dropped. Re-queue busy peers + retry.
@@ -378,6 +399,10 @@ class AutoSyncEngine {
         return isOnline && !this.isQuarantined(p.deviceId);
       });
       for (const peer of onlinePeers) {
+        // Review23 round5: same toggle-off rule as flushPendingSyncs —
+        // a background pass must not keep going peer after peer once
+        // the teacher disabled auto-sync mid-pass.
+        if (!this.isAutoSyncEnabled) break;
         try {
           await this.executeSync(peer.deviceId, 'Background Sync', false);
         } catch (err) {

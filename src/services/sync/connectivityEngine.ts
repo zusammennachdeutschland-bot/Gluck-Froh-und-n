@@ -6,8 +6,15 @@ type ConnectionListener = (state: SyncConnectionState) => void;
  * (capacitor://localhost / https://localhost), so probing /favicon.ico
  * always succeeds offline and announced phantom internet. */
 export function isLocalBundleOrigin(protocol: string, hostname: string): boolean {
+  // Review23 round6: LOCALHOST / localhost. / ::1 / 127.0.0.2 are the
+  // same local bundle — probing them announced phantom internet.
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  // Round9: 0.0.0.0 and *.localhost also serve the local bundle
+  // (phantom internet), while 127.999.x.x is not a loopback address.
+  const loopback127 = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   return protocol === 'capacitor:' || protocol === 'file:' ||
-    hostname === 'localhost' || hostname === '127.0.0.1';
+    host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' ||
+    Boolean(loopback127 && loopback127.slice(1).every((o) => Number(o) <= 255));
 }
 
 export interface ConnectivityDetails {
@@ -125,7 +132,11 @@ class ConnectivityEngine {
 
   public subscribe(listener: ConnectionListener): () => void {
     this.listeners.add(listener);
-    listener(this.currentState);
+    // Round7: a throwing listener propagated out of subscribe (the
+    // caller never got its unsubscribe) while staying registered.
+    try { listener(this.currentState); } catch (err) {
+      console.warn('[ConnectivityEngine] Listener error:', err);
+    }
     return () => {
       this.listeners.delete(listener);
     };
@@ -179,7 +190,9 @@ class ConnectivityEngine {
   }
 
   public setDiscoveredCount(count: number) {
-    const clean = Math.max(0, Math.floor(count || 0));
+    // Round7: Infinity survived floor/max and the summary announced
+    // "Discovered Infinity devices" forever.
+    const clean = Number.isFinite(count) ? Math.min(10000, Math.max(0, Math.floor(count))) : 0;
     if (this.discoveredCount !== clean) {
       this.discoveredCount = clean;
       this.notify();
@@ -187,7 +200,7 @@ class ConnectivityEngine {
   }
 
   public setLastIceCandidateType(candidateType: string | null) {
-    this.lastIceCandidateType = candidateType ? String(candidateType) : null;
+    this.lastIceCandidateType = candidateType ? String(candidateType).slice(0, 64) : null;
   }
 
   public setSyncError(error: string) {

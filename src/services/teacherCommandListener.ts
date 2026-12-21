@@ -97,9 +97,25 @@ export function truncateTeacherCommandResult(result: TeacherCommandResult): Teac
   return { ...result, message: result.message.slice(0, TEACHER_COMMAND_RESULT_MESSAGE_MAX_CHARS) };
 }
 
+/**
+ * R2-F (Team38 partial): a device that dies after claiming leaves the
+ * doc 'claimed' forever — invisible to the pending card and to
+ * get_pending_commands. It must never return to pending (the command
+ * may have partly executed; re-showing risks double execution), but
+ * once its 24h expiry passes it can safely reach a terminal state.
+ */
+export function isClaimedCommandExpired(
+  doc: Pick<TeacherCommandDoc, 'status' | 'expiresAt'> | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!doc || doc.status !== 'claimed') return false;
+  const exp = Date.parse(String(doc.expiresAt || ''));
+  return Number.isFinite(exp) && exp <= now;
+}
+
 /** Real store: pending docs owned by this teacher, oldest first. */
 export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandStore {
-  return {
+  const store: TeacherCommandStore = {
     subscribe(onDocs) {
       const q = query(
         collection(db, TEACHER_COMMANDS_COLLECTION),
@@ -107,7 +123,7 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
         where('status', '==', 'pending'),
         orderBy('createdAt', 'asc'),
       );
-      return onSnapshot(
+      const unsubPending = onSnapshot(
         q,
         (snap) => {
           const docs = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherCommandDoc, 'id'>) }));
@@ -117,6 +133,31 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
           console.warn('[teacherCommands] listener error:', err);
         },
       );
+      // R2-F claimed-stuck sweep: expired claimed docs -> terminal
+      // 'failed' (claimed->failed is rules-allowed; never re-pending).
+      const claimedQ = query(
+        collection(db, TEACHER_COMMANDS_COLLECTION),
+        where('ownerUid', '==', uid),
+        where('status', '==', 'claimed'),
+      );
+      const unsubClaimed = onSnapshot(
+        claimedQ,
+        (snap) => {
+          for (const d of snap.docs) {
+            const data = d.data() as Omit<TeacherCommandDoc, 'id'>;
+            if (isClaimedCommandExpired({ status: data.status, expiresAt: data.expiresAt })) {
+              void store.updateStatus(d.id, 'failed', {
+                ok: false,
+                message: 'expired while claimed (device interrupted) — not executed again',
+              }).catch(() => { /* next snapshot retries */ });
+            }
+          }
+        },
+        (err) => {
+          console.warn('[teacherCommands] claimed sweep listener error:', err);
+        },
+      );
+      return () => { unsubPending(); unsubClaimed(); };
     },
     async updateStatus(id, status, result) {
       // Review13 #10: transactional write-back — only pending/claimed
@@ -156,6 +197,7 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
       return { id: snap.id, ...(snap.data() as Omit<TeacherCommandDoc, 'id'>) };
     },
   };
+  return store;
 }
 
 export interface DecidedCommandRecord {
@@ -221,6 +263,35 @@ async function loadExecutor(): Promise<TeacherCommandExecutor> {
   // @ts-ignore
   const mod = await import('../services/teacherCommandExecutors');
   return mod.executeTeacherCommand as TeacherCommandExecutor;
+}
+
+/**
+ * Team38: canonical JSON (sorted keys) so the doc the teacher saw on
+ * the card can be compared with the live/claimed doc about to execute.
+ * If type/owner/payload changed after the card was shown, approving
+ * must NOT execute the changed command — the teacher never saw it.
+ */
+export function teacherCommandContentMatches(
+  shown: TeacherCommandDoc,
+  live: TeacherCommandDoc,
+): boolean {
+  const canon = (v: unknown): string => {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+    if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+    const keys = Object.keys(v as Record<string, unknown>)
+      .filter((k) => (v as Record<string, unknown>)[k] !== undefined)
+      .sort();
+    return `{${keys
+      .map((k) => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  };
+  return (
+    shown.id === live.id &&
+    shown.type === live.type &&
+    shown.ownerUid === live.ownerUid &&
+    shown.createdBy === live.createdBy &&
+    canon(shown.payload) === canon(live.payload)
+  );
 }
 
 export interface TeacherCommandInboxOptions {
@@ -386,6 +457,15 @@ export class TeacherCommandInbox {
           }
           return;
         }
+        // Team38: the live doc must be the command the card showed.
+        if (!teacherCommandContentMatches(cmd, live)) {
+          const message = 'command changed after it was shown — not executed';
+          this.markDecided(cmd.id, 'failed', { ok: false, message });
+          try {
+            await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+          } catch {}
+          return;
+        }
         // S8-24: re-validate the LIVE doc (expiry included) and execute
         // the live copy, never the stale card copy.
         const v = validateTeacherCommand(live);
@@ -433,6 +513,15 @@ export class TeacherCommandInbox {
             const message = claimedValidation.reason === 'expired'
               ? 'expired'
               : `invalid command: ${claimedValidation.reason}`;
+            this.markDecided(cmd.id, 'failed', { ok: false, message });
+            try {
+              await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+            } catch {}
+            return;
+          }
+          // Team38: same shown-vs-claimed guard at the claim boundary.
+          if (!teacherCommandContentMatches(cmd, claimed)) {
+            const message = 'command changed after it was shown — not executed';
             this.markDecided(cmd.id, 'failed', { ok: false, message });
             try {
               await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });

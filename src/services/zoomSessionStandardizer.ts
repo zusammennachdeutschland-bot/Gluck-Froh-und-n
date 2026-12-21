@@ -7,11 +7,27 @@ import {
   ZoomMeetingHistory,
   ZoomMeetingRecord
 } from '../types';
-import { getDayNumber, getGroupScheduleSlots } from '../utils/scheduleUtils';
+import { getDayNumber, getGroupScheduleSlots, normalizeScheduleRecurrence } from '../utils/scheduleUtils';
 import { getGroupMeetingLink, isMeetGroup } from '../utils/groupPlatformUtils';
 import { normalizeDateToISO } from '../utils/timeUtils';
+import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards'; // Round33
 
 export const DEFAULT_ZOOM_TIMEZONE = 'Africa/Cairo';
+
+/** Review23 round9: an invalid stored/synced timezone fell back to the
+ * DEVICE zone in computeNext (and to the anchor week in the series
+ * variant), so the same session anchored differently per device.
+ * Invalid zone = the app default, everywhere. */
+function resolveZoomTimezone(timezone?: string | null): string {
+  const tz = typeof timezone === 'string' ? timezone.trim() : '';
+  if (!tz) return DEFAULT_ZOOM_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch {
+    return DEFAULT_ZOOM_TIMEZONE;
+  }
+}
 export const ZOOM_MAX_TOPIC_LENGTH = 200;
 
 const ENGLISH_WEEKDAYS = [
@@ -59,7 +75,6 @@ export function formatWeekdayShortCode(dayInput: string | number): string {
   if (idx < 0 || idx > 6) return 'MON';
   return WEEKDAY_SHORT_CODES[idx];
 }
-
 /**
  * Zoom API v2 `weekly_days` mapping: 1 = Sunday .. 7 = Saturday.
  */
@@ -80,16 +95,34 @@ export function toRRuleByDay(dayInput: string | number): string {
  * Normalizes any time string (including 12h AM/PM or Arabic ص/م) to strict 24-hour `HH:mm`.
  */
 export function normalize24HourTime(timeInput?: string | null, fallback = '17:00'): string {
-  const raw = String(timeInput || '').trim();
-  if (!raw) return fallback;
+  // Round14: Arabic-Indic digits ('٧:٣٠ م') and single-digit minutes
+  // ('7:5') fell back to 17:00, silently moving the lesson; a junk
+  // fallback ('99:99') was returned verbatim as the meeting time.
+  const toAsciiDigits = (v: string) => v.replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (d) =>
+    String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06f0 ? 0x06f0 : 0x0660)));
+  const saneFallback = (): string => {
+    // '' fallback is the established "invalid" sentinel for parsers.
+    if (fallback === '') return '';
+    const fb = toAsciiDigits(String(fallback || '')).trim();
+    return fb && fb !== String(timeInput || '').trim()
+      ? normalize24HourTime(fb, '17:00')
+      : '17:00';
+  };
+  const raw = toAsciiDigits(String(timeInput || '')).trim();
+  if (!raw) return saneFallback();
 
-  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|ص|م)?$/i.exec(raw);
-  if (!match) return fallback;
+  const match = /^(\d{1,2}):(\d{1,2})(?::(\d{2}))?\s*(AM|PM|ص|م)?$/i.exec(raw);
+  if (match?.[3] !== undefined && Number(match[3]) > 59) return saneFallback();
+  if (!match) return saneFallback();
 
   let hours = parseInt(match[1], 10);
   const mins = parseInt(match[2], 10);
-  const meridiem = (match[3] || '').toUpperCase();
+  const meridiem = (match[4] || '').toUpperCase();
 
+  // Team E 2026-12-21: a meridiem beside an already-24h hour
+  // ("13:00 PM", "21:30 م") is redundant, not invalid — ignoring it
+  // keeps the stated time instead of falling back to 17:00 and
+  // silently moving the lesson. 0 PM reads as noon.
   if (meridiem === 'PM' || meridiem === 'م') {
     if (hours < 12) hours += 12;
   } else if (meridiem === 'AM' || meridiem === 'ص') {
@@ -97,7 +130,7 @@ export function normalize24HourTime(timeInput?: string | null, fallback = '17:00
   }
 
   if (isNaN(hours) || isNaN(mins) || hours < 0 || hours > 23 || mins < 0 || mins > 59) {
-    return fallback;
+    return saneFallback();
   }
 
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
@@ -118,14 +151,18 @@ export function formatStandardizedZoomTopic(
 ): string {
   const weekday = formatEnglishWeekday(weekdayInput);
   const timeHm = normalize24HourTime(startTimeInput);
-  const cleanGroup = String(groupName || 'Online Group')
-    .replace(/\s+/g, ' ')
-    .trim() || 'Online Group';
+  // Team27: a punctuation-only group ("-") produced a standardized
+  // title the mirror gate now rejects as junk — fall back instead of
+  // minting a title that can never mirror.
+  const rawGroup = String(groupName || 'Online Group').replace(/\s+/g, ' ').trim();
+  const cleanGroup = /[\p{L}\p{N}]/u.test(rawGroup) ? rawGroup : 'Online Group';
 
   const prefix = `${weekday} - ${timeHm} - `;
   const maxGroupLen = Math.max(10, ZOOM_MAX_TOPIC_LENGTH - prefix.length);
+  // Round9: slicing at the cap could split a surrogate pair (emoji in
+  // a group name), minting a lone surrogate into the Zoom/Grain title.
   const truncatedGroup = cleanGroup.length > maxGroupLen
-    ? `${cleanGroup.slice(0, maxGroupLen - 1).trim()}…`
+    ? `${cleanGroup.slice(0, maxGroupLen - 1).replace(/[\uD800-\uDBFF]$/, '').trim()}…`
     : cleanGroup;
 
   return `${prefix}${truncatedGroup}`;
@@ -148,14 +185,14 @@ export function parseStandardizedZoomTopic(topic?: string | null): {
   // result is normalized to the English weekdayName below, so every
   // downstream exactness check sees one canonical label.
   const match =
-    /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sonntag|Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag)\s*[-–—]\s*(\d{1,2}:\d{2})\s*[-–—]\s*(.+)$/i.exec(raw);
+    /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sonntag|Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag)\s*[-–—]\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—]\s*(.+)$/i.exec(raw);
   if (!match) return null;
   const weekdayIndex = normalizeWeekdayIndex(match[1]);
   if (weekdayIndex < 0) return null;
   const startTime = normalize24HourTime(match[2], '');
   if (!startTime) return null;
   const groupName = match[3].trim();
-  if (!groupName) return null;
+  if (!groupName || !/[\p{L}\p{N}]/u.test(groupName) || /[\u0000-\u001f\u007f]/.test(groupName)) return null;
   return {
     weekdayIndex,
     weekdayName: ENGLISH_WEEKDAYS[weekdayIndex],
@@ -244,10 +281,25 @@ export function generateReadableSessionCode(
  * Independent of Google Calendar's internal event.id or server-generated iCalUID.
  */
 export function generateStableCalendarUid(sessionId: string): string {
-  const cleanId = String(sessionId || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '-');
-  return `gluck-session-${cleanId}@glueck.app`;
+  const rawId = String(sessionId || '').trim();
+  const cleanId = rawId.replace(/[^a-zA-Z0-9_-]/g, '-');
+  // Review23 round7: lossy sanitization collided distinct sessions
+  // onto one UID ("a/b" vs "a-b", any two Arabic ids, every empty
+  // id) — Google/ICS then treated them as the same event and one
+  // overwrote the other. Plain ASCII ids keep their historical UID;
+  // a lossy/empty/over-long id gains a deterministic hash of the
+  // original so distinct ids stay distinct.
+  if (cleanId && cleanId === rawId && cleanId.length <= 128) {
+    return `gluck-session-${cleanId}@glueck.app`;
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < rawId.length; i++) {
+    hash ^= rawId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const tag = (hash >>> 0).toString(36);
+  const base = (cleanId || 'session').slice(0, 96);
+  return `gluck-session-${base}-${tag}@glueck.app`;
 }
 
 /**
@@ -261,6 +313,11 @@ export function generateStableCalendarUid(sessionId: string): string {
 export function deriveDeterministicGoogleEventId(sessionId: string): string {
   const cleanId = String(sessionId || '').trim() || 'session';
   const payload = `glueck:${cleanId}`;
+  // Review23 round7: the variable-width hex below was ambiguous —
+  // U+0100 encoded as "0100", exactly like U+0001 U+0000, so two
+  // distinct sessions shared one Google event id. ASCII ids keep
+  // their historical encoding; anything else takes the hashed form.
+  const asciiOnly = /^[\x20-\x7e]*$/.test(payload);
   let hex = '';
   for (let i = 0; i < payload.length; i++) {
     const code = payload.charCodeAt(i);
@@ -270,7 +327,7 @@ export function deriveDeterministicGoogleEventId(sessionId: string): string {
       hex += code.toString(16).padStart(4, '0');
     }
   }
-  if (hex.length >= 5 && hex.length <= 240) {
+  if (asciiOnly && hex.length >= 5 && hex.length <= 240) {
     return hex;
   }
   // Fallback deterministic multi-round FNV-1a 128-bit hex digest for unusually long IDs
@@ -286,7 +343,15 @@ export function deriveDeterministicGoogleEventId(sessionId: string): string {
 }
 
 export function getAlternatingWeekFromYmdUtc(dateYmd: string): 'A' | 'B' {
-  const [y, m, d] = dateYmd.split('-').map(Number);
+  // Review23 round7: 'junk' gave NaN weeks -> 'B' and 2026-02-31
+  // rolled into March, flipping biweekly parity for a corrupt date.
+  // An unparseable/impossible date is the anchor week, never a guess
+  // from rolled-over arithmetic.
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateYmd || '').trim());
+  if (!match) return 'A';
+  const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) return 'A';
   const dt = new Date(Date.UTC(y, m - 1, d));
   const day = dt.getUTCDay();
   const diffToMonday = day === 0 ? -6 : 1 - day;
@@ -309,8 +374,16 @@ export function computeNextSessionStartWallTime(
   referenceDate: Date = new Date(),
   recurrence?: ScheduleRecurrence
 ): { dateYmd: string; startTimeIsoLocal: string } {
+  // Round27: synced ' Biweekly_B ' anchored on the off-parity week.
+  recurrence = (normalizeScheduleRecurrence(recurrence) || undefined) as ScheduleRecurrence | undefined;
   const cleanTime = normalize24HourTime(startTimeHm);
-  const safeIdx = weekdayIdx >= 0 && weekdayIdx <= 6 ? weekdayIdx : 1;
+  // Round7: a fractional weekday (1.5) passed the range check and
+  // produced a fractional dayDiff; an invalid referenceDate produced
+  // a "NaN-NaN-NaN" wall time. Both fall back to sane defaults.
+  const safeIdx = Number.isInteger(weekdayIdx) && weekdayIdx >= 0 && weekdayIdx <= 6 ? weekdayIdx : 1;
+  if (!(referenceDate instanceof Date) || !Number.isFinite(referenceDate.getTime())) {
+    referenceDate = new Date();
+  }
 
   // Format today's date in the target timezone using Intl
   let localYmd = '';
@@ -318,7 +391,7 @@ export function computeNextSessionStartWallTime(
   let localHm = '00:00';
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone || DEFAULT_ZOOM_TIMEZONE,
+      timeZone: resolveZoomTimezone(timezone),
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -381,12 +454,16 @@ export function computeSessionSeriesStartWallTime(session: {
   createdAt?: number;
 }): { dateYmd: string; startTimeIsoLocal: string } {
   const cleanTime = normalize24HourTime(session.startTime);
-  const safeIdx = session.weekday >= 0 && session.weekday <= 6 ? session.weekday : 1;
+  const safeIdx = Number.isInteger(session.weekday) && session.weekday >= 0 && session.weekday <= 6 ? session.weekday : 1;
   let baseYmd = '2026-01-05';
-  if (session.createdAt && session.createdAt > Date.UTC(2020, 0, 1)) {
+  // Round7: Infinity/far-future createdAt anchored the series start
+  // millennia ahead (no occurrence ever materialized).
+  if (session.createdAt && Number.isFinite(session.createdAt)
+    && session.createdAt > Date.UTC(2020, 0, 1)
+    && session.createdAt <= Date.now() + 7 * 24 * 60 * 60 * 1000) {
     try {
       const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: session.timezone || DEFAULT_ZOOM_TIMEZONE,
+        timeZone: resolveZoomTimezone(session.timezone),
         year: 'numeric', month: '2-digit', day: '2-digit'
       }).formatToParts(new Date(session.createdAt));
       const map: Record<string, string> = {};
@@ -400,8 +477,9 @@ export function computeSessionSeriesStartWallTime(session: {
   if (diff < 0) diff += 7;
   let target = new Date(Date.UTC(y, m - 1, d + diff));
   const toYmd = (dt: Date) => `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-  if (session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b') {
-    const expected = session.recurrence === 'biweekly_a' ? 'A' : 'B';
+  const seriesRec = normalizeScheduleRecurrence(session.recurrence);
+  if (seriesRec === 'biweekly_a' || seriesRec === 'biweekly_b') {
+    const expected = seriesRec === 'biweekly_a' ? 'A' : 'B';
     if (getAlternatingWeekFromYmdUtc(toYmd(target)) !== expected) {
       target = new Date(target.getTime() + 7 * 24 * 60 * 60 * 1000);
     }
@@ -429,7 +507,7 @@ export function computeFutureSeriesStartWallTime(session: {
   timezone?: string;
   recurrence?: ScheduleRecurrence;
 }, referenceDate: Date = new Date()): { dateYmd: string; startTimeIsoLocal: string } {
-  const tz = session.timezone || DEFAULT_ZOOM_TIMEZONE;
+  const tz = resolveZoomTimezone(session.timezone);
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz,
@@ -439,9 +517,10 @@ export function computeFutureSeriesStartWallTime(session: {
     for (const p of parts) map[p.type] = p.value;
     const localWeekday = normalizeWeekdayIndex(map.weekday);
     const todayYmd = `${map.year}-${map.month}-${map.day}`;
-    const parityOk = session.recurrence !== 'biweekly_a' && session.recurrence !== 'biweekly_b'
+    const futureRec = normalizeScheduleRecurrence(session.recurrence);
+    const parityOk = futureRec !== 'biweekly_a' && futureRec !== 'biweekly_b'
       ? true
-      : getAlternatingWeekFromYmdUtc(todayYmd) === (session.recurrence === 'biweekly_a' ? 'A' : 'B');
+      : getAlternatingWeekFromYmdUtc(todayYmd) === (futureRec === 'biweekly_a' ? 'A' : 'B');
     if (localWeekday === session.weekday && parityOk && /^\d{4}-\d{2}-\d{2}$/.test(todayYmd)) {
       return {
         dateYmd: todayYmd,
@@ -456,22 +535,41 @@ export function computeFutureSeriesStartWallTime(session: {
 }
 
 /**
- * Extracts canonical numeric Zoom meeting ID from any Zoom URL or numeric input.
+ * Extracts canonical numeric Zoom meeting ID from a Zoom URL or a bare
+ * numeric input. Team26 (2026-12-21): a Zoom meeting ID is a STRONG
+ * identifier for Grain matching, so it must never be minted from
+ * look-alike data — the old version accepted /j/<id> on ANY host
+ * (evil.example, grain.com/s/…), truncated >13-digit runs to a
+ * different meeting's ID, and grabbed any embedded 9–13 digit run
+ * (a phone number in a free-text field) as a meeting ID. Now: bare
+ * input must be digits/spaces only (8–13 digits total), and a URL
+ * must be on a real Zoom host with the ID as a whole path segment.
  */
 export function extractNumericZoomMeetingId(rawUrlOrId?: string | null): string | null {
   const raw = String(rawUrlOrId || '').trim();
   if (!raw) return null;
-  if (/^\d{8,13}$/.test(raw)) return raw;
-  const cleaned = raw.replace(/\s+/g, '');
-  if (/^\d{8,13}$/.test(cleaned)) return cleaned;
+  if (/^[\d\s]+$/.test(raw)) {
+    const cleaned = raw.replace(/\s+/g, '');
+    return /^\d{8,13}$/.test(cleaned) ? cleaned : null;
+  }
   try {
     const parsed = new URL(raw);
-    const pathMatch = /\/(?:j|wc|w|s)\/(\d{8,13})/i.exec(parsed.pathname);
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    const isZoomHost =
+      host === 'zoom.us' || host.endsWith('.zoom.us') || host === 'zoom.com' || host.endsWith('.zoom.com');
+    // Round9: ftp:/javascript: schemes, userinfo, and non-default
+    // ports on a Zoom host minted a STRONG meeting ID from a
+    // look-alike URL. Only plain http(s) join URLs count.
+    if (!isZoomHost || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+      || parsed.username || parsed.password || parsed.port) return null;
+    // Round2: anchored at the path start — /rec/j/<id> or a confno on
+    // a non-join page (/signin?confno=) must not mint a strong ID.
+    const pathMatch = /^\/(?:j|wc|w|s)\/(\d{8,13})(?:\/|$)/i.exec(parsed.pathname);
     const confno = parsed.searchParams.get('confno');
-    return pathMatch?.[1] || (confno && /^\d{8,13}$/.test(confno) ? confno : null);
+    const confnoJoinPath = /^\/$|^\/(?:j|wc)(?:\/|$)/i.test(parsed.pathname);
+    return pathMatch?.[1] || (confnoJoinPath && confno && /^\d{8,13}$/.test(confno) ? confno : null);
   } catch {
-    const fallbackMatch = /(\d{9,13})/.exec(cleaned);
-    return fallbackMatch ? fallbackMatch[1] : null;
+    return null;
   }
 }
 
@@ -488,13 +586,16 @@ export function normalizeCanonicalZoomJoinUrl(rawUrl?: string | null): {
   if (!raw) return { valid: false };
   try {
     const parsed = new URL(raw);
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
     const isZoomHost =
       host === 'zoom.us' ||
       host.endsWith('.zoom.us') ||
       host === 'zoom.com' ||
       host.endsWith('.zoom.com');
-    if (!isZoomHost) return { valid: false };
+    // Round9: same scheme/userinfo/port guard as the ID extractor —
+    // a javascript:/ftp: "join URL" must never canonicalize as valid.
+    if (!isZoomHost || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+      || parsed.username || parsed.password || parsed.port) return { valid: false };
 
     const meetingId = extractNumericZoomMeetingId(raw);
     const pwd = parsed.searchParams.get('pwd') || undefined;
@@ -507,11 +608,23 @@ export function normalizeCanonicalZoomJoinUrl(rawUrl?: string | null): {
       };
     }
 
+    // Review23 round3: any zoom.us path used to count as a join
+    // link with its FULL query preserved — /my/name?zak=… carried
+    // the host token into the stored/shared join URL, and /rec/
+    // recording-share or /signin pages became "join" links. Only
+    // join-shaped paths (personal /my/, /j/, webinar /w/, web
+    // client /wc/) are valid, and only pwd= survives the query.
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    if (cleanPath && cleanPath !== '/') {
+    // Team26: /j/ or /wc/ with a non-ID segment (over-long digit run,
+    // trailing letters) is a corrupted meeting link, not a personal
+    // room — never canonicalize it into a join URL.
+    if (/^\/(?:j|wc)\//.test(cleanPath) && !/^\/(?:j|wc)\/\d{8,13}$/.test(cleanPath)) {
+      return { valid: false };
+    }
+    if (/^\/(?:my|j|wc)\/[^/]+$/.test(cleanPath) || /^\/w\/(?:register\/)?[^/]+$/.test(cleanPath)) {
       return {
         valid: true,
-        canonicalUrl: `https://${host}${cleanPath}${parsed.search}`,
+        canonicalUrl: `https://${host}${cleanPath}${pwd ? `?pwd=${encodeURIComponent(pwd)}` : ''}`,
         passcode: pwd
       };
     }
@@ -537,8 +650,27 @@ export interface ReconcileGroupSessionsResult {
  * - Archives removed slots via `deleted: true` (never destroys ZoomMeetingHistory).
  * - Never touches historical `Lesson`s, attendance, grades, or payments.
  */
+export function normalizeModeToken(value: unknown): string {
+  // Round25: synced/imported mode spellings (' Offline ', ' Online ')
+  // must classify the same everywhere, not only in the calendar.
+  // Round30: synonym/separator spellings too — backupEngine already
+  // canonicalizes in_person/onsite/حضوري->offline, أونلاين->online and
+  // canceled->cancelled, but live P2P/imported records bypass it, so
+  // an 'in_person' session warned as expiring Zoom and a 'canceled'
+  // lesson matched Grain. Separator folding also canonicalizes
+  // syncState/meetingSource spellings ('needs-update', 'zoom-api').
+  if (typeof value !== 'string') return '';
+  const t = value.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '');
+  if (t === 'in_person' || t === 'off_line' || t === 'onsite' || t === 'حضوري') return 'offline';
+  if (t === 'on_line' || t === 'أونلاين' || t === 'اونلاين') return 'online';
+  if (t === 'canceled') return 'cancelled';
+  return t;
+}
+
 export function isOfflineWeeklySession(session?: GroupWeeklySession | null): boolean {
-  return Boolean(session && session.sessionMode === 'offline');
+  // Round14: ' Offline ' spelling variants minted Zoom meetings for
+  // in-person sessions.
+  return Boolean(session && normalizeModeToken(session.sessionMode) === 'offline');
 }
 
 export function reconcileGroupWeeklySessions(options: {
@@ -567,15 +699,15 @@ export function reconcileGroupWeeklySessions(options: {
   } = options;
 
   const nowIso = new Date(nowMs).toISOString();
-  const groupSessions = (existingSessions || []).filter((s) => s && s.groupId === group.id && !s.deleted);
+  const groupSessions = (existingSessions || []).filter((s) => s && s.groupId === group.id && !isDeletedRecord(s));
   const allActiveCodes = new Set(
     (existingSessions || [])
-      .filter((s) => s && !s.deleted && s.sessionCode)
+      .filter((s) => s && !isDeletedRecord(s) && s.sessionCode)
       .map((s) => s.sessionCode.toUpperCase())
   );
 
-  const isOfflineGroup = group.type !== 'online';
-  const isArchivedOrDeleted = Boolean(group.deleted || group.status === 'archived');
+  const isOfflineGroup = normalizeModeToken(group.type) !== 'online';
+  const isArchivedOrDeleted = Boolean(!isLiveActiveRecord(group)); // Round10 legacy flag
 
   // Deleted/archived groups always soft-archive all active weekly sessions (online & offline).
   // Non-online groups without includeOffline archive any online Zoom sessions while leaving
@@ -583,10 +715,10 @@ export function reconcileGroupWeeklySessions(options: {
   if (isArchivedOrDeleted || (isOfflineGroup && !includeOffline)) {
     const sessionsToArchive = isArchivedOrDeleted
       ? groupSessions
-      : groupSessions.filter((s) => s.sessionMode !== 'offline');
+      : groupSessions.filter((s) => !isOfflineWeeklySession(s));
     const keptOfflineSessions = isArchivedOrDeleted
       ? []
-      : groupSessions.filter((s) => s.sessionMode === 'offline');
+      : groupSessions.filter((s) => isOfflineWeeklySession(s));
     const archived = sessionsToArchive.map((s) => ({
       ...s,
       deleted: true,
@@ -594,7 +726,7 @@ export function reconcileGroupWeeklySessions(options: {
       version: (s.version || 1) + 1
     }));
     const preservedDeletedForGroup = (existingSessions || []).filter(
-      (s) => s && s.groupId === group.id && s.deleted
+      (s) => s && s.groupId === group.id && isDeletedRecord(s)
     );
     const otherSessions = (existingSessions || []).filter((s) => s && s.groupId !== group.id);
     return {
@@ -619,19 +751,40 @@ export function reconcileGroupWeeklySessions(options: {
     };
   }
 
-  const durationMinutes = Math.max(15, Number(group.lessonDurationMinutes || group.duration || 60));
-  const recurrence: ScheduleRecurrence = group.scheduleRecurrence || 'weekly';
+  // Team28: never invent schedule values. A non-numeric duration used
+  // to become NaN (Math.max(15, NaN)) and poison every downstream
+  // Zoom/Calendar payload; an invalid weekday silently became Monday
+  // and an invalid time 17:00, moving the lesson without a trace.
+  const rawDuration = Number(group.lessonDurationMinutes || group.duration || 60);
+  const durationMinutes = Number.isFinite(rawDuration) && rawDuration > 0
+    ? Math.min(1440, Math.max(15, Math.round(rawDuration)))
+    : 60;
+  const recurrence: ScheduleRecurrence = (normalizeScheduleRecurrence(group.scheduleRecurrence) || 'weekly') as ScheduleRecurrence; // Round27: store canonical
 
-  const normalizedSlots = rawSlots.map((slot) => {
+  const normalizedSlots = rawSlots.flatMap((slot) => {
     const weekday = normalizeWeekdayIndex(slot.day);
-    const safeWeekday = weekday >= 0 ? weekday : 1;
-    const startTime = normalize24HourTime(slot.time || group.scheduleTime || '17:00');
-    return {
-      weekday: safeWeekday,
-      weekdayName: ENGLISH_WEEKDAYS[safeWeekday],
+    const startTime =
+      normalize24HourTime(slot.time, '') || normalize24HourTime(group.scheduleTime, '');
+    if (weekday < 0 || !startTime) return [];
+    return [{
+      weekday,
+      weekdayName: ENGLISH_WEEKDAYS[weekday],
       startTime
-    };
+    }];
   });
+
+  if (normalizedSlots.length === 0) {
+    // Every slot was unreadable: keep existing sessions untouched and
+    // flag the missing schedule instead of minting a Monday 17:00 one.
+    return {
+      sessions: existingSessions || [],
+      addedSessions: [],
+      updatedSessions: [],
+      archivedSessions: [],
+      historyEntries: [],
+      slotsMissingSchedule: true
+    };
+  }
 
   // Deduplicate identical day+time slots on the same group
   const dedupedSlots: typeof normalizedSlots = [];
@@ -670,7 +823,7 @@ export function reconcileGroupWeeklySessions(options: {
   // parents hold the link to, and auto-sync minted a replacement.
   const claimRank = (s: GroupWeeklySession) =>
     ((s.zoomMeetingId || s.googleCalendarEventId) ? 2 : 0)
-    + (s.syncState === 'synced' ? 1 : 0);
+    + (normalizeModeToken(s.syncState) === 'synced' ? 1 : 0);
   const findBestPoolIndex = (pred: (s: GroupWeeklySession) => boolean): number => {
     let bestIdx = -1;
     let bestRank = -1;
@@ -790,7 +943,7 @@ export function reconcileGroupWeeklySessions(options: {
       const existingStartTime = normalize24HourTime(existing.startTime, '');
       const existingDuration = Math.max(15, Number(existing.durationMinutes || durationMinutes));
       const existingRecurrence: ScheduleRecurrence = existing.recurrence || 'weekly';
-      const existingMode: 'online' | 'offline' = existing.sessionMode === 'offline' ? 'offline' : 'online';
+      const existingMode: 'online' | 'offline' = isOfflineWeeklySession(existing) ? 'offline' : 'online';
       const modeChanged = existingMode !== targetSessionMode;
       const existingAddress = String(existing.locationAddress || '').replace(/\s+/g, ' ').trim() || undefined;
       const locationChanged = isOfflineGroup && existingAddress !== normalizedLocationAddress;
@@ -803,7 +956,7 @@ export function reconcileGroupWeeklySessions(options: {
 
       const needsZoomPatch =
         !isOfflineGroup &&
-        existing.meetingSource === 'zoom_api' &&
+        normalizeModeToken(existing.meetingSource) === 'zoom_api' &&
         Boolean(existing.zoomMeetingId) &&
         (groupRenamed || scheduleChanged || topicChanged);
       const needsCalendarPatch =
@@ -834,7 +987,9 @@ export function reconcileGroupWeeklySessions(options: {
             }
           : {
               syncState: needsZoomPatch ? 'needs_update' : existing.syncState,
-              planWarning40Min: durationMinutes >= 41 ? true : existing.planWarning40Min
+              // Team28: recompute — shortening 60 -> 30 must clear a
+              // stale 40-minute plan warning.
+              planWarning40Min: durationMinutes >= 41 ? true : undefined
             }),
         calendarEventUid: existing.calendarEventUid || generateStableCalendarUid(existing.id),
         calendarSyncStatus: needsCalendarPatch
@@ -937,7 +1092,7 @@ export function reconcileGroupWeeklySessions(options: {
   }
 
   const preservedDeletedForGroup = (existingSessions || []).filter(
-    (s) => s && s.groupId === group.id && s.deleted
+    (s) => s && s.groupId === group.id && isDeletedRecord(s)
   );
   const otherSessions = (existingSessions || []).filter((s) => s && s.groupId !== group.id);
   return {
@@ -971,7 +1126,7 @@ export function reconcileOfflineGroupsWeeklySessions(params: {
   const activeOfflineGroupIds = new Set<string>();
 
   for (const grp of offlineGroups) {
-    if (!grp.deleted && grp.status !== 'archived') {
+    if (isLiveActiveRecord(grp)) {
       activeOfflineGroupIds.add(grp.id);
     }
     const rec = reconcileGroupWeeklySessions({
@@ -983,13 +1138,13 @@ export function reconcileOfflineGroupsWeeklySessions(params: {
       includeOffline: true
     });
     workingSessions = rec.sessions;
-    if (!grp.deleted && grp.status !== 'archived' && rec.slotsMissingSchedule) {
+    if (isLiveActiveRecord(grp) && rec.slotsMissingSchedule) {
       groupsMissingSchedule.push({ groupId: grp.id, groupName: grp.name });
     }
   }
 
   const offlineActiveSessions = workingSessions.filter(
-    (s) => s && !s.deleted && s.sessionMode === 'offline' && activeOfflineGroupIds.has(s.groupId)
+    (s) => s && !isDeletedRecord(s) && isOfflineWeeklySession(s) && activeOfflineGroupIds.has(s.groupId)
   );
 
   return {
@@ -1028,7 +1183,7 @@ export function buildZoomMeetingRecordFromSession(
     meetingType: 8,
     recurrenceWeeklyDay: toZoomWeeklyDayNumber(session.weekday),
     recurrenceRepeatInterval:
-      session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b' ? 2 : 1,
+      normalizeScheduleRecurrence(session.recurrence).startsWith('biweekly') ? 2 : 1,
     hostEmail: params.hostEmail,
     status: 'active',
     planWarning40Min: Boolean(params.isBasicPlan && session.durationMinutes >= 41),
@@ -1051,14 +1206,17 @@ export function parseIsoDateWeekday(dateStr?: string | null): number {
 }
 
 export function isApprovedSyncedZoomSession(session?: GroupWeeklySession | null): session is GroupWeeklySession {
-  return Boolean(
-    session &&
-      !session.deleted &&
-      session.sessionMode !== 'offline' &&
-      session.meetingSource === 'zoom_api' &&
-      session.syncState === 'synced' &&
-      Boolean((session.zoomJoinUrl || '').trim())
-  );
+  if (!session || isDeletedRecord(session) || isOfflineWeeklySession(session)) return false;
+  if (normalizeModeToken(session.meetingSource) !== 'zoom_api' || normalizeModeToken(session.syncState) !== 'synced') return false;
+  // Team28: 'synced' alone does not approve a stored non-join URL
+  // (host-start /s/, recording, foreign host) — the link itself must
+  // canonicalize as a Zoom join link, and its meeting ID must agree
+  // with the bound ID when both are known.
+  const parsed = normalizeCanonicalZoomJoinUrl(session.zoomJoinUrl || '');
+  if (!parsed.valid || !parsed.canonicalUrl) return false;
+  const boundId = extractNumericZoomMeetingId(session.zoomMeetingId);
+  if (boundId && parsed.meetingId && boundId !== parsed.meetingId) return false;
+  return true;
 }
 
 /**
@@ -1088,7 +1246,7 @@ export function resolveActiveWeeklySessionForLesson(params: {
   const targetTimeHm = normalize24HourTime(params.lesson?.time || params.targetTime, '');
 
   const allActiveGroupSessions = params.groupWeeklySessions.filter(
-    (session) => Boolean(session) && !session.deleted && session.groupId === groupId
+    (session) => Boolean(session) && !isDeletedRecord(session) && session.groupId === groupId
   );
   if (allActiveGroupSessions.length === 0) return null;
 
@@ -1151,7 +1309,7 @@ export function resolveCanonicalZoomLinkStatus(params: {
   const isOnline =
     typeof params.isOnline === 'boolean'
       ? params.isOnline
-      : params.lesson?.type === 'online' || params.group?.type === 'online';
+      : normalizeModeToken(params.lesson?.type) === 'online' || normalizeModeToken(params.group?.type) === 'online';
 
   if (!isOnline) {
     return {
@@ -1185,7 +1343,10 @@ export function resolveCanonicalZoomLinkStatus(params: {
   const approvedSession = resolveActiveWeeklySessionForLesson(params);
   if (approvedSession && (approvedSession.zoomJoinUrl || '').trim()) {
     return {
-      url: (approvedSession.zoomJoinUrl || '').trim(),
+      // Team28: hand out the canonical join URL, never the raw stored
+      // string (which may carry extra query params).
+      url: normalizeCanonicalZoomJoinUrl(approvedSession.zoomJoinUrl || '').canonicalUrl
+        || (approvedSession.zoomJoinUrl || '').trim(),
       session: approvedSession,
       slotSession: approvedSession,
       status: 'approved',
@@ -1199,7 +1360,7 @@ export function resolveCanonicalZoomLinkStatus(params: {
   const allActive =
     groupId && Array.isArray(params.groupWeeklySessions)
       ? params.groupWeeklySessions.filter(
-          (s) => Boolean(s) && !s.deleted && s.groupId === groupId
+          (s) => Boolean(s) && !isDeletedRecord(s) && s.groupId === groupId
         )
       : [];
 
@@ -1237,7 +1398,7 @@ export function resolveCanonicalZoomLinkStatus(params: {
     };
   }
 
-  if (slotSession.syncState === 'needs_update') {
+  if (normalizeModeToken(slotSession.syncState) === 'needs_update') {
     return {
       url: '',
       session: null,
@@ -1248,7 +1409,7 @@ export function resolveCanonicalZoomLinkStatus(params: {
     };
   }
 
-  if (slotSession.syncState === 'error') {
+  if (normalizeModeToken(slotSession.syncState) === 'error') {
     return {
       url: '',
       session: null,
@@ -1259,7 +1420,7 @@ export function resolveCanonicalZoomLinkStatus(params: {
     };
   }
 
-  if (slotSession.meetingSource !== 'zoom_api') {
+  if (normalizeModeToken(slotSession.meetingSource) !== 'zoom_api') {
     // Review20 #25: a teacher-saved manual link IS the link — use it
     // in reminders instead of blocking as if none existed.
     const manual = normalizeCanonicalZoomJoinUrl(slotSession.zoomJoinUrl || '');
@@ -1309,7 +1470,24 @@ export function resolveActiveZoomLinkForLesson(params: {
   defaultZoomLink?: string | null;
 }): string {
   const approved = (resolveActiveWeeklySessionForLesson(params)?.zoomJoinUrl || '').trim();
-  if (approved) return approved;
+  // Round9: this returned the RAW stored URL — an approved session
+  // whose stored link carried zak=/extra params handed the host
+  // token to parents/reminders, bypassing the canonicalizer the
+  // status resolver already used. Canonical or nothing.
+  if (approved) {
+    const canonical = normalizeCanonicalZoomJoinUrl(approved).canonicalUrl;
+    if (!canonical) return '';
+    // Preserve the session's own Zoom subdomain (us05web.zoom.us):
+    // canonicalization forces zoom.us for /j/ links, and the stored
+    // regional host is the one the meeting was created on.
+    try {
+      const out = new URL(canonical);
+      out.hostname = new URL(approved).hostname;
+      return out.toString();
+    } catch {
+      return canonical;
+    }
+  }
   if (isMeetGroup(params.group)) return '';
   return resolveCanonicalZoomLinkStatus(params).url;
 }

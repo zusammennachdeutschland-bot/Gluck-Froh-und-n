@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { isDeletedSyncRecord } from './mergeEngine'; // Round33
 import { SyncableRecord } from '../../types';
 import { globalHlc } from './hlcClock';
 
@@ -19,13 +20,22 @@ export function detectLocalOriginPlatform(localDeviceId?: string): 'android' | '
   return 'web';
 }
 
+// Review23 round6: fractional/huge versions and NaN/Infinity
+// revisions were stamped verbatim and poisoned merge ordering.
+const saneVersion = (v: unknown): number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+const saneRevision = (v: unknown, fallback: unknown): number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : saneVersion(fallback);
+
 export function trackLocalMutation<T extends SyncableRecord>(
   record: T,
   localDeviceId: string,
   newLocalRevision: number,
   explicitOriginPlatform?: 'android' | 'web'
 ): T {
-  const nextVersion = (typeof record.version === 'number' && Number.isFinite(record.version) ? record.version : 0) + 1;
+  // R22: MAX_SAFE+1 is unsafe and the NEXT mutation reset version to 1,
+  // regressing merge order. Saturate instead.
+  const nextVersion = Math.min(Number.MAX_SAFE_INTEGER, saneVersion(record.version) + 1);
   // M5: stamp the Hybrid Logical Clock on every local mutation. The stamp
   // is what lets the merge order this edit after any remote stamp this
   // device has seen, even when this device's wall clock runs slow.
@@ -37,7 +47,7 @@ export function trackLocalMutation<T extends SyncableRecord>(
     updatedByDeviceId: localDeviceId,
     originDeviceId: localDeviceId,
     originPlatform: explicitOriginPlatform || record.originPlatform || detectLocalOriginPlatform(localDeviceId),
-    originRevision: newLocalRevision,
+    originRevision: saneRevision(newLocalRevision, record.originRevision),
     version: nextVersion,
     hlc,
   };
@@ -49,7 +59,9 @@ export function trackLocalDeletion<T extends SyncableRecord>(
   newLocalRevision: number,
   explicitOriginPlatform?: 'android' | 'web'
 ): T {
-  const nextVersion = (typeof record.version === 'number' && Number.isFinite(record.version) ? record.version : 0) + 1;
+  // R22: MAX_SAFE+1 is unsafe and the NEXT mutation reset version to 1,
+  // regressing merge order. Saturate instead.
+  const nextVersion = Math.min(Number.MAX_SAFE_INTEGER, saneVersion(record.version) + 1);
   // M5: same HLC stamp as trackLocalMutation — a deletion is a mutation
   // and must order causally too.
   globalHlc.setNodeId(localDeviceId);
@@ -60,7 +72,7 @@ export function trackLocalDeletion<T extends SyncableRecord>(
     updatedByDeviceId: localDeviceId,
     originDeviceId: localDeviceId,
     originPlatform: explicitOriginPlatform || record.originPlatform || detectLocalOriginPlatform(localDeviceId),
-    originRevision: newLocalRevision,
+    originRevision: saneRevision(newLocalRevision, record.originRevision),
     version: nextVersion,
     deleted: true,
     hlc,
@@ -68,6 +80,11 @@ export function trackLocalDeletion<T extends SyncableRecord>(
 }
 
 export function getActiveRecords<T extends SyncableRecord>(records: T[]): T[] {
-  return records.filter((record) => record.deleted !== true);
+  // R23 R11: status:'deleted' is the Zoom-meeting tombstone shape —
+  // it rode the active lists (activeZoomMeetingRecords) as live.
+  // Archived stays: archived lists are built from this same list.
+  return (Array.isArray(records) ? records : []).filter(
+    (record) => record && !isDeletedSyncRecord(record) // Round33 variant tombstone
+  );
 }
 

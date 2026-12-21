@@ -178,12 +178,19 @@ function buildPresenceAnnounceCanonical(device: {
   permanentPeerId: string;
   platform?: string;
 }, ts: number): string {
+  // Review23 round8: fields joined by '\n' were ambiguous — a
+  // signature for name "X\nY" + peerId "Z" also verified name "X" +
+  // peerId "Y\nZ", transplanting the proof onto a different dial
+  // target. No field may carry the delimiter into the canonical
+  // form (legit names/ids never contain newlines, so existing
+  // signatures for them are unchanged).
+  const field = (v: string) => String(v || '').replace(/[\r\n]+/g, ' ');
   return [
     PRESENCE_ANNOUNCE_SIGN_DOMAIN,
-    device.deviceId,
-    device.deviceName,
-    device.permanentPeerId,
-    device.platform || '',
+    field(device.deviceId),
+    field(device.deviceName),
+    field(device.permanentPeerId),
+    field(device.platform || ''),
     String(ts)
   ].join('\n');
 }
@@ -226,13 +233,21 @@ function getPinnedPresenceKey(deviceId: string): string | null {
   return pinnedKeysMemoryFallback.get(deviceId) || null;
 }
 
+/** Round8: deviceId '__proto__' assigned onto a plain object hit
+ * the prototype setter and was silently dropped from the persisted
+ * pin map — after a restart the pin was gone and TOFU re-pinned
+ * whoever announced first. Define it as a real own property. */
+function setPresenceMapEntry(map: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function pinPresenceKey(deviceId: string, pub: string): void {
   pinnedKeysMemoryFallback.set(deviceId, pub);
   try {
     const raw = readPresenceStoredString(PRESENCE_PINNED_KEYS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    const next = parsed && typeof parsed === 'object' ? parsed : {};
-    next[deviceId] = pub;
+    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    setPresenceMapEntry(next, deviceId, pub);
     writePresenceStoredString(PRESENCE_PINNED_KEYS_STORAGE_KEY, JSON.stringify(next));
   } catch {}
   touchPinSeen(deviceId);
@@ -244,8 +259,8 @@ function touchPinSeen(deviceId: string): void {
   try {
     const raw = readPresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    const next = parsed && typeof parsed === 'object' ? parsed : {};
-    next[deviceId] = now;
+    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    setPresenceMapEntry(next, deviceId, now);
     writePresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY, JSON.stringify(next));
   } catch {}
 }
@@ -518,26 +533,56 @@ export function clampPresenceLastSeen(seenMs: number, nowMs: number = Date.now()
   return Math.min(seenMs, nowMs);
 }
 
+/** Round34: lastSeen shapes parity — ISO / epoch-seconds / Arabic-digit /
+ * Firestore {seconds} stamps read NaN/1970 via Number(), so the stale
+ * check passed and clampPresenceLastSeen stamped the ghost fresh NOW. */
+const parsePresenceLastSeen34 = (v: unknown): number => {
+  const fold = (t: string) => t.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
+  });
+  const num = (x: unknown): number | undefined => {
+    if (typeof x === 'number') return Number.isFinite(x) ? x : undefined;
+    if (typeof x === 'string' && /^\d+(\.\d+)?$/.test(fold(x.trim()))) return Number(fold(x.trim()));
+    return undefined;
+  };
+  const n = num(v);
+  if (n !== undefined && n > 0) return n < 1e11 ? n * 1000 : n;
+  if (typeof v === 'string' && v.trim()) {
+    const parsed = Date.parse(fold(v.trim()));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = num((v as any).seconds ?? (v as any)._seconds);
+    if (sec !== undefined && sec > 0) return sec * 1000;
+  }
+  return 0;
+};
+
 export async function filterVerifiedPresenceMembers(
   rawDevices: any[],
   selfDeviceId: string
 ): Promise<DiscoveredRoomDevice[]> {
   const out: DiscoveredRoomDevice[] = [];
   const nowMs = Date.now();
+  // Round8: a holder listing one deviceId twice (self or verified)
+  // inflated the discovered count and dialed the same peer twice.
+  const seenDeviceIds = new Set<string>();
   for (const rawDev of (Array.isArray(rawDevices) ? rawDevices : []).slice(0, PRESENCE_ROOM_MAX_MEMBERS)) {
     if (!rawDev?.deviceId || typeof rawDev.deviceId !== 'string') continue;
     const deviceId = rawDev.deviceId.trim();
-    if (!deviceId || deviceId.length > 128) continue;
-    const seenMs = Number(rawDev.lastSeen) || 0;
-    if (seenMs > 0 && nowMs - seenMs > ROOM_STALE_TIMEOUT_MS && deviceId !== selfDeviceId) continue;
+    if (!deviceId || deviceId.length > 128 || seenDeviceIds.has(deviceId)) continue;
+    const seenMs = parsePresenceLastSeen34(rawDev.lastSeen);
+    if (seenMs > 0 && nowMs - seenMs > ROOM_STALE_TIMEOUT_MS && deviceId !== String(selfDeviceId || '').trim()) continue;
     const clean: DiscoveredRoomDevice = {
       deviceId,
       deviceName: String(rawDev.deviceName || 'Companion Device').trim().slice(0, 80),
       permanentPeerId: String(rawDev.permanentPeerId || formatDevicePeerId(deviceId)).trim().slice(0, 160),
       lastSeen: clampPresenceLastSeen(seenMs, nowMs),
-      platform: rawDev.platform === 'android' || rawDev.platform === 'web' ? rawDev.platform : undefined
+      platform: ((): 'android' | 'web' | undefined => { const t = typeof rawDev.platform === 'string' ? rawDev.platform.trim().toLowerCase() : ''; return t === 'android' || t === 'web' ? t : undefined; })()
     };
-    if (deviceId === selfDeviceId) {
+    if (deviceId === String(selfDeviceId || '').trim()) {
+      seenDeviceIds.add(deviceId);
       out.push(clean);
       continue;
     }
@@ -547,6 +592,7 @@ export async function filterVerifiedPresenceMembers(
       typeof rawDev.sig === 'string' && rawDev.sig;
     if (!hasProof) continue;
     if (!(await verifyPresenceAnnounce(rawDev, clean))) continue;
+    seenDeviceIds.add(deviceId);
     out.push(clean);
   }
   return out;

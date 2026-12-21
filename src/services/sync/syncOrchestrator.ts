@@ -16,7 +16,8 @@ import {
   TeacherSettingsRecord
 } from '../../types';
 import { exchangeDeltas, fetchPeerPageImageManifest, fetchPeerPageImageChunk } from './syncClient';
-import { buildOutboundDelta, updateWatermarks, resetWatermarksForPeer } from './deltaBuilder';
+import { isDeletedSyncRecord } from './mergeEngine'; // Round33
+import { buildOutboundDelta, updateWatermarks, resetWatermarksForPeer, isDangerousWatermarkKey, safeRevision } from './deltaBuilder';
 import { mergeEntities, mergePurgedTombstones, mergeRecentlyDeleted } from './mergeEngine';
 import { syncHistoryService } from './syncHistoryService';
 import { negotiateProtocol, adaptOutboundPayloadForPeer } from './protocolNegotiator';
@@ -50,6 +51,15 @@ import {
  * still waiting for its response.
  */
 let syncMergeQueue: Promise<unknown> = Promise.resolve();
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
+
 export function runSyncMergeExclusive<T>(fn: () => Promise<T>): Promise<T> {
   const run = syncMergeQueue.then(fn, fn);
   syncMergeQueue = run.then(() => undefined, () => undefined);
@@ -125,7 +135,11 @@ const clearedPendingPeerExtras = new Map<string, Set<string>>();
 function rememberPendingPeerExtras(peerId: string, extras: Partial<PendingPeerExtras>): void {
   if (!peerId) return;
   const existing = pendingPeerExtras.get(peerId) || { appliedEventIds: [], deferredByMe: [], deferredByPeer: [] };
-  const mergeIds = (a: string[], b?: string[]) => Array.from(new Set([...a, ...(b || [])]));
+  // Round2-D: non-string ids from a corrupt snapshot/peer payload
+  // unioned and persisted forever; cap each list like the cleared
+  // set so a hostile/buggy peer cannot grow storage unboundedly.
+  const mergeIds = (a: string[], b?: string[]) =>
+    Array.from(new Set([...a, ...(b || [])].filter(id => typeof id === 'string' && id))).slice(-5000);
   pendingPeerExtras.set(peerId, {
     appliedEventIds: mergeIds(existing.appliedEventIds, extras.appliedEventIds),
     deferredByMe: mergeIds(existing.deferredByMe, extras.deferredByMe),
@@ -168,6 +182,7 @@ function persistPendingPeerExtras(): void {
   try {
     const snapshot: Record<string, PendingPeerExtras> = {};
     pendingPeerExtras.forEach((extras, peer) => {
+      if (peer === '__proto__' || peer === 'constructor' || peer === 'prototype') return;
       snapshot[peer] = {
         appliedEventIds: [...extras.appliedEventIds],
         deferredByMe: [...extras.deferredByMe],
@@ -255,6 +270,16 @@ export function __simulatePendingPeerExtrasRestartForTests(): void {
   clearedPendingPeerExtras.clear();
 }
 
+/** Round4: drop dangerous origins / unsafe revisions already sitting
+ * in a persisted bucket, not only the incoming ones. */
+function cleanWatermarkBucket(bucket: Record<string, number> | undefined): void {
+  if (!bucket || typeof bucket !== 'object') return;
+  for (const originId of Object.keys(bucket)) {
+    const safe = isDangerousWatermarkKey(originId) ? 0 : safeRevision(bucket[originId]);
+    if (safe) bucket[originId] = safe; else delete bucket[originId];
+  }
+}
+
 /**
  * H15 — folds the peer's watermark report into our table for that peer.
  * `inboundPeerWatermarks[ourDeviceId][origin]` is the highest revision of
@@ -274,14 +299,28 @@ export function foldPeerWatermarkAck(
 ): { table: PeerWatermarkTable; advanced: boolean } {
   const newTable: PeerWatermarkTable = JSON.parse(JSON.stringify(currentTable || {}));
   let advanced = false;
+  // Review23 round4: '__proto__' peer/origin ids polluted
+  // Object.prototype through this two-level assignment (see
+  // deltaBuilder), and fractional/unsafe ack revisions (9.7, 1e308)
+  // persisted verbatim while every other watermark path floors and
+  // safe-integer-checks them.
+  for (const tablePeerId of Object.keys(newTable)) {
+    if (isDangerousWatermarkKey(tablePeerId)) delete newTable[tablePeerId];
+  }
+  if (isDangerousWatermarkKey(peerId) || isDangerousWatermarkKey(localDeviceId)) {
+    return { table: newTable, advanced };
+  }
   const acked = inboundPeerWatermarks?.[localDeviceId];
   if (!acked || typeof acked !== 'object') return { table: newTable, advanced };
   if (!newTable[peerId]) newTable[peerId] = {};
+  cleanWatermarkBucket(newTable[peerId]);
   for (const [originId, rev] of Object.entries(acked)) {
-    if (!originId || typeof rev !== 'number' || !Number.isFinite(rev)) continue;
-    const current = newTable[peerId][originId] || 0;
-    if (rev > current) {
-      newTable[peerId][originId] = rev;
+    if (!originId || isDangerousWatermarkKey(originId)) continue;
+    const safeRev = safeRevision(rev);
+    if (!safeRev) continue;
+    const current = safeRevision(newTable[peerId][originId]);
+    if (safeRev > current) {
+      newTable[peerId][originId] = safeRev;
       advanced = true;
     }
   }
@@ -314,13 +353,22 @@ async function writeSyncStateAfterExchange(
   let peerWatermarkTable = fresh.peerWatermarkTable || {};
   if (opts.watermarks) {
     const merged: PeerWatermarkTable = JSON.parse(JSON.stringify(peerWatermarkTable));
+    for (const existingPeerId of Object.keys(merged)) {
+      if (isDangerousWatermarkKey(existingPeerId)) delete merged[existingPeerId];
+      else cleanWatermarkBucket(merged[existingPeerId]);
+    }
     for (const [tablePeerId, origins] of Object.entries(opts.watermarks)) {
       if (tablePeerId === peerId && peerIndex === -1) continue;
+      // Round4: same prototype-pollution / unsafe-revision guard as
+      // foldPeerWatermarkAck — this merge writes the persisted table.
+      if (isDangerousWatermarkKey(tablePeerId)) continue;
       if (!origins || typeof origins !== 'object') continue;
       if (!merged[tablePeerId]) merged[tablePeerId] = {};
       for (const [originId, rev] of Object.entries(origins)) {
-        if (typeof rev !== 'number' || !Number.isFinite(rev)) continue;
-        merged[tablePeerId][originId] = Math.max(merged[tablePeerId][originId] || 0, rev);
+        if (isDangerousWatermarkKey(originId)) continue;
+        const safeRev = safeRevision(rev);
+        if (!safeRev) continue;
+        merged[tablePeerId][originId] = Math.max(safeRevision(merged[tablePeerId][originId]), safeRev);
       }
     }
     peerWatermarkTable = merged;
@@ -540,14 +588,21 @@ export function applySessionCancelledEvent(
   lessonId: string,
   eventTimestamp: number
 ): any[] | null {
-  const evtTs = typeof eventTimestamp === 'number' && eventTimestamp > 0 ? eventTimestamp : 0;
+  // Round2-D: Infinity / far-future event time stamped the lesson
+  // updatedAt=Infinity (merge poison) and cancelled over any newer
+  // restore. An untrustworthy stamp applies nothing; the caller
+  // still acks the event so it is not re-sent forever.
+  const evtTs = typeof eventTimestamp === 'number' && Number.isFinite(eventTimestamp)
+    && eventTimestamp > 0 && eventTimestamp <= Date.now() + 5 * 60 * 1000
+    ? eventTimestamp : 0;
+  if (eventTimestamp && !evtTs) return null;
   let updated = false;
   const next = (lessons || []).map((l: any) => {
-    if (!l || l.id !== lessonId || l.status === 'cancelled' || l.deleted) return l;
-    if (l.status === 'completed' || l.status === 'in_progress' || l.status === 'pending_action') return l;
+    if (!l || l.id !== lessonId || normStatusTok(l.status) === 'cancelled' || isDeletedSyncRecord(l)) return l; // Round33
+    if (normStatusTok(l.status) === 'completed' || normStatusTok(l.status) === 'in_progress' || normStatusTok(l.status) === 'pending_action') return l;
     if (evtTs > 0) {
-      const statusTs = typeof l._fieldUpdatedAt?.status === 'number' ? l._fieldUpdatedAt.status : 0;
-      const updatedAt = typeof l.updatedAt === 'number' ? l.updatedAt : 0;
+      const statusTs = typeof l._fieldUpdatedAt?.status === 'number' && Number.isFinite(l._fieldUpdatedAt.status) ? l._fieldUpdatedAt.status : 0;
+      const updatedAt = typeof l.updatedAt === 'number' && Number.isFinite(l.updatedAt) ? l.updatedAt : 0;
       if (statusTs > evtTs || updatedAt > evtTs) return l;
     }
     updated = true;
@@ -555,7 +610,7 @@ export function applySessionCancelledEvent(
     return {
       ...l,
       status: 'cancelled',
-      updatedAt: Math.max(typeof l.updatedAt === 'number' ? l.updatedAt : 0, stamp),
+      updatedAt: Math.max(typeof l.updatedAt === 'number' && Number.isFinite(l.updatedAt) ? l.updatedAt : 0, stamp),
       _fieldUpdatedAt: { ...(l._fieldUpdatedAt || {}), status: stamp }
       // No version bump: applying a peer's event is not a new local
       // edit, and a bumped version could win a merge tie-break over

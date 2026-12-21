@@ -71,10 +71,11 @@ import {
   getDayNumber,
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule,
-  isStudentMatchingLessonWeek
+  isStudentMatchingLessonWeek,
+  normalizeScheduleRecurrence
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
-import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
+import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup, isGrouplessPaidOnZeroLesson } from '../utils/paymentUtils';
 import { formatTime, normalizeDateToISO, parseTime } from '../utils/timeUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
@@ -172,6 +173,85 @@ function lessonKey(l: Lesson): string {
  * also carries that student's groupId; a group lesson carries no
  * studentId and belongs to the group named by a non-empty groupId.
  */
+
+/** Round34: dirty-shape parity for the snapshot parents read. R33 swept
+ * raw .deleted in the Grain/sync/server files but not this publisher:
+ * deleted:'false' hid live lessons, deleted:'true'/isDeleted resurrected
+ * gone ones, ' Completed '/' Cancelled ' vanished from every section,
+ * Arabic/grouped money read 0. One local reader set, same spellings as
+ * the sync/server layers. */
+const foldDigits34 = (v: string): string => v.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
+  const c = d.charCodeAt(0);
+  return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
+});
+const num34 = (v: unknown): number | undefined => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+  const t = foldDigits34(v.trim()).replace(/[,\u066C\s]/g, '');
+  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : undefined;
+};
+const money34 = (v: unknown): number => num34(v) ?? 0;
+const tok34 = (v: unknown): string =>
+  typeof v === 'string' ? foldDigits34(v).trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+const bool34 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(tok34(v)));
+const goneFlag34 = (item: any): boolean => !!item && typeof item === 'object' && (
+  bool34(item.deleted) || bool34(item.isDeleted) || bool34(item.deletedFlag)
+  || tok34(item.status) === 'deleted' || tok34(item.status) === 'محذوف');
+const archivedFlag34 = (item: any): boolean => !!item && typeof item === 'object' && (
+  bool34(item.archived) || bool34(item.isArchived)
+  || tok34(item.status) === 'archived' || tok34(item.status) === 'مؤرشف');
+const id34 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+const ts34 = (v: unknown): number => {
+  const n = num34(v);
+  if (n !== undefined && n > 0) return n < 1e11 ? n * 1000 : n;
+  if (typeof v === 'string' && v.trim()) {
+    const parsed = Date.parse(foldDigits34(v.trim()));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = num34((v as any).seconds ?? (v as any)._seconds);
+    if (sec !== undefined && sec > 0) return sec * 1000;
+  }
+  return 0;
+};
+const status34 = (item: any): string => tok34(item?.status);
+const attendance34 = (v: unknown): 'present' | 'absent' | 'late' | null => {
+  const t = tok34(v);
+  if (['present', 'حاضر', 'حاضرة'].includes(t)) return 'present';
+  if (['absent', 'غائب', 'غائبة', 'غايب'].includes(t)) return 'absent';
+  if (['late', 'متأخر', 'متأخرة'].includes(t)) return 'late';
+  return null;
+};
+const done34 = (v: unknown): boolean | null => {
+  if (v === true) return true;
+  if (v === false) return false;
+  const t = tok34(v);
+  if (['yes', 'true', 'done', 'نعم'].includes(t)) return true;
+  if (['no', 'false', 'not_done', 'لا'].includes(t)) return false;
+  return null;
+};
+/** Duplicate lesson ids (sync twins) double-counted attendance/homework.
+ * One row per trimmed id; a live row beats a cancelled twin, a gone twin
+ * never resurrects (gone rows are filtered before this runs). */
+const dedupeLessons34 = <T extends { id?: unknown; status?: unknown }>(rows: T[]): T[] => {
+  const byId = new Map<string, T>();
+  const out: T[] = [];
+  for (const row of rows || []) {
+    const key = id34(row?.id);
+    if (!key) { out.push(row); continue; }
+    const prev = byId.get(key);
+    if (!prev) { byId.set(key, row); out.push(row); continue; }
+    if (status34(prev) === 'cancelled' && status34(row) !== 'cancelled') {
+      out[out.indexOf(prev)] = row;
+      byId.set(key, row);
+    }
+  }
+  return out;
+};
+const hasSecretParam34 = (url: string): boolean =>
+  /[?&#](zak|pwd|password|passcode|host_?token)=/i.test(url || '');
+
 function normalizedGroupId(groupId: string | undefined | null): string | null {
   const v = typeof groupId === 'string' ? groupId.trim() : '';
   return v ? v : null;
@@ -181,7 +261,7 @@ export function isLessonForStudent(
   lesson: Pick<Lesson, 'groupId' | 'studentId'>,
   student: Pick<Student, 'id' | 'groupId'>
 ): boolean {
-  if (lesson.studentId) return lesson.studentId === student.id;
+  if (id34(lesson.studentId)) return id34(lesson.studentId) === id34(student.id);
   const lessonGroup = normalizedGroupId(lesson.groupId);
   const studentGroup = normalizedGroupId(student.groupId);
   return lessonGroup !== null && lessonGroup === studentGroup;
@@ -288,10 +368,11 @@ const SKILL_VALUE_MAPS: Record<string, Record<string, number>> = {
 const SKILL_KEYS = ['speaking', 'reading', 'writing', 'understanding', 'participation', 'focus', 'memorization', 'listening'] as const;
 
 function validGrade(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  if (value === -1) return null;
-  if (value < 0 || value > 10) return null;
-  return value;
+  const parsed = num34(value);
+  if (parsed === undefined) return null;
+  if (parsed === -1) return null;
+  if (parsed < 0 || parsed > 10) return null;
+  return parsed;
 }
 
 /**
@@ -308,47 +389,178 @@ function validGrade(value: unknown): number | null {
 export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentPortalSnapshotDoc {
   const clampText = (value: string | null, maxChars: number): string | null =>
     value === null || value === undefined ? null : String(value).slice(0, maxChars);
-  const clampAmount = (value: number): number =>
-    Number.isFinite(value) ? Math.max(0, value) : 0;
+  const clampAmount = (value: unknown): number => Math.max(0, money34(value));
+  const clampCount = (value: unknown): number => Math.max(0, Math.floor(money34(value)));
+  const capList = <T,>(value: T[] | null | undefined, cap: number): T[] =>
+    Array.isArray(value) ? value.slice(0, cap) : [];
+  // Team30 #19: clamp EVERY rules-checked field, not a subset — one
+  // over-cap list / negative count / over-long status used to reject
+  // the whole publish despite the "never fail" guarantee.
   const clamped: ParentPortalSnapshotDoc = {
     ...snapshot,
-    // Rules: student.name 1..200 chars, groupName <=200 — an over-long (or
-    // blank) name rejected the WHOLE publish, so the parent kept stale/no
-    // data. nameAr/nameEn are already sliced at build time.
+    studentId: String(snapshot.studentId || '').slice(0, 128),
+    ownerUid: String(snapshot.ownerUid || '').slice(0, 128),
+    groupId: String(snapshot.groupId || '').slice(0, 128) || 'ungrouped',
     student: {
       ...snapshot.student,
       name: String(snapshot.student?.name || '').trim().slice(0, 200) || '—',
+      ...(snapshot.student?.nameAr !== undefined
+        ? { nameAr: String(snapshot.student.nameAr || '').slice(0, 200) }
+        : {}),
+      ...(snapshot.student?.nameEn !== undefined
+        ? { nameEn: String(snapshot.student.nameEn || '').slice(0, 200) }
+        : {}),
       groupName: String(snapshot.student?.groupName || '').slice(0, 200)
     },
+    openHomework: capList(snapshot.openHomework, 50),
+    attendance: {
+      ...snapshot.attendance,
+      present: clampCount(snapshot.attendance?.present),
+      absent: clampCount(snapshot.attendance?.absent),
+      late: clampCount(snapshot.attendance?.late),
+      ...(snapshot.attendance?.cancelled !== undefined
+        ? { cancelled: clampCount(snapshot.attendance.cancelled) }
+        : {}),
+      last: capList(snapshot.attendance?.last, 20)
+    },
+    nextLesson:
+      snapshot.nextLesson && typeof snapshot.nextLesson === 'object'
+        ? snapshot.nextLesson
+        : null,
     payment: {
       ...snapshot.payment,
+      status: String(snapshot.payment?.status || '').trim().slice(0, 32) || 'pending',
       amountDue: clampAmount(snapshot.payment?.amountDue ?? 0),
-      // A3: cycle amounts are real prices from getStudentCyclePricing —
-      // clamp only (never invent); an absent field stays absent.
-      ...(typeof snapshot.payment?.cycleTotal === 'number'
+      ...(snapshot.payment?.cycleTotal !== undefined
         ? { cycleTotal: clampAmount(snapshot.payment.cycleTotal) }
         : {}),
-      ...(typeof snapshot.payment?.cyclePaid === 'number'
+      ...(snapshot.payment?.cyclePaid !== undefined
         ? { cyclePaid: clampAmount(snapshot.payment.cyclePaid) }
         : {}),
-      // Review19 #35: discount travels with fee/paid/due so the
-      // portal numbers add up (1600 fee − 400 discount = 1200 due).
-      ...(typeof snapshot.payment?.cycleDiscount === 'number'
+      ...(snapshot.payment?.cycleDiscount !== undefined
         ? { cycleDiscount: clampAmount(snapshot.payment.cycleDiscount) }
         : {})
     },
-    level: snapshot.level
-      ? { ...snapshot.level, current: clampText(snapshot.level.current, 32) ?? '' }
+    feedback:
+      snapshot.feedback && typeof snapshot.feedback === 'object'
+        ? { text: String(snapshot.feedback.text || '').slice(0, 2000) }
+        : null,
+    lastUpdatedAt:
+      typeof snapshot.lastUpdatedAt === 'string' && snapshot.lastUpdatedAt
+        ? snapshot.lastUpdatedAt.slice(0, 64)
+        : new Date().toISOString(),
+    level:
+      snapshot.level && String(snapshot.level.current || '').trim()
+        ? {
+            current: String(snapshot.level.current).trim().slice(0, 32),
+            date: String(snapshot.level.date || '').slice(0, 64),
+            trend: capList(snapshot.level.trend, 4).map((v) => money34(v))
+          }
+        : null,
+    skills: snapshot.skills
+      ? capList(snapshot.skills, 8).map((skill) => ({
+          key: String(skill?.key || '').slice(0, 64),
+          value: Math.min(10, Math.max(0, money34(skill?.value)))
+        }))
       : null,
-    skills: snapshot.skills ? snapshot.skills.slice(0, 8) : null,
     taught: clampText(snapshot.taught ?? null, 2000)
   };
-  // A2/A4/A5 (sixth-pass 2026-12-07): caps must agree with
-  // firestore.rules (certificates ≤ 5, feedbackHistory ≤ 3,
-  // taughtHistory ≤ 5) — a snapshot over a cap is rejected whole.
-  // Keys are added ONLY when present: Firestore rejects `undefined`
-  // field values outright, so an absent field must stay absent, not
-  // become an explicit undefined.
+  // Optional keys: added ONLY when present (absent stays absent —
+  // Firestore rejects explicit undefined).
+  if ('cycle' in snapshot) {
+    const cycle = snapshot.cycle;
+    clamped.cycle =
+      cycle &&
+      money34(cycle.current) >= 1 &&
+      money34(cycle.total) >= 1
+        ? { current: Math.floor(money34(cycle.current)), total: Math.floor(money34(cycle.total)) }
+        : null;
+  }
+  const clampGrades = (
+    rows: ParentPortalSnapshotDoc['dictationGrades'],
+    cap: number
+  ) =>
+    capList(rows, cap).map((row) => ({
+      ...row,
+      date: String(row?.date || '').slice(0, 64),
+      grade: Math.min(10, Math.max(0, money34(row?.grade)))
+    }));
+  if ('dictationGrades' in snapshot) {
+    clamped.dictationGrades = snapshot.dictationGrades
+      ? clampGrades(snapshot.dictationGrades, 3)
+      : snapshot.dictationGrades;
+  }
+  if ('examGrades' in snapshot) {
+    clamped.examGrades = snapshot.examGrades
+      ? clampGrades(snapshot.examGrades, 2)
+      : snapshot.examGrades;
+  }
+  if ('homeworkGrades' in snapshot) {
+    clamped.homeworkGrades = snapshot.homeworkGrades
+      ? clampGrades(snapshot.homeworkGrades, 3)
+      : snapshot.homeworkGrades;
+  }
+  if ('nextLessons' in snapshot) {
+    clamped.nextLessons = snapshot.nextLessons
+      ? capList(snapshot.nextLessons, 3)
+      : snapshot.nextLessons;
+  }
+  if ('lastPayment' in snapshot) {
+    const lastPayment = snapshot.lastPayment;
+    clamped.lastPayment =
+      lastPayment && typeof lastPayment.date === 'string'
+        ? { date: lastPayment.date.slice(0, 64), amount: clampAmount(lastPayment.amount) }
+        : null;
+  }
+  if ('homeworkCompletion' in snapshot) {
+    const completion = snapshot.homeworkCompletion;
+    if (completion && money34(completion.total) >= 1) {
+      const total = Math.floor(money34(completion.total));
+      clamped.homeworkCompletion = {
+        done: Math.min(total, clampCount(completion.done)),
+        total
+      };
+    } else {
+      clamped.homeworkCompletion = null;
+    }
+  }
+  if ('recordings' in snapshot) {
+    // Round34: recordings passed through RAW — a zak host link or secret
+    // extra field in a cached/foreign snapshot rode into Firestore and
+    // on to parents. Whitelist fields; drop secret/join urls.
+    clamped.recordings = snapshot.recordings
+      ? capList(snapshot.recordings, 20)
+          .map((r: any) => {
+            const cleanUrl = (u: unknown): string => {
+              const t = typeof u === 'string' ? u.trim() : '';
+              return t && /^https?:\/\//i.test(t) && !hasSecretParam34(t) && !isZoomJoinLinkUrl(t) ? t : '';
+            };
+            const url = cleanUrl(r?.url);
+            if (!url) return null;
+            return {
+              date: String(r?.date || '').slice(0, 64),
+              title: String(r?.title || '').slice(0, 200),
+              url,
+              ...(id34(r?.grainRecordingId) ? { grainRecordingId: id34(r.grainRecordingId).slice(0, 128) } : {}),
+              grainUrl: cleanUrl(r?.grainUrl),
+              ...(cleanUrl(r?.youtubeUrl) ? { youtubeUrl: cleanUrl(r.youtubeUrl) } : {}),
+              ...(cleanUrl(r?.dailymotionUrl) ? { dailymotionUrl: cleanUrl(r.dailymotionUrl) } : {}),
+              ...(cleanUrl(r?.telegramUrl) ? { telegramUrl: cleanUrl(r.telegramUrl) } : {}),
+              ...(cleanUrl(r?.dailymotionEmbedUrl) ? { dailymotionEmbedUrl: cleanUrl(r.dailymotionEmbedUrl) } : {})
+            };
+          })
+          .filter(Boolean) as ParentPortalSnapshotDoc['recordings']
+      : snapshot.recordings;
+  }
+  if ('paymentHistory' in snapshot) {
+    clamped.paymentHistory = snapshot.paymentHistory
+      ? capList(snapshot.paymentHistory, 5).map((entry) => ({
+          ...entry,
+          date: String(entry?.date || '').slice(0, 64),
+          amount: clampAmount(entry?.amount ?? 0)
+        }))
+      : snapshot.paymentHistory;
+  }
   if (snapshot.certificates) {
     clamped.certificates = snapshot.certificates.slice(0, 5).map((c) => ({
       title: String(c.title || '').slice(0, 200),
@@ -370,6 +582,17 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
       text: String(t.text || '').slice(0, 2000)
     }));
   }
+  if ('portalToken' in snapshot) {
+    if (
+      typeof snapshot.portalToken === 'string' &&
+      snapshot.portalToken.length === 12 &&
+      /^[A-Za-z0-9]+$/.test(snapshot.portalToken)
+    ) {
+      clamped.portalToken = snapshot.portalToken;
+    } else {
+      delete clamped.portalToken;
+    }
+  }
   return clamped;
 }
 
@@ -387,12 +610,19 @@ export function buildPortalCertificateEntries(
   studentId: string
 ): ParentPortalCertificateEntry[] {
   if (!certificates || !studentId) return [];
+  const seenCertIds = new Set<string>();
   return (certificates || [])
-    .filter((c) => c && !c.deleted && c.studentId === studentId)
+    .filter((c) => {
+      if (!c || goneFlag34(c) || id34(c.studentId) !== id34(studentId)) return false;
+      const key = id34((c as any).id);
+      if (key && seenCertIds.has(key)) return false;
+      if (key) seenCertIds.add(key);
+      return true;
+    })
     .sort((a, b) => {
       const dateCmp = String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
       if (dateCmp !== 0) return dateCmp;
-      return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+      return ts34((b as any).createdAt) - ts34((a as any).createdAt);
     })
     .slice(0, 5)
     .map((c) => {
@@ -413,7 +643,7 @@ export function buildPortalCertificateEntries(
  * is never published — the field is simply omitted then.
  */
 export function isPublishableAvatarUrl(value: unknown): value is string {
-  return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+  return typeof value === 'string' && /^https?:\/\//i.test(value.trim()) && !hasSecretParam34(value.trim());
 }
 
 /**
@@ -471,9 +701,9 @@ export function buildParentPortalSnapshotForStudent(
   const todayStr = toLocalDateStr(now);
   const nowTime = todayTimeStr(now);
 
-  const studentLessons = (lessons || []).filter(
-    (l) => !l.deleted && isLessonForStudent(l, student)
-  );
+  const studentLessons = dedupeLessons34((lessons || []).filter(
+    (l) => !goneFlag34(l) && isLessonForStudent(l, student)
+  ));
 
   // S7-23/S7-24 (seventh-pass 2026-12-09): ONE eligibility predicate for
   // every report-derived section (homework, feedback, grades, level,
@@ -490,7 +720,7 @@ export function buildParentPortalSnapshotForStudent(
     return Boolean(iso) && iso <= todayStr;
   };
   const isEligiblePastLesson = (l: Lesson): boolean =>
-    l.status === 'completed' &&
+    status34(l) === 'completed' &&
     isPastLessonDate(l) &&
     !isLessonBeforeStudentJoinedGroup(l, student);
   const isEligibleReportedLesson = (l: Lesson): boolean =>
@@ -514,7 +744,7 @@ export function buildParentPortalSnapshotForStudent(
     // X-P1-5: a group lesson completed before the student joined the group
     // is not theirs — it must not count as 'present' (or absent/late) here.
     // Private lessons name the student explicitly and are never bounded.
-    .filter((l) => l.report && isPastLessonDate(l) && !isLessonBeforeStudentJoinedGroup(l, student) && (l.status === 'completed' || l.status === 'cancelled'))
+    .filter((l) => l.report && isPastLessonDate(l) && !isLessonBeforeStudentJoinedGroup(l, student) && (status34(l) === 'completed' || status34(l) === 'cancelled'))
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
   // P3-45: no recorded entry for this student = UNKNOWN, never a
   // default 'present' shown to parents. Unknown lessons are left
@@ -522,14 +752,11 @@ export function buildParentPortalSnapshotForStudent(
   const resolveAttendance = (l: Lesson): 'present' | 'absent' | 'late' | null => {
     const status =
       l.report?.studentAttendance?.[student.id] ||
-      (l.studentId === student.id ? l.report?.attendanceStatus : undefined);
-    if (status === 'absent') return 'absent';
-    if (status === 'late') return 'late';
-    if (status === 'present') return 'present';
-    return null;
+      (id34(l.studentId) === id34(student.id) ? l.report?.attendanceStatus : undefined);
+    return attendance34(status);
   };
   for (const l of counted) {
-    if (l.status === 'cancelled') {
+    if (status34(l) === 'cancelled') {
       cancelled += 1;
       continue;
     }
@@ -541,7 +768,7 @@ export function buildParentPortalSnapshotForStudent(
   // A7 (sixth-pass 2026-12-07): up to 20 recent attendance entries
   // (was 5) — the page shows the newest 5 + a show-all toggle, and the
   // rules already allow attendance.last ≤ 20.
-  for (const l of counted.filter((x) => x.status !== 'cancelled')) {
+  for (const l of counted.filter((x) => status34(x) !== 'cancelled')) {
     const status = resolveAttendance(l);
     if (!status) continue;
     last.push({
@@ -598,8 +825,7 @@ export function buildParentPortalSnapshotForStudent(
       (x) =>
         lessonKey(x) > lessonKey(l) &&
         resolveAttendance(x) !== 'absent' &&
-        (x.report?.studentHomeworkDone?.[student.id] === 'yes' ||
-          x.report?.studentHomeworkDone?.[student.id] === 'no' ||
+        (done34(x.report?.studentHomeworkDone?.[student.id]) !== null ||
           validGrade(x.report?.studentHomeworkGrade?.[student.id]) !== null)
     );
     // Title == written text (the common report-save shape) publishes ONE
@@ -616,7 +842,7 @@ export function buildParentPortalSnapshotForStudent(
       shortId: l.report?.onlineHomeworkShortId
         ? String(l.report.onlineHomeworkShortId)
         : null,
-      done: checking?.report?.studentHomeworkDone?.[student.id] === 'yes',
+      done: done34(checking?.report?.studentHomeworkDone?.[student.id]) === true,
       upcoming: !checking,
       grade: validGrade(checking?.report?.studentHomeworkGrade?.[student.id])
     });
@@ -639,7 +865,7 @@ export function buildParentPortalSnapshotForStudent(
     );
     const upcoming = (projected || [])
       .filter((l) => {
-        if (!isLessonForStudent(l, student) || l.status !== 'scheduled' || !l.date) return false;
+        if (goneFlag34(l) || !isLessonForStudent(l, student) || status34(l) !== 'scheduled' || !l.date) return false;
         // #29: normalized date + parsed minutes — a today lesson at
         // "3:00 PM" is upcoming at 09:00, not already past.
         const lessonDate = normalizeDateToISO(l.date) || l.date;
@@ -648,7 +874,7 @@ export function buildParentPortalSnapshotForStudent(
         // Biweekly off-week: a projected group lesson is not this
         // student's next lesson. Their own 1:1 lesson and explicit
         // attendance snapshot membership always count.
-        if (l.studentId === student.id) return true;
+        if (id34(l.studentId) === id34(student.id)) return true;
         if (l.report?.studentAttendance?.[student.id] !== undefined
           || (l as any).attendance?.[student.id] !== undefined) return true;
         return isStudentMatchingLessonWeek(student.scheduleRecurrence, lessonDate);
@@ -682,7 +908,7 @@ export function buildParentPortalSnapshotForStudent(
       const slotDate = slot ? (slot.date || nextDateForWeekday(slot.day, slot.time, now)) : null;
       const groupRecurrence = (group as any).scheduleRecurrence;
       const shiftedSlotDate = slotDate && !isStudentMatchingLessonWeek(student.scheduleRecurrence, slotDate)
-        && (!groupRecurrence || groupRecurrence === 'weekly')
+        && (!groupRecurrence || normalizeScheduleRecurrence(groupRecurrence) === 'weekly') // Round27 variant
         ? (() => { const d = new Date(`${slotDate}T00:00:00`); d.setDate(d.getDate() + 7); return toLocalDateStr(d); })()
         : slotDate;
       if (slot && shiftedSlotDate && isStudentMatchingLessonWeek(student.scheduleRecurrence, shiftedSlotDate)) {
@@ -725,7 +951,7 @@ export function buildParentPortalSnapshotForStudent(
     .filter((l) => isEligiblePastLesson(l))
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0))[0];
   const anchorLesson =
-    newestCompleted || counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
+    newestCompleted || counted.find((l) => status34(l) !== 'cancelled') || firstUpcoming || null;
   const safeCycleResolution = (
     l: Lesson
   ): ReturnType<typeof resolveLessonCycleNumber> | null => {
@@ -741,7 +967,7 @@ export function buildParentPortalSnapshotForStudent(
   // package price minus partial payments/discounts) — NOT one lesson's
   // slice. When no due cycle exists (e.g. mid-cycle, nothing billed yet),
   // the PP-F fallback below applies — never a stale lesson detail.
-  let paymentStatus: string = student.paymentStatus || 'pending';
+  let paymentStatus: string = tok34(student.paymentStatus) || 'pending';
   let amountDue = 0;
   const byDateDesc = [...studentLessons].sort((a, b) =>
     lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0
@@ -755,6 +981,10 @@ export function buildParentPortalSnapshotForStudent(
   // currentCycleHasBillable: the PP-F fallback found unpaid completed
   // lessons in the CURRENT cycle (the cycle has started).
   let hasDueCycle = false;
+  // Sparse-unnumbered guard: a due cycle whose boundary is ambiguous
+  // (needsSessionNumberReview) must not ask the parent for money that
+  // may not be due yet — withheld below, Finance still flags it.
+  let hasSessionReviewCycle = false;
   let currentCycleHasBillable = false;
   // A3 (sixth-pass 2026-12-07): sum of the due cycles' amountPaid, for
   // payment.cyclePaid below. currentCycleFullyPaid is set by the PP-F
@@ -780,7 +1010,7 @@ export function buildParentPortalSnapshotForStudent(
         groups || [],
         lessons || [],
         payments
-      ).filter((c) => c.studentId === student.id);
+      ).filter((c) => id34(c.studentId) === id34(student.id));
       // N9-F10 + review 2026-12-15 P3-44: amountDue AND cyclePaid are
       // both CURRENT-group scoped — old-group historical cycles
       // (due_hist_*) priced the old group, not this cycle, while
@@ -793,18 +1023,25 @@ export function buildParentPortalSnapshotForStudent(
       const currentDueCycles = dueCycles
         .filter((c) => !currentGroupId || c.groupId === currentGroupId);
       if (currentDueCycles.length > 0) {
-        hasDueCycle = true;
+        // Ambiguous-boundary cycles contribute paid/discount/gross
+        // facts but NEVER an amountDue to the parent, and setting
+        // cycleAmount (even 0) keeps the PP-F fallback from
+        // re-deriving the same ambiguous amount below.
+        const payableDueCycles = currentDueCycles
+          .filter((c) => !c.needsSessionNumberReview);
+        hasSessionReviewCycle = payableDueCycles.length < currentDueCycles.length;
+        hasDueCycle = payableDueCycles.length > 0;
         dueCyclePaidSum = currentDueCycles
-          .reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
+          .reduce((sum, c) => sum + money34(c.amountPaid), 0);
         dueCycleDiscountSum = currentDueCycles
-          .reduce((sum, c) => sum + Math.max(0, Number(c.discountAmount) || 0), 0);
+          .reduce((sum, c) => sum + Math.max(0, money34(c.discountAmount)), 0);
         dueCycleGrossSum = currentDueCycles.reduce((sum, c) => sum + (
-          Number(c.originalAmountDue) > 0
-            ? Number(c.originalAmountDue)
-            : (Number(c.amountDue) || 0) + (Number(c.amountPaid) || 0) + (Number(c.discountAmount) || 0)
+          money34(c.originalAmountDue) > 0
+            ? money34(c.originalAmountDue)
+            : money34(c.amountDue) + money34(c.amountPaid) + money34(c.discountAmount)
         ), 0);
-        cycleAmount = currentDueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
-        paymentStatus = currentDueCycles.some((c) => (c.amountPaid || 0) > 0)
+        cycleAmount = payableDueCycles.reduce((sum, c) => sum + money34(c.amountDue), 0);
+        paymentStatus = currentDueCycles.some((c) => money34(c.amountPaid) > 0)
           ? 'partial'
           : 'pending';
       }
@@ -830,17 +1067,17 @@ export function buildParentPortalSnapshotForStudent(
     const anchorRes = anchorLesson ? safeCycleResolution(anchorLesson) : null;
     if (anchorRes) {
       const inCurrentCycle = (l: Lesson): boolean => {
-        if (l.deleted || l.status === 'cancelled') return false;
+        if (goneFlag34(l) || status34(l) === 'cancelled') return false;
         const res = safeCycleResolution(l);
         return !!res && !res.isExcluded && res.cycleIndex === anchorRes.cycleIndex;
       };
       const paidIds = new Set<string>();
       if (payments) {
         for (const p of payments) {
-          if (!p || p.deleted || p.studentId !== student.id) continue;
-          if (p.status !== 'paid' && p.status !== 'exempted' && p.paymentType !== 'exemption') continue;
-          (p.lessonIds || []).forEach((id) => paidIds.add(id));
-          if (p.lessonId) paidIds.add(p.lessonId);
+          if (!p || goneFlag34(p) || id34(p.studentId) !== id34(student.id)) continue;
+          if (status34(p) !== 'paid' && status34(p) !== 'exempted' && tok34(p.paymentType) !== 'exemption') continue;
+          (p.lessonIds || []).forEach((id) => paidIds.add(id34(id)));
+          if (p.lessonId) paidIds.add(id34(p.lessonId));
         }
       }
       // R1-4: a paid bundle record settles its WHOLE cycle — a mid-cycle
@@ -857,10 +1094,12 @@ export function buildParentPortalSnapshotForStudent(
       const isPaidForStudent = (l: Lesson): boolean => {
         if (settledPaidIds.has(l.id)) return true;
         // Same effective rule as Finance: offline auto-paid and
-        // report-card paid settle the lesson; explicit unpaid sticks.
+        // report-card paid settle the lesson; explicit unpaid sticks;
+        // a groupless paid-on-0 stamp settles nothing.
+        if (isGrouplessPaidOnZeroLesson(l, student.id)) return false;
         return isLessonEffectivelyPaidForStudent(l, student.id, {
           group,
-          hasPrice: perSession > 0 || Number(l.amountDue) > 0,
+          hasPrice: perSession > 0 || money34(l.amountDue) > 0,
         });
       };
       // P3-45 assessed (review 2026-12-15): missing entry defaults to
@@ -876,7 +1115,7 @@ export function buildParentPortalSnapshotForStudent(
           l.report?.studentAttendance?.[student.id] ||
           l.report?.attendanceStatus ||
           'present';
-        return att !== 'absent';
+        return attendance34(att) !== 'absent';
       };
       // Review 15 #1 + Review17 #5: billing uses the SAME eligibility
       // as every other portal section (not pre-join, not future-dated)
@@ -885,10 +1124,14 @@ export function buildParentPortalSnapshotForStudent(
       // exempted lesson/entry still owes nothing.
       const isBillingEligible = (l: Lesson): boolean => {
         if (!isEligiblePastLesson(l) || !isAttended(l)) return false;
-        if (l.paymentStatus === 'exempted') return false;
         const entry: any = (l.studentPayments as any)?.[student.id]
           || (l.report?.studentPayments as any)?.[student.id];
-        return (entry?.paymentStatus || entry?.status) !== 'exempted';
+        const entryStatus = tok34(entry?.paymentStatus || entry?.status);
+        if (entryStatus === 'exempted') return false;
+        // A stale top-level 'exempted' stamp does not settle a student
+        // with an explicit unpaid entry (Finance due-cycle parity).
+        if (tok34(l.paymentStatus) === 'exempted' && !entryStatus) return false;
+        return true;
       };
       const completed = studentLessons
         .filter(inCurrentCycle)
@@ -899,7 +1142,7 @@ export function buildParentPortalSnapshotForStudent(
       // Candidates span every cycle so credit allocates
       // chronologically, never stealing an earlier cycle's cover.
       const advanceCandidates = studentLessons
-        .filter((l) => !l.deleted && l.status !== 'cancelled')
+        .filter((l) => !goneFlag34(l) && status34(l) !== 'cancelled')
         .filter(isBillingEligible)
         .filter((l) => !isPaidForStudent(l))
         .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
@@ -914,14 +1157,14 @@ export function buildParentPortalSnapshotForStudent(
       // FIX165: future-cycle remainder cash (pending record, money
       // paid, no lessons) nets off this cycle like Finance links it.
       const remainderCash = (payments || [])
-        .filter((p) => p && !p.deleted && p.studentId === student.id
-          && ['pending', 'not_yet'].includes(String(p.status || ''))
-          && (Number(p.amountPaid) || 0) > 0
+        .filter((p) => p && !goneFlag34(p) && id34(p.studentId) === id34(student.id)
+          && ['pending', 'not_yet'].includes(status34(p))
+          && money34(p.amountPaid) > 0
           && (p.lessonDates || []).length === 0
           && ![...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
             .some((id) => id && !id.startsWith('virtual_'))
           && (!p.groupId || !group?.id || p.groupId === group.id))
-        .reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0);
+        .reduce((sum, p) => sum + money34(p.amountPaid), 0);
       if (billable.length > 0) {
         // W2: the current cycle has started (billable completed lessons)
         // — this is the fact the 'upfront' cycleDue rule reuses.
@@ -935,7 +1178,7 @@ export function buildParentPortalSnapshotForStudent(
         const entryPaidOf = (l: Lesson): number => {
           const e: any = (l.studentPayments as any)?.[student.id]
             || (l.report?.studentPayments as any)?.[student.id];
-          return Math.max(0, Number(e?.amountPaid ?? e?.amount ?? 0) || 0);
+          return Math.max(0, money34(e?.amountPaid ?? e?.amount));
         };
         const paidCompletedCount = completed.length - billable.length;
         const partialPaidOnBillable = billable.reduce((sum, l) => sum + entryPaidOf(l), 0);
@@ -1006,10 +1249,10 @@ export function buildParentPortalSnapshotForStudent(
     // and due then add up instead of mixing two cycles of debt with
     // one cycle of fee. Mid-cycle (nothing due yet) it stays the
     // current cycle's price.
-    cycleTotal = hasDueCycle && dueCycleGrossSum > 0
+    cycleTotal = (hasDueCycle || hasSessionReviewCycle) && dueCycleGrossSum > 0
       ? dueCycleGrossSum
       : cyclePricing.amountDue;
-    cyclePaid = hasDueCycle
+    cyclePaid = hasDueCycle || hasSessionReviewCycle
       // N9-F10: never show more paid than the displayed total costs.
       ? Math.min(cycleTotal, Math.max(0, dueCyclePaidSum))
       : fallbackCyclePaid > 0
@@ -1019,7 +1262,9 @@ export function buildParentPortalSnapshotForStudent(
           ? cycleTotal
           : 0;
     // Review19 #35: fee − discount − paid = due must hold on screen.
-    cycleDiscount = hasDueCycle
+    // (Session-review cycle: due is withheld at 0 on purpose, so the
+    // identity intentionally does not demand the ambiguous remainder.)
+    cycleDiscount = hasDueCycle || hasSessionReviewCycle
       ? Math.min(cycleTotal, Math.max(0, dueCycleDiscountSum))
       : 0;
   }
@@ -1140,7 +1385,7 @@ export function buildParentPortalSnapshotForStudent(
       // A homework grade only counts when the homework was actually done —
       // the modal strips stale grades at save, and this guard covers any
       // report saved before that strip existed.
-      if (l.report?.studentHomeworkDone?.[student.id] === 'yes') {
+      if (done34(l.report?.studentHomeworkDone?.[student.id]) === true) {
         const g = validGrade(l.report?.studentHomeworkGrade?.[student.id]);
         if (g !== null) {
           homeworkGrades.push({ date: l.date, title: l.title || '', grade: g });
@@ -1162,11 +1407,11 @@ export function buildParentPortalSnapshotForStudent(
     const newest = withLevel[0];
     const perf = newest.report!.studentPerformance![student.id]!;
     level = {
-      current: String(perf.level),
+      current: tok34(perf.level) || String(perf.level),
       date: newest.date,
       trend: withLevel
         .slice(0, 4)
-        .map((l) => LEVEL_TO_SCORE[String(l.report!.studentPerformance![student.id]!.level)] || 0)
+        .map((l) => LEVEL_TO_SCORE[tok34(l.report!.studentPerformance![student.id]!.level)] || 0)
         .filter((v) => v > 0)
         .reverse()
     };
@@ -1175,13 +1420,13 @@ export function buildParentPortalSnapshotForStudent(
       // Numeric 0-10 slider ratings win; legacy qualitative values are
       // rescaled ×2 (5→10, 4→8, 3→6, 2→4) so old reports keep rendering
       // on the same 0-10 scale.
-      const numeric = (perf as any)[`${key}Score`];
-      if (typeof numeric === 'number' && Number.isFinite(numeric) && numeric >= 0 && numeric <= 10) {
+      const numeric = num34((perf as any)[`${key}Score`]);
+      if (numeric !== undefined && numeric >= 0 && numeric <= 10) {
         mapped.push({ key, value: numeric });
         continue;
       }
       const raw = (perf as any)[key];
-      const value = typeof raw === 'string' ? SKILL_VALUE_MAPS[key]?.[raw] : undefined;
+      const value = typeof raw === 'string' ? SKILL_VALUE_MAPS[key]?.[tok34(raw)] : undefined;
       if (typeof value === 'number') mapped.push({ key, value: value * 2 });
     }
     skills = mapped.length > 0 ? mapped : null;
@@ -1244,34 +1489,34 @@ export function buildParentPortalSnapshotForStudent(
     const recordEntries: ParentPortalPaymentHistoryEntry[] = [];
     if (payments) {
       for (const p of payments) {
-        if (!p || p.deleted || p.studentId !== student.id) continue;
+        if (!p || goneFlag34(p) || id34(p.studentId) !== id34(student.id)) continue;
         // A8 (sixth-pass 2026-12-07): partial payments ARE history now
         // (status === 'partial' with amountPaid > 0 only — a 0-amount
         // can never look like a payment). Fully-paid records as before.
-        if (p.status !== 'paid' && p.status !== 'partial') continue;
+        if (status34(p) !== 'paid' && status34(p) !== 'partial') continue;
         // Review 13 #32: zero is never a payment — a 0-amount 'paid'
         // record must not become "last payment: 0 EGP" (partials were
         // already guarded; fully-paid records were not).
-        const recordAmount = Number(p.amountPaid ?? p.amount ?? 0) || 0;
+        const recordAmount = money34(p.amountPaid ?? p.amount);
         if (!(recordAmount > 0)) continue;
         const date = String(p.paidDate || p.createdAt || p.dueDate || '').slice(0, 10);
         if (!date) continue;
         // #32: a record covering ONLY cancelled lessons is not payment
         // history for a lesson that never happened.
-        const coveredIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean);
+        const coveredIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].map(id34).filter(Boolean);
         if (
           coveredIds.length > 0 &&
           coveredIds.every((id) => {
-            const covered = studentLessons.find((l) => l.id === id);
-            return covered && covered.status === 'cancelled';
+            const covered = studentLessons.find((l) => id34(l.id) === id);
+            return covered && status34(covered) === 'cancelled';
           })
         ) {
           continue;
         }
         (p.lessonIds || []).forEach((id) => {
-          if (id) coveredLessonIds.add(id);
+          if (id34(id)) coveredLessonIds.add(id34(id));
         });
-        if (p.lessonId) coveredLessonIds.add(p.lessonId);
+        if (p.lessonId) coveredLessonIds.add(id34(p.lessonId));
         // Push 17: record-derived entries carry the record id, the lesson
         // ids the record covers, and the record creation time, so the MCP
         // get_payments_overview tool can return record-level detail and
@@ -1279,7 +1524,7 @@ export function buildParentPortalSnapshotForStudent(
         // only when present — Firestore rejects undefined field values.
         // lessonIds is always an array (possibly empty) per the entry shape.
         const lessonIds = [
-          ...new Set([...(p.lessonIds || []).filter(Boolean), ...(p.lessonId ? [p.lessonId] : [])])
+          ...new Set([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].map(id34).filter(Boolean))
         ];
         recordEntries.push({
           date,
@@ -1290,21 +1535,21 @@ export function buildParentPortalSnapshotForStudent(
           // get_payments_overview tool can return it (entry.status ??
           // 'paid'). Only record-derived entries carry status; report
           // entries below never do.
-          status: p.status,
+          status: status34(p) as typeof p.status,
           ...(p.createdAt ? { createdAt: p.createdAt } : {})
         });
       }
     }
     const reportEntries: ParentPortalPaymentHistoryEntry[] = [];
     for (const l of byDateDesc) {
-      if (l.status === 'cancelled') continue;
+      if (status34(l) === 'cancelled') continue;
       if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
-      if (coveredLessonIds.has(l.id)) continue;
+      if (coveredLessonIds.has(id34(l.id))) continue;
       const detail = l.report?.studentPayments?.[student.id];
-      if (detail && detail.status === 'paid' && (Number(detail.amount) || 0) > 0) {
+      if (detail && tok34(detail.status) === 'paid' && money34(detail.amount) > 0) {
         // Push 17: report-derived entries carry the lesson id so the MCP
         // tool can link the payment back to its lesson.
-        reportEntries.push({ date: l.date, amount: Number(detail.amount) || 0, lessonIds: [l.id] });
+        reportEntries.push({ date: l.date, amount: money34(detail.amount), lessonIds: [l.id] });
       }
     }
     const merged = [...recordEntries, ...reportEntries].sort((a, b) => {
@@ -1315,7 +1560,7 @@ export function buildParentPortalSnapshotForStudent(
     // N9-F9: capture the newest fully-paid entry BEFORE the 5-entry cap
     // below — paymentHistory alone can no longer answer this.
     if (!newestFullyPaidEntry) {
-      const full = merged.find((e) => e.status !== 'partial');
+      const full = merged.find((e) => tok34(e.status) !== 'partial');
       if (full) newestFullyPaidEntry = { date: full.date, amount: full.amount };
     }
     paymentHistory.push(...merged.slice(0, 5));
@@ -1340,10 +1585,10 @@ export function buildParentPortalSnapshotForStudent(
     let total = 0;
     for (const l of reportedDesc) {
       if (resolveAttendance(l) === 'absent') continue;
-      const v = l.report?.studentHomeworkDone?.[student.id];
-      if (v !== 'yes' && v !== 'no') continue;
+      const v = done34(l.report?.studentHomeworkDone?.[student.id]);
+      if (v === null) continue;
       total += 1;
-      if (v === 'yes') done += 1;
+      if (v) done += 1;
       if (total >= 10) break;
     }
     if (total > 0) homeworkCompletion = { done, total };
@@ -1511,7 +1756,9 @@ export function buildParentPortalSnapshotForStudent(
         // mirror completed by the runner reaches parents without waiting
         // for the next teacher save/cancel publish.
         ...(grainRef ? { grainRecordingId: grainRef.grainRecordingId } : {}),
-        grainUrl: isGrainHostUrl(rawUrl) ? rawUrl : grainRef?.grainRecordingUrl || '',
+        grainUrl: isGrainHostUrl(rawUrl) && !hasSecretParam34(rawUrl) ? rawUrl
+          : grainRef?.grainRecordingUrl && isGrainHostUrl(grainRef.grainRecordingUrl) && !hasSecretParam34(grainRef.grainRecordingUrl)
+            ? grainRef.grainRecordingUrl : '',
         ...(providerUrls.youtube ? { youtubeUrl: providerUrls.youtube } : {}),
         ...(providerUrls.dailymotion ? { dailymotionUrl: providerUrls.dailymotion } : {}),
         ...(providerUrls.telegram ? { telegramUrl: providerUrls.telegram } : {}),
@@ -1602,9 +1849,9 @@ export function buildParentPortalSnapshotForStudent(
  * student, via loadStudentSnapshotMirrors) and its tests.
  */
 export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[], maxIds = 20): string[] {
-  const studentLessons = (lessons || []).filter(
-    (l) => !l.deleted && isLessonForStudent(l, student)
-  );
+  const studentLessons = dedupeLessons34((lessons || []).filter(
+    (l) => !goneFlag34(l) && isLessonForStudent(l, student)
+  ));
   const byDateDesc = [...studentLessons].sort((a, b) =>
     lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0
   );
@@ -1613,7 +1860,7 @@ export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesso
     // Prefetch may be a superset of the recordings loop (which applies
     // the full S7-24 eligibility): extra mirror reads are harmless,
     // a missing one would flip-flop the snapshot hash (P7).
-    if (l.status === 'cancelled') continue;
+    if (status34(l) === 'cancelled') continue;
     if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
     // army20 #2: a lesson known only via grainMeta (ids/URLs, report
     // fields empty) is a prefetch candidate too — the publisher emits
@@ -1752,13 +1999,23 @@ export async function publishParentPortalSnapshotForStudentNow(
   onError?: (err: unknown) => void,
   tokenOverride?: string | null,
   // A2: earned certificates — passed through to the builder.
-  certificates?: CertificateRecord[]
+  certificates?: CertificateRecord[],
+  // Team30 #3/#18: re-check publishability after the async build
+  // (archive/delete mid-build must not resurrect the snapshot) and
+  // verify the token against already-loaded docs when available.
+  opts?: {
+    stillPublishable?: () => boolean;
+    knownTokenDocs?: import('../shared/parentPortalToken').ParentPortalTokenDoc[];
+  }
 ): Promise<boolean> {
   // Review20 P2-2: archived = link revoked + snapshot deleted. A
   // force-publish for an archived student (profile "update now", MCP,
   // merge follow-up) must never resurrect a live snapshot behind a
   // token the sweep has not re-revoked yet.
-  if ((student as { status?: string })?.status === 'archived') {
+  // Team7 2026-12-21: deleted = archived for the portal — a deleted
+  // student force-publish resurrected the snapshot the same way.
+  // Round-6: legacy archived:true counts too (see publisher sweep).
+  if (archivedFlag34(student) || goneFlag34(student)) {
     onError?.(new Error('لا يمكن نشر بيانات طالب مؤرشف في البوابة.'));
     return false;
   }
@@ -1772,5 +2029,11 @@ export async function publishParentPortalSnapshotForStudentNow(
     certificates
   );
   snapshot.ownerUid = ownerUid;
-  return publishParentPortalSnapshot(snapshot, onError, tokenOverride);
+  if (opts?.stillPublishable && !opts.stillPublishable()) {
+    onError?.(new Error('لا يمكن نشر بيانات طالب مؤرشف في البوابة.'));
+    return false;
+  }
+  return publishParentPortalSnapshot(snapshot, onError, tokenOverride, {
+    knownTokenDocs: opts?.knownTokenDocs
+  });
 }

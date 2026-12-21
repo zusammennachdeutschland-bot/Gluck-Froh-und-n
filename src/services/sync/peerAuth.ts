@@ -52,12 +52,27 @@ async function hmacSha256Hex(key: string, message: string): Promise<string> {
   return Array.from(new Uint8Array(signature), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Review23 round7: the proof message joins fields with ':' — device
+// ids containing ':' made the encoding ambiguous, so a proof minted
+// for responder "a:b" / initiator "c" verified for responder "a" /
+// initiator "b:c" (proof transplant across device pairs). Real device
+// ids (UUID / dev_…) never contain ':' or controls; refuse those ids
+// outright instead of changing the wire format for paired devices.
+function isProofDeviceId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 256
+    && !/[\u0000-\u0020\u007f:]/.test(id);
+}
+
 export async function computePeerAuthProof(args: {
   pairingToken: string;
   nonce: string;
   responderDeviceId: string;
   initiatorDeviceId: string;
 }): Promise<string> {
+  if (typeof args.pairingToken !== 'string' || !args.pairingToken || !isValidPeerAuthNonce(args.nonce)
+    || !isProofDeviceId(args.responderDeviceId) || !isProofDeviceId(args.initiatorDeviceId)) {
+    throw new Error('Invalid peer-auth proof inputs.');
+  }
   return hmacSha256Hex(
     args.pairingToken,
     [PROOF_DOMAIN, args.nonce, args.responderDeviceId, args.initiatorDeviceId].join(':')
@@ -66,10 +81,16 @@ export async function computePeerAuthProof(args: {
 
 /** Constant-time hex comparison (lengths are public: SHA-256 hex). */
 export function peerAuthProofMatches(expected: string, provided: unknown): boolean {
-  if (typeof provided !== 'string' || provided.length !== expected.length) return false;
+  // Round9: empty-vs-empty matched — an absent proof must never verify.
+  if (typeof expected !== 'string' || !expected
+    || typeof provided !== 'string' || provided.length !== expected.length) return false;
+  // R22: hex is case-insensitive — an uppercased proof is the same
+  // proof. Compare lowercased, still constant-time over the length.
+  const e = expected.toLowerCase();
+  const p = provided.toLowerCase();
   let diff = 0;
-  for (let i = 0; i < expected.length; i++) {
-    diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
+  for (let i = 0; i < e.length; i++) {
+    diff |= e.charCodeAt(i) ^ p.charCodeAt(i);
   }
   return diff === 0;
 }
@@ -81,7 +102,8 @@ export async function verifyPeerAuthProof(args: {
   initiatorDeviceId: string;
   proof: unknown;
 }): Promise<boolean> {
-  if (!args.pairingToken || !isValidPeerAuthNonce(args.nonce)) return false;
+  if (typeof args.pairingToken !== 'string' || !args.pairingToken || !isValidPeerAuthNonce(args.nonce)
+    || !isProofDeviceId(args.responderDeviceId) || !isProofDeviceId(args.initiatorDeviceId)) return false;
   const expected = await computePeerAuthProof(args);
   return peerAuthProofMatches(expected, args.proof);
 }

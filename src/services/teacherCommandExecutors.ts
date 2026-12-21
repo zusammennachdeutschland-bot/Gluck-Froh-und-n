@@ -43,6 +43,7 @@
  * loads Firebase/DOM-heavy modules.
  */
 
+import { isDeletedRecord, isArchivedRecord } from '../utils/studentGroupGuards'; // round-34 variant spellings
 import type {
   TeacherCommandDoc,
   TeacherCommandResult,
@@ -72,13 +73,15 @@ import type { AttendanceStatus, FinanceAccount, FinanceTransaction, GradeLevel, 
 // the executor must not keep its own first-account fallback.
 import { resolveFinanceAccountId, appendPaymentHistory } from './financeService';
 import type { BulkPublishResult } from '../shared/bulkPublish';
-import { getDayNumber, NUM_TO_SHORT_DAY, weekdayMoveDeltaDays, isDateMatchingGroupRecurrence, projectStandingGroupSlotsForDate, alignStudentRecurrenceForGroup, getGroupScheduleSlots, isPhantomLesson } from '../utils/scheduleUtils';
+import { getDayNumber, NUM_TO_SHORT_DAY, weekdayMoveDeltaDays, isDateMatchingGroupRecurrence, projectStandingGroupSlotsForDate, alignStudentRecurrenceForGroup, getGroupScheduleSlots, isPhantomLesson, normalizeScheduleRecurrence } from '../utils/scheduleUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { toEnglishGroupName, hasArabicText } from '../utils/nameUtils';
 import type { LessonCycleOptions, LessonCycleResolution } from '../utils/lessonUtils';
-import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
+import { countStudentAttendanceForCertificate, decideCertificateAttendance } from '../utils/certificateUtils';
+import { getCertificateDefaultText } from '../data/certificateTypes';
+import { getTeacherEnglishName, getTeacherArabicName, TEACHER_BRAND_NAME, TEACHER_BRAND_NAME_AR } from '../utils/teacherUtils';
 import type { CertificateRecord } from '../types';
 import type { AdvanceFifoAllocationInput, AdvanceFifoAllocationResult, DuePaymentCycle } from '../utils/paymentUtils';
 import { DEFAULT_HOMEWORK_QUESTION_TYPES, GRAMMAR_HOMEWORK_QUESTION_TYPES, VERB_HOMEWORK_QUESTION_TYPES, type HomeworkAssignment, type HomeworkContentSource, type HomeworkQuestionType, type HomeworkSubmission } from '../shared/homeworkTypes';
@@ -86,7 +89,11 @@ import { resolveVerbsFromSelection, verbEntryToLernstudioItem } from '../shared/
 import { getGrammarLessonExercises, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
 import type { LernstudioItem, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
 import type { PendingDispatchMessage } from '../utils/whatsappQueueUtils';
-import { getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
+import {
+  comparePortalTokenDocsByCreatedDesc,
+  getFamilyStudentIds,
+  type ParentPortalTokenDoc
+} from '../shared/parentPortalToken';
 // MCP8 A3: the app's own phone normalizer (contactsStandardizer — the
 // audit pin said phoneUtils, but the function lives here; AddStudentModal
 // imports it from this module) + the username helpers from phoneUtils.
@@ -286,7 +293,10 @@ export interface TeacherCommandServiceOverrides {
     entry: Omit<PendingDispatchMessage, 'id' | 'createdAt' | 'status'>,
   ) => PendingDispatchMessage;
   downloadCertificatePDF?: (cert: Partial<CertificateRecord>) => Promise<{ success: boolean; path?: string }>;
-  regenerateParentPortalToken?: (studentId: string) => Promise<string>;
+  regenerateParentPortalToken?: (
+    studentId: string,
+    opts?: { studentStatus?: string | null; studentDeleted?: boolean | null }
+  ) => Promise<string>;
   /**
    * regenerate_portal_link (G3-A, MCP8 portal): read the student's current
    * portal token doc (one doc read by token) and, when there is no local
@@ -298,7 +308,10 @@ export interface TeacherCommandServiceOverrides {
    */
   getParentPortalTokenDoc?: (token: string) => Promise<ParentPortalTokenDoc | null>;
   listLocalParentPortalTokens?: () => Record<string, string>;
-  listParentPortalTokens?: (ownerUid: string) => Promise<ParentPortalTokenDoc[]>;
+  listParentPortalTokens?: (
+    ownerUid: string,
+    opts?: { activeOnly?: boolean; limit?: number }
+  ) => Promise<ParentPortalTokenDoc[]>;
   getCurrentHomeworkOwnerUid?: () => string | null;
   /**
    * Ask the portal snapshot publisher for a republish pass after a
@@ -350,6 +363,8 @@ export interface TeacherCommandServiceOverrides {
 }
 
 /** The `app` escape hatch may carry test/listener-provided overrides. */
+// Round-9: legacy archived:true (status left 'active') is archived
+// too — archived = does not exist, on every command path.
 function getOverrides(ctx: TeacherCommandContext): TeacherCommandServiceOverrides {
   const app = (ctx as { app?: unknown }).app as
     | { teacherCommandServices?: TeacherCommandServiceOverrides }
@@ -523,7 +538,7 @@ function addDaysToDateStr(dateStr: string, days: number): string {
  * deleted to make room for the original lesson moving into its slot.
  */
 function isFreshLesson(l: Lesson): boolean {
-  if (!l || l.deleted) return false;
+  if (!l || isDeletedRecord(l)) return false;
   if (l.status !== 'scheduled') return false;
   const report = l.report as { attendanceStatus?: unknown; teacherNotes?: unknown; homeworkTitle?: unknown; quizScore?: unknown } | undefined;
   if (report && (report.attendanceStatus || report.teacherNotes || report.homeworkTitle || report.quizScore !== undefined)) return false;
@@ -562,15 +577,15 @@ function fail(message: string): TeacherCommandResult {
 }
 
 function findStudent(ctx: TeacherCommandContext, id: string): Student | undefined {
-  return ctx.students.find((s) => s.id === id && !s.deleted);
+  return ctx.students.find((s) => s.id === id && !isDeletedRecord(s));
 }
 
 function findGroup(ctx: TeacherCommandContext, id: string): Group | undefined {
-  return ctx.groups.find((g) => g.id === id && !g.deleted);
+  return ctx.groups.find((g) => g.id === id && !isDeletedRecord(g));
 }
 
 function findLesson(ctx: TeacherCommandContext, id: string): Lesson | undefined {
-  return ctx.lessons.find((l) => l.id === id && !l.deleted);
+  return ctx.lessons.find((l) => l.id === id && !isDeletedRecord(l));
 }
 
 /* ------------------------------------------------------------------ */
@@ -619,10 +634,10 @@ async function execPromoteStudents(
   // students agree on one next grade; mixed grades are never guessed).
   const nextGradesByGroup = new Map<string, Set<string>>();
   for (const student of ctx.students) {
-    if (student.deleted || except.has(student.id)) continue;
+    if (isDeletedRecord(student) || except.has(student.id)) continue;
     // P1: archived students are never promoted — the confirmation card
     // counts non-archived students only, so the executor must agree.
-    if (student.status === 'archived') {
+    if (isArchivedRecord(student)) {
       skippedArchived++;
       continue;
     }
@@ -661,7 +676,7 @@ async function execPromoteStudents(
   const mixedGroups: string[] = [];
   for (const [groupId, nextSet] of nextGradesByGroup) {
     const group = findGroup(ctx, groupId);
-    if (!group || group.status === 'archived') continue;
+    if (!group || isArchivedRecord(group)) continue;
     if (nextSet.size !== 1) {
       mixedGroups.push(group.name);
       continue;
@@ -724,7 +739,7 @@ async function execChangeGroupTime(
   const group = findGroup(ctx, groupId);
   if (!group) return fail('المجموعة غير موجودة.');
   // Review20 pass3 core #3: archived group — same refusal as add_lesson/edit_group.
-  if (group.status === 'archived') return fail('لا يمكن تغيير موعد مجموعة مؤرشفة.');
+  if (isArchivedRecord(group)) return fail('لا يمكن تغيير موعد مجموعة مؤرشفة.');
   const todayStr = todayLocalDateStr();
 
   // Review20 pass5 core #1 — MOVE semantics. The tool promises changing
@@ -776,7 +791,7 @@ async function execChangeGroupTime(
   //    Planned up front from the authoritative snapshot, then applied in
   //    date order so every storage write is awaited before the next step.
   const beforeWithTombstones = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? [];
-  const before = beforeWithTombstones.filter((l) => l && !l.deleted);
+  const before = beforeWithTombstones.filter((l) => l && !isDeletedRecord(l));
   const futureGroupLessons = before.filter(
     (l) => l.groupId === group.id && l.status === 'scheduled' && l.date >= todayStr,
   );
@@ -813,7 +828,10 @@ async function execChangeGroupTime(
   // (weekdayMoveDeltaDays), and the past-avoidance step is +14, not
   // +7 (which would flip parity again). The recurrence label itself
   // never flips, so group/student/lesson recurrence stay consistent.
-  const isBiweekly = group.scheduleRecurrence === 'biweekly_a' || group.scheduleRecurrence === 'biweekly_b';
+  // Round-28: dirty ' Biweekly_A ' read as weekly — the +7
+  // past-avoidance flipped parity and the biweekly note vanished.
+  const groupRecurrence = normalizeScheduleRecurrence(group.scheduleRecurrence);
+  const isBiweekly = groupRecurrence === 'biweekly_a' || groupRecurrence === 'biweekly_b';
   let moveDeltaDays = 0;
   if (moveFromWeekday !== null) {
     moveDeltaDays = weekdayMoveDeltaDays(moveFromWeekday, weekday, group.scheduleRecurrence);
@@ -1036,7 +1054,7 @@ async function execChangeGroupTime(
   // 4. Verify against the authoritative list: no future SCHEDULED lesson may
   //    sit on a time the group no longer holds, and no slot may hold two
   //    lessons.
-  const after = (ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? []).filter((l) => l && !l.deleted);
+  const after = (ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? []).filter((l) => l && !isDeletedRecord(l));
   const leftovers = after.filter(
     (l) => l.groupId === group.id && l.status === 'scheduled' && l.date >= todayStr && !slotMatches(l) && !isManualMakeup(l),
   );
@@ -1068,7 +1086,7 @@ async function execChangeGroupTime(
   //    event is UPDATED (same event). Nothing is ever created twice.
   let zoomNote = '';
   let calendarNote = '';
-  const isOnline = group.type === 'online' && !isMeetGroup(group);
+  const isOnline = normLessonType(group.type) === 'online' && !isMeetGroup(group); // round-26
   if (isOnline) {
     const sessions = getGroupWeeklySessions(ctx);
     // Review20 pass5 core #1 (strict half): the series that moves is the
@@ -1082,7 +1100,7 @@ async function execChangeGroupTime(
     // and re-check the weekday of whatever it returns.
     const sourceWeekday = moveFromWeekday ?? weekday;
     const hasSourceSession = sessions.some(
-      (s) => s && !s.deleted && s.groupId === group.id && s.weekday === sourceWeekday,
+      (s) => s && !isDeletedRecord(s) && s.groupId === group.id && s.weekday === sourceWeekday,
     );
     const originalLesson =
       futureGroupLessons
@@ -1125,7 +1143,7 @@ async function execChangeGroupTime(
         weekdayName: EN_DAY_NAMES[weekday],
         standardizedTitle: `${EN_DAY_NAMES[weekday]} - ${time} - ${group.name}`,
         calendarSyncStatus:
-          session.googleCalendarEventId || session.calendarSyncStatus === 'synced' || session.calendarSyncStatus === 'needs_update'
+          session.googleCalendarEventId || normSessionTok(session.calendarSyncStatus) === 'synced' || normSessionTok(session.calendarSyncStatus) === 'needs_update' // round-27 dirty case
             ? 'needs_update'
             : session.calendarSyncStatus,
         updatedAt: Date.now(),
@@ -1152,7 +1170,7 @@ async function execChangeGroupTime(
       } else if (!zoomRes.skipped) {
         zoomNote = ' تحذير: تعذّر نقل اجتماع Zoom — الرابط ما زال على الميعاد القديم. انقله يدويًا من Zoom.';
       }
-      const wasCalendarSynced = Boolean(session.googleCalendarEventId) || session.calendarSyncStatus === 'synced' || session.calendarSyncStatus === 'needs_update';
+      const wasCalendarSynced = Boolean(session.googleCalendarEventId) || normSessionTok(session.calendarSyncStatus) === 'synced' || normSessionTok(session.calendarSyncStatus) === 'needs_update'; // round-27
       if (wasCalendarSynced) {
         const calRes = await syncSessionCalendar(ctx, { session: updatedSession, allSessions: sessionsAfterUpdate });
         if (calRes.ok && calRes.updated) {
@@ -1167,7 +1185,7 @@ async function execChangeGroupTime(
           calendarNote = ' تحذير: تعذّر تحديث Google Calendar — حدّث الحدث يدويًا.';
         }
       }
-    } else if (sessions.some((s) => s && !s.deleted && s.groupId === group.id && s.meetingSource === 'zoom_api')) {
+    } else if (sessions.some((s) => s && !isDeletedRecord(s) && s.groupId === group.id && normSessionTok(s.meetingSource) === 'zoom_api')) { // round-27 dirty case
       // No approved session for the source weekday: say so and leave
       // every other weekday's session exactly where it is.
       zoomNote = ` ملاحظة: لا يوجد اجتماع Zoom مرتبط بيوم ${AR_DAY_NAMES[sourceWeekday]} لهذه المجموعة — لم يتم نقل أي اجتماع آخر، راجع إعدادات Zoom للمجموعة.`;
@@ -1185,7 +1203,7 @@ async function execChangeGroupTime(
       .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === weekday)
       .sort((a, b) => (a.date < b.date ? -1 : 1))[0];
     parts.push(
-      `المجموعة أسبوع/أسبوع (${group.scheduleRecurrence === 'biweekly_a' ? 'أسبوع أ' : 'أسبوع ب'}) وتم الحفاظ على نفس دورة الأسابيع بعد النقل${firstMoved ? ` — أول حصة بعد النقل ${firstMoved.date}` : ''}.`,
+      `المجموعة أسبوع/أسبوع (${groupRecurrence === 'biweekly_a' ? 'أسبوع أ' : 'أسبوع ب'}) وتم الحفاظ على نفس دورة الأسابيع بعد النقل${firstMoved ? ` — أول حصة بعد النقل ${firstMoved.date}` : ''}.`,
     );
   }
   if (deletedDupCount > 0) parts.push(`تم حذف ${deletedDupCount} ${deletedDupCount === 1 ? 'حصة' : 'حصص'} مكررة من الميعاد الجديد.`);
@@ -1318,7 +1336,7 @@ async function execRecordPayment(
   }
   const student = findStudent(ctx, studentId);
   if (!student) return fail('الطالب غير موجود.');
-  if (student.status === 'archived') return fail(`الطالب ${student.name} مؤرشف — لا يمكن تسجيل دفع له.`);
+  if (isArchivedRecord(student)) return fail(`الطالب ${student.name} مؤرشف — لا يمكن تسجيل دفع له.`);
   const group = findGroup(ctx, student.groupId);
   const groupId = group?.id ?? student.groupId;
   const groupName = group?.name ?? '';
@@ -1341,7 +1359,7 @@ async function execRecordPayment(
   );
   const hasOpenDebt = ctx.payments.some(
     (p) =>
-      !p.deleted &&
+      !isDeletedRecord(p) &&
       p.studentId === student.id &&
       (p.status === 'pending' || p.status === 'partial' || p.status === 'due' || p.status === 'not_paid') &&
       (p.amountDue ?? 0) - (p.amountPaid ?? 0) - (p.discountAmount ?? 0) > 0,
@@ -1365,7 +1383,7 @@ async function execRecordPayment(
   const alreadyRecorded = ctx.payments.find(
     (p) =>
       p &&
-      !p.deleted &&
+      !isDeletedRecord(p) &&
       p.studentId === studentId &&
       (p.status === 'paid' || p.status === 'partial') &&
       Number(p.amountPaid || 0) === amount &&
@@ -1530,14 +1548,14 @@ function resolveHomeworkAudience(
     if (!targetGroup) return { audience: null, error: 'المجموعة غير موجودة.' };
     // G6: archived students are never assigned homework.
     targetStudents = ctx.students.filter(
-      (s) => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup!.id,
+      (s) => !isDeletedRecord(s) && !isArchivedRecord(s) && s.groupId === targetGroup!.id,
     );
   } else if (studentIds && studentIds.length > 0) {
     const found: Student[] = [];
     for (const sid of studentIds) {
       const st = findStudent(ctx, sid);
       if (!st) return { audience: null, error: 'أحد الطلبة المحددين غير موجود.' };
-      if (st.status === 'archived') return { audience: null, error: `الطالب ${st.name} مؤرشف — لا يمكن تكليفه بواجب.` };
+      if (isArchivedRecord(st)) return { audience: null, error: `الطالب ${st.name} مؤرشف — لا يمكن تكليفه بواجب.` };
       found.push(st);
     }
     targetStudents = found;
@@ -1584,7 +1602,7 @@ async function execCreateHomework(
   commandId?: string,
 ): Promise<TeacherCommandResult> {
   const sets = getLernstudioSets(ctx);
-  const set = sets.find((s) => s.id === payload.setId && !s.deleted);
+  const set = sets.find((s) => s.id === payload.setId && !isDeletedRecord(s));
   if (!set) return fail('السيت التعليمي غير موجود.');
   // G1/G7 — the MCP envelope is NO dueDate: the old code wrote
   // deadline = 00:00 on the due day, so the server refused solving on
@@ -1628,7 +1646,7 @@ async function execCreateHomework(
     const prior = services.getLocalAssignments().find(
       (a) => (a as HomeworkAssignment & { createdByCommandId?: string }).createdByCommandId === commandId,
     );
-    if (prior && !prior.deleted && prior.status !== 'deleted') {
+    if (prior && !isDeletedRecord(prior)) { // round-34 status محذوف/deleted covered
       let shareUrl = '';
       try {
         shareUrl = services.buildHomeworkShareUrl(prior);
@@ -1809,7 +1827,7 @@ async function execRescheduleLesson(
     explicitLessons: allLessons,
   });
   const conflict = [...allLessons, ...projected].find((l) => {
-    if (l.deleted || l.id === lesson.id || l.status === 'cancelled' || l.status === 'completed') return false;
+    if (isDeletedRecord(l) || l.id === lesson.id || l.status === 'cancelled' || l.status === 'completed') return false;
     if (isPhantomLesson(l, ctx.students, ctx.groups)) return false; // CROSS165-X1
     if (l.groupId === lesson.groupId && l.date === payload.newDate && normalizeHm(l.time) === normalizeHm(newTime)) return true;
     return checkOverlap(probe, l);
@@ -1842,7 +1860,7 @@ async function execRescheduleLesson(
       (lesson.groupName
         ? ctx.groups.find((g) => g.name && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase())
         : undefined);
-    const isOnlineLesson = lesson.type === 'online' || group?.type === 'online';
+    const isOnlineLesson = normLessonType(lesson.type) === 'online' || normLessonType(group?.type) === 'online'; // round-26
     if (isOnlineLesson && !isMeetGroup(group)) {
       const sessions = getGroupWeeklySessions(ctx);
       const session = resolveActiveWeeklySessionForLesson({
@@ -1926,7 +1944,7 @@ async function execAddStudent(
   if (!group) return fail('المجموعة غير موجودة.');
   // Review20 pass3 core #3: an active student in an archived group vanishes
   // from every active list — refuse like add_lesson/edit_group do.
-  if (group.status === 'archived') return fail('لا يمكن إضافة طالب لمجموعة مؤرشفة.');
+  if (isArchivedRecord(group)) return fail('لا يمكن إضافة طالب لمجموعة مؤرشفة.');
   // A2: the app blocks saving without the certificate (English) name —
   // without it German certificates fall back to Arabic silently.
   const certificateName = asNonEmptyString(payload.certificateName);
@@ -1938,16 +1956,15 @@ async function execAddStudent(
   if (payload.gender !== undefined && payload.gender !== 'male' && payload.gender !== 'female') {
     return fail('النوع غير صحيح — male أو female فقط.');
   }
-  if (
-    payload.scheduleRecurrence !== undefined &&
-    payload.scheduleRecurrence !== 'weekly' &&
-    payload.scheduleRecurrence !== 'biweekly_a' &&
-    payload.scheduleRecurrence !== 'biweekly_b'
-  ) {
+  // Round-28: a dirty-but-real ' Biweekly_B ' normalizes; only
+  // garbage is refused.
+  const payloadRecurrence = payload.scheduleRecurrence === undefined
+    ? undefined : normalizeScheduleRecurrence(payload.scheduleRecurrence);
+  if (payload.scheduleRecurrence !== undefined && !payloadRecurrence) {
     return fail('تكرار الحصص غير صحيح — weekly أو biweekly_a أو biweekly_b فقط.');
   }
   const duplicate = ctx.students.find(
-    (s) => !s.deleted && (s.name || '').trim().toLowerCase() === name.toLowerCase(),
+    (s) => !isDeletedRecord(s) && (s.name || '').trim().toLowerCase() === name.toLowerCase(),
   );
   if (duplicate) return fail(`يوجد طالب بنفس الاسم بالفعل (${duplicate.name}).`);
   // A3: normalize exactly like AddStudentModal — a value that normalizes
@@ -1966,7 +1983,7 @@ async function execAddStudent(
   // group. Core addStudent aligns too; doing it here lets the
   // result message name the alignment honestly.
   const recurrenceAlignment = alignStudentRecurrenceForGroup(
-    payload.scheduleRecurrence,
+    payloadRecurrence || undefined,
     group.scheduleRecurrence
   );
   const created = ctx.addStudent({
@@ -2032,7 +2049,7 @@ async function execPrepareParentReports(
   if (payload.groupId && !findGroup(ctx, payload.groupId)) return fail('المجموعة غير موجودة.');
   const lessons = ctx.lessons.filter(
     (l) =>
-      !l.deleted &&
+      !isDeletedRecord(l) &&
       l.date === dateStr &&
       l.status !== 'cancelled' &&
       (!payload.groupId || l.groupId === payload.groupId),
@@ -2160,15 +2177,15 @@ async function execPrepareParentReports(
       ...Object.keys((lesson as any).attendance || {}),
     ];
     const currentMemberIds = ctx.students
-      .filter((s) => !s.deleted && s.status !== 'archived' && !!lesson.groupId && s.groupId === lesson.groupId)
+      .filter((s) => !isDeletedRecord(s) && !isArchivedRecord(s) && !!lesson.groupId && s.groupId === lesson.groupId)
       .map((s) => s.id);
     const memberIds = new Set(resolveDispatchQueueStudentIds(snapshotIds, currentMemberIds));
     const students = lesson.studentId
       ? ctx.students.filter(
-          (s) => !s.deleted && s.status !== 'archived' && s.id === lesson.studentId,
+          (s) => !isDeletedRecord(s) && !isArchivedRecord(s) && s.id === lesson.studentId,
         )
       : ctx.students.filter(
-          (s) => !s.deleted && s.status !== 'archived' && memberIds.has(s.id),
+          (s) => !isDeletedRecord(s) && !isArchivedRecord(s) && memberIds.has(s.id),
         );
     for (const student of students) {
       if (!(student.parentPhone || '').trim()) noPhoneNames.add(student.name);
@@ -2283,7 +2300,7 @@ async function checkStudentCycleComplete(
   }
   const allLessons = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? [];
   const completed = allLessons
-    .filter((l) => !l.deleted && l.status === 'completed' && l.groupId === group.id)
+    .filter((l) => !isDeletedRecord(l) && l.status === 'completed' && l.groupId === group.id)
     .sort((a, b) =>
       a.date !== b.date
         ? (a.date < b.date ? 1 : -1)
@@ -2324,6 +2341,8 @@ async function execGenerateCertificate(
 ): Promise<TeacherCommandResult> {
   const student = findStudent(ctx, payload.studentId);
   if (!student) return fail('الطالب غير موجود.');
+  // F2: the modal refuses new certificates for archived students.
+  if (isArchivedRecord(student)) return fail(`الطالب ${student.name} مؤرشف — لا يمكن إصدار شهادة جديدة له.`);
   const group = findGroup(ctx, student.groupId);
   // G2-B — attendance counts use the SAME shared helper as the app's own
   // certificate flows (countStudentAttendanceForCertificate): a student
@@ -2339,21 +2358,13 @@ async function execGenerateCertificate(
     null,
     null,
   );
-  const total = presentCount + lateCount + absentCount;
-  const attended = presentCount + lateCount;
-  const attendanceRate = total > 0 ? Math.round((attended / total) * 100) : null;
+  // F2: exact fraction (shared with the one-tap modal) — rounding
+  // minted perfect_attendance at 199/200.
+  const { type, attendanceRate, attended, completed: total } =
+    decideCertificateAttendance({ presentCount, lateCount, absentCount });
   const level = (group?.level || '').trim();
   const grade = (student.grade || '').trim();
   const courseLevel = level || (CEFR_LEVELS.includes(grade) ? grade : '');
-  // Certificate type rule mirrors buildOneTapCertificatePrefill
-  // (CreateCertificateModal): 100% -> perfect_attendance,
-  // >=90% -> excellent_attendance, else achievement.
-  const type =
-    attendanceRate === 100
-      ? 'perfect_attendance'
-      : attendanceRate !== null && attendanceRate >= 90
-        ? 'excellent_attendance'
-        : 'achievement';
   // MCP8 (G2-D): the app's modal REQUIRES a Latin name for de/en
   // certificates (CreateCertificateModal validation) and defaults to
   // 'de'. The old MCP fallback silently switched to Arabic when no
@@ -2366,6 +2377,12 @@ async function execGenerateCertificate(
     return fail(
       'الشهادة بالألمانية أو الإنجليزية تحتاج اسماً باللاتينية — أرسل certificateName (مثال: Ali Ahmed) أو اختر اللغة العربية (language: "ar").',
     );
+  }
+  // F2: an Arabic-script "Latin" name passed the non-empty check,
+  // printed on the German certificate and was persisted as the
+  // student's certificateName. Same bar as validateCertificateForm.
+  if (language !== 'ar' && /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(latinName)) {
+    return fail('اسم الشهادة مكتوب بالعربية — الشهادة الألمانية/الإنجليزية تحتاج الاسم بالحروف اللاتينية (مثال: Ali Ahmed).');
   }
   const recipientName = language === 'ar' ? student.name : latinName;
   // F11 (fourth pass, M2 double-execution guard): the cycle gate does
@@ -2387,12 +2404,27 @@ async function execGenerateCertificate(
     language,
     template: 'classic',
     templateId: 'classic',
-    title: courseLevel ? `Deutschkurs ${courseLevel}` : 'شهادة تقدير',
-    description: `شهادة تقدير للطالب ${student.name}`,
+    // F2: title/description in the certificate's own language (a
+    // German certificate carried an Arabic title + description), and
+    // the teacher's real name for the signature/branding (templates
+    // fell back to a generic 'Lehrkraft').
+    title: courseLevel && language !== 'ar'
+      ? `Deutschkurs ${courseLevel}`
+      : getCertificateDefaultText(type, language).title,
+    description: getCertificateDefaultText(type, language).description,
+    // Team34: brand name, in the certificate's language — never the
+    // generic 'Lehrer/in' placeholder as the signer.
+    teacherName: language === 'ar'
+      ? getTeacherArabicName(getTeacherProfile(ctx), TEACHER_BRAND_NAME_AR)
+      : getTeacherEnglishName(getTeacherProfile(ctx), TEACHER_BRAND_NAME),
+    instructorName: language === 'ar'
+      ? getTeacherArabicName(getTeacherProfile(ctx), TEACHER_BRAND_NAME_AR)
+      : getTeacherEnglishName(getTeacherProfile(ctx), TEACHER_BRAND_NAME),
+    studentCertificateName: (student.certificateName || '').trim() || (language !== 'ar' ? latinName : undefined),
     issueDate: todayLocalDateStr(),
     groupId: group?.id,
     groupName: group?.name,
-    courseOrLevelTitle: courseLevel ? `Deutschkurs ${courseLevel}` : undefined,
+    courseOrLevelTitle: courseLevel && language !== 'ar' ? `Deutschkurs ${courseLevel}` : getCertificateDefaultText(type, language).title,
     gradeOrScore: attendanceRate !== null ? `${attendanceRate}% (${attended}/${total})` : undefined,
     level: courseLevel || undefined,
     ...(commandId ? { createdByCommandId: commandId } : {}),
@@ -2418,7 +2450,9 @@ async function execGenerateCertificate(
   // the student (CreateCertificateModal) — do the same for a name the
   // AI supplied, so the next certificate does not need it again.
   const suppliedName = (payload.certificateName || '').trim();
-  if (suppliedName && suppliedName !== (student.certificateName || '').trim() && ctx.updateStudent) {
+  // F2: an Arabic certificate's supplied name must not overwrite the
+  // saved Latin certificateName.
+  if (language !== 'ar' && suppliedName && suppliedName !== (student.certificateName || '').trim() && ctx.updateStudent) {
     ctx.updateStudent(student.id, { certificateName: suppliedName });
   }
   // F11 (M2): a re-run of the same command reuses the certificate it
@@ -2453,11 +2487,11 @@ async function execMoveStudentToGroup(
   const student = findStudent(ctx, payload.studentId);
   if (!student) return fail('الطالب غير موجود.');
   // M2: an archived student must never be moved.
-  if (student.status === 'archived') return fail(`الطالب ${student.name} مؤرشف — لا يمكن نقله لمجموعة أخرى.`);
+  if (isArchivedRecord(student)) return fail(`الطالب ${student.name} مؤرشف — لا يمكن نقله لمجموعة أخرى.`);
   const group = findGroup(ctx, payload.toGroupId);
   if (!group) return fail('المجموعة المستهدفة غير موجودة.');
   // Review20 pass3 core #3: archived target group (student guard above is not enough).
-  if (group.status === 'archived') return fail('لا يمكن نقل الطالب لمجموعة مؤرشفة.');
+  if (isArchivedRecord(group)) return fail('لا يمكن نقل الطالب لمجموعة مؤرشفة.');
   if (student.groupId === group.id) return fail(`الطالب ${student.name} في مجموعة ${group.name} بالفعل.`);
   // Review20 pass7 core #2: buildMovedStudentRecord aligns an
   // opposite-parity/weekly label to the target biweekly group so the
@@ -2594,7 +2628,7 @@ async function readPortalTokenFamily(
     const list =
       overrides.listParentPortalTokens ??
       (await import('../shared/parentPortalService')).listParentPortalTokens;
-    docs = await list(ownerUid);
+    docs = await list(ownerUid, { activeOnly: true });
   } catch {
     return 'lookup-failed';
   }
@@ -2602,9 +2636,7 @@ async function readPortalTokenFamily(
     (d) => d && d.revoked !== true && getFamilyStudentIds(d).includes(studentId),
   );
   if (active.length === 0) return null;
-  const newest = [...active].sort((a, b) =>
-    String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
-  )[0];
+  const newest = [...active].sort(comparePortalTokenDocsByCreatedDesc)[0];
   return {
     token: newest.token,
     studentIds: getFamilyStudentIds(newest),
@@ -2622,7 +2654,7 @@ async function execRegeneratePortalLink(
   // Review20 P2-2: archived = link revoked + snapshot deleted. Never
   // mint a fresh live token for an archived student (the republish
   // sweep re-revoking it later is racy and may never run).
-  if (student.status === 'archived') {
+  if (isArchivedRecord(student)) {
     return fail(`الطالب ${student.name} مؤرشف — رابط البوابة ملغى ولا يمكن تجديده. فك أرشفته الأول لو رجع.`);
   }
   // G3-A — family-shared token: regenerating here would revoke the ONE
@@ -2662,7 +2694,7 @@ async function execRegeneratePortalLink(
   }
   // The new token is intentionally discarded — the result must never
   // contain it; the teacher opens the portal link from the app.
-  await regen(student.id);
+  await regen(student.id, { studentStatus: student.status, studentDeleted: isDeletedRecord(student) });
   return { ok: true, message: `تم تجديد الرابط الخاص ببورتال الطالب ${student.name}. ${SEND_NEW_PORTAL_LINK_NOTE}` };
 }
 
@@ -3252,7 +3284,7 @@ function getSetsSource(ctx: TeacherCommandContext): LernstudioSet[] | null {
 /** Live sets only — deleted/archived sets are treated as missing (never upserted). */
 function findLiveSet(sets: LernstudioSet[], id: string): LernstudioSet | undefined {
   if (!id) return undefined;
-  return sets.find((s) => s.id === id && !s.deleted && !s.isArchived);
+  return sets.find((s) => s.id === id && !isDeletedRecord(s) && !isArchivedRecord(s));
 }
 
 /**
@@ -3612,7 +3644,7 @@ function linkedRecordIncomeTransactions(
   const legacy = new Set(paymentRecordLessonIds(record).map((id) => `pay_l_${id}`));
   return all.filter(
     (tx) =>
-      !tx.deleted &&
+      !isDeletedRecord(tx) &&
       tx.type === 'income' &&
       (tx.relatedPaymentId === record.id ||
         (tx.relatedPaymentId !== undefined && legacy.has(tx.relatedPaymentId))),
@@ -3786,9 +3818,9 @@ async function clearRecordLessonPaidMarks(
   let cleared = 0;
   for (const lessonId of paymentRecordLessonIds(record)) {
     const lesson = findLesson(ctx, lessonId);
-    if (!lesson || lesson.deleted || lesson.status === 'cancelled') continue;
+    if (!lesson || isDeletedRecord(lesson) || lesson.status === 'cancelled') continue;
     const coveredElsewhere = ctx.payments.some((p) =>
-      p.id !== record.id && !p.deleted && p.studentId === record.studentId
+      p.id !== record.id && !isDeletedRecord(p) && p.studentId === record.studentId
       && p.status === 'paid' && p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption'
       && paymentRecordLessonIds(p).includes(lessonId));
     if (coveredElsewhere) continue;
@@ -3812,7 +3844,7 @@ async function clearRecordLessonPaidMarks(
       },
     };
     const rosterIds = lesson.groupId
-      ? ctx.students.filter((s) => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived').map((s) => s.id)
+      ? ctx.students.filter((s) => s.groupId === lesson.groupId && !isDeletedRecord(s) && !isArchivedRecord(s)).map((s) => s.id)
       : [record.studentId];
     if (!rosterIds.includes(record.studentId)) rosterIds.push(record.studentId);
     const settledCount = rosterIds.filter((id) => {
@@ -3845,7 +3877,7 @@ async function execUpdatePaymentRecord(
   payload: TeacherCommandPayloads['update_payment_record'],
   ctx: TeacherCommandContext,
 ): Promise<TeacherCommandResult> {
-  const record = ctx.payments.find((p) => p.id === payload.recordId && !p.deleted);
+  const record = ctx.payments.find((p) => p.id === payload.recordId && !isDeletedRecord(p));
   if (!record) return fail('سجل الدفع غير موجود.');
   if (payload.paidDate !== undefined && !isValidDateStr(payload.paidDate)) {
     return fail('تاريخ الدفع غير صحيح — استخدم صيغة YYYY-MM-DD.');
@@ -3954,7 +3986,7 @@ async function execUpdatePaymentRecord(
   // The storage dedup may drop a record it considers covered by another
   // paid record — if our edited record did not survive, say so honestly
   // instead of reporting success.
-  if (!saved.some((p) => p.id === record.id && !p.deleted)) {
+  if (!saved.some((p) => p.id === record.id && !isDeletedRecord(p))) {
     return fail('تعذر تعديل سجل الدفع — لم يتم حفظ التعديل.');
   }
   // Fix #2: adjust the linked Finance income by the same amount, after
@@ -4017,7 +4049,7 @@ async function execDeletePaymentRecord(
   payload: TeacherCommandPayloads['delete_payment_record'],
   ctx: TeacherCommandContext,
 ): Promise<TeacherCommandResult> {
-  const record = ctx.payments.find((p) => p.id === payload.recordId && !p.deleted);
+  const record = ctx.payments.find((p) => p.id === payload.recordId && !isDeletedRecord(p));
   if (!record) return fail('سجل الدفع غير موجود أو محذوف بالفعل.');
   const seam = getUpdateFullPaymentsStorage(ctx);
   if (!seam) return fail('تعذر حذف سجل الدفع — مسار التعديل غير متاح.');
@@ -4040,7 +4072,7 @@ async function execDeletePaymentRecord(
   } catch {
     return fail('تعذر حذف سجل الدفع — لم يتم حفظ الحذف.');
   }
-  if (saved.some((p) => p.id === record.id && !p.deleted)) {
+  if (saved.some((p) => p.id === record.id && !isDeletedRecord(p))) {
     return fail('تعذر حذف سجل الدفع — لم يتم حفظ الحذف.');
   }
   const parts = [`تم حذف سجل دفع الطالب ${studentName} (${amount} جنيه، بتاريخ ${date}).`];
@@ -4272,7 +4304,7 @@ function lessonRoster(ctx: TeacherCommandContext, lesson: Lesson): Student[] {
   const byId = new Map<string, Student>();
   const marked = lesson.report?.studentAttendance || {};
   for (const s of ctx.students) {
-    if (s.deleted || s.status === 'archived') continue;
+    if (isDeletedRecord(s) || isArchivedRecord(s)) continue;
     const member = (lesson.groupId && s.groupId === lesson.groupId) || (lesson.studentId && s.id === lesson.studentId);
     if (!member) continue;
     if (marked[s.id] === undefined && lesson.date
@@ -4300,8 +4332,8 @@ async function execCompleteLesson(
   // its lessons never complete/report (and never stamp paid).
   const lessonGroup = lesson.groupId ? ctx.groups.find((g) => g.id === lesson.groupId) : undefined;
   const lessonStudent = lesson.studentId ? ctx.students.find((st) => st.id === lesson.studentId) : undefined;
-  if ((lessonGroup && (lessonGroup as any).status === 'archived')
-    || (lessonStudent && lessonStudent.status === 'archived'))
+  if ((lessonGroup && isArchivedRecord(lessonGroup))
+    || (lessonStudent && isArchivedRecord(lessonStudent)))
     return fail('الحصة دي لطالب أو مجموعة مؤرشفة — لا يمكن حفظ تقريرها.');
   if (lesson.status === 'cancelled') return fail('لا يمكن إكمال حصة ملغاة — ألغِ الإلغاء من التطبيق أولاً إن كانت بالخطأ.');
   // Review20 pass3 core #2: a future lesson has not been taught — completing
@@ -4461,7 +4493,7 @@ async function execPublishPortalSnapshot(
   if (payload.studentId) {
     const student = findStudent(ctx, payload.studentId);
     if (!student) return fail('الطالب غير موجود.');
-    if (student.status === 'archived') return fail('لا يمكن نشر سنابشوت طالب مؤرشف.');
+    if (isArchivedRecord(student)) return fail('لا يمكن نشر سنابشوت طالب مؤرشف.');
     const ok = await publishStudent(student);
     if (!ok) {
       // R1-19: the message promises an automatic retry — request the pass.
@@ -4473,8 +4505,8 @@ async function execPublishPortalSnapshot(
   // all === true: every ACTIVE student with a local portal token (a
   // student with no link yet is skipped, not counted as failed — the
   // link must be created first, exactly like "Alle Daten aktualisieren").
-  const attemptable = ctx.students.filter((s) => !s.deleted && s.status !== 'archived' && getToken(s.id));
-  const skipped = ctx.students.filter((s) => !s.deleted && s.status !== 'archived' && !getToken(s.id)).length;
+  const attemptable = ctx.students.filter((s) => !isDeletedRecord(s) && !isArchivedRecord(s) && getToken(s.id));
+  const skipped = ctx.students.filter((s) => !isDeletedRecord(s) && !isArchivedRecord(s) && !getToken(s.id)).length;
   if (attemptable.length === 0) return fail('لا يوجد طالب له لينك بورتال — أنشئ اللينكات أولاً.');
   const bulkPublish = await resolveBulkPublish(ctx);
   const result = await bulkPublish(attemptable, async (s) => publishStudent(s), {});
@@ -4510,13 +4542,28 @@ async function resolveCycleNumber(
   return (await import('../utils/lessonUtils')).resolveLessonCycleNumber;
 }
 
+/** Round-26: lesson/group type may arrive dirty-cased (' Offline ')
+ * from an MCP payload or stored record — exact compares missed it. */
+function normLessonType(v: unknown): 'online' | 'offline' | undefined {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return t === 'online' || t === 'offline' ? t : undefined;
+}
+
+/** Round-27: session status/source tokens may be dirty-cased
+ * (' Synced ' / ' Zoom_API ') — exact compares in
+ * execChangeGroupTime skipped the calendar needs_update flag,
+ * the calendar sync, and the other-weekday Zoom warning. */
+function normSessionTok(v: unknown): string {
+  return typeof v === 'string' ? v.trim().toLowerCase() : '';
+}
+
 async function execAddLesson(
   payload: TeacherCommandPayloads['add_lesson'],
   ctx: TeacherCommandContext,
 ): Promise<TeacherCommandResult> {
   const group = findGroup(ctx, payload.groupId);
   if (!group) return fail('المجموعة غير موجودة.');
-  if (group.status === 'archived') return fail('لا يمكن إضافة حصة لمجموعة مؤرشفة.');
+  if (isArchivedRecord(group)) return fail('لا يمكن إضافة حصة لمجموعة مؤرشفة.');
   const today = todayLocalDateStr();
   if (payload.date < today) return fail('لا يمكن إضافة حصة في تاريخ ماضٍ.');
   let targetStudent: Student | undefined;
@@ -4526,7 +4573,7 @@ async function execAddLesson(
     if (targetStudent.groupId !== group.id) return fail(`الطالب ${targetStudent.name} ليس في مجموعة ${group.name}.`);
   }
   const durationMinutes = payload.durationMinutes ?? group.lessonDurationMinutes ?? 60;
-  const type = payload.type ?? group.type ?? 'online';
+  const type = normLessonType(payload.type) ?? normLessonType(group.type) ?? 'online'; // round-26 dirty case
   const checkOverlap = await resolveCheckOverlap(ctx);
   const dummy = {
     id: 'mcp_new_lesson',
@@ -4550,7 +4597,7 @@ async function execAddLesson(
     explicitLessons: allLessons,
   });
   const conflict = [...allLessons, ...projected].find((l) => {
-    if (l.deleted || l.status === 'cancelled' || l.status === 'completed') return false;
+    if (isDeletedRecord(l) || l.status === 'cancelled' || l.status === 'completed') return false;
     if (isPhantomLesson(l, ctx.students, ctx.groups)) return false; // CROSS165-X1
     if (l.groupId === group.id && l.date === payload.date && normalizeHm(l.time) === normalizeHm(payload.time)) return true;
     return checkOverlap(dummy, l);
@@ -4618,7 +4665,7 @@ async function execEditGroup(
 ): Promise<TeacherCommandResult> {
   const group = findGroup(ctx, payload.groupId);
   if (!group) return fail('المجموعة غير موجودة.');
-  if (group.status === 'archived') return fail('لا يمكن تعديل مجموعة مؤرشفة.');
+  if (isArchivedRecord(group)) return fail('لا يمكن تعديل مجموعة مؤرشفة.');
   const updates: Partial<Group> = {};
   if (payload.name !== undefined) {
     // Group names are always English: convert an Arabic rename here
@@ -4666,7 +4713,7 @@ async function execEditGroup(
     const todayStr = todayLocalDateStr();
     // Pass8 #2: keep tombstones for projection suppression.
     const allLessonsWithTombstones = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? [];
-    const allLessons = allLessonsWithTombstones.filter((l) => l && !l.deleted);
+    const allLessons = allLessonsWithTombstones.filter((l) => l && !isDeletedRecord(l));
     const projectedCache = new Map<string, Lesson[]>();
     const projectedFor = (dateStr: string): Lesson[] => {
       let rows = projectedCache.get(dateStr);
@@ -4686,7 +4733,7 @@ async function execEditGroup(
     // lesson except completed/cancelled/past — in-progress and
     // quiz/attendance-only locked lessons included. Probe that set.
     const willBeLengthened = (l: Lesson) =>
-      l.groupId === group.id && !l.deleted && l.status !== 'completed' && l.status !== 'cancelled' && l.date >= todayStr;
+      l.groupId === group.id && !isDeletedRecord(l) && l.status !== 'completed' && l.status !== 'cancelled' && l.date >= todayStr;
     const findOccupant = (probe: { id: string; date: string; time: string; durationMinutes: number; groupId: string; status: string }) => {
       const adjust = (l: Lesson): Lesson =>
         willBeLengthened(l) ? { ...l, durationMinutes: newDuration } : l;

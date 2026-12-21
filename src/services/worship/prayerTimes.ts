@@ -79,7 +79,24 @@ export const DEFAULT_CITY_ID = 'cairo';
 export const DEFAULT_CITY: EgyptianCity = EGYPTIAN_CITIES[0];
 
 export function getCityById(cityId: string | null | undefined): EgyptianCity {
-  return EGYPTIAN_CITIES.find((c) => c.id === cityId) || DEFAULT_CITY;
+  // R23 R15: a hand-edited/synced ' ALEXANDRIA ' silently fell back to
+  // Cairo prayer times. Case/space/underscore variants resolve.
+  // R23 R31: the Arabic city name ('الإسكندرية' / 'اسكندرية') from
+  // synced/Boody settings did the same.
+  const key = String(cityId ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  const byId = EGYPTIAN_CITIES.find((c) => c.id === key
+    || c.nameEn.toLowerCase().replace(/\s+/g, '-') === key);
+  if (byId) return byId;
+  const arabicKey = (v: string) => v.trim()
+    .replace(/[ً-ٰٟـ]/g, '')
+    .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/^ال/, '').replace(/\s+/g, ' ');
+  const wanted = arabicKey(String(cityId ?? ''));
+  if (wanted) {
+    const byName = EGYPTIAN_CITIES.find((c) => arabicKey(c.nameAr) === wanted);
+    if (byName) return byName;
+  }
+  return DEFAULT_CITY;
 }
 
 export interface PrayerTimesOptions {
@@ -106,8 +123,45 @@ export interface PrayerDay {
 
 const CAIRO_TZ = 'Africa/Cairo';
 
+// R23 R31: Arabic/Persian-digit numeric strings ('٣', '٧٢٠',
+// '٣١.٢٠٠١') read as NaN via Number() and silently fell back to
+// today/midnight/Cairo.
+const prayerNumber = (v: unknown): number => {
+  if (typeof v === 'number') return v;
+  if (typeof v !== 'string' || !v.trim()) return NaN;
+  return Number(v.trim()
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+    .replace('٫', '.'));
+};
+
+// R23 R33: synced JSON instants arrive as ISO strings / epoch
+// numbers, not Date objects — format/Hijri rendered 00:00 / a fake
+// today for them. Coerce Date | ISO string | date-only | epoch.
+const coerceInstant = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const d = new Date(value >= 1e9 && value <= 4.2e9 ? value * 1000 : value);
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const clean = value.trim().normalize('NFKC')
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+    const dateOnly = normalizeDateStr(clean);
+    if (dateOnly) return cairoInstant(dateOnly, 12 * 60);
+    if (/^\d+(\.\d+)?$/.test(clean)) return coerceInstant(Number(clean));
+    const parsed = new Date(clean);
+    return Number.isFinite(parsed.getTime()) ? parsed : null;
+  }
+  return null;
+};
+
 /** YYYY-MM-DD in Africa/Cairo for an instant. */
 export function cairoDateStr(date: Date = new Date()): string {
+  // Review23 R3: an invalid Date produced 'NaN-NaN-NaN' and crashed
+  // addDaysToDateStr downstream (RangeError) — fall back to today.
+  date = coerceInstant(date) ?? new Date();
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: CAIRO_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
@@ -120,15 +174,59 @@ export function cairoDateStr(date: Date = new Date()): string {
   }
 }
 
-/** dateStr + n days (pure calendar arithmetic on the string). */
-export function addDaysToDateStr(dateStr: string, days: number): string {
+/** Real calendar date only (2026-02-31 is not one). Team36: the
+ * date helpers below used to throw RangeError on junk input or
+ * silently roll an impossible date into the next month, so a
+ * corrupt key crashed the card / labelled the wrong day. */
+export function isRealDateStr(dateStr: unknown): dateStr is string {
+  if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return false;
+  }
   const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1
+    && probe.getUTCDate() === d;
+}
+
+/** R23 R27: canonical YYYY-MM-DD for a stored/synced day key, or
+ * null. Padded (' 2026-12-20 ') and Arabic/Persian-digit
+ * ('٢٠٢٦-١٢-٢٠') keys read as junk everywhere isRealDateStr gated,
+ * so prayer/race/azkar/tasbih fell back to today and wiped or
+ * mis-scored the real day. */
+export function normalizeDateStr(dateStr: unknown): string | null {
+  if (typeof dateStr !== 'string') return null;
+  // R23 R33: fullwidth digits, ZWSP, unicode dashes, slash/dot
+  // separators and single-digit month/day keys read as junk, so
+  // prayer/race/azkar fell back to today (summer offset read 2).
+  // Year-first only — DMY stays ambiguous and unguessed.
+  const clean = dateStr.normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '')
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+    .trim()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[/.]/g, '-');
+  const m = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) return null;
+  const canonical = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  return isRealDateStr(canonical) ? canonical : null;
+}
+
+/** dateStr + n days (pure calendar arithmetic on the string).
+ * Junk/impossible date falls back to Cairo today; junk n to 0. */
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  const base = normalizeDateStr(dateStr) ?? cairoDateStr();
+  // Review23 R6: huge finite n overflowed Date -> toISOString threw.
+  const numDays = prayerNumber(days);
+  const n = typeof numDays === 'number' && Number.isFinite(numDays)
+    ? Math.max(-36600, Math.min(36600, Math.trunc(numDays))) : 0;
+  const [y, m, d] = base.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 }
 
 /** Cairo UTC offset in hours on a civil date (2, or 3 during DST). */
 export function cairoUtcOffsetHours(dateStr: string): number {
-  const [y, m, d] = dateStr.split('-').map(Number);
+  const safe = normalizeDateStr(dateStr) ?? cairoDateStr();
+  const [y, m, d] = safe.split('-').map(Number);
   const probe = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
@@ -147,13 +245,25 @@ export function cairoUtcOffsetHours(dateStr: string): number {
 
 /** Instant of a Cairo wall-clock time (minutes since Cairo midnight). */
 export function cairoInstant(dateStr: string, minutesSinceMidnight: number): Date {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const offsetMs = cairoUtcOffsetHours(dateStr) * 3600000;
-  return new Date(Date.UTC(y, m - 1, d) + minutesSinceMidnight * 60000 - offsetMs);
+  const safe = normalizeDateStr(dateStr) ?? cairoDateStr();
+  // R23 R14: a huge finite minute count overflowed Date into an
+  // Invalid Date that poisoned next/current/countdown. Minutes of a
+  // civil day clamp to that day.
+  const numMinutes = prayerNumber(minutesSinceMidnight);
+  const minutes = typeof numMinutes === 'number' && Number.isFinite(numMinutes)
+    ? Math.max(0, Math.min(1439, numMinutes)) : 0;
+  const [y, m, d] = safe.split('-').map(Number);
+  const offsetMs = cairoUtcOffsetHours(safe) * 3600000;
+  return new Date(Date.UTC(y, m - 1, d) + minutes * 60000 - offsetMs);
 }
 
 /** Minutes since Cairo midnight for an instant (0–1439). */
 export function cairoMinutesOfDay(date: Date = new Date()): number {
+  // Team36: an invalid Date made Intl throw and the catch return
+  // NaN, which rendered as "NaN:NaN" on the card.
+  const instant = coerceInstant(date);
+  if (!instant) return 0;
+  date = instant;
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: CAIRO_TZ, hourCycle: 'h23', hour: 'numeric', minute: 'numeric',
@@ -179,20 +289,53 @@ export function computePrayerTimes(
   dateStr: string,
   options: PrayerTimesOptions = {},
 ): PrayerDay {
-  const safeDateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : cairoDateStr();
+  // Review23: shape alone let 2026-02-31 through — Date rolled it to
+  // Mar 3 while dateStr stayed Feb 31, so callers keyed/labelled the
+  // wrong day. Only real calendar dates pass.
+  const safeDateStr = normalizeDateStr(dateStr) ?? cairoDateStr();
   const city = getCityById(options.cityId);
-  const latitude = typeof options.latitude === 'number' ? options.latitude : city.latitude;
-  const longitude = typeof options.longitude === 'number' ? options.longitude : city.longitude;
-  const asrMethod: AsrMethod = options.asrMethod === 'hanafi' ? 'hanafi' : 'shafi';
+  // R3: NaN/out-of-range explicit coords yielded Invalid Date times.
+  // R23 R27: string coords from synced settings fell back to Cairo
+  // (weather buildWeatherUrl got this fix in R26, prayer did not).
+  const coord = prayerNumber;
+  const rawLat = coord(options.latitude);
+  const rawLon = coord(options.longitude);
+  let latitude = typeof rawLat === 'number'
+    && Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90
+    ? rawLat : city.latitude;
+  let longitude = typeof rawLon === 'number'
+    && Number.isFinite(rawLon) && rawLon >= -180 && rawLon <= 180
+    ? rawLon : city.longitude;
+  // Review23 R22: ' Hanafi ' from synced settings silently fell
+  // back to Shafi Asr.
+  // R23 R31: 'حنفي' from synced settings fell back to Shafi Asr.
+  const asrKey = String(options.asrMethod || '').trim().toLowerCase()
+    .replace(/['’]/g, '');
+  const asrMethod: AsrMethod =
+    asrKey === 'hanafi' || asrKey === 'حنفي' || asrKey === 'الحنفي'
+      ? 'hanafi'
+      : 'shafi';
 
   const [year, month, day] = safeDateStr.split('-').map(Number);
   const params = CalculationMethod.Egyptian();
   params.madhab = asrMethod === 'hanafi' ? Madhab.Hanafi : Madhab.Shafi;
-  const computed = new PrayerTimes(
+  let computed = new PrayerTimes(
     new Coordinates(latitude, longitude),
     new Date(year, month - 1, day, 12),
     params,
   );
+  // Team36: in-range but extreme explicit coords (polar day/night)
+  // yield Invalid Date times that poisoned next/current/countdown
+  // with NaN. Fall back to the city's coords rather than NaN.
+  if (PRAYER_NAMES.some((name) => !Number.isFinite(computed[name].getTime()))) {
+    latitude = city.latitude;
+    longitude = city.longitude;
+    computed = new PrayerTimes(
+      new Coordinates(city.latitude, city.longitude),
+      new Date(year, month - 1, day, 12),
+      params,
+    );
+  }
   const times = {} as Record<PrayerName, Date>;
   for (const name of PRAYER_NAMES) times[name] = computed[name];
 
@@ -240,7 +383,13 @@ export function getNextPrayer(
   now: Date = new Date(),
   options: NextPrayerOptions = {},
 ): NextPrayer {
-  const names = options.includeSunrise === false ? ADHAN_PRAYERS : PRAYER_NAMES;
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
+  // R22: includeSunrise:'false' (synced settings) still counted
+  // down to sunrise.
+  const includeSunrise =
+    options.includeSunrise !== false &&
+    String(options.includeSunrise).trim().toLowerCase() !== 'false';
+  const names = includeSunrise ? PRAYER_NAMES : ADHAN_PRAYERS;
   const todayStr = cairoDateStr(now);
   for (const [dateStr, isTomorrow] of [[todayStr, false], [addDaysToDateStr(todayStr, 1), true]] as const) {
     const day = computePrayerTimes(dateStr, options);
@@ -271,7 +420,13 @@ export function getCurrentPrayer(
   now: Date = new Date(),
   options: NextPrayerOptions = {},
 ): { name: PrayerName; labelAr: string; time: Date; dateStr: string } {
-  const names = options.includeSunrise === false ? ADHAN_PRAYERS : PRAYER_NAMES;
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
+  // R22: includeSunrise:'false' (synced settings) still counted
+  // down to sunrise.
+  const includeSunrise =
+    options.includeSunrise !== false &&
+    String(options.includeSunrise).trim().toLowerCase() !== 'false';
+  const names = includeSunrise ? PRAYER_NAMES : ADHAN_PRAYERS;
   const todayStr = cairoDateStr(now);
   const today = computePrayerTimes(todayStr, options);
   let current: { name: PrayerName; labelAr: string; time: Date; dateStr: string } | null = null;
@@ -291,13 +446,28 @@ export function getCurrentPrayer(
 
 /** "02:14:05" (or "14:05" under an hour when short). Latin digits. */
 export function formatCountdown(ms: number, short = false): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  // R23 R27: string ms rendered 00:00:00; 'false' short flag shortened.
+  const rawMs: unknown = ms;
+  // R23 R30: Arabic-digit / grouped ms strings ('٩٠٠٠٠' / '90,000')
+  // read as NaN and the aria countdown always said 00:01.
+  let numMs: unknown = rawMs;
+  if (typeof rawMs === 'string' && rawMs.trim()) {
+    let t = rawMs.trim()
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+    if (/^[+-]?\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/[,٬]/g, '');
+    else t = t.replace('٫', '.').replace(',', '.');
+    numMs = Number(t);
+  }
+  const totalSeconds = typeof numMs === 'number' && Number.isFinite(numMs)
+    ? Math.max(0, Math.floor(numMs / 1000)) : 0;
+  const isShort = short === true || (short as unknown) === 1
+    || (typeof short === 'string' && ['true', '1'].includes((short as string).trim().toLowerCase()));
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);
   const s = totalSeconds % 60;
   const mm = String(m).padStart(2, '0');
   const ss = String(s).padStart(2, '0');
-  if (short && h === 0) return `${mm}:${ss}`;
+  if (isShort && h === 0) return `${mm}:${ss}`;
   return `${String(h).padStart(2, '0')}:${mm}:${ss}`;
 }
 
@@ -306,7 +476,17 @@ export function formatCountdown(ms: number, short = false): string {
  * its accessible name changed — and could re-announce — every
  * second while focused; minute granularity keeps the meaning). */
 export function formatCountdownMinutes(ms: number): string {
-  const totalMinutes = Math.max(1, Math.ceil(Math.max(0, ms) / 60000));
+  const rawMs: unknown = ms;
+  let numMs: unknown = rawMs;
+  if (typeof rawMs === 'string' && rawMs.trim()) {
+    let t = rawMs.trim()
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+    if (/^[+-]?\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/[,٬]/g, '');
+    else t = t.replace('٫', '.').replace(',', '.');
+    numMs = Number(t);
+  }
+  const totalMinutes = typeof numMs === 'number' && Number.isFinite(numMs)
+    ? Math.max(1, Math.ceil(Math.max(0, numMs) / 60000)) : 1;
   const h = Math.floor(totalMinutes / 60);
   const m = totalMinutes % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
@@ -354,6 +534,9 @@ export interface HijriDate {
  * a day at month boundaries.
  */
 export function getHijriDate(date: Date = new Date()): HijriDate {
+  // Team36: an invalid Date silently rendered ١ محرم ١٤٤٨ — a fake
+  // Hijri date. Fall back to today, like cairoDateStr.
+  date = coerceInstant(date) ?? new Date();
   let day = 1;
   let month = 1;
   let year = 1448;
@@ -381,5 +564,9 @@ export function isRamadan(date: Date = new Date()): boolean {
 
 /** Ramadan check for a Cairo civil date (sampled at Cairo noon). */
 export function isRamadanDateStr(dateStr: string): boolean {
-  return isRamadan(cairoInstant(dateStr, 12 * 60));
+  // R23 R19: a junk/impossible date fell back to today — during
+  // Ramadan every junk date would read as Ramadan.
+  const clean = normalizeDateStr(dateStr);
+  if (!clean) return false;
+  return isRamadan(cairoInstant(clean, 12 * 60));
 }

@@ -77,9 +77,18 @@ export function findGermanVoice(
   voices: readonly SpeechSynthesisVoice[]
 ): SpeechSynthesisVoice | null {
   if (!Array.isArray(voices)) return null;
+  // Review23 R8: a null voice entry crashed the pronunciation path.
+  const usable = voices.filter(
+    (v) => v && typeof v === 'object' && typeof v.lang === 'string'
+  );
+  // R23 R17: lang boundary — 'den'/'deutsch' start with 'de' but are
+  // not German voices; padded ' de-DE ' was missed. 'de', 'de-*',
+  // 'de_*' and ISO-639-2 'deu' are German.
+  const langOf = (v: SpeechSynthesisVoice) => v.lang.trim().toLowerCase();
+  const isGerman = (v: SpeechSynthesisVoice) => /^(de|deu)([-_]|$)/.test(langOf(v));
   return (
-    voices.find((v) => v.lang === 'de-DE' || v.lang === 'de_DE') ||
-    voices.find((v) => typeof v.lang === 'string' && v.lang.startsWith('de')) ||
+    usable.find((v) => langOf(v) === 'de-de' || langOf(v) === 'de_de') ||
+    usable.find(isGerman) ||
     null
   );
 }
@@ -105,10 +114,23 @@ export function decideWebSpeechVoice(
   voices: readonly SpeechSynthesisVoice[],
   cachedVoice?: SpeechSynthesisVoice | null
 ): WebSpeechVoiceDecision {
-  if (cachedVoice) return { useWebSpeech: true, voice: cachedVoice, warnNoGermanVoice: false };
+  // R8: only a genuinely German cached voice may speak — a stale
+  // non-German cache taught wrong pronunciation with no warning.
+  if (
+    cachedVoice &&
+    typeof cachedVoice.lang === 'string' &&
+    /^(de|deu)([-_]|$)/.test(cachedVoice.lang.trim().toLowerCase())
+  ) {
+    return { useWebSpeech: true, voice: cachedVoice, warnNoGermanVoice: false };
+  }
   const voice = findGermanVoice(voices);
   if (voice) return { useWebSpeech: true, voice, warnNoGermanVoice: false };
-  if (!voices || voices.length === 0) {
+  // R23 R17: a list of only junk entries means voices have not really
+  // loaded — warning 'no German pack' then was a false alarm.
+  const usableCount = Array.isArray(voices)
+    ? voices.filter((v) => v && typeof v === 'object' && typeof v.lang === 'string' && v.lang.trim()).length
+    : 0;
+  if (!Array.isArray(voices) || usableCount === 0) {
     return { useWebSpeech: false, voice: null, warnNoGermanVoice: false };
   }
   return { useWebSpeech: false, voice: null, warnNoGermanVoice: true };

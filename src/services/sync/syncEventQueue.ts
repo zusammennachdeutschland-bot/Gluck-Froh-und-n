@@ -20,6 +20,22 @@ const OUTGOING_EVENTS_KEY = 'dl_sync_outgoing_events';
 export const SYNC_EVENT_QUEUE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const SYNC_EVENT_QUEUE_MAX_EVENTS = 200;
 
+// Review23 round13: queued events were shared references — mutating
+// the caller's payload after enqueue, or a getPendingEvents()
+// snapshot, rewrote the queued event (lessonId/type) in place, so
+// dedup/clear/ack identity no longer matched what was sent.
+function cloneSyncEvent<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch {
+      return value;
+    }
+  }
+}
+
 class SyncEventQueue {
   private events: SyncOutgoingEvent[] = [];
   private loaded: boolean = false;
@@ -80,7 +96,11 @@ class SyncEventQueue {
     const seenIds = new Set<string>();
     const merged: SyncOutgoingEvent[] = [];
     for (const e of [...storedEvents, ...retained]) {
-      if (!e || typeof e.id !== 'string' || seenIds.has(e.id)) continue;
+      // Team22: malformed stored events (no type / NaN timestamp) were
+      // retained and re-sent to the peer on every exchange.
+      if (!e || typeof e.id !== 'string' || !e.id || typeof e.type !== 'string' || !e.type
+        || typeof e.timestamp !== 'number' || !Number.isFinite(e.timestamp)
+        || seenIds.has(e.id)) continue;
       if (this.pendingClearIds.has(e.id)) continue;
       if (
         retainedCancelLessons.has(e.payload?.lessonId) &&
@@ -88,7 +108,7 @@ class SyncEventQueue {
         !retained.includes(e)
       ) continue;
       seenIds.add(e.id);
-      merged.push(e);
+      merged.push(cloneSyncEvent(e));
     }
     this.events = merged;
     this.pendingClearIds.clear();
@@ -108,13 +128,28 @@ class SyncEventQueue {
    * tail is the newest); expired events are dropped wherever they sit.
    */
   private prune(): boolean {
-    const cutoff = Date.now() - SYNC_EVENT_QUEUE_MAX_AGE_MS;
+    const now = Date.now();
+    const cutoff = now - SYNC_EVENT_QUEUE_MAX_AGE_MS;
     const before = this.events.length;
-    const fresh = this.events.filter((e) => (e?.timestamp || 0) >= cutoff);
+    let clamped = false;
+    // Review23 round5: a far-future stored timestamp never aged out
+    // (age stays negative until that date + 30 days), so one poisoned
+    // event rode every delta effectively forever. Clamp it to now
+    // instead of dropping it — a genuine event enqueued before a
+    // clock correction still delivers, then expires on schedule.
+    const fresh = this.events
+      .filter((e) => (e?.timestamp || 0) >= cutoff)
+      .map((e) => {
+        if (e.timestamp > now + 5 * 60 * 1000) {
+          clamped = true;
+          return { ...e, timestamp: now };
+        }
+        return e;
+      });
     this.events = fresh.length > SYNC_EVENT_QUEUE_MAX_EVENTS
       ? fresh.slice(fresh.length - SYNC_EVENT_QUEUE_MAX_EVENTS)
       : fresh;
-    return this.events.length !== before;
+    return clamped || this.events.length !== before;
   }
 
   public async enqueue(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent & { durable: boolean }> {
@@ -143,20 +178,51 @@ class SyncEventQueue {
   }
 
   private async enqueueLocked(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent & { durable: boolean }> {
+    // Round19: validate BEFORE queueing. A junk type was sent to the
+    // peer then filtered out on reload; a non-string lessonId cancel
+    // never matched a lesson on the peer yet was acked away; and one
+    // unserializable payload (circular/BigInt) stayed in the queue
+    // making EVERY later save fail, so all subsequent events were
+    // undurable forever. Reject the junk event, keep the queue clean.
+    const cleanType = typeof type === 'string' ? type.trim() : '';
+    if (!cleanType) throw new Error('Sync event type is required.');
+    if (cleanType === 'session_cancelled' || cleanType === 'lesson_updated') {
+      const lessonId = payload && typeof payload === 'object' ? payload.lessonId : undefined;
+      if (typeof lessonId !== 'string' || !lessonId.trim()) {
+        throw new Error(`Sync event ${cleanType} requires a lesson id.`);
+      }
+    }
+    try {
+      if (JSON.stringify(payload) === undefined && payload !== undefined) {
+        throw new Error('unserializable');
+      }
+    } catch {
+      throw new Error('Sync event payload is not serializable.');
+    }
+    const cleanDeviceId = typeof deviceId === 'string' && deviceId.trim()
+      ? deviceId.trim() : 'local';
+    // Round23: a padded lessonId passed validation but was stored raw —
+    // dedup against the clean id missed (two pending cancels) and the
+    // peer's exact-id lesson match never fired. Store the trimmed id.
+    const cleanPayload = payload && typeof payload === 'object' && typeof payload.lessonId === 'string'
+      ? { ...payload, lessonId: payload.lessonId.trim() }
+      : payload;
     const loaded = await this.ensureLoaded();
     // N39: dedup — cancelling the same lesson twice must not enqueue two
     // `session_cancelled` events; the fresh one replaces the pending one.
-    if (type === 'session_cancelled' && payload && typeof payload.lessonId === 'string') {
+    if (cleanType === 'session_cancelled' && cleanPayload && typeof cleanPayload.lessonId === 'string') {
       this.events = this.events.filter(
-        (e) => !(e.type === 'session_cancelled' && e.payload?.lessonId === payload.lessonId),
+        (e) => !(e.type === 'session_cancelled'
+          && typeof e.payload?.lessonId === 'string'
+          && e.payload.lessonId.trim() === cleanPayload.lessonId),
       );
     }
     const event: SyncOutgoingEvent = {
-      id: 'evt_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      type,
-      payload,
+      id: 'evt_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 6),
+      type: cleanType,
+      payload: cloneSyncEvent(cleanPayload),
       timestamp: Date.now(),
-      deviceId
+      deviceId: cleanDeviceId
     };
     this.events.push(event);
     this.prune();
@@ -165,30 +231,37 @@ class SyncEventQueue {
     const durable = loaded ? await this.save() : false;
     if (!durable) { this.lastSaveFailed = true; this.scheduleSaveRetry(); }
     if (!durable) console.warn('[SyncEventQueue] Event retained in memory only (not durable):', event.id, event.type);
-    return { ...event, durable };
+    return { ...cloneSyncEvent(event), durable };
   }
 
   public async getPendingEvents(): Promise<SyncOutgoingEvent[]> {
     return this.runExclusive(async () => {
       const loaded = await this.ensureLoaded();
+      // Team22: expiry/cap only ran on load+enqueue — in a long-lived
+      // session, >30-day events kept riding every delta. Prune on read.
+      const pruned = this.prune();
       // R20-sync16: retry a previously failed save whenever the queue
       // is touched, so one transient quota failure self-heals.
-      if (loaded && this.lastSaveFailed) await this.save();
-      return [...this.events];
+      if (loaded && (pruned || this.lastSaveFailed)) await this.save();
+      return this.events.map((e) => cloneSyncEvent(e));
     });
   }
 
   public async clearEvents(eventIds: string[]): Promise<void> {
     return this.runExclusive(async () => {
       const loaded = await this.ensureLoaded();
-      if (!eventIds || eventIds.length === 0) return;
-      this.events = this.events.filter(e => !eventIds.includes(e.id));
+      // Team22: a bare string argument made includes() a substring
+      // test, clearing unrelated events whose id was a substring.
+      if (!Array.isArray(eventIds) || eventIds.length === 0) return;
+      const idSet = new Set(eventIds.filter((x) => typeof x === 'string'));
+      if (idSet.size === 0) return;
+      this.events = this.events.filter(e => !idSet.has(e.id));
       if (loaded) {
         await this.save();
       } else {
         // R19-19: remember the clear for the stored queue; do not
         // save the retained subset over it.
-        for (const id of eventIds) this.pendingClearIds.add(id);
+        for (const id of idSet) this.pendingClearIds.add(id);
       }
     });
   }
@@ -217,5 +290,6 @@ export function __resetSyncEventQueueForTests(): void {
   q.loaded = false;
   q.pendingClearIds = new Set<string>();
   q.lastSaveFailed = false;
+  if (q.retryTimer) { clearTimeout(q.retryTimer); q.retryTimer = null; }
   q.chain = Promise.resolve();
 }

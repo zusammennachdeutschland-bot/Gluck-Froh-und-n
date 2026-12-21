@@ -47,10 +47,21 @@ export async function runBulkPublish<T>(
   publishOne: (item: T, onError: (err: unknown) => void) => Promise<boolean>,
   options: BulkPublishOptions = {}
 ): Promise<BulkPublishResult> {
-  const pauseMs = options.pauseMs ?? BULK_PUBLISH_PAUSE_MS;
+  // R23 R21: null items/options (corrupt caller state) crashed the
+  // whole publish run before the first student.
+  const safeItems = Array.isArray(items) ? items : [];
+  const safeOptions = options && typeof options === 'object' ? options : {};
+  // R23 R12: junk options (0/NaN/Infinity) stopped the loop after a
+  // SUCCESS (0 >= 0) or hung it in an infinite sleep.
+  const pauseMs = Number.isFinite(safeOptions.pauseMs)
+    ? Math.min(60_000, Math.max(0, safeOptions.pauseMs as number))
+    : BULK_PUBLISH_PAUSE_MS;
   const maxConsecutiveFailures =
-    options.maxConsecutiveFailures ?? BULK_PUBLISH_MAX_CONSECUTIVE_FAILURES;
-  const sleep = options.sleep ?? defaultSleep;
+    Number.isFinite(safeOptions.maxConsecutiveFailures) &&
+    (safeOptions.maxConsecutiveFailures as number) >= 1
+      ? Math.floor(safeOptions.maxConsecutiveFailures as number)
+      : BULK_PUBLISH_MAX_CONSECUTIVE_FAILURES;
+  const sleep = typeof safeOptions.sleep === 'function' ? safeOptions.sleep : defaultSleep;
   let done = 0;
   let failed = 0;
   let consecutiveFailures = 0;
@@ -58,10 +69,13 @@ export async function runBulkPublish<T>(
   let firstError: string | null = null;
   const noteFirstError = (err: unknown) => {
     if (firstError !== null) return;
-    firstError = err instanceof Error ? err.message : String(err);
+    // An empty first message must not mask the real later reason.
+    let message = '';
+    try { message = err instanceof Error ? err.message : String(err); } catch { message = ''; }
+    if (message.trim()) firstError = message;
   };
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
+  for (let i = 0; i < safeItems.length; i += 1) {
+    const item = safeItems[i];
     let ok = false;
     try {
       ok = await publishOne(item, noteFirstError);
@@ -76,12 +90,13 @@ export async function runBulkPublish<T>(
       failed += 1;
       consecutiveFailures += 1;
     }
-    if (consecutiveFailures >= maxConsecutiveFailures) {
+    if (consecutiveFailures >= maxConsecutiveFailures && i < safeItems.length - 1) {
       stoppedEarly = true;
       break;
     }
-    if (i < items.length - 1 && pauseMs > 0) {
-      await sleep(pauseMs);
+    if (i < safeItems.length - 1 && pauseMs > 0) {
+      // A throwing sleep must not lose the whole publish result.
+      try { await sleep(pauseMs); } catch { /* pacing only */ }
     }
   }
   return { done, failed, stoppedEarly, firstError };

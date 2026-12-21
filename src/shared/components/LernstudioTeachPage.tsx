@@ -79,12 +79,14 @@ interface ChoiceFullSetQuestion {
  * per word with blank entries dropped.
  */
 export function teachLetterTiles(wordOnly: string): string[] {
-  return (wordOnly || '').split('').filter((ch) => !/\s/.test(ch));
+  // R23 R13: NFC — NFD umlauts split into letter + combining-mark tiles.
+  return (wordOnly || '').normalize('NFC').split('').filter((ch) => !/\s/.test(ch));
 }
 
 export function normalizeTeachSyllables(syllables: string[] | undefined | null): string[] {
-  return (syllables || [])
-    .flatMap((syl) => String(syl || '').split(/\s+/))
+  // R23 R16: NFD syllable tiles never matched the NFC word tiles.
+  return (Array.isArray(syllables) ? syllables : [])
+    .flatMap((syl) => String(syl || '').normalize('NFC').split(/\s+/))
     .map((syl) => syl.trim())
     .filter(Boolean);
 }
@@ -94,15 +96,24 @@ export function pickTeachMissingSequenceIndices(
   seqLen: number,
   random: () => number = Math.random
 ): number[] {
-  const chars = (wordOnly || '').split('');
+  const chars = (wordOnly || '').normalize('NFC').split('');
   const isLetter = (ch: string) => /[a-zA-ZäöüÄÖÜß]/.test(ch);
-  for (let len = Math.max(1, seqLen); len >= 1; len--) {
+  // R23 R16: Infinity seqLen looped forever (len-- stayed Infinity);
+  // NaN length is no sequence; fractional lengths floor.
+  if (Number.isNaN(seqLen)) return [];
+  const maxLen = Number.isFinite(seqLen)
+    ? Math.min(chars.length, Math.max(1, Math.floor(seqLen)))
+    : chars.length;
+  for (let len = maxLen; len >= 1; len--) {
     const starts: number[] = [];
     for (let i = 0; i + len <= chars.length; i++) {
       if (chars.slice(i, i + len).every(isLetter)) starts.push(i);
     }
     if (starts.length > 0) {
-      const start = starts[Math.min(starts.length - 1, Math.floor(random() * starts.length))];
+      // R23 R16: junk rng (negative/NaN/>1) indexed outside starts.
+      const roll = random();
+      const safeRoll = Number.isFinite(roll) ? Math.min(0.999999, Math.max(0, roll)) : 0;
+      const start = starts[Math.min(starts.length - 1, Math.floor(safeRoll * starts.length))];
       return Array.from({ length: len }, (_, k) => start + k);
     }
   }
@@ -110,7 +121,7 @@ export function pickTeachMissingSequenceIndices(
 }
 
 export function splitGermanIntoSyllables(wordOnly: string): string[] {
-  const phrase = (wordOnly || '').trim();
+  const phrase = (wordOnly || '').normalize('NFC').trim();
   if (/\s/.test(phrase)) {
     // Split each word separately — a chunk spanning the space carried
     // a leading/trailing blank into its tile.
@@ -171,7 +182,7 @@ interface SyllablePuzzleQuestion {
 }
 
 export function splitGermanArticleAndWord(german: string): { article: string; wordOnly: string } {
-  const trimmed = (german || '').trim();
+  const trimmed = (german || '').normalize('NFC').trim();
   const match = trimmed.match(/^(der|die|das)\s+(.+)$/i);
   if (match) {
     return { article: match[1], wordOnly: match[2] };
@@ -277,6 +288,9 @@ export function pickTeachRetryDistractors(
   language: string = 'ar',
   limit: number = 3
 ): LernstudioItem[] {
+  // R23 R16: limit 0 still picked one; NaN limit picked the pool.
+  const safeLimit = Number.isNaN(limit) ? 3 : Math.floor(limit);
+  if (safeLimit <= 0) return [];
   const seenGerman = new Set<string>([normalizeTeachChoiceText(target.german)]);
   const picked: LernstudioItem[] = [];
   for (const candidate of items) {
@@ -285,7 +299,7 @@ export function pickTeachRetryDistractors(
     if (!germanKey || seenGerman.has(germanKey)) continue;
     seenGerman.add(germanKey);
     picked.push(candidate);
-    if (picked.length >= limit) break;
+    if (picked.length >= safeLimit) break;
   }
   return picked;
 }
@@ -377,7 +391,8 @@ export function applyWordCompleteChoice(
   if (!expectedChar) {
     return { outcome: 'ignored', progress };
   }
-  if (choice.char.toUpperCase() !== expectedChar.toUpperCase()) {
+  // R23 R16: NFD tile (o + combining diaeresis) judged wrong vs NFC ö.
+  if (choice.char.normalize('NFC').toUpperCase() !== expectedChar.normalize('NFC').toUpperCase()) {
     return { outcome: 'wrong', progress: { ...progress, locked: true } };
   }
   const nextSlotIndex = progress.slotIndex + 1;
@@ -432,8 +447,8 @@ export function applySequenceChoice(
     return { outcome: 'ignored', progress };
   }
   const isMatch = caseInsensitive
-    ? choice.value.toUpperCase() === expectedValue.toUpperCase()
-    : choice.value === expectedValue;
+    ? choice.value.normalize('NFC').toUpperCase() === expectedValue.normalize('NFC').toUpperCase()
+    : choice.value.normalize('NFC') === expectedValue.normalize('NFC');
   if (!isMatch) {
     return { outcome: 'wrong', progress: { ...progress, locked: true } };
   }
@@ -451,7 +466,9 @@ export function applySequenceChoice(
 }
 
 function normalizeTeachChoiceText(text: string | undefined | null): string {
+  // R23 R16: NFC — an NFD twin of the target passed as a distractor.
   return String(text || '')
+    .normalize('NFC')
     .trim()
     .toLowerCase()
     .replace(/\s+/g, ' ');
@@ -469,7 +486,7 @@ export function isValidTeachDistractor(
   candidate: LernstudioItem,
   language: string = 'ar'
 ): boolean {
-  if (!candidate || candidate.id === target.id) return false;
+  if (!target || !candidate || candidate.id === target.id) return false;
   if (
     normalizeTeachChoiceText(candidate.german) ===
     normalizeTeachChoiceText(target.german)
@@ -497,8 +514,13 @@ export function dedupeTeachChoices(
   language: string = 'ar'
 ): LernstudioItem[] {
   const seenGerman = new Set<string>();
+  const seenIds = new Set<string>();
   const result: LernstudioItem[] = [];
-  for (const item of items) {
+  for (const item of items || []) {
+    // R23 R16: null rows crashed; a second row reusing the target id
+    // (different word) stayed as a second correct-id option.
+    if (!item || seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
     if (item.id !== target.id && !isValidTeachDistractor(target, item, language)) {
       continue;
     }

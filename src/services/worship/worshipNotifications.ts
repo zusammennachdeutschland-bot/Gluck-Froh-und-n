@@ -39,16 +39,33 @@ import {
   formatPrayerTimeAr,
   getCityById,
   isRamadanDateStr,
+  isRealDateStr,
 } from './prayerTimes';
 import { WorshipSettings, getWorshipSettings, normalizeWorshipSettings } from './worshipSettings';
 
 export const WORSHIP_NOTIFICATION_ID_BASE = 20000000;
 export const WORSHIP_NOTIFICATION_ID_MAX = 20999999;
 
+// R23 R28: Arabic-Indic digits in dates/slots/ids fell back to
+// today/slot 0 or read as outside the worship band.
+const asciiDigits = (v: string): string =>
+  v.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
+   .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+const notifNumber = (v: unknown): number =>
+  typeof v === 'number' ? v
+  : typeof v === 'string' && v.trim() ? Number(asciiDigits(v.trim())) : NaN;
+const instantMs = (v: unknown): number => {
+  if (v instanceof Date) return v.getTime();
+  const n = notifNumber(v);
+  if (Number.isFinite(n) && n > 0) return n;
+  return typeof v === 'string' ? Date.parse(asciiDigits(v.trim())) : NaN;
+};
+
 export function isWorshipNotificationId(id: number): boolean {
-  return Number.isInteger(id)
-    && id >= WORSHIP_NOTIFICATION_ID_BASE
-    && id <= WORSHIP_NOTIFICATION_ID_MAX;
+  const n = notifNumber(id);
+  return Number.isInteger(n)
+    && n >= WORSHIP_NOTIFICATION_ID_BASE
+    && n <= WORSHIP_NOTIFICATION_ID_MAX;
 }
 
 export type WorshipNotificationKind = 'adhan' | 'beforePrayer' | 'sahoor' | 'azkar';
@@ -186,14 +203,37 @@ export function worshipNotificationId(
   dateStr: string,
   slot: number,
 ): number {
-  if (kind === 'azkar') {
+  // Team36: junk date gave a NaN id; an out-of-range slot escaped
+  // the worship band (cancel-by-band then missed it, and it could
+  // collide with another kind/day — azkar minute 1440 == next
+  // day minute 0). Always land inside the band.
+  // R23 R25: a junk kind gave a NaN id outside the worship band, a
+  // string slot collapsed to slot 0 (colliding ids), and a padded
+  // date fell back to today.
+  const kindKey = typeof kind === 'string'
+    ? kind.trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+  const safeKind: WorshipNotificationKind =
+    kindKey === 'azkar' ? 'azkar'
+    : kindKey === 'sahoor' ? 'sahoor'
+    : kindKey === 'beforeprayer' ? 'beforePrayer'
+    : 'adhan';
+  const cleanDate = typeof dateStr === 'string' ? asciiDigits(dateStr.trim()) : '';
+  const safeDate = isRealDateStr(cleanDate) ? cleanDate : cairoDateStr();
+  const slotNum = notifNumber(slot);
+  const safeSlot = Number.isFinite(slotNum) ? Math.floor(slotNum) : 0;
+  if (safeKind === 'azkar') {
     // minute-of-day slot needs a wider stride; 1000-day cycle is far
     // beyond the 24h horizon and cancel-by-band cleans up old ids.
+    const minute = Math.min(1439, Math.max(0, safeSlot));
+    // Review23 R6: pre-1970 dates give a negative dayNumber and JS
+    // % keeps the sign, escaping the worship band below BASE
+    // (cancel-by-band then missed the id). Positive modulo.
     return WORSHIP_NOTIFICATION_ID_BASE + KIND_ID_OFFSET.azkar
-      + (dayNumber(dateStr) % 1000) * 288 + Math.floor(slot / 5);
+      + (((dayNumber(safeDate) % 1000) + 1000) % 1000) * 288 + Math.floor(minute / 5);
   }
-  return WORSHIP_NOTIFICATION_ID_BASE + KIND_ID_OFFSET[kind]
-    + (dayNumber(dateStr) % 9000) * 16 + slot;
+  const bounded = Math.min(15, Math.max(0, safeSlot));
+  return WORSHIP_NOTIFICATION_ID_BASE + KIND_ID_OFFSET[safeKind]
+    + (((dayNumber(safeDate) % 9000) + 9000) % 9000) * 16 + bounded;
 }
 
 function isAzkarHour(hour: number, startHour: number, endHour: number): boolean {
@@ -212,6 +252,10 @@ export function planWorshipNotifications(
   settingsInput: Partial<WorshipSettings> | WorshipSettings,
   now: Date = new Date(),
 ): PlannedWorshipNotification[] {
+  // Team36: an invalid `now` planned NOTHING (every comparison
+  // against NaN false) — a reschedule would cancel all worship
+  // alerts and schedule none.
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
   const settings = normalizeWorshipSettings(settingsInput);
   const city = getCityById(settings.cityId);
   const planned: PlannedWorshipNotification[] = [];
@@ -428,21 +472,27 @@ export function worshipPlanMatchesPending(
     channelId?: string; title?: string; body?: string;
   }>,
 ): boolean {
+  if (!Array.isArray(plan) || !Array.isArray(pending)) return false;
   if (plan.length !== pending.length) return false;
   const byId = new Map<number, (typeof pending)[number]>();
   for (const n of pending) {
-    const at = n.schedule?.at ? new Date(n.schedule.at).getTime() : NaN;
-    if (!Number.isFinite(at) || byId.has(n.id)) return false;
-    byId.set(n.id, n);
+    if (!n || typeof n !== 'object') return false;
+    // R23 R28: a string id / epoch-string instant never matched, so
+    // every foreground resync cancelled and rescheduled everything.
+    const at = instantMs(n.schedule?.at);
+    const id = notifNumber(n.id);
+    if (!Number.isFinite(at) || !Number.isFinite(id) || byId.has(id)) return false;
+    byId.set(id, n);
   }
   // Army-worship P2-1: id+instant alone defeated the v3 channel
   // migration — pre-update pending matched, so v3 was never created
   // and legacy never deleted. Channel/title/body must match too
   // (when the pending entry carries them).
   return plan.every((item) => {
-    const n = byId.get(item.id);
+    if (!item || typeof item !== 'object') return false;
+    const n = byId.get(notifNumber(item.id));
     if (!n) return false;
-    if (new Date(n.schedule!.at!).getTime() !== item.at.getTime()) return false;
+    if (instantMs(n.schedule!.at!) !== instantMs(item.at)) return false;
     if (item.channelId && n.channelId && n.channelId !== item.channelId) return false;
     if (item.title && n.title && n.title !== item.title) return false;
     if (item.body && n.body && n.body !== item.body) return false;
@@ -571,21 +621,33 @@ export function filterRestorableWorshipPending<T extends { id: number; extra?: u
     azkar: settings.azkarEnabled,
   };
   const kindOf = (n: T): WorshipNotificationKind | null => {
-    const kind = (n.extra as { kind?: string } | undefined)?.kind;
-    if (kind === 'adhan' || kind === 'beforePrayer' || kind === 'sahoor' || kind === 'azkar') {
-      return kind;
-    }
-    const offset = n.id - WORSHIP_NOTIFICATION_ID_BASE;
+    const rawKind = (n.extra as { kind?: unknown } | undefined)?.kind;
+    const kindKey = typeof rawKind === 'string'
+      ? rawKind.trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+    // R23 R28: a padded/variant kind fell through to the id band and
+    // a legacy-id entry was dropped even though its kind was enabled.
+    if (kindKey === 'adhan') return 'adhan';
+    if (kindKey === 'beforeprayer') return 'beforePrayer';
+    if (kindKey === 'sahoor') return 'sahoor';
+    if (kindKey === 'azkar') return 'azkar';
+    const offset = notifNumber(n.id) - WORSHIP_NOTIFICATION_ID_BASE;
     if (offset < 0) return null;
     if (offset >= KIND_ID_OFFSET.azkar) return 'azkar';
     if (offset >= KIND_ID_OFFSET.sahoor) return 'sahoor';
     if (offset >= KIND_ID_OFFSET.beforePrayer) return 'beforePrayer';
     return 'adhan';
   };
-  return previous.filter((n) => {
-    if (alreadyScheduledIds.has(n.id)) return false;
+  const scheduled = new Set(
+    [...(alreadyScheduledIds || [])].map((id) => notifNumber(id)));
+  return (Array.isArray(previous) ? previous : []).filter((n) => {
+    if (!n || typeof n !== 'object') return false;
+    if (scheduled.has(notifNumber(n.id))) return false;
     const at = (n as { schedule?: { at?: string | Date } }).schedule?.at;
-    if (at && new Date(at).getTime() <= Date.now()) return false;
+    // R23 R28: a junk instant read as not-past and was resurrected.
+    if (at !== undefined && at !== null && at !== '') {
+      const atMs = instantMs(at);
+      if (!Number.isFinite(atMs) || atMs <= Date.now()) return false;
+    }
     const kind = kindOf(n);
     return kind !== null && enabled[kind];
   });

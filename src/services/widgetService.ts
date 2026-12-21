@@ -1,12 +1,31 @@
 import { Preferences as CapacitorPreferences } from '@capacitor/preferences';
 import { registerPlugin } from '@capacitor/core';
 import { Lesson, Student, PaymentRecord, TodoItem, Group, TeacherProfile, FinanceInstallment, FinanceRecurring } from '../types';
-import { formatLocalDate, parseTime, formatTime, formatTimeDisplay, parseLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, formatTime, formatTimeDisplay, parseLocalDate, normalizeDateToISO, parseTimeForSort, parseHumanNumber } from '../utils/timeUtils';
+// R34: Arabic/variant tokens + gone spellings + human money —
+// مجدولة lessons got no reminder, ملغاة counted in the summary,
+// مؤرشف students nagged for payment, deleted:'false' hid live rows.
+const AR34: Record<string, string> = {
+  'مجدولة': 'scheduled', 'قيد_التنفيذ': 'in_progress', 'ملغاة': 'cancelled',
+  'ملغية': 'cancelled', 'مكتملة': 'completed', 'معلق': 'pending',
+  'مؤرشف': 'archived', 'محذوف': 'deleted',
+};
+const tok34 = (v: unknown): string => {
+  const t = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR34[t] || t;
+};
+const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const money34 = (v: unknown): number => { const n = parseHumanNumber(v); return Number.isFinite(n) ? n : 0; };
+const trueFlag34 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
-import { calculateOverallAttendance } from '../utils/lessonUtils';
+import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
+import { calculateOverallAttendance, isGoneLessonRow, isGoneEntityRow } from '../utils/lessonUtils'; // R34
 import { buildWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
 import { isPhantomLesson } from '../utils/scheduleUtils';
 import { clearPrayerWidgetData } from './worship/adhanNative';
+import { resolveInstallmentRemainingAmount, isFinanceRecurringActive, financeRecurringType, isFinanceRecurringEnded, computeStudentPaymentGains } from './financeService';
 
 export interface WidgetManagerPlugin {
   updateWidget(): Promise<void>;
@@ -112,21 +131,23 @@ export const formatTime12h = (timeStr: string) => {
   return formatTimeDisplay(timeStr, 'en');
 };
 
-/** Chronological compare that honours 12-hour/Arabic stored times. */
+/** Chronological compare that honours 12-hour/Arabic stored times.
+ * Review23 round5: raw date text sorted a variant "21.12.2026"
+ * before November ISO rows, and parseTime clamped a corrupt
+ * "25:00" to 23:00 (after every real evening lesson). */
 const byDateTime = (a: Lesson, b: Lesson) =>
-  a.date.localeCompare(b.date) || parseTime(a.time || '') - parseTime(b.time || '');
+  (normalizeDateToISO(a.date || '') || a.date || '').localeCompare(normalizeDateToISO(b.date || '') || b.date || '')
+  || parseTimeForSort(a.time || '') - parseTimeForSort(b.time || '');
 
 /**
  * Helper to calculate today's revenue from genuinely paid payment records.
  */
 const getTodayRevenue = (payments: PaymentRecord[]): number => {
-  const todayStr = formatLocalDate();
-  const paidOnly = payments.filter(p => p.status === 'paid');
-  const dailyPayments = paidOnly.filter(p => {
-    const d = p.paidDate || p.dueDate;
-    return d && d.startsWith(todayStr);
-  });
-  return dailyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+  // Review23 round5: raw prefix + raw sum diverged from Finance —
+  // a variant paidDate ("21.12.2026") missed, a partial collection
+  // on a due record missed, Infinity/string amountPaid poisoned or
+  // concatenated, duplicate rows double-counted. One gains rule.
+  return computeStudentPaymentGains(payments || [], formatLocalDate()).dailyTotal;
 };
 
 /**
@@ -145,32 +166,21 @@ const getWeeklyRevenue = (payments: PaymentRecord[]): number => {
   thursday.setDate(friday.getDate() + 6);
   thursday.setHours(23, 59, 59, 999);
 
-  const friStr = formatLocalDate(friday);
   const thuStr = formatLocalDate(thursday);
-
-  const paidOnly = payments.filter(p => p.status === 'paid');
-  const weeklyPayments = paidOnly.filter(p => {
-    const d = p.paidDate || p.dueDate;
-    if (!d) return false;
-    const dateOnly = d.substring(0, 10);
-    return dateOnly >= friStr && dateOnly <= thuStr;
-  });
-  return weeklyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+  // Review23 round5: same divergence as today's revenue (variant
+  // dates missed, partials missed, Infinity/string poisoned,
+  // duplicates doubled). Gains' weekly window ending Thursday IS
+  // Friday..Thursday, so delegate with Thursday as "today".
+  void friday;
+  return computeStudentPaymentGains(payments || [], thuStr).weeklyTotal;
 };
 
 /**
  * Helper to calculate current month's revenue from genuinely paid payment records.
  */
-const getMonthlyRevenue = (payments: PaymentRecord[]): number => {
-  const now = new Date();
-  const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const paidOnly = payments.filter(p => p.status === 'paid');
-  const monthlyPayments = paidOnly.filter(p => {
-    const d = p.paidDate || p.dueDate;
-    return d && d.startsWith(currentMonthPrefix);
-  });
-  return monthlyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
-};
+const getMonthlyRevenue = (payments: PaymentRecord[]): number =>
+  // Review23 round5: delegate to the one gains rule (see today).
+  computeStudentPaymentGains(payments || [], formatLocalDate()).monthlyTotal;
 
 /**
  * Helper to calculate attendance percentage from completed lessons and attendance reports.
@@ -190,7 +200,8 @@ export const syncTodayLessonsToWidget = async (lessons: Lesson[], students: Stud
     const todayStr = formatLocalDate();
     const todaysLessons = lessons
       // CROSS165-X1: phantom lessons never reach the home widget.
-      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled' && !isPhantomLesson(l, students, groups))
+      // Review23 round5: a variant stored date never matched today.
+      .filter(l => normalizeDateToISO(l.date || '') === todayStr && !isGoneLessonRow(l) && tok34(l.status) !== 'cancelled' && !isPhantomLesson(l, students, groups)) // R34
       .sort(byDateTime)
       .map(l => ({
         id: l.id,
@@ -244,12 +255,13 @@ export const syncPaymentsDueToWidget = async (
 ) => {
   try {
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-    const collectableCycles = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0); // Review20 money P1
+    const collectableCycles = dueCycles.filter(c => money34(c.amountDue) > 0); // R34 Arabic/boolean money
     const overdueCount = new Set(collectableCycles.map(c => c.studentId).filter(Boolean)).size || collectableCycles.length;
 
-    const totalOutstanding = dueCycles.reduce((sum, item) => {
-      return sum + Math.max(0, item.amountDue || 0);
-    }, 0);
+    // Review23 round9: raw sum double-counted partially-overlapping
+    // pending cycles (and duplicate rows) vs the Finance banner,
+    // which prorates by fresh lessons and dedupes by id.
+    const totalOutstanding = summarizeDueCyclesForBanner(dueCycles).total;
 
     await Preferences.set({
       key: 'widget_payments_due',
@@ -273,7 +285,7 @@ export const syncPaymentsDueToWidget = async (
  */
 export const selectWidgetTodos = (todos: TodoItem[]): { id: string; text: string }[] =>
   (Array.isArray(todos) ? todos : [])
-    .filter(t => t && !t.completed && !t.deleted)
+    .filter(t => t && !trueFlag34(t.completed) && !isGoneEntityRow(t)) // R34 completed:'false' open
     .map(t => ({ id: t.id, text: t.text }));
 
 export const syncTodosToWidget = async (todos: TodoItem[]) => {
@@ -353,11 +365,17 @@ export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: S
   try {
     const todayStr = formatLocalDate(now);
     const upcoming = lessons
-      .filter(l => l.date >= todayStr && l.status === 'scheduled' && !l.deleted && !isPhantomLesson(l, students, groups))
+      // Review23 round5: variant stored dates never reached the
+      // widget; a corrupt time clamped to 23:00 kept a finished
+      // lesson "upcoming" all evening; Infinity/negative durations
+      // made endAt Infinity/past. Same rules as overlap/booked.
+      .filter(l => (normalizeDateToISO(l.date || '') || '') >= todayStr && normalizeDateToISO(l.date || '') && tok34(l.status) === 'scheduled' && !isGoneLessonRow(l) && !isPhantomLesson(l, students, groups)) // R34 مجدولة
       .map(l => {
-        const start = parseLocalDate(l.date);
-        start.setMinutes(parseTime(l.time || '00:00'), 0, 0);
-        return { l, endAt: start.getTime() + (l.durationMinutes || 60) * 60 * 1000 };
+        const start = parseLocalDate(normalizeDateToISO(l.date || '') || l.date);
+        start.setMinutes(parseTimeForSort(l.time || ''), 0, 0);
+        const durRaw = money34(l.durationMinutes) || 60; // R34 Arabic/boolean duration
+        const dur = Number.isFinite(durRaw) && durRaw > 0 ? Math.min(720, durRaw) : 60;
+        return { l, endAt: start.getTime() + dur * 60 * 1000 };
       })
       .filter(({ endAt }) => endAt > now.getTime())
       .sort((a, b) => byDateTime(a.l, b.l))
@@ -365,10 +383,10 @@ export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: S
       .map(({ l, endAt }) => ({
         id: l.id,
         time: formatTime12h(l.time),
-        date: l.date,
+        date: normalizeDateToISO(l.date || '') || l.date,
         endAt,
         title: l.title || l.groupName || l.studentName || 'Lektion',
-        studentCount: l.groupId ? students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived').length : 1
+        studentCount: l.groupId ? students.filter(s => trimId34(s.groupId) === trimId34(l.groupId) && !isGoneEntityRow(s)).length : 1 // R34
       }));
 
     await Preferences.set({
@@ -391,7 +409,7 @@ export const syncContactRemindersToWidget = async (
   try {
     const todayStr = formatLocalDate();
     const todayLessons = lessons
-      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled' && !isPhantomLesson(l, students, groups))
+      .filter(l => normalizeDateToISO(l.date || '') === todayStr && !isGoneLessonRow(l) && tok34(l.status) !== 'cancelled' && !isPhantomLesson(l, students, groups)) // R34
       .sort(byDateTime);
 
     const contactItems: Array<{
@@ -408,7 +426,11 @@ export const syncContactRemindersToWidget = async (
     todayLessons.forEach(l => {
       const formattedTime = formatTime12h(l.time);
       if (l.studentId) {
-        const student = students.find(s => s.id === l.studentId);
+        const student = students.find(s => trimId34(s.id) === trimId34(l.studentId)); // R34 padded
+        // Review23 round10: archived/deleted = does not exist — no
+        // contact reminder even when today's lesson already completed
+        // (phantom filter only drops unstarted scheduled lessons).
+        if (student && isGoneEntityRow(student)) return; // R34
         const rawPhone = student?.studentPhone || student?.phone || student?.parentPhone || '';
         const whatsappUrl = rawPhone ? buildWhatsAppUrl(rawPhone, `مرحباً، أذكرك بحصتك اليوم في الساعة ${formattedTime}`) : '';
         contactItems.push({
@@ -424,7 +446,7 @@ export const syncContactRemindersToWidget = async (
       } else if (l.groupId) {
         const group = groups.find(g => g.id === l.groupId);
         // CROSS165-X1: archived students get no contact reminder.
-        const groupStudents = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
+        const groupStudents = students.filter(s => trimId34(s.groupId) === trimId34(l.groupId) && !isGoneEntityRow(s)); // R34
         if (groupStudents.length > 0) {
           groupStudents.forEach(s => {
             const rawPhone = s.studentPhone || s.phone || s.parentPhone || '';
@@ -492,14 +514,18 @@ export const selectWidgetScheduleLessons = (
   // R19-21: chronological, not textual — "10:00 AM" < "3:00 PM"
   // as strings is false ("1" < "3" puts 3 PM first), so the cap
   // kept/dropped the wrong lessons. parseTime honours 12h/Arabic.
-  const byDateTime = (a: Lesson, b: Lesson) =>
-    a.date.localeCompare(b.date) || parseTime(a.time || '') - parseTime(b.time || '');
+  // Review23 round5: variant stored dates fell out of the window /
+  // sorted textually (see the module-level byDateTime).
+  const isoOf = (l: Lesson) => normalizeDateToISO(l?.date || '') || '';
+  const startIso = normalizeDateToISO(startStr) || startStr;
+  const endIso = normalizeDateToISO(endStr) || endStr;
+  const todayIso = normalizeDateToISO(todayStr) || todayStr;
   const inWindow = (Array.isArray(lessons) ? lessons : [])
-    .filter((l) => l && l.date >= startStr && l.date <= endStr && !l.deleted && l.status !== 'cancelled')
+    .filter((l) => l && isoOf(l) >= startIso && isoOf(l) <= endIso && isoOf(l) && !isGoneLessonRow(l) && tok34(l.status) !== 'cancelled') // R34
     .sort(byDateTime);
   if (inWindow.length <= maxEntries) return inWindow;
-  const upcoming = inWindow.filter((l) => l.date >= todayStr);
-  const past = inWindow.filter((l) => l.date < todayStr);
+  const upcoming = inWindow.filter((l) => isoOf(l) >= todayIso);
+  const past = inWindow.filter((l) => isoOf(l) < todayIso);
   const keptUpcoming = upcoming.slice(0, maxEntries);
   const keptPast = past.slice(Math.max(0, past.length - (maxEntries - keptUpcoming.length)));
   return [...keptPast, ...keptUpcoming].sort(byDateTime);
@@ -543,7 +569,7 @@ export const syncInteractiveScheduleToWidget = async (
         time: formatTime12h(l.time),
         // R19-21: canonical 24h sort key — the native widget sorted
         // rawTime as text, so 12h times ordered wrong on device.
-        rawTime: formatTime(parseTime(l.time || '')),
+        rawTime: formatTime(parseTimeForSort(l.time || '')), // Review23 round5: corrupt time sorted at clamped 23:00
         title: l.title || l.studentName || l.groupName || 'حصة',
         status: l.status,
         details: details.trim()
@@ -571,28 +597,30 @@ export const syncFinanceTrackerToWidget = async (
   financeRecurring: FinanceRecurring[] = []
 ) => {
   try {
-    // 1. Due Installments
-    const activeInstallments = financeInstallments.filter(i => !i.deleted && i.status !== 'completed');
+    // 1. Due Installments — Team14: remaining debt decides, not the
+    // stored status (a completed plan edited up hid its debt), and
+    // the shared resolver clamps stale/negative remainders.
+    const activeInstallments = financeInstallments.filter(
+      i => !isGoneEntityRow(i) && resolveInstallmentRemainingAmount(i) > 0 // R34
+    );
     const dueInstallmentsCount = activeInstallments.length;
-    const dueInstallmentsTotal = activeInstallments.reduce((sum, i) => {
-      const remaining = typeof i.remainingAmount === 'number'
-        ? i.remainingAmount
-        : Math.max(0, (i.originalAmount || 0) - ((i.paidInstallments || 0) * (i.installmentAmount || 0) + (i.downPayment || 0)));
-      return sum + remaining;
-    }, 0);
+    const dueInstallmentsTotal = activeInstallments.reduce(
+      (sum, i) => sum + resolveInstallmentRemainingAmount(i), 0
+    );
 
-    // 2. Due Recurring
-    const activeRecurring = financeRecurring.filter(r => !r.deleted && r.isActive !== false);
+    // 2. Due Recurring — Team14: expense bills only (income counted
+    // as money due), ended bills excluded, amounts coerced.
+    const activeRecurring = financeRecurring.filter(
+      r => isFinanceRecurringActive(r) && financeRecurringType(r) === 'expense' && !isFinanceRecurringEnded(r)
+    );
     const dueRecurringCount = activeRecurring.length;
-    const dueRecurringTotal = activeRecurring.reduce((sum, r) => sum + (r.amount || 0), 0);
+    const dueRecurringTotal = activeRecurring.reduce((sum, r) => sum + Math.max(0, money34(r.amount)), 0); // R34 Arabic/boolean
 
     // 3. Due Students
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-    const collectableCycles = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0); // Review20 money P1
+    const collectableCycles = dueCycles.filter(c => money34(c.amountDue) > 0); // R34 Arabic/boolean money
     const dueStudentsCount = new Set(collectableCycles.map(c => c.studentId).filter(Boolean)).size || collectableCycles.length;
-    const dueStudentsTotal = dueCycles.reduce((sum, item) => {
-      return sum + Math.max(0, item.amountDue || 0);
-    }, 0);
+    const dueStudentsTotal = summarizeDueCyclesForBanner(dueCycles).total; // Review23 round9: banner rule, not raw sum
 
     await Preferences.set({
       key: 'widget_finance_details',
@@ -613,9 +641,9 @@ export const syncFinanceTrackerToWidget = async (
 /** R18-36: mini-dashboard total counts ACTIVE students only —
  * archived/deleted students inflated the home-screen total. */
 export const countActiveStudentsForWidget = (students: Student[]): number =>
-  (Array.isArray(students) ? students : []).filter(
-    (s) => s && !s.deleted && s.status !== 'archived'
-  ).length;
+  new Set((Array.isArray(students) ? students : [])
+    .filter((s) => s && !isGoneEntityRow(s)) // R34
+    .map((s) => trimId34(s.id) || s)).size; // R34 padded dup
 
 /**
  * Master Sync All Widgets & Trigger Native Android Refresh Broadcast
@@ -644,12 +672,12 @@ export const syncAllWidgetsToNative = async (data: {
       financeRecurring = []
     } = data;
     const todayStr = formatLocalDate();
-    const todayLessons = lessons.filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled' && !isPhantomLesson(l, students, groups));
+    const todayLessons = lessons.filter(l => normalizeDateToISO(l.date || '') === todayStr && !isGoneLessonRow(l) && tok34(l.status) !== 'cancelled' && !isPhantomLesson(l, students, groups)) // R34;
 
     const monthlyRev = getMonthlyRevenue(payments);
     const attendanceRate = getAttendanceRate(lessons, students);
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-    const collectableCycles = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0); // Review20 money P1
+    const collectableCycles = dueCycles.filter(c => money34(c.amountDue) > 0); // R34 Arabic/boolean money
     const overdueCount = new Set(collectableCycles.map(c => c.studentId).filter(Boolean)).size || collectableCycles.length;
 
     await Promise.all([

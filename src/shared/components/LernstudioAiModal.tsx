@@ -75,10 +75,19 @@ export function computeExtractionImageSize(
   height: number,
   maxDimension: number = MAX_EXTRACTION_IMAGE_DIMENSION
 ): { width: number; height: number } {
-  const scale = Math.min(1, maxDimension / Math.max(1, width, height));
+  // R23 R15: NaN/Infinity dimensions (corrupt header probe) produced
+  // NaN canvas sizes; a junk cap fell back to the default bound.
+  const cap = Number.isFinite(maxDimension) && maxDimension > 0
+    ? maxDimension : MAX_EXTRACTION_IMAGE_DIMENSION;
+  const safeDim = (v: number) => (Number.isFinite(v) && v > 0 ? v : 1);
+  // An infinite edge dominates the aspect: it takes the cap and the
+  // other edge collapses to the 1px floor.
+  const w = width === Infinity ? cap : height === Infinity ? 1 : safeDim(width);
+  const h = height === Infinity ? cap : width === Infinity ? 1 : safeDim(height);
+  const scale = Math.min(1, cap / Math.max(1, w, h));
   return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale))
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale))
   };
 }
 
@@ -89,10 +98,13 @@ export function computeExtractionImageSize(
  * HEIC and friends stay rejected by name.
  */
 export function isAcceptedExtractionImageFile(file: { name?: string; type?: string }): boolean {
-  const type = String(file.type || '').trim().toLowerCase();
+  // R23 R15: some galleries append parameters ('image/jpeg; ...');
+  // a padded filename ('photo.JPG ') was rejected, a bare '.jpg'
+  // dotfile accepted.
+  const type = String(file?.type || '').trim().toLowerCase().split(';')[0].trim();
   if (type === 'image/jpg') return true;
   if (EXTRACTION_IMAGE_ACCEPT.split(',').includes(type)) return true;
-  if (!type) return /\.(jpe?g|png|webp)$/i.test(String(file.name || ''));
+  if (!type) return /[^.\s]\.((jpe?g|png|webp))$/i.test(String(file?.name || '').trim());
   return false;
 }
 

@@ -5,10 +5,30 @@ import {
   NotificationSettings, Lesson, Group, Student, PaymentRecord, 
   ScheduledNotificationItem, NotificationPriority, NotificationSound 
 } from '../types';
-import { formatLocalDate, parseTime, formatTime, normalizeDateToISO } from '../utils/timeUtils';
+import { formatLocalDate, parseTime, formatTime, normalizeDateToISO, isValidTimeString, parseHumanNumber } from '../utils/timeUtils';
+import { isGoneLessonRow, isGoneEntityRow } from '../utils/lessonUtils';
+// R34: Arabic/variant tokens + gone spellings + human money —
+// مجدولة lessons got no reminder, ملغاة counted in the summary,
+// مؤرشف students nagged for payment, deleted:'false' hid live rows.
+const AR34: Record<string, string> = {
+  'مجدولة': 'scheduled', 'قيد_التنفيذ': 'in_progress', 'ملغاة': 'cancelled',
+  'ملغية': 'cancelled', 'مكتملة': 'completed', 'معلق': 'pending',
+  'مؤرشف': 'archived', 'محذوف': 'deleted',
+};
+const tok34 = (v: unknown): string => {
+  const t = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR34[t] || t;
+};
+const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const money34 = (v: unknown): number => { const n = parseHumanNumber(v); return Number.isFinite(n) ? n : 0; };
 import { normalizeDigits } from '../utils/phoneUtils';
 import { getSchoolSettings, calculatePeriodsTimings } from '../utils/schoolUtils';
 import { safeLocalStorageSetItem } from './storageService';
+import {
+  dexieCacheAvailable, dexieCacheClearTombstone, dexieCacheDeleteWithTombstone, dexieCachePutVerified,
+  migrateLocalStorageJsonToDexie, safeLocalStorageRemove,
+} from './dexieCacheDb';
 import { getProjectedLessonsForRange, isPhantomLesson } from '../utils/scheduleUtils';
 import { alarmAudioService } from './alarmAudioService';
 // Review20 P2-7 (worship parts): master-off / cancel-all / wipe must
@@ -24,7 +44,17 @@ export function getCairoDateWithTime(dateStr: string, timeStr: string): Date {
   // an Invalid Date, so no reminder was ever scheduled for the lesson.
   // Normalise both to canonical YYYY-MM-DD / HH:MM first.
   const isoDate = normalizeDateToISO(normalizeDigits(String(dateStr || '').trim())) || String(dateStr || '');
-  if (!/^\d/.test(normalizeDigits(String(timeStr || '').trim()))) return new Date(NaN);
+  // Team37: corrupt wall times/dates must not silently roll or clamp
+  // into a real alarm ("25:99" rang at 23:59, "2026-02-31" on Mar 3).
+  // parseTime clamps by design for sorting/display; scheduling needs
+  // a real time on a real calendar day, else no reminder at all.
+  if (!isValidTimeString(String(timeStr || '').trim())) return new Date(NaN);
+  const dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!dateParts) return new Date(NaN);
+  const checkDay = new Date(Date.UTC(+dateParts[1], +dateParts[2] - 1, +dateParts[3]));
+  if (checkDay.getUTCFullYear() !== +dateParts[1]
+    || checkDay.getUTCMonth() !== +dateParts[2] - 1
+    || checkDay.getUTCDate() !== +dateParts[3]) return new Date(NaN);
   const cleanTime = formatTime(parseTime(String(timeStr || '00:00')));
   dateStr = isoDate;
   timeStr = cleanTime;
@@ -95,8 +125,15 @@ export function getCairoNowParts(now: Date = new Date()): { dateStr: string; min
 
 /** dateStr + n days (pure calendar arithmetic on the date string). */
 export function addDaysToDateStr(dateStr: string, days: number): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  // Team37: garbage input threw RangeError (toISOString on Invalid
+  // Date) and "2026-02-31" rolled into March. '' = no usable date;
+  // downstream Cairo conversion of '' is Invalid and schedules nothing.
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+  if (!parts || !Number.isFinite(days)) return '';
+  const [y, m, d] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
+  const base = new Date(Date.UTC(y, m - 1, d));
+  if (base.getUTCFullYear() !== y || base.getUTCMonth() !== m - 1 || base.getUTCDate() !== d) return '';
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.trunc(days)));
   return dt.toISOString().slice(0, 10);
 }
 
@@ -241,9 +278,15 @@ export function shouldPlayInAppNotificationSound(
   // Retained/stale replay: the notification already rang at its
   // scheduled time; opening the app must not ring it again.
   const atMs = notificationScheduledAtMs(notification);
-  if (Number.isFinite(atMs)
-    && (nowMs - atMs > IN_APP_NOTIFICATION_SOUND_FRESH_MS
-      || atMs - nowMs > 60000)) {
+  // Team37: no usable delivery timestamp = cannot prove freshness.
+  // The old code rang anyway, so a retained replay of an instant /
+  // snoozed alarm (extras carried no atEpoch) rang on app open hours
+  // later. Channel sound already rang at delivery; in-app ring is
+  // only for provably fresh deliveries. All current schedulers now
+  // stamp extra.atEpoch.
+  if (!Number.isFinite(atMs) || !Number.isFinite(nowMs)) return false;
+  if (nowMs - atMs > IN_APP_NOTIFICATION_SOUND_FRESH_MS
+    || atMs - nowMs > 60000) {
     return false;
   }
   return true;
@@ -266,10 +309,15 @@ export function claimInAppNotificationSound(
     String(n.channelId || '')
   ].join('|');
   for (const [claimedKey, claimedAt] of Array.from(claimedInAppSoundAt.entries())) {
-    if (nowMs - claimedAt > 30000) claimedInAppSoundAt.delete(claimedKey);
+    if (nowMs - claimedAt > IN_APP_NOTIFICATION_SOUND_FRESH_MS) claimedInAppSoundAt.delete(claimedKey);
   }
   const lastClaimedAt = claimedInAppSoundAt.get(key);
-  if (lastClaimedAt !== undefined && nowMs - lastClaimedAt < 5000) return false;
+  // Team37: 5s dedupe let the same retained delivery ring again on
+  // a listener re-register 10s later. One delivery (same id+atEpoch)
+  // rings once inside the whole freshness window; a genuinely new
+  // delivery carries a new atEpoch and a different key.
+  if (lastClaimedAt !== undefined
+    && nowMs - lastClaimedAt < IN_APP_NOTIFICATION_SOUND_FRESH_MS) return false;
   claimedInAppSoundAt.set(key, nowMs);
   return true;
 }
@@ -282,6 +330,9 @@ export function playChosenNotificationSound(channelId: string, isAlarm: boolean)
   if (!IN_APP_SOUND_CHANNEL_PREFIXES.some(prefix => channelId.startsWith(prefix))) return;
   try {
     if (isAlarm || channelId.startsWith('lesson_alarm')) {
+      // Team37: a stale pending alarm delivered after the reminder
+      // category was switched off must not ring in-app either.
+      if (eff.lessonReminder?.enabled === false) return;
       if (eff.alarmModeEnabled === false) {
         const tone = notificationSoundToAlarmTone(eff.lessonReminder?.sound);
         if (tone) alarmAudioService.startAlarm(tone, 5);
@@ -298,6 +349,7 @@ export function playChosenNotificationSound(channelId: string, isAlarm: boolean)
       : channelId.startsWith('daily_summary') ? eff.dailySummary
       : channelId.startsWith('attendance_reminder') ? eff.attendanceReminder
       : eff.lessonReminder;
+    if (category?.enabled === false) return;
     const tone = notificationSoundToAlarmTone(category?.sound);
     if (tone) alarmAudioService.startAlarm(tone, 5);
   } catch { /* audio is best-effort */ }
@@ -360,7 +412,7 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         id: resolveNotificationChannelId('lesson_alarm', eff),
         name: 'منبه مواعيد الحصص المسبقة (Lesson Alarms)',
         description: 'منبهات بارزة ورنين عالي لمواعيد الحصص القادمة تظهر فوق التطبيقات وعلى شاشة القفل',
-        importance: (eff && eff.alarmModeEnabled === false ? getImportanceFromPriority(eff.lessonReminder.priority) : 5) as Importance,
+        importance: (eff && eff.alarmModeEnabled === false ? getImportanceFromPriority(eff.lessonReminder?.priority) : 5) as Importance,
         visibility: 1 as any, // VISIBILITY_PUBLIC -> On lock screen
         vibration: true,
         lights: true,
@@ -369,7 +421,7 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         sound: eff
           ? (eff.alarmModeEnabled !== false
               ? getAlarmToneFilename(eff.alarmTone)
-              : getSoundFilename(eff.lessonReminder.sound))
+              : getSoundFilename(eff.lessonReminder?.sound))
           : undefined
       });
 
@@ -378,12 +430,12 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         id: resolveNotificationChannelId('lessons_reminders', eff),
         name: 'Lesson Reminders & Active Timers',
         description: 'Notifications for class reminders and running lesson timer',
-        importance: (eff ? getImportanceFromPriority(eff.lessonReminder.priority) : 5) as Importance,
+        importance: (eff ? getImportanceFromPriority(eff.lessonReminder?.priority) : 5) as Importance,
         visibility: 1 as any,
         vibration: true,
         lights: true,
         lightColor: '#3B82F6',
-        sound: eff ? getSoundFilename(eff.lessonReminder.sound) : undefined
+        sound: eff ? getSoundFilename(eff.lessonReminder?.sound) : undefined
       });
 
       // 2. Lesson Start Channel
@@ -391,12 +443,12 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         id: resolveNotificationChannelId('lesson_start', eff),
         name: 'Lesson Start Alerts',
         description: 'Notifications when a lesson time arrives',
-        importance: (eff ? getImportanceFromPriority(eff.lessonStart.priority) : 5) as Importance,
+        importance: (eff ? getImportanceFromPriority(eff.lessonStart?.priority) : 5) as Importance,
         visibility: 1 as any,
         vibration: true,
         lights: true,
         lightColor: '#10B981',
-        sound: eff ? getSoundFilename(eff.lessonStart.sound) : undefined
+        sound: eff ? getSoundFilename(eff.lessonStart?.sound) : undefined
       });
 
       // 3. Payment Due Channel
@@ -404,10 +456,10 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         id: resolveNotificationChannelId('payment_due', eff),
         name: 'Payment Due Reminders',
         description: 'Notifications for student pending payments and package renewals',
-        importance: eff ? getImportanceFromPriority(eff.paymentDue.priority) : 3,
+        importance: eff ? getImportanceFromPriority(eff.paymentDue?.priority) : 3,
         visibility: 1 as any,
         vibration: true,
-        sound: eff ? getSoundFilename(eff.paymentDue.sound) : undefined
+        sound: eff ? getSoundFilename(eff.paymentDue?.sound) : undefined
       });
 
       // 4. Daily Summary Channel
@@ -415,10 +467,10 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         id: resolveNotificationChannelId('daily_summary', eff),
         name: 'Daily Summary Reports',
         description: 'Notifications for daily teacher schedule and earnings summary',
-        importance: eff ? getImportanceFromPriority(eff.dailySummary.priority) : 3,
+        importance: eff ? getImportanceFromPriority(eff.dailySummary?.priority) : 3,
         visibility: 1 as any,
         vibration: true,
-        sound: eff ? getSoundFilename(eff.dailySummary.sound) : undefined
+        sound: eff ? getSoundFilename(eff.dailySummary?.sound) : undefined
       });
 
       // 5. Attendance Reminder Channel
@@ -426,10 +478,10 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         id: resolveNotificationChannelId('attendance_reminder', eff),
         name: 'Attendance Reminders',
         description: 'Reminders to log student attendance after class',
-        importance: eff ? getImportanceFromPriority(eff.attendanceReminder.priority) : 3,
+        importance: eff ? getImportanceFromPriority(eff.attendanceReminder?.priority) : 3,
         visibility: 1 as any,
         vibration: true,
-        sound: eff ? getSoundFilename(eff.attendanceReminder.sound) : undefined
+        sound: eff ? getSoundFilename(eff.attendanceReminder?.sound) : undefined
       });
 
       // Register interactive action buttons for notifications appearing outside the app
@@ -639,6 +691,38 @@ export const computeSystemNotificationIdentity = (
   return { notifId, uniqueTag };
 };
 
+/** Team37: master/category switches gate immediate system alerts
+ * too, not only the scheduled rebuild. addAppNotification mirrors
+ * inspiration / cycle-payment / 30-min lesson alerts through here,
+ * so master OFF (or paymentDue OFF) still rang the phone. Settings
+ * come from the last rebuild/init; before the first rebuild, fall
+ * back to the stored settings (same read worshipSync uses). The
+ * explicit settings test notification (extra.isTest) always fires. */
+export const isSystemNotificationAllowed = (
+  tag: string,
+  extra?: Record<string, any>,
+  settings?: NotificationSettings | null
+): boolean => {
+  if (extra?.isTest === true) return true;
+  let eff: any = settings ?? activeChannelSettings;
+  if (!eff) {
+    try {
+      const raw = typeof localStorage !== 'undefined'
+        ? localStorage.getItem('dl_notification_settings') : null;
+      if (raw) eff = JSON.parse(raw);
+    } catch { eff = undefined; }
+  }
+  if (!eff || typeof eff !== 'object') return true;
+  if (eff.masterEnabled === false) return false;
+  const t = typeof tag === 'string' ? tag : '';
+  const category = t === 'payment' ? eff.paymentDue
+    : t === 'lessonStart' ? eff.lessonStart
+    : t === 'attendance' ? eff.attendanceReminder
+    : (t.startsWith('upcoming-') || t === 'lesson_alarm') ? eff.lessonReminder
+    : undefined;
+  return category?.enabled !== false;
+};
+
 export const sendSystemNotification = async (
   title: string, 
   body: string, 
@@ -646,13 +730,24 @@ export const sendSystemNotification = async (
   extra?: Record<string, any>,
   actionTypeId?: string
 ): Promise<boolean> => {
-  const identity = computeSystemNotificationIdentity(tag, title, body, extra);
+  const safeTag = typeof tag === 'string' && tag ? tag : 'general';
+  if (!isSystemNotificationAllowed(safeTag, extra)) return false;
+  const identity = computeSystemNotificationIdentity(safeTag, String(title ?? ''), String(body ?? ''), extra);
   // S8-29: callers may pin the SAME id the scheduled reminder uses, so
   // an immediate catch-up replaces it instead of duplicating it.
+  // Team37: a pinned id must never land on a reserved update/timer
+  // id or in the worship band (it would replace that alert), and
+  // must be a positive integer Capacitor can schedule.
+  const pinnedId = extra?.notificationId;
   const notifId =
-    typeof extra?.notificationId === 'number' && extra.notificationId > 0
-      ? extra.notificationId
+    typeof pinnedId === 'number' && Number.isInteger(pinnedId) && pinnedId > 0
+      && !RESERVED_NOTIFICATION_IDS.has(pinnedId)
+      && !(pinnedId >= 20000000 && pinnedId <= 20999999)
+      ? pinnedId
       : identity.notifId;
+  // Team37: stamp delivery time so a retained replay hours later is
+  // provably stale and does not ring the in-app alarm on app open.
+  const stampedExtra = { ...(extra || {}), atEpoch: Date.now() };
   const uniqueTag = identity.uniqueTag;
 
   if (Capacitor.isNativePlatform()) {
@@ -660,10 +755,10 @@ export const sendSystemNotification = async (
       await initNotificationChannels();
       
       let baseChannelId = 'lessons_reminders';
-      if (tag === 'payment') baseChannelId = 'payment_due';
-      if (tag === 'lessonStart') baseChannelId = 'lesson_start';
-      if (tag === 'attendance') baseChannelId = 'attendance_reminder';
-      if (tag.startsWith('upcoming-') || tag === 'lesson_alarm') baseChannelId = 'lesson_alarm';
+      if (safeTag === 'payment') baseChannelId = 'payment_due';
+      if (safeTag === 'lessonStart') baseChannelId = 'lesson_start';
+      if (safeTag === 'attendance') baseChannelId = 'attendance_reminder';
+      if (safeTag.startsWith('upcoming-') || safeTag === 'lesson_alarm') baseChannelId = 'lesson_alarm';
       const channelId = resolveNotificationChannelId(baseChannelId);
       
       await LocalNotifications.schedule({
@@ -677,8 +772,8 @@ export const sendSystemNotification = async (
             largeIcon: 'ic_notif_large',
             iconColor: '#D4AF37',
             schedule: { at: new Date(Date.now() + 100) },
-            actionTypeId: actionTypeId || (tag.startsWith('upcoming-') || tag === 'lesson_alarm' ? 'LESSON_ALARM_ACTIONS' : undefined),
-            extra: extra || {},
+            actionTypeId: actionTypeId || (safeTag.startsWith('upcoming-') || safeTag === 'lesson_alarm' ? 'LESSON_ALARM_ACTIONS' : undefined),
+            extra: stampedExtra,
             autoCancel: true,
             ongoing: false
           }
@@ -706,7 +801,7 @@ export const sendSystemNotification = async (
             reg = await navigator.serviceWorker.ready;
           }
           if (reg && reg.showNotification) {
-            const isAlarm = tag.startsWith('upcoming-') || tag === 'lesson_alarm';
+            const isAlarm = safeTag.startsWith('upcoming-') || safeTag === 'lesson_alarm';
             const swOptions: any = {
               body,
               tag: uniqueTag,
@@ -716,7 +811,7 @@ export const sendSystemNotification = async (
               silent: false,
               renotify: true,
               vibrate: [500, 200, 500, 200, 500, 200, 800],
-              data: { ...extra, lessonId: extra?.lessonId, url: window.location.href, tag, uniqueTag },
+              data: { ...stampedExtra, lessonId: extra?.lessonId, url: window.location.href, tag: safeTag, uniqueTag },
               actions: isAlarm ? [
                 { action: 'start', title: '▶️ بدء الحصة' },
                 { action: 'snooze', title: '⏰ غفوة 5 دقائق' },
@@ -957,7 +1052,14 @@ export const scheduleSnoozedLessonAlarm = async (params: {
   body: string;
   minutes: number;
 }): Promise<boolean> => {
-  const delayMs = Math.max(1, params.minutes) * 60 * 1000;
+  // Team37: NaN minutes scheduled at an Invalid Date natively and
+  // fired in 1ms on web (setTimeout NaN/overflow) — an instant alarm
+  // instead of a snooze. Huge values overflowed the web timer the
+  // same way. Master OFF means off, snoozes included (R15-32).
+  if (!params?.lessonId || !Number.isFinite(params.minutes)) return false;
+  if (activeChannelSettings?.masterEnabled === false) return false;
+  const delayMs = Math.min(120, Math.max(1, Math.round(params.minutes))) * 60 * 1000;
+  const atEpoch = Date.now() + delayMs;
   if (Capacitor.isNativePlatform()) {
     try {
       await initNotificationChannels();
@@ -976,7 +1078,7 @@ export const scheduleSnoozedLessonAlarm = async (params: {
             iconColor: '#D4AF37',
             schedule: { at: new Date(Date.now() + delayMs) },
             actionTypeId: 'LESSON_ALARM_ACTIONS',
-            extra: { lessonId: params.lessonId, isAlarm: true, category: 'lessonReminder', snoozed: true },
+            extra: { lessonId: params.lessonId, isAlarm: true, category: 'lessonReminder', snoozed: true, atEpoch },
             autoCancel: true,
             ongoing: false
           }
@@ -1004,6 +1106,70 @@ export const scheduleSnoozedLessonAlarm = async (params: {
 
 // Key for web fallback scheduled notifications
 const WEB_SCHEDULED_NOTIFS_KEY = 'dl_web_scheduled_notifications';
+
+// Team 2 (2026-12-21): the web scheduled-notification list (up to
+// 100 items, rewritten on every schedule rebuild) moved to Dexie;
+// localStorage is essentially full and this was a hot write. Legacy
+// copies migrate with read-back verification before the localStorage
+// copy is dropped; when IndexedDB is unavailable the guarded
+// localStorage write remains the fallback. The generation counter +
+// tombstone stop a cancel-all that lands mid-write from being undone
+// by the in-flight save resurrecting the cancelled list.
+let webNotifsGeneration = 0;
+// Serialize load/save/clear: two overlapping saves used to let the
+// older one's generation-mismatch cleanup delete the newer list.
+let webNotifsQueue: Promise<unknown> = Promise.resolve();
+function enqueueWebNotifsOp<T>(fn: () => Promise<T>): Promise<T> {
+  const run = webNotifsQueue.then(fn, fn);
+  webNotifsQueue = run.catch(() => {});
+  return run;
+}
+
+function loadWebScheduledNotifications(): Promise<ScheduledNotificationItem[]> {
+  return enqueueWebNotifsOp(async () => {
+  try {
+    const { value } = await migrateLocalStorageJsonToDexie(WEB_SCHEDULED_NOTIFS_KEY);
+    return Array.isArray(value) ? (value as ScheduledNotificationItem[]) : [];
+  } catch {
+    return [];
+  }
+  });
+}
+
+function saveWebScheduledNotifications(items: ScheduledNotificationItem[]): Promise<boolean> {
+  return enqueueWebNotifsOp(async () => {
+  const generation = ++webNotifsGeneration;
+  if (await dexieCachePutVerified(WEB_SCHEDULED_NOTIFS_KEY, items)) {
+    if (generation !== webNotifsGeneration) {
+      // A cancel landed while this save was in flight: the cancelled
+      // state wins, never resurrect the list.
+      await dexieCacheDeleteWithTombstone(WEB_SCHEDULED_NOTIFS_KEY);
+      safeLocalStorageRemove(WEB_SCHEDULED_NOTIFS_KEY);
+      return false;
+    }
+    safeLocalStorageRemove(WEB_SCHEDULED_NOTIFS_KEY);
+    return true;
+  }
+  // Team24: a successful fallback write is a post-delete rewrite —
+  // clear any tombstone or the next migration eats this newer list.
+  const fallbackSaved = safeLocalStorageSetItem(WEB_SCHEDULED_NOTIFS_KEY, JSON.stringify(items));
+  if (fallbackSaved) await dexieCacheClearTombstone(WEB_SCHEDULED_NOTIFS_KEY).catch(() => false);
+  return fallbackSaved;
+  });
+}
+
+function clearWebScheduledNotifications(): Promise<boolean> {
+  return enqueueWebNotifsOp(async () => {
+  webNotifsGeneration++;
+  const dexieOk = dexieCacheAvailable()
+    ? await dexieCacheDeleteWithTombstone(WEB_SCHEDULED_NOTIFS_KEY)
+    : true; // no IndexedDB: nothing to clear there
+  const localOk = safeLocalStorageRemove(WEB_SCHEDULED_NOTIFS_KEY)
+    || typeof localStorage === 'undefined';
+  return dexieOk && localOk;
+  });
+}
+
 
 /**
  * Pass3 P3-5: the settings queue lists lesson/general alerts only.
@@ -1045,7 +1211,10 @@ export const getPendingScheduledNotifications = async (): Promise<ScheduledNotif
           });
         }
       }
-      return result;
+      // Team37: OS pending order is arbitrary — the queue UI showed
+      // alerts out of chronological order.
+      return result.sort((a, b) =>
+        (Number((a.extra as any)?.atEpoch) || 0) - (Number((b.extra as any)?.atEpoch) || 0));
     } catch (err) {
       console.warn('Failed to fetch pending native notifications:', err);
       return [];
@@ -1053,21 +1222,27 @@ export const getPendingScheduledNotifications = async (): Promise<ScheduledNotif
   }
 
   try {
-    const raw = localStorage.getItem(WEB_SCHEDULED_NOTIFS_KEY);
-    if (!raw) return [];
-    const items: ScheduledNotificationItem[] = JSON.parse(raw);
+    const items = await loadWebScheduledNotifications();
     const now = Date.now();
     const seenIds = new Set<number>();
     const result: ScheduledNotificationItem[] = [];
-    // Filter out past items and deduplicate by ID
+    // Filter out past items and deduplicate by ID. Team37: one
+    // corrupt/null entry used to throw and hide the whole queue,
+    // and legacy items without extra.atEpoch (only a scheduledAt
+    // string) were invisible and uncancellable from the list.
     for (const item of items) {
+      if (!item || typeof item !== 'object' || !Number.isFinite(item.id)) continue;
+      const atMs = Number(item.extra?.atEpoch)
+        || new Date(item.scheduledAt || 0).getTime();
       if (isDisplayableScheduledNotification(item)
-        && new Date(item.extra?.atEpoch || 0).getTime() > now && !seenIds.has(item.id)) {
+        && atMs > now && !seenIds.has(item.id)) {
         seenIds.add(item.id);
         result.push(item);
       }
     }
-    return result;
+    return result.sort((a, b) =>
+      (Number(a.extra?.atEpoch) || new Date(a.scheduledAt || 0).getTime() || 0)
+      - (Number(b.extra?.atEpoch) || new Date(b.scheduledAt || 0).getTime() || 0));
   } catch {
     return [];
   }
@@ -1077,22 +1252,29 @@ export const getPendingScheduledNotifications = async (): Promise<ScheduledNotif
  * Cancel a specific scheduled notification by ID
  */
 export const cancelScheduledNotification = async (id: number): Promise<boolean> => {
+  // Team37: the queue lists lesson/general alerts only; cancelling a
+  // reserved update/timer or worship id by number must not succeed
+  // through this path, and a failed native cancel must not report
+  // success (Boody told Abdo the alert was cancelled while it rang).
+  if (!Number.isInteger(id) || id <= 0) return false;
+  if (RESERVED_NOTIFICATION_IDS.has(id) || (id >= 20000000 && id <= 20999999)) return false;
+  let nativeOk = true;
   if (Capacitor.isNativePlatform()) {
     try {
       await LocalNotifications.cancel({ notifications: [{ id }] });
     } catch (err) {
       console.warn('Failed to cancel native notification:', err);
+      nativeOk = false;
     }
   }
 
   try {
-    const raw = localStorage.getItem(WEB_SCHEDULED_NOTIFS_KEY);
-    if (raw) {
-      const items: ScheduledNotificationItem[] = JSON.parse(raw);
-      const filtered = items.filter(item => item.id !== id);
-      safeLocalStorageSetItem(WEB_SCHEDULED_NOTIFS_KEY, JSON.stringify(filtered));
+    const items = await loadWebScheduledNotifications();
+    let webOk = true;
+    if (items.length > 0) {
+      webOk = await saveWebScheduledNotifications(items.filter(item => item?.id !== id));
     }
-    return true;
+    return Capacitor.isNativePlatform() ? nativeOk : webOk;
   } catch {
     return false;
   }
@@ -1164,15 +1346,7 @@ export const cancelAllScheduledNotifications = async (
     await clearPrayerWidgetData();
   }
 
-  let webOk = true;
-  try {
-    // No web store at all (non-browser runtime) = nothing to cancel.
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(WEB_SCHEDULED_NOTIFS_KEY);
-    }
-  } catch {
-    webOk = false;
-  }
+  const webOk = await clearWebScheduledNotifications().catch(() => false);
   // R19-22: report the failure that matters on this platform —
   // a web-store cleanup failure on native must not read as a
   // failed native cancel (and vice versa).
@@ -1201,10 +1375,16 @@ export const selectPrioritizedNotificationBatch = <T>(
   getCategory: (item: T) => string | undefined,
   maxLimit: number = MAX_SCHEDULED_NOTIFICATIONS
 ): T[] => {
-  const sortedAll = [...items].sort((a, b) => getEpoch(a) - getEpoch(b));
-  if (sortedAll.length <= maxLimit) {
+  // Team37: a limit below the reserved-slot count (or NaN/negative)
+  // returned MORE than the cap — the OS alarm limit this exists for.
+  const limit = Number.isFinite(maxLimit) ? Math.max(0, Math.floor(maxLimit)) : MAX_SCHEDULED_NOTIFICATIONS;
+  const sortedAll = [...items].sort((a, b) =>
+    (Number.isFinite(getEpoch(a)) ? getEpoch(a) : 0)
+    - (Number.isFinite(getEpoch(b)) ? getEpoch(b) : 0));
+  if (sortedAll.length <= limit) {
     return sortedAll;
   }
+  if (limit === 0) return [];
 
   const dailySummaryItems = sortedAll
     .filter(item => getCategory(item) === 'dailySummary')
@@ -1213,8 +1393,12 @@ export const selectPrioritizedNotificationBatch = <T>(
     .filter(item => getCategory(item) === 'paymentDue')
     .slice(0, RESERVED_PAYMENT_DUE_SLOTS);
 
-  const reservedSet = new Set<T>([...dailySummaryItems, ...paymentDueItems]);
-  const remainingSlots = Math.max(0, maxLimit - reservedSet.size);
+  const reservedSet = new Set<T>(
+    [...dailySummaryItems, ...paymentDueItems]
+      .sort((a, b) => getEpoch(a) - getEpoch(b))
+      .slice(0, limit)
+  );
+  const remainingSlots = Math.max(0, limit - reservedSet.size);
   const otherItems = sortedAll
     .filter(item => !reservedSet.has(item))
     .slice(0, remainingSlots);
@@ -1271,6 +1455,10 @@ const rebuildAllNotificationSchedulesInternal = async (
   // pending reminder up front, then swallowed a schedule failure and
   // reported the web batch size as success — reminders gone, report fine.
   if (!settings || !settings.masterEnabled) {
+    // Team37: record the OFF settings — activeChannelSettings kept
+    // the previous ON copy, so immediate alerts and the in-app ring
+    // still fired after master was switched off.
+    if (settings) activeChannelSettings = settings;
     // R15-32: master OFF means off — a snoozed alarm used to survive
     // this rebuild (cancel-all excluded snoozed by default) and ring
     // anyway minutes later.
@@ -1288,6 +1476,19 @@ const rebuildAllNotificationSchedulesInternal = async (
       ? { count: 0, nextScheduledTime: null }
       : { count: 0, nextScheduledTime: null, error: 'Failed to cancel existing notifications; some reminders may still fire.' };
   }
+
+  // Team37: settings/collections arrive from storage, sync and
+  // backup restore — a missing category or null collection used to
+  // throw here, rejecting the rebuild and leaving the previous
+  // (stale) schedule armed. Missing category = its default (on);
+  // only an explicit enabled:false silences a category.
+  const safeLessons = (Array.isArray(lessons) ? lessons : []).filter(l => l && typeof l === 'object');
+  const safeGroups = (Array.isArray(groups) ? groups : []).filter(g => g && typeof g === 'object');
+  const safeStudents = (Array.isArray(students) ? students : []).filter(st => st && typeof st === 'object');
+  const catOn = (c: any) => c?.enabled !== false;
+  const minutesBefore = Number.isFinite(settings.lessonReminderMinutesBefore)
+    ? Math.min(720, Math.max(1, Math.round(settings.lessonReminderMinutesBefore)))
+    : 15;
 
   // 3. Re-init native channels with configured priority & sound
   await initNotificationChannels(settings);
@@ -1311,7 +1512,7 @@ const rebuildAllNotificationSchedulesInternal = async (
     actionTypeId?: string
   ) => {
     const atEpoch = scheduleDate.getTime();
-    if (atEpoch <= now) return; // Ignore past dates
+    if (!Number.isFinite(atEpoch) || atEpoch <= now) return; // past/invalid
 
     if (earliestEpoch === null || atEpoch < earliestEpoch) {
       earliestEpoch = atEpoch;
@@ -1370,16 +1571,16 @@ const rebuildAllNotificationSchedulesInternal = async (
   try {
     const rangeStart = addDaysToDateStr(getCairoDateStr(new Date(now)), -1);
     const rangeEnd = addDaysToDateStr(getCairoDateStr(new Date(now)), LESSON_NOTIFICATION_WINDOW_DAYS);
-    projectedLessons = getProjectedLessonsForRange(rangeStart, rangeEnd, groups || [], lessons || [])
+    projectedLessons = getProjectedLessonsForRange(rangeStart, rangeEnd, safeGroups, safeLessons)
       .filter(l => typeof l.id === 'string' && l.id.startsWith('l_auto_'));
   } catch { projectedLessons = []; }
-  const upcomingLessons = [...lessons, ...projectedLessons]
-    .filter(l => (l.status === 'scheduled' || l.status === 'in_progress') && !l.deleted)
+  const upcomingLessons = [...safeLessons, ...projectedLessons]
+    .filter(l => l && (tok34(l.status) === 'scheduled' || tok34(l.status) === 'in_progress') && !isGoneLessonRow(l)) // R34
     // CROSS165-X1 (neighbour of FIX165-A 21-P2): native reminders
     // still rang for an archived student's phantom lesson (and an
     // archived group's unstarted lessons) — students/groups were
     // already parameters here, just never consulted in this section.
-    .filter(l => !isPhantomLesson(l, students, groups));
+    .filter(l => !isPhantomLesson(l, safeStudents, safeGroups));
   // R15-32: a snooze for a lesson that has since been cancelled,
   // deleted or completed must not ring. Rebuilds run on data change
   // (debounced) and on foreground, well inside the 5-minute snooze.
@@ -1407,8 +1608,7 @@ const rebuildAllNotificationSchedulesInternal = async (
     const lessonDisplayName = lesson.studentName || (lesson.groupName && lesson.groupName !== 'Quick Lesson' ? lesson.groupName : '') || lesson.title || (isAr ? 'الحصّة' : isDe ? 'Lektion' : 'Lesson');
 
     // 1. Lesson Reminder (X minutes before)
-    if (settings.lessonReminder.enabled) {
-      const minutesBefore = settings.lessonReminderMinutesBefore || 15;
+    if (catOn(settings.lessonReminder)) {
       const reminderEpoch = lessonStartEpoch - minutesBefore * 60 * 1000;
       if (reminderEpoch > now) {
         const isAlarm = settings.alarmModeEnabled !== false;
@@ -1435,7 +1635,7 @@ const rebuildAllNotificationSchedulesInternal = async (
     }
 
     // 2. Lesson Start Alert
-    if (settings.lessonStart.enabled) {
+    if (catOn(settings.lessonStart)) {
       if (lessonStartEpoch > now) {
         const startTitle = isAr
           ? `🔔 حان موعد حصّة: ${lessonDisplayName}`
@@ -1462,8 +1662,11 @@ const rebuildAllNotificationSchedulesInternal = async (
     }
 
     // 3. Attendance Logging Reminder
-    if (settings.attendanceReminder.enabled) {
-      const duration = lesson.durationMinutes || 60;
+    if (catOn(settings.attendanceReminder)) {
+      // Team37: corrupt duration rang attendance before the lesson
+      // (negative) or years later, eating a cap slot (huge).
+      const duration = Number.isFinite(lesson.durationMinutes) && lesson.durationMinutes > 0
+        ? Math.min(720, lesson.durationMinutes) : 60;
       const attendanceRemEpoch = lessonStartEpoch + duration * 60 * 1000;
       if (attendanceRemEpoch > now) {
         const attTitle = isAr
@@ -1493,10 +1696,15 @@ const rebuildAllNotificationSchedulesInternal = async (
   // -------------------------------------------------------------
   // B. PAYMENT DUE REMINDERS (R14-47: 7 days ahead, Cairo 10:00)
   // -------------------------------------------------------------
-  if (settings.paymentDue.enabled) {
-    const pendingStudents = students.filter(s =>
-      s.status !== 'archived' &&
-      (s.paymentStatus === 'pending' || (s.packageProgress ?? 0) >= (s.totalLessonsCount ?? 8))
+  if (catOn(settings.paymentDue)) {
+    const pendingStudents = safeStudents.filter(s =>
+      // Team37: deleted students still counted, and a zero
+      // totalLessonsCount made progress>=0 true forever (daily
+      // payment alert for a student who owes nothing).
+      !isGoneEntityRow(s) && // R34
+      (tok34(s.paymentStatus) === 'pending' // R34 معلق
+        || (money34(s.totalLessonsCount ?? 8) > 0 // R34 Arabic counts
+          && money34(s.packageProgress) >= money34(s.totalLessonsCount ?? 8)))
     );
     if (pendingStudents.length > 0) {
       const payTitle = isAr
@@ -1522,28 +1730,33 @@ const rebuildAllNotificationSchedulesInternal = async (
   // -------------------------------------------------------------
   // C. DAILY SUMMARY (R14-47: 7 days ahead, Cairo wall time)
   // -------------------------------------------------------------
-  if (settings.dailySummary.enabled) {
+  if (catOn(settings.dailySummary)) {
     const timeStr = settings.dailySummaryTime || '20:00';
     // R17-12: "8:00 PM" / Arabic numerals must not collapse to 08:00/NaN.
-    const summaryTime = /^\d/.test(normalizeDigits(String(timeStr).trim()))
+    // Team37: "25:99" clamped to a 23:59 nightly summary — invalid
+    // times fall back to the 20:00 default instead.
+    const summaryTime = isValidTimeString(String(timeStr).trim())
       ? formatTime(parseTime(String(timeStr)))
       : '20:00';
     const todayCairo = getCairoDateStr(new Date(now));
     // R17-37: archived students are gone — the payment-due section above
     // already excludes them; the daily summary count must too.
-    const pendingCount = students.filter(s => s.status !== 'archived' && s.paymentStatus === 'pending').length;
+    const pendingCount = new Set(safeStudents.filter(s => !isGoneEntityRow(s) && tok34(s.paymentStatus) === 'pending').map(s => trimId34(s.id) || s)).size; // R34 dup/padded
     const sumTitle = isAr ? `📊 الملخص اليومي للمعلم` : isDe ? `📊 Tägliche Lehrerübersicht` : `📊 Teacher's Daily Summary`;
     for (let day = 0; day < RECURRING_NOTIFICATION_DAYS; day++) {
       const summaryDateStr = addDaysToDateStr(todayCairo, day);
       const summaryDate = getCairoDateWithTime(summaryDateStr, summaryTime);
       if (summaryDate.getTime() <= now) continue;
       // Count that day's lessons incl. projected weekly ones.
-      const dayLessons = [...lessons, ...projectedLessons].filter(
-        l => l.date === summaryDateStr && !l.deleted && l.status !== 'cancelled'
+      const dayLessons = [...safeLessons, ...projectedLessons].filter(
+        // Team37: archived/phantom lessons inflated the count, and
+        // "5:00 PM" vs "17:00" duplicates counted twice.
+        l => l && normalizeDateToISO(l.date || '') === summaryDateStr && !isGoneLessonRow(l) && tok34(l.status) !== 'cancelled' // R34
+          && !isPhantomLesson(l, safeStudents, safeGroups)
       );
       const seenSlots = new Set<string>();
       const summaryLessonCount = dayLessons.filter(l => {
-        const key = `${l.groupId || l.studentId || l.id}_${l.time}`;
+        const key = `${l.groupId || l.studentId || l.id}_${formatTime(parseTime(String(l.time || '')))}`;
         if (seenSlots.has(key)) return false;
         seenSlots.add(key);
         return true;
@@ -1565,7 +1778,10 @@ const rebuildAllNotificationSchedulesInternal = async (
   // D. SCHOOL LESSON REMINDERS (5 MINUTES BEFORE)
   // -------------------------------------------------------------
   const schoolConfig = settings.schoolLessonReminder || { enabled: true, sound: 'beep', priority: 'high' };
-  if (schoolConfig.enabled && profile) {
+  // Team37: corrupt school settings threw out of the whole rebuild,
+  // leaving every lesson reminder on the stale previous schedule.
+  try {
+  if (schoolConfig.enabled !== false && profile) {
     const schoolSettings = getSchoolSettings(profile);
     const periods = calculatePeriodsTimings(schoolSettings.periodSettings);
     
@@ -1615,6 +1831,9 @@ const rebuildAllNotificationSchedulesInternal = async (
         }
       }
     }
+  }
+  } catch (err) {
+    console.warn('School lesson reminders skipped:', err);
   }
 
   // -------------------------------------------------------------
@@ -1690,9 +1909,22 @@ const rebuildAllNotificationSchedulesInternal = async (
 
   if (!scheduleError) {
     try {
-      safeLocalStorageSetItem(WEB_SCHEDULED_NOTIFS_KEY, JSON.stringify(sortedWebBatch));
+      const savedWeb = await saveWebScheduledNotifications(sortedWebBatch);
+      // Team37: on web the store IS the schedule — a failed save
+      // after cancelling the old list reported a success count for
+      // reminders that do not exist. Native count comes from the OS.
+      if (!savedWeb && !Capacitor.isNativePlatform()
+        && (typeof localStorage !== 'undefined' || dexieCacheAvailable())) {
+        scheduleError = 'Failed to save scheduled notifications; reminders were not applied.';
+        scheduledCount = 0;
+      }
     } catch (err) {
       console.warn('Failed to save web scheduled notifications:', err);
+      if (!Capacitor.isNativePlatform()
+        && (typeof localStorage !== 'undefined' || dexieCacheAvailable())) {
+        scheduleError = 'Failed to save scheduled notifications; reminders were not applied.';
+        scheduledCount = 0;
+      }
     }
   }
 
