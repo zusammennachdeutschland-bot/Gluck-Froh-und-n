@@ -12,6 +12,42 @@ import {
 import { ArabicParentReportModal } from './ArabicParentReportModal';
 import { Pagination } from './common/Pagination';
 
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
+
 // ---------------------------------------------------------------------------
 // X-P2-21 / X-P2-22 / X-P2-23 — pure helpers, exported so
 // src/tests/sessionHistory.test.ts can pin them without rendering the view.
@@ -27,9 +63,10 @@ export type HistoryAttendanceBadge = AttendanceStatus | 'cancelled' | 'unrecorde
 export function resolveHistoryAttendance(
   lesson: Pick<Lesson, 'status' | 'report'>
 ): HistoryAttendanceBadge {
-  if (lesson.status === 'cancelled') return 'cancelled';
-  if (lesson.report?.attendanceStatus) return lesson.report.attendanceStatus;
-  if (lesson.status === 'completed') return 'unrecorded';
+  if (normTok21(lesson.status) === 'cancelled') return 'cancelled';
+  const att = normTok21(lesson.report?.attendanceStatus);
+  if (att === 'present' || att === 'absent' || att === 'late') return att;
+  if (normTok21(lesson.status) === 'completed') return 'unrecorded';
   return 'present';
 }
 
@@ -44,18 +81,19 @@ export function lessonMatchesEntityFilter(
   entityFilter: string,
   students: Pick<Student, 'id' | 'groupId' | 'previousGroupIds'>[]
 ): boolean {
+  const trimId21 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
   if (entityFilter === 'all') return true;
   if (entityFilter.startsWith('group_')) {
-    return lesson.groupId === entityFilter.slice('group_'.length);
+    return trimId21(lesson.groupId) === trimId21(entityFilter.slice('group_'.length)); // R32 padded ids
   }
   if (entityFilter.startsWith('student_')) {
-    const sId = entityFilter.slice('student_'.length);
-    if (lesson.studentId === sId) return true;
+    const sId = trimId21(entityFilter.slice('student_'.length));
+    if (trimId21(lesson.studentId) === sId && sId) return true;
     if (lesson.groupId) {
-      const student = students.find((s) => s.id === sId);
-      if (student?.groupId === lesson.groupId) return true;
-      if (student?.previousGroupIds?.includes(lesson.groupId)) return true;
-      if (lesson.report?.studentAttendance && (sId in lesson.report.studentAttendance)) return true;
+      const student = students.find((s) => trimId21(s.id) === sId);
+      if (student && trimId21(student.groupId) === trimId21(lesson.groupId)) return true;
+      if ((student?.previousGroupIds || []).some((g) => trimId21(g) === trimId21(lesson.groupId))) return true;
+      if (Object.keys(lesson.report?.studentAttendance || {}).some((k) => trimId21(k) === sId)) return true;
     }
     return false;
   }
@@ -126,15 +164,18 @@ export const SessionHistoryView: React.FC = () => {
 
   // Filtered and Sorted Lessons (Newest First)
   const filteredLessons = useMemo(() => {
+    const seenIds21 = new Set<string>(); // R32 padded duplicate rows list once
     return lessons
       .filter((lesson) => {
-        if (!lesson || lesson.deleted) return false;
+        const lid21 = typeof lesson?.id === 'string' ? lesson.id.trim() : lesson?.id == null ? '' : String(lesson.id).trim();
+        if (lid21) { if (seenIds21.has(lid21)) return false; seenIds21.add(lid21); }
+        if (!lesson || isGone21(lesson)) return false; // R32
         // Status filter
         if (statusFilter !== 'all') {
-          if (statusFilter === 'completed' && lesson.status !== 'completed') return false;
-          if (statusFilter === 'cancelled' && lesson.status !== 'cancelled') return false;
-          if (statusFilter === 'pending' && (lesson.status === 'cancelled' || !isPendingStatus(lesson.status))) return false;
-          if (statusFilter === 'scheduled' && lesson.status !== 'scheduled') return false;
+          if (statusFilter === 'completed' && normTok21(lesson.status) !== 'completed') return false;
+          if (statusFilter === 'cancelled' && normTok21(lesson.status) !== 'cancelled') return false;
+          if (statusFilter === 'pending' && (normTok21(lesson.status) === 'cancelled' || !isPendingStatus(lesson.status))) return false;
+          if (statusFilter === 'scheduled' && normTok21(lesson.status) !== 'scheduled') return false;
         }
 
         // Entity (Student/Group) filter — X-P2-22: a student filter must
@@ -188,14 +229,17 @@ export const SessionHistoryView: React.FC = () => {
     let cancelled = 0;
     let pending = 0;
     let mins = 0;
+    const seenStatIds21 = new Set<string>();
     for (const l of lessons) {
-      if (!l || l.deleted) continue;
+      if (!l || isGone21(l)) continue;
+      const lid21 = typeof l.id === 'string' ? l.id.trim() : l.id == null ? '' : String(l.id).trim();
+      if (lid21) { if (seenStatIds21.has(lid21)) continue; seenStatIds21.add(lid21); } // R32
       total++;
-      if (l.status === 'completed') completed++;
-      else if (l.status === 'cancelled') cancelled++;
+      if (normTok21(l.status) === 'completed') completed++;
+      else if (normTok21(l.status) === 'cancelled') cancelled++;
       else if (isPendingStatus(l.status)) pending++;
-      if (l.status !== 'cancelled') {
-        mins += (l.durationMinutes || l.duration || 60);
+      if (normTok21(l.status) !== 'cancelled') {
+        mins += (money21(l.durationMinutes) || money21(l.duration) || 60);
       }
     }
     return {
@@ -391,7 +435,7 @@ export const SessionHistoryView: React.FC = () => {
             
             // Attendance Status formatting — X-P2-21: a completed lesson
             // with no report shows 'unrecorded', never 'present'.
-            const isCancelled = lesson.status === 'cancelled';
+            const isCancelled = normTok21(lesson.status) === 'cancelled';
             const reportAtt = resolveHistoryAttendance(lesson);
 
             const attBadgeClass = isCancelled
@@ -409,7 +453,7 @@ export const SessionHistoryView: React.FC = () => {
               : `${t('att_absent')} ✕`;
 
             // Payment badge
-            const isPaid = lesson.paymentStatus === 'paid';
+            const isPaid = normTok21(lesson.paymentStatus) === 'paid';
             const payBadgeClass = isCancelled
               ? 'bg-surface-hover text-text-muted border-surface-border'
               : isPaid
@@ -471,12 +515,12 @@ export const SessionHistoryView: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 text-[10px] text-text-muted font-bold">
-                      {lesson.status === 'cancelled' ? (
+                      {normTok21(lesson.status) === 'cancelled' ? (
                         <span className="text-primary font-bold bg-primary-soft px-1.5 py-0.5 rounded border border-primary-border">
                           {t('status_cancelled')}
                         </span>
                       ) : (
-                        <span>{t('lesson_session_num')} ({lesson.sessionNumber || 1} / {lesson.totalSessionsInPackage || 8})</span>
+                        <span>{t('lesson_session_num')} ({money21(lesson.sessionNumber) || 1} / {money21(lesson.totalSessionsInPackage) || 8})</span>
                       )}
                       
                       {lesson.studentName && isGroup && (

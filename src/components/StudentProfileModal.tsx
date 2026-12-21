@@ -26,7 +26,8 @@ import {
   refreshLocalParentPortalTokensFromFirestore,
   regenerateParentPortalToken,
   removeLocalParentPortalToken,
-  revokeParentPortalToken
+  revokeParentPortalToken,
+  revokePortalAccessForArchivedStudent
 } from '../shared/parentPortalService';
 import { isLivePortalTokenDocForStudent } from '../shared/parentPortalToken';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
@@ -39,8 +40,140 @@ import { useCertificateExportGuard } from './certificates/useCertificateExportGu
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ensureTwoPartName, transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
+import { findDuplicateNameInGroup, isStrictWhatsAppUsernameInput } from '../utils/studentGroupGuards';
 import { inAppToast } from '../shared/inAppDialog';
 import { useLocalToast } from '../shared/useLocalToast';
+import { parseHumanNumber } from '../utils/timeUtils';
+
+// Review23 round26: stored tokens arrive padded/capitalised and
+// deleted/archived have several spellings — profile reads go
+// through these so a variant equals canonical and archived/deleted
+// = doesn't exist (portal link revoked, history absent).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
+const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
+const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+const text26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const isDeleted26 = (e: any): boolean => Boolean(e) && (
+  flag26(e.deleted) || flag26(e.isDeleted)
+  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
+  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
+  || ['deleted', 'محذوف'].includes(normTok26(e.status)));
+export const isStudentProfileArchived = (student: any): boolean => Boolean(student) && (
+  ['archived', 'مؤرشف'].includes(normTok26(student.status)) || flag26(student.archived) || flag26(student.isArchived)
+  || (typeof (student as any).archivedAt === 'string' && (student as any).archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26((student as any).archivedAt)))
+  || (typeof (student as any).archivedAt === 'number' && (student as any).archivedAt > 0));
+export const isStudentProfilePortalArchived = (student: any): boolean =>
+  isStudentProfileArchived(student) || isDeleted26(student);
+const isGone26 = (e: any): boolean => isDeleted26(e) || isStudentProfileArchived(e);
+const money26 = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+};
+const dedupe26 = <T,>(rows: T[]): T[] => {
+  const seen = new Set<string>(); const out: T[] = [];
+  for (const r of rows || []) {
+    const id = trimId26((r as any)?.id);
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    out.push(r);
+  }
+  return out;
+};
+const matchesProfileStudent26 = (row: any, student: any): boolean => {
+  const sid = trimId26(row?.studentId);
+  if (sid) return sid === trimId26(student?.id);
+  return Boolean(normTok26(row?.studentName)) && normTok26(row?.studentName) === normTok26(student?.name);
+};
+
+export function selectStudentProfileLessons(lessons: any[], student: any): any[] {
+  return dedupe26((lessons || []).filter(l => {
+    if (!l || isGone26(l) || normTok26(l.status) === 'cancelled') return false;
+    const gid = trimId26(student?.groupId);
+    const matchesGroup = Boolean(gid) && trimId26(l.groupId) === gid
+      && (!trimId26(l.studentId) || trimId26(l.studentId) === trimId26(student?.id));
+    return matchesGroup || matchesProfileStudent26(l, student);
+  }));
+}
+
+export function selectStudentProfilePayments(payments: any[], student: any): any[] {
+  return dedupe26((payments || []).filter(p =>
+    p && !isGone26(p) && matchesProfileStudent26(p, student)));
+}
+
+export function selectStudentProfileCertificates(certificates: any[], student: any): any[] {
+  return dedupe26((certificates || []).filter(c =>
+    c && !isGone26(c) && trimId26(c.studentId) === trimId26(student?.id)));
+}
+
+const profileAttendanceOf26 = (l: any, student: any): string | undefined => {
+  const map = l?.report?.studentAttendance;
+  if (map && typeof map === 'object' && Object.keys(map).length > 0) {
+    const entry = Object.entries(map).find(([k]) => trimId26(k) === trimId26(student?.id));
+    return entry ? normTok26(entry[1]) : undefined;
+  }
+  const own = trimId26(l?.studentId) === trimId26(student?.id) || !trimId26(l?.groupId);
+  return own ? (normTok26(l?.report?.attendanceStatus) || 'present') : undefined;
+};
+
+export function computeStudentProfileCycleInputs(args: {
+  lessons: any[]; studentLessons: any[]; studentPayments: any[];
+  student: any; assignedGroupId?: unknown; assignedStartingSessionNumber?: unknown;
+  isEffectivelyPaid?: (lesson: any) => boolean;
+}) {
+  const { student } = args;
+  const paidLessonIds = new Set<string>();
+  for (const p of args.studentPayments || []) {
+    if (normTok26(p?.status) !== 'paid') continue;
+    const ids = Array.isArray(p.lessonIds) ? p.lessonIds
+      : typeof p.lessonIds === 'string' && p.lessonIds.trim() ? [p.lessonIds] : [];
+    ids.forEach((id: unknown) => { const t = trimId26(id); if (t) paidLessonIds.add(t); });
+  }
+  // Review20 money P4: only a genuinely open record drives cycle
+  // progress — a paid/exempted record with lessonDates is not open.
+  const openPaymentRecord = (args.studentPayments || []).find(p =>
+    ['pending', 'partial', 'due'].includes(normTok26(p?.status)));
+  const gid = trimId26(args.assignedGroupId);
+  const unbilledCompletedLessons = dedupe26((args.lessons || []).filter(l => {
+    if (!l || isGone26(l) || normTok26(l.status) !== 'completed') return false;
+    const matchesGroup = Boolean(gid) && trimId26(l.groupId) === gid
+      && (!trimId26(l.studentId) || trimId26(l.studentId) === trimId26(student?.id));
+    if (!matchesGroup && !matchesProfileStudent26(l, student)) return false;
+    const att = !l.report ? 'present' : profileAttendanceOf26(l, student);
+    // Review21: no entry = not billable as attended.
+    if (att !== 'present' && att !== 'late') return false;
+    if (args.isEffectivelyPaid?.(l)) return false;
+    return !paidLessonIds.has(trimId26(l.id));
+  }));
+  const countAtt = (want: string) => (args.studentLessons || []).filter(l =>
+    normTok26(l?.status) === 'completed' && l.report
+    && profileAttendanceOf26(l, student) === want).length;
+  const starting = Math.floor(money26(args.assignedStartingSessionNumber));
+  return {
+    paidLessonIds,
+    openPaymentRecord,
+    unbilledCompletedLessons,
+    maxCompletedSessionNum: Math.max(0, ...unbilledCompletedLessons.map(l => Math.floor(money26(l.sessionNumber)))),
+    virtualOffset: starting > 1 && paidLessonIds.size === 0 ? starting - 1 : 0,
+    presentCount: countAtt('present'),
+    lateCount: countAtt('late'),
+    absentCount: countAtt('absent'),
+  };
+}
+
+/** Payment-history row: variant paid shows collected, open shows
+ * net owed; boolean/missing money is 0 and 0 is never paid. */
+export function studentProfilePaymentDisplay(p: any): { isPaid: boolean; amount: number } {
+  const due = money26(p?.amountDue);
+  const paid = money26(p?.amountPaid);
+  const discount = money26(p?.discountAmount);
+  const round2 = (v: number) => Math.max(0, Math.round(v * 100) / 100);
+  if (normTok26(p?.status) === 'paid') {
+    const amount = round2(paid > 0 ? paid : due - discount);
+    return { isPaid: amount > 0, amount };
+  }
+  return { isPaid: false, amount: round2(due - paid - discount) };
+}
 
 interface StudentProfileModalProps {
   student: Student;
@@ -52,7 +185,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const { students, groups, lessons, getFullLessonsSnapshot, groupWeeklySessions, payments, certificates, profile, uploadStudentDocument, deleteStudentDocument, updateStudent, moveStudent, updateStudentCertificateName, deleteStudent, archiveStudent, t, _t } = useApp();
 
   // Always resolve the live, updated student record from AppContext
-  const currentStudent = (students || []).find(s => s.id === student.id) || student;
+  const currentStudent = (students || []).find(s => trimId26(s.id) === trimId26(student.id)) || student;
 
   const [activeTab, setActiveTab] = useState<'overview' | 'attendance' | 'scores' | 'payments' | 'files' | 'certificates' | 'recordings' | 'edit'>(initialTab);
   const [selectedCategory, setSelectedCategory] = useState<'homework' | 'exam' | 'doc'>('homework');
@@ -147,7 +280,24 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   // Review20 P2-2: archived = portal link revoked + snapshot deleted.
   // No create/regenerate/publish/copy/send from an archived profile;
   // only revoking a leftover link stays available as cleanup.
-  const portalArchived = currentStudent.status === 'archived';
+  // Team30 #5: deleted (even status:'active') = archived here.
+  // Round-6: legacy archived:true counts too (see publisher sweep).
+  // Round-7: effective archived state — legacy archived:true with
+  // status 'active'/unset is archived everywhere (round-6 lists/
+  // portal), so the edit form, save transitions and delete modal
+  // must derive from this, never from status alone. Otherwise the
+  // form showed 'active', a restore sent no status/flag change and
+  // never landed, and re-archiving destroyed the restore batch.
+  // Round26: variant spellings (' Archived ', archived:'true',
+  // isDeleted/deletedAt) derive the same effective state.
+  const wasArchived = isStudentProfileArchived(currentStudent);
+  const initialEditStatus: 'active' | 'archived' = wasArchived ? 'archived' : 'active';
+  const portalArchived = isStudentProfilePortalArchived(currentStudent);
+  const portalGuardOpts = {
+    studentStatus: wasArchived ? 'archived' : currentStudent.status,
+    studentDeleted: isDeleted26(currentStudent),
+    studentArchived: wasArchived,
+  };
 
   const handlePortalPublishNow = async (freshToken?: string): Promise<boolean> => {
     if (portalArchived) return false;
@@ -181,7 +331,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setPortalBusy(true);
     setPortalNotice(null);
     try {
-      const token = await createParentPortalToken(currentStudent.id);
+      const token = await createParentPortalToken(currentStudent.id, portalGuardOpts);
       setPortalToken(token);
       setPortalVerifiedToken(token);
       const published = await handlePortalPublishNow(token);
@@ -194,16 +344,17 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
           : _t('تم إنشاء الرابط — سيتم نشر البيانات تلقائياً', 'Link created — data will publish automatically', 'Link erstellt — Daten werden automatisch veröffentlicht')
       );
     } catch (err: any) {
-      // Review20 fix3 (broad P2-1): partial = live link + old duplicate
-      // still live. Adopt + publish the live token, then warn — the
-      // profile must not keep showing "create" over a working link.
       if (isParentPortalPartialError(err)) {
+        // The link IS live — publish it and warn about the old
+        // duplicate instead of claiming creation failed.
         setPortalToken(err.token);
         setPortalVerifiedToken(err.token);
-        const published = await handlePortalPublishNow(err.token).catch(() => false);
+        const published = await handlePortalPublishNow(err.token);
         if (!published) requestPortalRepublish();
+        setPortalNotice(err.message);
+      } else {
+        setPortalNotice(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
       }
-      setPortalNotice(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
     } finally {
       setPortalBusy(false);
     }
@@ -214,13 +365,24 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setPortalBusy(true);
     setPortalNotice(null);
     try {
-      const token = await regenerateParentPortalToken(currentStudent.id);
+      const token = await regenerateParentPortalToken(currentStudent.id, portalGuardOpts);
       setPortalToken(token);
       setPortalVerifiedToken(token);
-      await handlePortalPublishNow(token);
-      setPortalNotice(_t('تم إنشاء رابط جديد — الرابط القديم توقف', 'New link created — old link stopped', 'Neuer Link erstellt'));
+      // Re-stamp the snapshot with the NEW token now (it still carries
+      // the revoked one the rules bind it to).
+      const published = await handlePortalPublishNow(token);
+      if (!published) requestPortalRepublish();
+      setPortalNotice(_t('تم إنشاء رابط جديد — الرابط القديم توقف', 'New link created — old link stopped', 'Neuer Link erstellt — alter Link gestoppt'));
     } catch (err: any) {
-      setPortalNotice(err?.message || _t('تعذر إعادة التوليد', 'Could not regenerate', 'Regenerierung fehlgeschlagen'));
+      if (isParentPortalPartialError(err)) {
+        setPortalToken(err.token);
+        setPortalVerifiedToken(err.token);
+        const published = await handlePortalPublishNow(err.token);
+        if (!published) requestPortalRepublish();
+        setPortalNotice(err.message);
+      } else {
+        setPortalNotice(err?.message || _t('تعذر إعادة التوليد', 'Could not regenerate', 'Regenerierung fehlgeschlagen'));
+      }
     } finally {
       setPortalBusy(false);
       setPortalConfirm(null);
@@ -241,6 +403,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       }
       setPortalToken(null);
       setPortalVerifiedToken(null);
+      setPortalLastSnapshotAt(null);
       setPortalNotice(_t('تم إلغاء الرابط', 'Link revoked', 'Link widerrufen'));
     } catch (err: any) {
       setPortalNotice(err?.message || _t('تعذر الإلغاء', 'Could not revoke', 'Widerruf fehlgeschlagen'));
@@ -251,7 +414,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   };
 
   const handlePortalCopy = async () => {
-    if (!portalLink) return;
+    if (!portalLink || portalArchived) return;
     try {
       await navigator.clipboard.writeText(portalLink);
       setPortalNotice(_t('تم نسخ الرابط', 'Link copied', 'Link kopiert'));
@@ -261,12 +424,13 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   };
 
   const handlePortalWhatsApp = () => {
-    if (!portalLink) return;
+    if (!portalLink || portalArchived) return;
     const message = `رابط متابعة ${currentStudent.name}: ${portalLink}`;
     openWhatsAppUrl(buildWhatsAppUrl(currentStudent.parentPhone || '', message));
   };
 
   const handlePortalUpdateNow = async () => {
+    if (portalArchived) return;
     setPortalBusy(true);
     setPortalNotice(null);
     try {
@@ -276,7 +440,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       setPortalNotice(
         ok
           ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')
-          : _t('تعذر التحديث الآن — سيُعاد تلقائياً', 'Update failed — will retry automatically', 'Aktualisierung fehlgeschlagen')
+          : _t('تعذر التحديث الآن — سيُعاد تلقائياً', 'Update failed — will retry automatically', 'Aktualisierung fehlgeschlagen — wird automatisch wiederholt')
       );
     } finally {
       setPortalBusy(false);
@@ -289,9 +453,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Pass8 P3-1: a visible modal inside this page (delete-confirm)
-      // owns Escape — the desktop shortcut dismisses it; closing the
-      // whole profile here would lose the form edits/place.
+      // Pass8 P3-1: Escape belongs to a visible overlay stacked over
+      // this page, not to the page underneath it.
       if (e.key === 'Escape' && !escapeBelongsToOverlayOverPage()) {
         onClose();
       }
@@ -305,26 +468,31 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   }, [onClose]);
 
   // Editable Student Fields
+  const initialGender = (normTok26(currentStudent.gender) === 'female' || normTok26(currentStudent.gender) === 'male')
+    ? normTok26(currentStudent.gender) as 'male' | 'female'
+    : (isLikelyFemaleStudent(currentStudent.name) ? 'female' : 'male');
+  const initialParentContactType: 'phone' | 'username' =
+    isWhatsAppUsername(currentStudent.parentPhone) || normTok26(currentStudent.parentContactType) === 'username' ? 'username' : 'phone';
+  const initialStudentContactType: 'phone' | 'username' =
+    isWhatsAppUsername(currentStudent.studentPhone) || normTok26(currentStudent.studentContactType) === 'username' ? 'username' : 'phone';
   const [editName, setEditName] = useState(currentStudent.name || '');
   const [editCertificateName, setEditCertificateName] = useState(currentStudent.certificateName || '');
-  const [editGender, setEditGender] = useState<'male' | 'female'>(currentStudent.gender || (isLikelyFemaleStudent(currentStudent.name) ? 'female' : 'male'));
+  const [editGender, setEditGender] = useState<'male' | 'female'>(initialGender);
   const [editGroupId, setEditGroupId] = useState(currentStudent.groupId || '');
   const [editGrade, setEditGrade] = useState<GradeLevel>(currentStudent.grade);
   const [editParentName, setEditParentName] = useState(currentStudent.parentName || '');
-  const isInitialParentUser = isWhatsAppUsername(currentStudent.parentPhone) || currentStudent.parentContactType === 'username';
-  const isInitialStudentUser = isWhatsAppUsername(currentStudent.studentPhone) || currentStudent.studentContactType === 'username';
-  const [editParentContactType, setEditParentContactType] = useState<'phone' | 'username'>(isInitialParentUser ? 'username' : 'phone');
+  const [editParentContactType, setEditParentContactType] = useState<'phone' | 'username'>(initialParentContactType);
   const [editParentPhone, setEditParentPhone] = useState(currentStudent.parentPhone || '');
-  const [editStudentContactType, setEditStudentContactType] = useState<'phone' | 'username'>(isInitialStudentUser ? 'username' : 'phone');
+  const [editStudentContactType, setEditStudentContactType] = useState<'phone' | 'username'>(initialStudentContactType);
   const [editStudentPhone, setEditStudentPhone] = useState(currentStudent.studentPhone || '');
   const [editNotes, setEditNotes] = useState(currentStudent.notes || '');
   const [editScheduleRecurrence, setEditScheduleRecurrence] = useState<ScheduleRecurrence>(currentStudent.scheduleRecurrence || 'weekly');
   // Payment timing for this student's cycle/package fee. Old students have no
   // value stored — resolvePaymentDueTiming() falls back to 'on_completion'.
   const [editPaymentDueTiming, setEditPaymentDueTiming] = useState<PaymentDueTiming>(() => resolvePaymentDueTiming(currentStudent));
-  const [editStatus, setEditStatus] = useState<'active' | 'archived'>(currentStudent.status || 'active');
-  // Pass9 P3-5: sequenced toast + persistent live region.
+  const [editStatus, setEditStatus] = useState<'active' | 'archived'>(initialEditStatus);
   const { toastMsg: saveSuccessToast, showToast: showSaveSuccessToast } = useLocalToast(1000);
+  // Pass10 P3-3: pending post-save tab switch, cleared on unmount.
   const saveTabTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (saveTabTimerRef.current) clearTimeout(saveTabTimerRef.current);
@@ -337,35 +505,29 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   useEffect(() => {
     if (formSyncedStudentIdRef.current === currentStudent.id) return;
     formSyncedStudentIdRef.current = currentStudent.id;
-    const parentIsUser = isWhatsAppUsername(currentStudent.parentPhone) || currentStudent.parentContactType === 'username';
-    const studentIsUser = isWhatsAppUsername(currentStudent.studentPhone) || currentStudent.studentContactType === 'username';
-
     setEditName(currentStudent.name || '');
     setEditCertificateName(currentStudent.certificateName || '');
-    setEditGender(currentStudent.gender || (isLikelyFemaleStudent(currentStudent.name) ? 'female' : 'male'));
+    setEditGender(initialGender);
     setEditGroupId(currentStudent.groupId || '');
     setEditGrade(currentStudent.grade);
     setEditParentName(currentStudent.parentName || '');
-    setEditParentContactType(parentIsUser ? 'username' : 'phone');
+    setEditParentContactType(initialParentContactType);
     setEditParentPhone(currentStudent.parentPhone || '');
-    setEditStudentContactType(studentIsUser ? 'username' : 'phone');
+    setEditStudentContactType(initialStudentContactType);
     setEditStudentPhone(currentStudent.studentPhone || '');
     setEditNotes(currentStudent.notes || '');
     setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly');
     setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
-    setEditStatus(currentStudent.status || 'active');
+    setEditStatus(initialEditStatus);
     setLatinNameInput(currentStudent.certificateName || '');
-  }, [currentStudent.id]); // eslint-disable-line react-hooks/exhaustive-deps -- S8-81 identity only
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- S8-81 identity only
+  }, [currentStudent.id]);
 
   // Track modified fields compared against current student state
-  const initialGender = currentStudent.gender || (isLikelyFemaleStudent(currentStudent.name) ? 'female' : 'male');
-  const initialParentContactType = isWhatsAppUsername(currentStudent.parentPhone) || currentStudent.parentContactType === 'username' ? 'username' : 'phone';
-  const initialStudentContactType = isWhatsAppUsername(currentStudent.studentPhone) || currentStudent.studentContactType === 'username' ? 'username' : 'phone';
-
   const isNameDiff = editName.trim() !== (currentStudent.name || '').trim();
   const isCertificateNameDiff = editCertificateName.trim() !== (currentStudent.certificateName || '').trim();
   const isGenderDiff = editGender !== initialGender;
-  const isGroupDiff = editGroupId !== currentStudent.groupId;
+  const isGroupDiff = trimId26(editGroupId) !== trimId26(currentStudent.groupId);
   const isGradeDiff = editGrade !== currentStudent.grade;
   const isScheduleDiff = editScheduleRecurrence !== (currentStudent.scheduleRecurrence || 'weekly');
   const isPaymentDueTimingDiff = editPaymentDueTiming !== resolvePaymentDueTiming(currentStudent);
@@ -373,7 +535,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const isParentPhoneDiff = editParentPhone.trim() !== (currentStudent.parentPhone || '').trim();
   const isStudentPhoneDiff = editStudentPhone.trim() !== (currentStudent.studentPhone || '').trim();
   const isNotesDiff = editNotes.trim() !== (currentStudent.notes || '').trim();
-  const isStatusDiff = editStatus !== (currentStudent.status || 'active');
+  const isStatusDiff = editStatus !== initialEditStatus;
 
   const modifiedFieldsCount = [
     isNameDiff,
@@ -404,32 +566,21 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setEditNotes(currentStudent.notes || '');
     setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly');
     setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
-    setEditStatus(currentStudent.status || 'active');
+    setEditStatus(initialEditStatus);
   };
 
-  const assignedGroup = (groups || []).find(g => g.id === (activeTab === 'edit' ? editGroupId : currentStudent.groupId));
-  const studentCertificates = (certificates || []).filter(c => c.studentId === currentStudent.id && !c.deleted);
-  const studentLessons = (lessons || []).filter(l => {
-    if (l.deleted || l.status === 'cancelled') return false; // Review21
-    // CrossB: a classmate's PRIVATE lesson carries the groupId too —
-    // it is not this student's lesson/recording.
-    const matchesGroup = currentStudent.groupId ? (l.groupId === currentStudent.groupId && (!l.studentId || l.studentId === currentStudent.id)) : false;
-    // Review21: name is only a legacy fallback when the lesson has
-    // no studentId — otherwise a same-named classmate's (Judy's)
-    // lessons/recordings show in this profile.
-    const matchesStudent = l.studentId ? l.studentId === currentStudent.id : l.studentName === currentStudent.name;
-    return matchesGroup || matchesStudent;
-  });
+  const assignedGroup = (groups || []).find(g => trimId26(g.id) === trimId26(activeTab === 'edit' ? editGroupId : currentStudent.groupId));
+  const studentCertificates = selectStudentProfileCertificates(certificates || [], currentStudent);
+  const studentLessons = selectStudentProfileLessons(lessons || [], currentStudent);
   // Review20 money P4: identity by studentId (name only as a legacy
   // fallback when the record has no studentId), never deleted rows —
   // a same-name classmate's or a soft-deleted record must not show
   // in this student's payment history.
-  const studentPayments = (payments || []).filter(p => !p.deleted
-    && (p.studentId ? p.studentId === student.id : p.studentName === student.name));
+  const studentPayments = selectStudentProfilePayments(payments || [], currentStudent);
 
   const studentRecordings = (studentLessons || []).filter(l => {
-    const r1 = l.recordingLink?.trim() || l.report?.recordingLink?.trim();
-    const r2 = l.recordingLink2?.trim() || l.report?.recordingLink2?.trim();
+    const r1 = text26(l.recordingLink) || text26(l.report?.recordingLink);
+    const r2 = text26(l.recordingLink2) || text26(l.report?.recordingLink2);
     return Boolean(r1 || r2);
   }).sort((a, b) => compareLessonsChronologically(b, a)); // Fix165-L
 
@@ -440,19 +591,19 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   };
 
   const handleShareStudentRecWhatsApp = (lesson: any) => {
-    const r1 = lesson.recordingLink?.trim() || lesson.report?.recordingLink?.trim();
-    const r2 = lesson.recordingLink2?.trim() || lesson.report?.recordingLink2?.trim();
-    const targetPhone = student.studentPhone || student.parentPhone || '';
-    
+    const r1 = text26(lesson.recordingLink) || text26(lesson.report?.recordingLink);
+    const r2 = text26(lesson.recordingLink2) || text26(lesson.report?.recordingLink2);
+    const targetPhone = currentStudent.studentPhone || currentStudent.parentPhone || ''; // Discovery A3: live contact, not the prop snapshot
+
     let msg = _t(
-      `🎥 *تسجيل الحصة للطالب/ة: ${student.name}*\n📅 التاريخ: ${lesson.date} (${lesson.time || ''})\n`,
-      `🎥 *Lesson Recording for: ${student.name}*\n📅 Date: ${lesson.date} (${lesson.time || ''})\n`,
-      `🎥 *Lektionsaufnahme für: ${student.name}*\n📅 Datum: ${lesson.date} (${lesson.time || ''})\n`
+      `🎥 *تسجيل الحصة للطالب/ة: ${currentStudent.name}*\n📅 التاريخ: ${lesson.date} (${lesson.time || ''})\n`,
+      `🎥 *Lesson Recording for: ${currentStudent.name}*\n📅 Date: ${lesson.date} (${lesson.time || ''})\n`,
+      `🎥 *Lektionsaufnahme für: ${currentStudent.name}*\n📅 Datum: ${lesson.date} (${lesson.time || ''})\n`
     );
     if (lesson.sessionNumber) {
       msg += _t(`🔢 الحصة رقم: ${lesson.sessionNumber}\n`, `🔢 Session No: ${lesson.sessionNumber}\n`, `🔢 Lektionsnummer: ${lesson.sessionNumber}\n`);
     }
-    const topic = (lesson.report?.homeworkTitle || lesson.title || '').trim();
+    const topic = text26(lesson.report?.homeworkTitle) || text26(lesson.title);
     if (topic) {
       msg += _t(`📖 الموضوع: ${topic}\n`, `📖 Topic: ${topic}\n`, `📖 Thema: ${topic}\n`);
     }
@@ -475,38 +626,22 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   };
 
   // Dynamic cycle pricing & package progress calculation
-  const { cycleLength, amountDue, pricePerSession } = getStudentCyclePricing(student, assignedGroup);
+  const { cycleLength, amountDue, pricePerSession } = getStudentCyclePricing(currentStudent, assignedGroup);
 
-  const paidLessonIds = new Set<string>();
-  studentPayments.forEach(p => {
-    if (p.status === 'paid' && p.lessonIds) {
-      p.lessonIds.forEach(id => paidLessonIds.add(id));
-    }
+  // One source of truth for cycle progress (round26: variant
+  // paid/open/completed/attendance tokens read canonically).
+  const {
+    paidLessonIds, openPaymentRecord, unbilledCompletedLessons,
+    maxCompletedSessionNum, virtualOffset, presentCount, lateCount, absentCount,
+  } = computeStudentProfileCycleInputs({
+    lessons: lessons || [],
+    studentLessons,
+    studentPayments,
+    student: currentStudent,
+    assignedGroupId: assignedGroup?.id,
+    assignedStartingSessionNumber: assignedGroup?.startingSessionNumber,
+    isEffectivelyPaid: (l) => isLessonEffectivelyPaidForStudent(l, currentStudent.id, { group: assignedGroup, hasPrice: amountDue > 0 }),
   });
-
-  // One source of truth for cycle progress
-  // Review20 money P4: only a genuinely open record drives cycle
-  // progress — a paid/exempted record with lessonDates is not open.
-  const openPaymentRecord = studentPayments.find(p => p.status === 'pending' || p.status === 'partial' || p.status === 'due');
-
-  const unbilledCompletedLessons = lessons.filter(l => {
-    if (l.deleted || l.status !== 'completed') return false; // Review21
-    const matchesGroup = assignedGroup ? (l.groupId === assignedGroup.id && (!l.studentId || l.studentId === student.id)) : false; // CrossB: classmate private lesson is not billable here
-    const matchesStudent = l.studentId ? l.studentId === student.id : l.studentName === student.name;
-    if (!matchesGroup && !matchesStudent) return false;
-    const att = !l.report ? 'present' : (l.report?.studentAttendance?.[student.id] ??
-      (l.report?.studentAttendance && Object.keys(l.report.studentAttendance).length > 0
-        ? undefined
-        : (l.studentId === student.id || !l.groupId ? (l.report?.attendanceStatus || 'present') : undefined)));
-    if (att !== 'present' && att !== 'late') return false; // Review21: no entry = not billable as attended
-    if (isLessonEffectivelyPaidForStudent(l, student.id, { group: assignedGroup, hasPrice: amountDue > 0 })) return false;
-    return !paidLessonIds.has(l.id);
-  });
-
-  const maxCompletedSessionNum = Math.max(0, ...unbilledCompletedLessons.map(l => l.sessionNumber || 0));
-  const virtualOffset = (assignedGroup?.startingSessionNumber && assignedGroup.startingSessionNumber > 1 && paidLessonIds.size === 0)
-    ? (assignedGroup.startingSessionNumber - 1)
-    : 0;
 
   let currentCycleProgress = 0;
   if (openPaymentRecord && openPaymentRecord.lessonDates && openPaymentRecord.lessonDates.length > 0) {
@@ -519,19 +654,6 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     const totalCount = unbilledCompletedLessons.length + virtualOffset;
     currentCycleProgress = totalCount >= cycleLength ? cycleLength : ((totalCount % cycleLength) || cycleLength);
   }
-
-  // Attendance stats — Review21: a missing per-student entry in a
-  // group report is NOT 'present' (same rule as StudentsView P3-12);
-  // the whole-lesson status counts only on 1:1 lessons / legacy
-  // reports with no per-student map at all.
-  const attendanceOf = (l: any): string | undefined =>
-    l.report?.studentAttendance?.[currentStudent.id] ??
-    (l.report?.studentAttendance && Object.keys(l.report.studentAttendance).length > 0
-      ? undefined
-      : (l.studentId === currentStudent.id || !l.groupId ? (l.report?.attendanceStatus || 'present') : undefined));
-  const presentCount = studentLessons.filter(l => l.status === 'completed' && l.report && attendanceOf(l) === 'present').length;
-  const lateCount = studentLessons.filter(l => l.status === 'completed' && l.report && attendanceOf(l) === 'late').length;
-  const absentCount = studentLessons.filter(l => l.status === 'completed' && l.report && attendanceOf(l) === 'absent').length;
 
   // One-tap certificate (A7): prefill from the student's EXISTING data —
   // academic level (group level, else CEFR grade) + attendance.
@@ -551,22 +673,27 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       inAppToast(_t('اسم الطالب لا يمكن أن يكون فارغاً — لم يُحفظ شيء', 'Student name cannot be empty — nothing was saved', 'Name darf nicht leer sein — nichts gespeichert'));
       return;
     }
-    const parentUserCheck = editParentContactType === 'username' || isWhatsAppUsername(editParentPhone);
-    if (parentUserCheck ? !cleanWhatsAppUsername(editParentPhone) : !isPlausiblePhoneNumber(editParentPhone)) {
+    // Discovery A3: a plausible mobile is a PHONE even if the toggle
+    // is stale on 'username' (never saved as "@01…"), and a username
+    // must be valid exactly as typed — never silently cleaned into a
+    // different username.
+    const parentUserCheck = !isPlausiblePhoneNumber(editParentPhone)
+      && (editParentContactType === 'username' || isWhatsAppUsername(editParentPhone));
+    if (parentUserCheck ? !isStrictWhatsAppUsernameInput(editParentPhone) : !isPlausiblePhoneNumber(editParentPhone)) {
       inAppToast(_t('رقم هاتف ولي الأمر غير صالح — لم يُحفظ شيء', 'Parent phone is invalid — nothing was saved', 'Ungültige Eltern-Telefonnummer — nichts gespeichert'));
       return;
     }
     if (editStudentPhone.trim()) {
-      const studentUserCheck = editStudentContactType === 'username' || isWhatsAppUsername(editStudentPhone);
-      if (studentUserCheck ? !cleanWhatsAppUsername(editStudentPhone) : !isPlausiblePhoneNumber(editStudentPhone)) {
+      const studentUserCheck = !isPlausiblePhoneNumber(editStudentPhone)
+        && (editStudentContactType === 'username' || isWhatsAppUsername(editStudentPhone));
+      if (studentUserCheck ? !isStrictWhatsAppUsernameInput(editStudentPhone) : !isPlausiblePhoneNumber(editStudentPhone)) {
         inAppToast(_t('رقم هاتف الطالب غير صالح — لم يُحفظ شيء', 'Student phone is invalid — nothing was saved', 'Ungültige Schüler-Telefonnummer — nichts gespeichert'));
         return;
       }
     }
-    const normalizedEditName = editName.trim().toLowerCase();
     if (
-      normalizedEditName &&
-      students.some(s => s.id !== currentStudent.id && !s.deleted && s.status !== 'archived' && (s.groupId || '') === (editStatus === 'archived' ? '' : (editGroupId || '')) && (s.name || '').trim().toLowerCase() === normalizedEditName) // S8-80 target-group scope
+      editName.trim() &&
+      findDuplicateNameInGroup(students, editName, editStatus === 'archived' ? '' : (editGroupId || ''), new Set([currentStudent.id])) // S8-80 target-group scope; Discovery A3 Arabic respellings
     ) {
       inAppToast(_t(
         'يوجد طالب آخر بنفس الاسم بالفعل! لا يمكن تكرار اسم الطالب.',
@@ -575,21 +702,22 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       ));
       return;
     }
-    const isParentUser = editParentContactType === 'username' || isWhatsAppUsername(editParentPhone);
+    const isParentUser = parentUserCheck;
     const cleanParentUser = cleanWhatsAppUsername(editParentPhone);
     const finalParentPhone = isParentUser 
       ? (cleanParentUser ? `@${cleanParentUser}` : '') 
       : normalizeEgyptianPhone(editParentPhone.trim());
 
     const hasStudentVal = !!editStudentPhone.trim();
-    const isStudentUser = hasStudentVal && (editStudentContactType === 'username' || isWhatsAppUsername(editStudentPhone));
+    const isStudentUser = hasStudentVal && !isPlausiblePhoneNumber(editStudentPhone)
+      && (editStudentContactType === 'username' || isWhatsAppUsername(editStudentPhone));
     const cleanStudentUser = hasStudentVal ? cleanWhatsAppUsername(editStudentPhone) : '';
     const finalStudentPhone = hasStudentVal 
       ? (isStudentUser ? (cleanStudentUser ? `@${cleanStudentUser}` : '') : normalizeEgyptianPhone(editStudentPhone.trim())) 
       : '';
 
     const groupChanged = editStatus !== 'archived' && (editGroupId || '') !== (currentStudent.groupId || '');
-    const restoring = currentStudent.status === 'archived' && editStatus === 'active';
+    const restoring = wasArchived && editStatus === 'active';
     // FIX165-B: validate the target group BEFORE any write — a refused
     // move used to land after updateStudent, silently partial-saving
     // (incl. un-archiving groupless). Archived/deleted/missing targets
@@ -623,10 +751,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       // fresh individual archive and clears the group-restore batch
       // (archivedWithGroupId), so the student no longer revives with
       // their group. Only a real status transition sends status.
-      ...(currentStudent.status === 'archived' && editStatus === 'archived'
+      ...(wasArchived && editStatus === 'archived'
         ? {}
         : editStatus === 'archived' ? { groupId: '' } : groupChanged && !restoring ? {} : { groupId: editGroupId }),
-      ...(currentStudent.status === 'archived' && editStatus === 'archived'
+      ...(wasArchived && editStatus === 'archived'
         ? {}
         : { archivedGroupId: editStatus === 'archived' ? (currentStudent.groupId || currentStudent.archivedGroupId || editGroupId || '') : '' }),
       scheduleRecurrence: editScheduleRecurrence,
@@ -640,11 +768,32 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       studentUsername: isStudentUser ? cleanStudentUser : '',
       studentContactType: isStudentUser ? 'username' : (hasStudentVal ? 'phone' : 'phone'),
       notes: editNotes.trim(),
-      ...(editStatus !== (currentStudent.status || 'active') ? { status: editStatus } : {}),
+      // Round-7: status transition is measured against the
+      // EFFECTIVE archived state (legacy flag included) and the
+      // legacy flag is written to match, so restoring an
+      // archived:true student actually lands and archiving an
+      // active one sets both markers. Unchanged-archived sends no
+      // status (Review21 batch preservation above) but still
+      // normalizes archived:true.
+      ...(editStatus !== initialEditStatus ? { status: editStatus } : {}),
+      ...({ archived: editStatus === 'archived' } as any),
       updatedAt: Date.now()
     }, groupChanged ? { duplicateScopeGroupId: editGroupId || '' } : undefined);
     if (!saved) return;
     if (groupChanged && !restoring && !moveStudent(currentStudent.id, editGroupId || '')) return;
+    // Archiving through the edit form revokes the portal link inside
+    // updateStudent, but a failed revoke there is only retried by the
+    // publisher sweep — arm it now (the archive button / delete paths
+    // already republish; this path did not, so a failed revoke could
+    // leave the link live until the next unrelated save/cancel).
+    if (!wasArchived && editStatus === 'archived') {
+      requestPortalRepublish();
+    }
+    // Round11: restore never revives the old portal link —
+    // revoke unconditionally (AppContext does too; idempotent).
+    if (restoring) {
+      void revokePortalAccessForArchivedStudent(currentStudent.id).then(() => requestPortalRepublish());
+    }
 
     // Pass10 P3-3: tab-switch timer starts when the toast lands.
     showSaveSuccessToast('✓ Schülerdaten erfolgreich aktualisiert!', 1000, () => {
@@ -660,7 +809,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     }
   };
 
-  const cleanParentPhone = cleanPhoneNumberForTel(student.parentPhone);
+  const cleanParentPhone = cleanPhoneNumberForTel(currentStudent.parentPhone);
 
   // Helper translations or fallback strings
   
@@ -700,9 +849,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
             </span>
             <span className="text-text-muted/40">•</span>
             <span className={`text-[10px] font-bold shrink-0 ${
-              currentStudent.status === 'active' ? 'text-primary' : 'text-text-muted'
+              !wasArchived ? 'text-primary' : 'text-text-muted'
             }`}>
-              {currentStudent.status === 'active' ? _t('نشط ✓', 'Active ✓', 'Aktiv ✓') : _t('مؤرشف ⚪', 'Archived ⚪', 'Archiviert ⚪')}
+              {!wasArchived ? _t('نشط ✓', 'Active ✓', 'Aktiv ✓') : _t('مؤرشف ⚪', 'Archived ⚪', 'Archiviert ⚪')}
             </span>
           </div>
 
@@ -796,9 +945,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
           {/* Quick Communication Actions (Responsive 3-Column Grid) */}
           {(() => {
-            const resolvedWhatsApp = resolveStudentWhatsAppContact(student);
-            const parentHasCallNumber = !!(student.parentPhone && !isWhatsAppUsername(student.parentPhone));
-            const studentHasCallNumber = !!(student.studentPhone && !isWhatsAppUsername(student.studentPhone));
+            const resolvedWhatsApp = resolveStudentWhatsAppContact(currentStudent);
+            const parentHasCallNumber = !!(currentStudent.parentPhone && !isWhatsAppUsername(currentStudent.parentPhone));
+            const studentHasCallNumber = !!(currentStudent.studentPhone && !isWhatsAppUsername(currentStudent.studentPhone));
 
             return (
               <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
@@ -817,7 +966,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                 </a>
 
                 <a
-                  href={parentHasCallNumber ? `tel:${student.parentPhone}` : '#'}
+                  href={parentHasCallNumber ? `tel:${currentStudent.parentPhone}` : '#'}
                   className={`min-h-[44px] font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 text-center min-w-0 ${
                     parentHasCallNumber 
                       ? 'bg-primary hover:bg-primary-hover active:scale-[0.98] text-white cursor-pointer shadow-xs' 
@@ -829,7 +978,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                 </a>
 
                 <a
-                  href={studentHasCallNumber ? `tel:${student.studentPhone}` : '#'}
+                  href={studentHasCallNumber ? `tel:${currentStudent.studentPhone}` : '#'}
                   className={`min-h-[44px] font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 text-center min-w-0 ${
                     studentHasCallNumber 
                       ? 'bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-white cursor-pointer shadow-xs' 
@@ -894,7 +1043,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
               { id: 'attendance' as const, title: _t('الحضور', 'Attendance', 'Anwesenheit'), icon: Calendar, count: presentCount + lateCount + absentCount, activeClass: 'bg-primary text-white' },
               { id: 'scores' as const, title: _t('الدرجات', 'Grades & HW', 'Noten'), icon: GraduationCap, count: undefined, activeClass: 'bg-primary text-white' },
               { id: 'payments' as const, title: _t('المالية', 'Payments', 'Zahlungen'), icon: DollarSign, count: undefined, activeClass: 'bg-primary text-white' },
-              { id: 'files' as const, title: _t('الملفات', 'Files', 'Dateien'), icon: FileText, count: (student.documents || []).length, activeClass: 'bg-primary text-white' },
+              { id: 'files' as const, title: _t('الملفات', 'Files', 'Dateien'), icon: FileText, count: (currentStudent.documents || []).length, activeClass: 'bg-primary text-white' },
               { id: 'certificates' as const, title: _t('الشهادات', 'Certificates', 'Zertifikate'), icon: Award, count: studentCertificates.length, activeClass: 'bg-primary text-white' },
               { id: 'recordings' as const, title: _t('التسجيلات', 'Recordings', 'Aufnahmen'), icon: Video, count: studentRecordings.length, activeClass: 'bg-primary text-white' },
             ].map(tab => {
@@ -1385,13 +1534,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         <p className="font-extrabold text-slate-800 dark:text-white">{p.groupName}</p>
                         <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold">Fällig am: {p.dueDate}</p>
                       </div>
-                      <span className={`font-mono font-black text-xs px-2 py-1 rounded-lg ${p.status === 'paid' ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
+                      <span className={`font-mono font-black text-xs px-2 py-1 rounded-lg ${studentProfilePaymentDisplay(p).isPaid ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
                         {/* Review20 money P4: paid shows what was collected,
                             open shows the net still owed — never gross. */}
-                        {(p.status === 'paid'
-                          ? (Number(p.amountPaid) || Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0)))
-                          : Math.max(0, Math.round(((p.amountDue || 0) - (Number(p.amountPaid) || 0) - (Number(p.discountAmount) || 0)) * 100) / 100)
-                        )} {profile.currency} ({(p.status || '').toUpperCase()})
+                        {studentProfilePaymentDisplay(p).amount} {profile.currency} ({String(p.status || '').trim().toUpperCase()})
                       </span>
                     </div>
                   ))
@@ -1429,12 +1575,12 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
                 {/* Uploaded Files List */}
                 <div className="space-y-2">
-                  {(student.documents || []).length === 0 ? (
+                  {(currentStudent.documents || []).length === 0 ? (
                     <p className="text-xs text-text-muted/70 text-center py-4 italic">
                       Keine Dokumente hochgeladen.
                     </p>
                   ) : (
-                    (student.documents || []).map((doc) => (
+                    (currentStudent.documents || []).map((doc) => (
                       <div
                         key={doc.id}
                         className="p-3 bg-slate-50/50 dark:bg-slate-800/30 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs"
@@ -1596,7 +1742,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           </button>
                           <button
                             type="button"
-                            onClick={() => void runCertExport(`${cert.id}:whatsapp`, () => shareCertificateWhatsApp(cert, student.parentPhone || student.studentPhone))}
+                            onClick={() => void runCertExport(`${cert.id}:whatsapp`, () => shareCertificateWhatsApp(cert, currentStudent.parentPhone || currentStudent.studentPhone))}
                             disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:whatsapp`}
                             className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 hover:text-emerald-500 transition-colors cursor-pointer disabled:opacity-50"
                             title="Share WhatsApp"
@@ -1653,8 +1799,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     </div>
                   ) : (
                     studentRecordings.map((lesson) => {
-                      const r1 = lesson.recordingLink?.trim() || lesson.report?.recordingLink?.trim();
-                      const r2 = lesson.recordingLink2?.trim() || lesson.report?.recordingLink2?.trim();
+                      const r1 = text26(lesson.recordingLink) || text26(lesson.report?.recordingLink);
+                      const r2 = text26(lesson.recordingLink2) || text26(lesson.report?.recordingLink2);
                       const attStatus = lesson.report?.studentAttendance?.[student.id] || (lesson.studentId === student.id ? lesson.report?.attendanceStatus : undefined);
 
                       return (
@@ -1862,7 +2008,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isNameDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => setEditName(student.name)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => setEditName(currentStudent.name)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -1903,7 +2049,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isCertificateNameDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => setEditCertificateName(student.certificateName || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => setEditCertificateName(currentStudent.certificateName || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2024,7 +2170,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isGradeDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => setEditGrade(student.grade)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => setEditGrade(currentStudent.grade)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2066,7 +2212,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     {isScheduleDiff ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                         <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                        <button type="button" onClick={() => setEditScheduleRecurrence(student.scheduleRecurrence || 'weekly')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                        <button type="button" onClick={() => setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                       </span>
                     ) : (
                       <span className="text-[10px] text-slate-500 font-normal">
@@ -2181,7 +2327,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isParentNameDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => setEditParentName(student.parentName)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => setEditParentName(currentStudent.parentName)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2208,7 +2354,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isParentPhoneDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => { setEditParentPhone(student.parentPhone); setEditParentContactType(initialParentContactType); }} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => { setEditParentPhone(currentStudent.parentPhone); setEditParentContactType(initialParentContactType); }} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2263,7 +2409,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         onChange={(e) => {
                           const val = e.target.value;
                           setEditParentPhone(val);
-                          if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
+                          if (isPlausiblePhoneNumber(val)) {
+                            setEditParentContactType('phone'); // Discovery A3: never leave a mobile in username mode
+                          } else if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
                             setEditParentContactType('username');
                           }
                         }}
@@ -2285,7 +2433,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isStudentPhoneDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => { setEditStudentPhone(student.studentPhone); setEditStudentContactType(initialStudentContactType); }} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => { setEditStudentPhone(currentStudent.studentPhone); setEditStudentContactType(initialStudentContactType); }} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2340,7 +2488,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         onChange={(e) => {
                           const val = e.target.value;
                           setEditStudentPhone(val);
-                          if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
+                          if (isPlausiblePhoneNumber(val)) {
+                            setEditStudentContactType('phone'); // Discovery A3
+                          } else if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
                             setEditStudentContactType('username');
                           }
                         }}
@@ -2357,7 +2507,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isStatusDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => setEditStatus(student.status || 'active')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => setEditStatus(initialEditStatus)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2385,7 +2535,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       {isNotesDiff ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                           <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                          <button type="button" onClick={() => setEditNotes(student.notes || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                          <button type="button" onClick={() => setEditNotes(currentStudent.notes || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                         </span>
                       ) : (
                         <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -2427,8 +2577,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       <DeleteConfirmModal
         isOpen={isConfirmingDelete}
         itemType="student"
-        itemName={student.name}
-        alreadyArchived={currentStudent.status === 'archived'}
+        itemName={currentStudent.name}
+        alreadyArchived={wasArchived}
         recordsSummary={{
           lessonsCount: studentLessons.length,
           paymentsCount: studentPayments.length,

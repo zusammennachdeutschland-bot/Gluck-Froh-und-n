@@ -10,7 +10,7 @@ import { pushPrayerWidgetData } from '../services/worship/adhanNative';
 import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 import {
-  WEATHER_LABELS, WEATHER_REFRESH_MS, fetchWeather, readCachedWeather,
+  WEATHER_LABELS, WEATHER_REFRESH_MS, fetchWeather, hydrateCachedWeather, readCachedWeather,
   weatherIsStale, OPEN_METEO_ATTRIBUTION, type WeatherKind, type WeatherNow,
 } from '../services/worship/weather';
 import {
@@ -261,6 +261,18 @@ export const PrayerHomeCard: React.FC = () => {
         .finally(() => { inFlight = false; });
     };
     refresh();
+    // Dexie-only cache (post-migration) hydrates async: show it as
+    // soon as it lands instead of waiting for the next fetch tick.
+    void hydrateCachedWeather(city.id).then((cached) => {
+      // Review23: show even a stale Dexie copy when nothing fresher
+      // is on screen (offline) — never overwrite a live fetch.
+      if (!dead && cached) {
+        // R3: fresher wins — an older legacy copy on screen used to
+        // block a newer Dexie copy forever while offline.
+        setWeather((prev) => (prev?.cityId === city.id
+          && prev.fetchedAt >= cached.fetchedAt ? prev : cached));
+      }
+    }).catch(() => { /* live fetch still runs */ });
     const id = window.setInterval(() => refresh(), WEATHER_REFRESH_MS);
     const onVisible = () => { if (!document.hidden) refresh(); };
     const onOnline = () => refresh(true);
@@ -348,18 +360,24 @@ export const PrayerHomeCard: React.FC = () => {
     // taps on different rows cannot eat each other.
     // Review21: future prayer is not markable (unmarking a legacy
     // future mark still works). Checked against the freshest store.
+    // Team36: ONE now/dayKey for check + toggle, and pass the guard
+    // into toggleRacePrayer — separate cairoDateKey() calls across
+    // Cairo midnight marked the NEW day's not-yet-due Fajr.
+    const now = new Date();
+    const dayKey = cairoDateKey(now);
     const raceIndex = RACE_PRAYER_INDEX[prayerName];
     if (raceIndex !== undefined
-      && !(loadRaceStore()[cairoDateKey()]?.p[raceIndex] > 0)
-      && !canMarkRacePrayer(cairoDateKey(), raceIndex, new Date(), opts)) {
+      && !(loadRaceStore()[dayKey]?.p[raceIndex] > 0)
+      && !canMarkRacePrayer(dayKey, raceIndex, now, opts)) {
       return;
     }
-    const nextStore = toggleRacePrayer(loadRaceStore(), cairoDateKey(), prayerName);
+    const nextStore = toggleRacePrayer(
+      loadRaceStore(), dayKey, prayerName, { now, options: opts });
     if (!nextStore) return; // sunrise: not a tracked prayer
     // Same steps as WorshipView.applyRace: persist (surface quota
     // failure instead of faking "saved"), then push the race board.
     setRaceSaveFailedDay(
-      (!saveRaceStore(nextStore) || !raceStorageHealthy()) ? cairoDateKey() : '');
+      (!saveRaceStore(nextStore) || !raceStorageHealthy()) ? dayKey : '');
     const name = loadRaceName();
     // Fix165 K (team16 P2): fetch-merge before pushing — a stale
     // PC/fresh-phone card tap used to overwrite the other device's

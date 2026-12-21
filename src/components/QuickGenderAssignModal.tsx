@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Student } from '../types';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
+import { isGoneEntityRow } from '../utils/lessonUtils'; // R34
 import { 
   X, Check, Users, Sparkles, UserCheck, ArrowRight, ArrowLeft, 
   RotateCcw, Filter, CheckCircle2, ChevronDown, ChevronUp
@@ -24,7 +25,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
   const [history, setHistory] = useState<{ studentId: string; previousGender?: 'male' | 'female' }[]>([]);
 
   // Calculate pending students
-  const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived'); // S8-93
+  const activeStudents = students.filter(s => !isGoneEntityRow(s)); // R34 gone variants, deleted:'false' live
   const pendingStudents = filterMode === 'unassigned'
     ? activeStudents.filter(s => !s.gender)
     : activeStudents;

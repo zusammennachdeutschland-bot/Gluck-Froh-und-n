@@ -16,7 +16,7 @@ import {
   updateAIBackground 
 } from '../../utils/aiBackgroundUtils';
 import { CertificateRenderer } from './templates/CertificateRenderer';
-import { getTeacherEnglishName, getTeacherArabicName } from '../../utils/teacherUtils';
+import { getTeacherEnglishName, getTeacherArabicName, TEACHER_BRAND_NAME, TEACHER_BRAND_NAME_AR } from '../../utils/teacherUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { 
   Sparkles, Copy, Check, Upload, Trash2, Edit2, Eye, ShieldCheck, 
@@ -186,8 +186,8 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
       : 'In recognition of exceptional dedication, continuous commitment, and remarkable accomplishments.',
     language: previewSampleLang,
     issueDate: formatLocalDate(),
-    teacherName: previewSampleLang === 'ar' ? getTeacherArabicName(profile, 'أ. عمر حسن') : getTeacherEnglishName(profile, 'Herr Omar Hassan'),
-    instructorName: previewSampleLang === 'ar' ? getTeacherArabicName(profile, 'أ. عمر حسن') : getTeacherEnglishName(profile, 'Herr Omar Hassan'),
+    teacherName: previewSampleLang === 'ar' ? getTeacherArabicName(profile, TEACHER_BRAND_NAME_AR) : getTeacherEnglishName(profile, TEACHER_BRAND_NAME),
+    instructorName: previewSampleLang === 'ar' ? getTeacherArabicName(profile, TEACHER_BRAND_NAME_AR) : getTeacherEnglishName(profile, TEACHER_BRAND_NAME),
     centerOrSchoolName: previewSampleLang === 'ar' ? 'أكاديمية التميز للغات' : previewSampleLang === 'de' ? 'Glück Sprachenzentrum' : 'Glück Language Academy',
     score: previewSampleLang === 'ar' ? 'ممتاز (98%)' : previewSampleLang === 'de' ? 'Sehr Gut (1.0)' : 'Grade A+ (98%)',
     customBackgroundUrl: previewingBg?.imageUrl || validationResult?.dataUrl || '',

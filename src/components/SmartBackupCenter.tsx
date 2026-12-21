@@ -40,7 +40,7 @@ import {
   analyzeBackupPayload, validateAndSanitizeBackupPayload, hasBackupSection,
   MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid, checkBackupPayloadSize,
   sweepPurgedIdsFromReplace, isBackupPayloadCompleteForCategories,
-  listSkippedBackupSections,
+  listSkippedBackupSections, normalizeArchivedState,
   RestoreAnalysisResult, RestoreHistoryEntry
 } from '../utils/backupEngine';
 // P0-2: smart/merge restores must merge like importBackupFile does —
@@ -69,6 +69,10 @@ import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords } from '..
 import { getPrunedLessonIds, setPrunedLessonIds, addPrunedLessonIds } from '../services/lessonCleanupService';
 import { readMergedPickerNames, writeSyncedPickerNames } from '../utils/pickerNamesUtils';
 import { collectDispatchedSentState, restoreDispatchedSentState, isDispatchedSentKey } from '../utils/whatsappQueueUtils';
+import {
+  collectBackupLocalState, restoreBackupLocalState,
+  captureBackupLocalStateExact, restoreBackupLocalStateExact
+} from '../services/backupLocalState';
 import { 
   Download, Upload, ShieldCheck, Database, Lock, Unlock, 
   RefreshCw, RotateCcw, CheckSquare, Square, Users, User, 
@@ -404,7 +408,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   // Check for existing restore point & load history on mount
   useEffect(() => {
-    const rp = localStorage.getItem('dl_restore_point_snapshot');
+    // Team24: bare getItem — a blocked localStorage (SecurityError)
+    // crashed this mount effect before the IndexedDB check ran.
+    let rp: string | null = null;
+    try { rp = localStorage.getItem('dl_restore_point_snapshot'); } catch { rp = null; }
     if (rp) {
       setHasRestorePoint(true);
     } else {
@@ -416,7 +423,35 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     try {
       const histStr = localStorage.getItem('dl_restore_history');
       if (histStr) {
-        setHistoryLogs(JSON.parse(histStr));
+        // A corrupt-but-parseable value (object/number/string) used to
+        // land in state and crash the history render (.map) and every
+        // later log write (...historyLogs spread). Keep only real
+        // entry objects; anything else reads as an empty history.
+        const parsedHist = JSON.parse(histStr);
+        // Team25: entry FIELDS were still trusted — an object
+        // status/backupName/mode crashed the history render.
+        // Normalize every entry to the typed shape on load.
+        setHistoryLogs(
+          Array.isArray(parsedHist)
+            ? parsedHist
+                .filter((log: any) => log && typeof log === 'object' && !Array.isArray(log))
+                .map((log: any, i: number): RestoreHistoryEntry => ({
+                  id: typeof log.id === 'string' && log.id ? log.id : `hist_${i}`,
+                  timestamp: typeof log.timestamp === 'string' ? log.timestamp : '',
+                  backupName: typeof log.backupName === 'string' ? log.backupName : 'Backup',
+                  mode: ['smart', 'merge', 'replace'].includes(log.mode) ? log.mode : 'smart',
+                  categories: Array.isArray(log.categories)
+                    ? log.categories.filter((c: any) => typeof c === 'string')
+                    : [],
+                  status: ['success', 'rolled_back', 'failed'].includes(log.status) ? log.status : 'failed',
+                  totalRecordsAdded: typeof log.totalRecordsAdded === 'number' && Number.isFinite(log.totalRecordsAdded)
+                    ? Math.max(0, Math.floor(log.totalRecordsAdded)) : 0,
+                  totalRecordsUpdated: typeof log.totalRecordsUpdated === 'number' && Number.isFinite(log.totalRecordsUpdated)
+                    ? Math.max(0, Math.floor(log.totalRecordsUpdated)) : 0,
+                  ...(typeof log.notes === 'string' ? { notes: log.notes } : {})
+                }))
+            : []
+        );
       }
     } catch (e) {
       console.error('Failed to parse restore history', e);
@@ -530,7 +565,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       // R20-sync10: so Undo/rollback can revert picker names and
       // dispatched-sent markers a restore applied.
       pickerNames: readMergedPickerNames().names,
-      dispatchedSentState: collectDispatchedSentState()
+      dispatchedSentState: collectDispatchedSentState(),
+      // Team25: worship + Boody state, exact (null = absent).
+      localState: captureBackupLocalStateExact()
     });
   };
 
@@ -736,7 +773,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         return;
       }
       const res = await restoreEmergencyBackup(timestamp);
-      if (!res.restored) {
+      // Team40: restored===complete now; a partial restore (some keys
+      // back, some missing) falls through to the partial message below.
+      if (!res.restored && res.restoredKeys.length === 0 && res.clearedKeys.length === 0) {
         setAutoTabMsg({
           kind: 'err',
           text: _t(
@@ -932,6 +971,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             payloadData.customAiBackgrounds = customAiBackgrounds;
             payloadData.pickerNames = readMergedPickerNames().names || [];
             payloadData.dispatchedSentState = collectDispatchedSentState();
+            // Team25: partial settings export omitted worship/Boody
+            // state while claiming the settings category.
+            payloadData.localState = collectBackupLocalState();
           }
           if (selectedCategories.includes('meeting_links')) {
             payloadData.zoomMeetingRecords = zoomMeetingRecords;
@@ -950,6 +992,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let encryptedDataStr: string | undefined = undefined;
         let isEncrypted = false;
 
+        // Team25: password-protect ON with a blank password used to
+        // export a PLAIN file behind a success message.
+        if (enablePassword && password.trim().length === 0) {
+          setExportStatusMsg(_t(
+            '❌ أدخل كلمة مرور للتشفير أو أوقف حماية كلمة المرور — لم يتم إنشاء النسخة.',
+            '❌ Enter an encryption password or turn password protection off — no backup was created.',
+            '❌ Bitte Verschlüsselungspasswort eingeben oder Passwortschutz deaktivieren — kein Backup erstellt.'
+          ));
+          return;
+        }
         if (enablePassword && password.trim().length > 0) {
           isEncrypted = true;
           setExportStatusMsg(t('auto_encrypting_payload_with_passwo'));
@@ -971,16 +1023,24 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             students: payloadData.students?.length || 0,
             groups: payloadData.groups?.length || 0,
             lessons: payloadData.lessons?.length || 0,
-            attendance: stats.attendanceCount,
+            // Team25: counts describe the file — attendance/exams/
+            // todos/school_hod used live-state stats even when the
+            // category (and its sections) were not in the file.
+            attendance: Array.isArray(payloadData.lessons)
+              ? payloadData.lessons.filter((l: any) => l?.report?.attendanceStatus || l?.report?.studentAttendance).length
+              : 0,
             homework: payloadData.homeworkAssignments?.length || 0,
             homeworkSubmissions: payloadData.homeworkSubmissions?.length || 0,
-            exams: stats.examCount,
+            exams: Array.isArray(payloadData.lessons)
+              ? payloadData.lessons.filter((l: any) => l?.report?.quizScore !== undefined || l?.report?.examScore !== undefined || l?.report?.dictationScore || l?.report?.arabicExamScore).length
+              : 0,
             payments: payloadData.payments?.length || 0,
             notifications: payloadData.notifications?.length || 0,
             certificates: payloadData.certificates?.length || 0,
             school_notes: payloadData.schoolNotes?.length || 0,
-            todos: todos?.length || 0,
-            school_hod: stats.schoolRecordCount || 0
+            todos: payloadData.todos?.length || 0,
+            school_hod: (payloadData.hodStudents?.length || 0) + (payloadData.hodComplaints?.length || 0) +
+              (payloadData.hodActionPlans?.length || 0) + (payloadData.hodVisits?.length || 0)
           },
           metadata: {
             teacherName: profile.displayName || 'Teacher',
@@ -1046,38 +1106,44 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     setTimeout(async () => {
       try {
         const payloadData: any = await buildFullExportPayload();
+        // Team25: same F1 completeness rule as the category export —
+        // the simple path labelled every file Full unconditionally,
+        // and its counts read windowed React state (lessons/payments)
+        // instead of the full payload actually written.
+        const simpleCategories = ALL_BACKUP_CATEGORIES.map(c => c.id);
+        const simpleIsFull = isBackupPayloadCompleteForCategories(payloadData, simpleCategories);
 
         const backupPayload = {
           app: 'TeacherAssistant' as const,
           version: '2.5.0',
           timestamp: new Date().toISOString(),
-          backupType: 'Full' as const,
+          backupType: simpleIsFull ? ('Full' as const) : ('Partial' as const),
           encrypted: false,
-          categories: ALL_BACKUP_CATEGORIES.map(c => c.id),
+          categories: simpleCategories,
           counts: {
-            students: students?.length || 0,
-            groups: groups?.length || 0,
-            lessons: lessons?.length || 0,
-            payments: payments?.length || 0,
-            notifications: notifications?.length || 0,
-            certificates: certificates?.length || 0,
-            school_notes: schoolNotes?.length || 0,
-            todos: todos?.length || 0,
-            hodStudents: hodStudents?.length || 0,
-            hodComplaints: hodComplaints?.length || 0,
-            hodActionPlans: hodActionPlans?.length || 0,
-            hodVisits: hodVisits?.length || 0,
-            financeAccounts: financeAccounts?.length || 0,
-            financeCategories: financeCategories?.length || 0,
-            financeTransactions: financeTransactions?.length || 0,
-            financeRecurring: financeRecurring?.length || 0,
-            financeInstallments: financeInstallments?.length || 0,
+            students: payloadData.students?.length || 0,
+            groups: payloadData.groups?.length || 0,
+            lessons: payloadData.lessons?.length || 0,
+            payments: payloadData.payments?.length || 0,
+            notifications: payloadData.notifications?.length || 0,
+            certificates: payloadData.certificates?.length || 0,
+            school_notes: payloadData.schoolNotes?.length || 0,
+            todos: payloadData.todos?.length || 0,
+            hodStudents: payloadData.hodStudents?.length || 0,
+            hodComplaints: payloadData.hodComplaints?.length || 0,
+            hodActionPlans: payloadData.hodActionPlans?.length || 0,
+            hodVisits: payloadData.hodVisits?.length || 0,
+            financeAccounts: payloadData.financeAccounts?.length || 0,
+            financeCategories: payloadData.financeCategories?.length || 0,
+            financeTransactions: payloadData.financeTransactions?.length || 0,
+            financeRecurring: payloadData.financeRecurring?.length || 0,
+            financeInstallments: payloadData.financeInstallments?.length || 0,
             homeworkAssignments: payloadData.homeworkAssignments?.length || 0,
             homeworkSubmissions: payloadData.homeworkSubmissions?.length || 0
           },
           metadata: {
             teacherName: profile.displayName || 'Teacher',
-            totalRecords: (students?.length || 0) + (groups?.length || 0) + (lessons?.length || 0) + (payments?.length || 0) + (certificates?.length || 0) + (schoolNotes?.length || 0) + (hodStudents?.length || 0) + (hodComplaints?.length || 0) + (hodActionPlans?.length || 0) + (hodVisits?.length || 0) + (financeAccounts?.length || 0) + (financeCategories?.length || 0) + (financeTransactions?.length || 0) + (financeRecurring?.length || 0) + (financeInstallments?.length || 0) + (payloadData.homeworkAssignments?.length || 0) + (payloadData.homeworkSubmissions?.length || 0),
+            totalRecords: (payloadData.students?.length || 0) + (payloadData.groups?.length || 0) + (payloadData.lessons?.length || 0) + (payloadData.payments?.length || 0) + (payloadData.certificates?.length || 0) + (payloadData.schoolNotes?.length || 0) + (payloadData.hodStudents?.length || 0) + (payloadData.hodComplaints?.length || 0) + (payloadData.hodActionPlans?.length || 0) + (payloadData.hodVisits?.length || 0) + (payloadData.financeAccounts?.length || 0) + (payloadData.financeCategories?.length || 0) + (payloadData.financeTransactions?.length || 0) + (payloadData.financeRecurring?.length || 0) + (payloadData.financeInstallments?.length || 0) + (payloadData.homeworkAssignments?.length || 0) + (payloadData.homeworkSubmissions?.length || 0),
             estimatedSizeKb: Math.round(JSON.stringify(payloadData).length / 1024)
           },
           data: payloadData
@@ -1289,6 +1355,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     }
 
     setRestoreFileName(file.name);
+    const input = e.target;
     const reader = new FileReader();
     reader.onload = (evt) => {
       const content = evt.target?.result as string;
@@ -1297,17 +1364,42 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         tryParseAndAnalyze(content, '');
       }
     };
+    // R23R3: this reader had no onerror (the other two restore
+    // readers do) — a failed read left the file name shown with no
+    // analysis and no error, looking like a hang.
+    reader.onerror = () => {
+      setRestoreFileContent('');
+      setAnalysis({
+        isValid: false,
+        isEncrypted: false,
+        version: '1.0.0',
+        timestamp: new Date().toISOString(),
+        backupType: 'Partial',
+        categories: [],
+        counts: { students: 0, groups: 0, lessons: 0, attendance: 0, homework: 0, exams: 0, payments: 0, notifications: 0, settingsIncluded: false },
+        impact: { addStudents: 0, updateStudents: 0, addGroups: 0, updateGroups: 0, addLessons: 0, updateLessons: 0, addPayments: 0, updatePayments: 0, duplicateEntries: 0, conflicts: 0 },
+        errorMessage: t('auto_failed_to_restore_data_plea')
+      });
+      input.value = '';
+    };
+    reader.onabort = reader.onerror;
     reader.readAsText(file);
   };
 
+  const analyzeSeqRef = useRef(0);
   const tryParseAndAnalyze = async (contentStr: string, passStr: string) => {
+    // Team25: a slow decrypt of file A could land after file B was
+    // picked, leaving B's content paired with A's analysis and
+    // category selection. Only the latest attempt may publish.
+    const seq = ++analyzeSeqRef.current;
+    const isCurrent = () => seq === analyzeSeqRef.current;
     try {
       let parsed = JSON.parse(contentStr);
       if (parsed.encrypted && parsed.encryptedData) {
         if (!passStr) {
           // Encrypted file requires password
           const result = analyzeBackupPayload(parsed, { students, groups, lessons, payments, notifications, profile });
-          setAnalysis(result);
+          if (isCurrent()) setAnalysis(result);
           return;
         }
         // Attempt decryption
@@ -1316,11 +1408,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       }
 
       const result = analyzeBackupPayload(parsed, { students, groups, lessons, payments, notifications, profile });
-      setAnalysis(result);
+      if (isCurrent()) setAnalysis(result);
       if (result.isValid && result.categories.length > 0) {
-        setSelectedRestoreCategories(result.categories);
+        if (isCurrent()) setSelectedRestoreCategories(result.categories);
       }
     } catch (err: any) {
+      if (!isCurrent()) return;
       setAnalysis({
         isValid: false,
         isEncrypted: false,
@@ -1356,6 +1449,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   };
   const triggerExecuteRestoreLocked = async () => {
     if (!analysis || !analysis.isValid || !restoreFileContent) return;
+    // Team25: still-locked encrypted file + blank password field
+    // ran the whole restore-point dance before failing decrypt.
+    if (analysis.isEncrypted && !analysis.payload?.data && !decryptPasswordInput) {
+      setRestoreSuccessMsg(_t(
+        '❌ أدخل كلمة مرور فك التشفير أولاً.',
+        '❌ Enter the decryption password first.',
+        '❌ Bitte zuerst das Entschlüsselungspasswort eingeben.'
+      ));
+      return;
+    }
 
     if (restoreMode === 'replace' && !showReplaceWarning) {
       setShowReplaceWarning(true);
@@ -1408,6 +1511,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           throw new Error(validation.errorMessage || 'Validation failed');
         }
         const data = validation.data;
+        // Team25: the validator fills absent collections with []
+        // (always truthy), so gating on data.<section> alone made
+        // a replace restore WIPE every collection the file never
+        // carried whenever its category was claimed/selected.
+        // Every collection below is gated on actual presence.
+        const hasSection = (key: string) => hasBackupSection(parsed, key);
         setRestoreProgress(60);
 
         // F7: sections present in the file that the selected categories
@@ -1476,7 +1585,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             }
           ).merged as T[];
           if (kind === 'lesson' || synthesized.size === 0) return merged;
-          return merged.filter((x: any) => !(synthesized.has(x.id) && x.deleted));
+          // R23R34: raw flag — deleted:'false' dropped a live record,
+          // isDeleted/deletedAt/status spellings kept a tombstone.
+          return merged.filter((x: any) => !(synthesized.has(x.id) && normalizeArchivedState(x).deleted));
         };
 
         // P1-12: 'replace' mode is an explicit full replace — but it must
@@ -1572,11 +1683,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let finalSidebarNavOrder: string[] | undefined;
         let finalPickerNames: string[] | undefined;
         let finalDispatchedSentState: Record<string, string> | undefined;
+        let finalLocalState: Record<string, string> | undefined;
         let finalPrunedLessonIds: string[] | undefined;
         let finalActiveLessonSessionState: { session: any; updatedAt: number } | undefined;
 
         // Process Students
-        if (selectedRestoreCategories.includes('students') && data.students) {
+        if (selectedRestoreCategories.includes('students') && hasSection('students') && data.students) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalStudents = mergeRestoreCollection(students, data.students, 'student');
           } else if (restoreMode === 'replace') {
@@ -1588,7 +1700,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
 
         // Process Groups
-        if (selectedRestoreCategories.includes('groups') && data.groups) {
+        if (selectedRestoreCategories.includes('groups') && hasSection('groups') && data.groups) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalGroups = mergeRestoreCollection(groups, data.groups, 'group');
           } else if (restoreMode === 'replace') {
@@ -1598,7 +1710,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
 
         // Process Schedule (Lessons)
-        if (selectedRestoreCategories.includes('schedule') && data.lessons) {
+        if (selectedRestoreCategories.includes('schedule') && hasSection('lessons') && data.lessons) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalLessons = mergeRestoreCollection(fullLocalLessons, data.lessons, 'lesson');
           } else if (restoreMode === 'replace') {
@@ -1632,7 +1744,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         // Process Financial (Payments)
         if (selectedRestoreCategories.includes('financial')) {
-          if (data.payments) {
+          if (hasSection('payments') && hasSection('payments') && data.payments) {
             if (restoreMode === 'smart' || restoreMode === 'merge') {
               finalPayments = mergeRestoreCollection(fullLocalPayments, data.payments, 'payment');
             } else if (restoreMode === 'replace') {
@@ -1643,35 +1755,35 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             }
           }
 
-          if (data.financeAccounts) {
+          if (hasSection('financeAccounts') && hasSection('financeAccounts') && data.financeAccounts) {
             if (restoreMode === 'replace') finalFinanceAccounts = sweepPurgedIdsFromReplace(data.financeAccounts, activeRestorePurged);
             else {
               finalFinanceAccounts = mergeRestoreCollection(financeAccounts, data.financeAccounts, 'financeAccounts');
             }
           }
 
-          if (data.financeCategories) {
+          if (hasSection('financeCategories') && hasSection('financeCategories') && data.financeCategories) {
             if (restoreMode === 'replace') finalFinanceCategories = sweepPurgedIdsFromReplace(data.financeCategories, activeRestorePurged);
             else {
               finalFinanceCategories = mergeRestoreCollection(financeCategories, data.financeCategories, 'financeCategories');
             }
           }
 
-          if (data.financeTransactions) {
+          if (hasSection('financeTransactions') && hasSection('financeTransactions') && data.financeTransactions) {
             if (restoreMode === 'replace') finalFinanceTransactions = sweepPurgedIdsFromReplace(data.financeTransactions, activeRestorePurged);
             else {
               finalFinanceTransactions = mergeRestoreCollection(financeTransactions, data.financeTransactions, 'financeTransactions');
             }
           }
 
-          if (data.financeRecurring) {
+          if (hasSection('financeRecurring') && hasSection('financeRecurring') && data.financeRecurring) {
             if (restoreMode === 'replace') finalFinanceRecurring = sweepPurgedIdsFromReplace(data.financeRecurring, activeRestorePurged);
             else {
               finalFinanceRecurring = mergeRestoreCollection(financeRecurring, data.financeRecurring, 'financeRecurring');
             }
           }
 
-          if (data.financeInstallments) {
+          if (hasSection('financeInstallments') && hasSection('financeInstallments') && data.financeInstallments) {
             if (restoreMode === 'replace') finalFinanceInstallments = sweepPurgedIdsFromReplace(data.financeInstallments, activeRestorePurged);
             else {
               finalFinanceInstallments = mergeRestoreCollection(financeInstallments, data.financeInstallments, 'financeInstallments');
@@ -1683,12 +1795,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           // account record winning) left currentBalance disagreeing
           // with the ledger until an unrelated mutation recalculated.
           // Recalculate once, after both sections are final.
-          if (data.financeAccounts || data.financeTransactions) {
+          if (hasSection('financeAccounts') || hasSection('financeTransactions')) {
             finalFinanceAccounts = recalculateAllAccountBalances(finalFinanceAccounts, finalFinanceTransactions);
           }
 
           // F7: finance notifications.
-          if (data.financeNotifications) {
+          if (hasSection('financeNotifications') && hasSection('financeNotifications') && data.financeNotifications) {
             if (restoreMode === 'replace') finalFinanceNotifications = sweepPurgedIdsFromReplace(data.financeNotifications, activeRestorePurged);
             else {
               finalFinanceNotifications = mergeRestoreCollection(financeNotifications, data.financeNotifications, 'financeNotifications');
@@ -1697,7 +1809,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
 
         // Process Certificates
-        if (selectedRestoreCategories.includes('certificates') && data.certificates) {
+        if (selectedRestoreCategories.includes('certificates') && hasSection('certificates') && data.certificates) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalCertificates = mergeRestoreCollection(certificates, data.certificates, 'certificates');
           } else if (restoreMode === 'replace') {
@@ -1707,7 +1819,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
 
         // Process School Notes
-        if (selectedRestoreCategories.includes('school_notes') && data.schoolNotes) {
+        if (selectedRestoreCategories.includes('school_notes') && hasSection('schoolNotes') && data.schoolNotes) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
             finalSchoolNotes = mergeRestoreCollection(schoolNotes, data.schoolNotes, 'schoolNotes');
           } else if (restoreMode === 'replace') {
@@ -1718,7 +1830,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         // Process Notifications
         if (selectedRestoreCategories.includes('notifications')) {
-          if (data.notifications) {
+          if (hasSection('notifications') && hasSection('notifications') && data.notifications) {
             if (restoreMode === 'smart' || restoreMode === 'merge') {
               finalNotifications = mergeRestoreCollection(notifications, data.notifications, 'notifications');
             } else {
@@ -1759,7 +1871,13 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (hasBackupSection(parsed, 'dispatchedSentState') && (data as any).dispatchedSentState) {
             finalDispatchedSentState = (data as any).dispatchedSentState;
           }
-          if (data.customAiBackgrounds) {
+          // Team25: worship/Boody state is a settings section —
+          // advanced restore never applied it (and never listed it
+          // as skipped when settings WAS selected).
+          if (hasSection('localState') && (data as any).localState) {
+            finalLocalState = (data as any).localState;
+          }
+          if (hasSection('customAiBackgrounds') && hasSection('customAiBackgrounds') && data.customAiBackgrounds) {
             if (restoreMode === 'replace') finalCustomAiBackgrounds = sweepPurgedIdsFromReplace(data.customAiBackgrounds, activeRestorePurged);
             else {
               finalCustomAiBackgrounds = mergeRestoreCollection(customAiBackgrounds, data.customAiBackgrounds, 'customAiBackgrounds');
@@ -1794,25 +1912,25 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           };
         }
         if (selectedRestoreCategories.includes('school_hod')) {
-          if (data.hodStudents) {
+          if (hasSection('hodStudents') && hasSection('hodStudents') && data.hodStudents) {
             if (restoreMode === 'replace') finalHodStudents = sweepPurgedFromReplace(data.hodStudents, 'hodStudents');
             else {
               finalHodStudents = mergeRestoreCollection(hodStudents, data.hodStudents, 'hodStudents');
             }
           }
-          if (data.hodComplaints) {
+          if (hasSection('hodComplaints') && hasSection('hodComplaints') && data.hodComplaints) {
             if (restoreMode === 'replace') finalHodComplaints = sweepPurgedFromReplace(data.hodComplaints, 'hodComplaints');
             else {
               finalHodComplaints = mergeRestoreCollection(hodComplaints, data.hodComplaints, 'hodComplaints');
             }
           }
-          if (data.hodActionPlans) {
+          if (hasSection('hodActionPlans') && hasSection('hodActionPlans') && data.hodActionPlans) {
             if (restoreMode === 'replace') finalHodActionPlans = sweepPurgedFromReplace(data.hodActionPlans, 'hodActionPlans');
             else {
               finalHodActionPlans = mergeRestoreCollection(hodActionPlans, data.hodActionPlans, 'hodActionPlans');
             }
           }
-          if (data.hodVisits) {
+          if (hasSection('hodVisits') && hasSection('hodVisits') && data.hodVisits) {
             if (restoreMode === 'replace') finalHodVisits = sweepPurgedFromReplace(data.hodVisits, 'hodVisits');
             else {
               finalHodVisits = mergeRestoreCollection(hodVisits, data.hodVisits, 'hodVisits');
@@ -1826,7 +1944,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // restore is same-teacher by definition, and the scope write
         // below drops any record owned by another account anyway).
         if (selectedRestoreCategories.includes('homework')) {
-          if (data.homeworkAssignments) {
+          if (hasSection('homeworkAssignments') && hasSection('homeworkAssignments') && data.homeworkAssignments) {
             if (restoreMode === 'replace') finalHomeworkAssignments = sweepPurgedIdsFromReplace(data.homeworkAssignments, activeRestorePurged);
             else {
               // <any>: mergeEntities<T extends SyncableRecord> rejects
@@ -1838,7 +1956,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               }).merged;
             }
           }
-          if (data.homeworkSubmissions) {
+          if (hasSection('homeworkSubmissions') && hasSection('homeworkSubmissions') && data.homeworkSubmissions) {
             if (restoreMode === 'replace') finalHomeworkSubmissions = sweepPurgedIdsFromReplace(data.homeworkSubmissions, activeRestorePurged);
             else {
               finalHomeworkSubmissions = mergeEntities<any>(getLocalSubmissions(), data.homeworkSubmissions, {
@@ -1851,31 +1969,31 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         // F7: Zoom/Grain records (meeting_links).
         if (selectedRestoreCategories.includes('meeting_links')) {
-          if ((data as any).zoomMeetingRecords) {
+          if (hasSection('zoomMeetingRecords') && (data as any).zoomMeetingRecords) {
             if (restoreMode === 'replace') finalZoomMeetingRecords = sweepPurgedIdsFromReplace((data as any).zoomMeetingRecords, activeRestorePurged);
             else {
               finalZoomMeetingRecords = mergeRestoreCollection(zoomMeetingRecords, (data as any).zoomMeetingRecords, 'zoomMeetingRecords');
             }
           }
-          if ((data as any).zoomMeetingHistory) {
+          if (hasSection('zoomMeetingHistory') && (data as any).zoomMeetingHistory) {
             if (restoreMode === 'replace') finalZoomMeetingHistory = sweepPurgedIdsFromReplace((data as any).zoomMeetingHistory, activeRestorePurged);
             else {
               finalZoomMeetingHistory = mergeRestoreCollection(zoomMeetingHistory, (data as any).zoomMeetingHistory, 'zoomMeetingHistory');
             }
           }
-          if ((data as any).grainRecordingMatches) {
+          if (hasSection('grainRecordingMatches') && (data as any).grainRecordingMatches) {
             if (restoreMode === 'replace') finalGrainRecordingMatches = sweepPurgedIdsFromReplace((data as any).grainRecordingMatches, activeRestorePurged);
             else {
               finalGrainRecordingMatches = mergeRestoreCollection(grainRecordingMatches, (data as any).grainRecordingMatches, 'grainRecordingMatches');
             }
           }
-          if ((data as any).groupWeeklySessions) {
+          if (hasSection('groupWeeklySessions') && (data as any).groupWeeklySessions) {
             if (restoreMode === 'replace') finalGroupWeeklySessions = sweepPurgedIdsFromReplace((data as any).groupWeeklySessions, activeRestorePurged);
             else {
               finalGroupWeeklySessions = mergeRestoreCollection(groupWeeklySessions, (data as any).groupWeeklySessions, 'groupWeeklySessions');
             }
           }
-          if ((data as any).grainGroupLearningRecords) {
+          if (hasSection('grainGroupLearningRecords') && (data as any).grainGroupLearningRecords) {
             if (restoreMode === 'replace') finalGrainGroupLearningRecords = sweepPurgedIdsFromReplace((data as any).grainGroupLearningRecords, activeRestorePurged);
             else {
               finalGrainGroupLearningRecords = mergeRestoreCollection(finalGrainGroupLearningRecords, (data as any).grainGroupLearningRecords, 'grainGroupLearningRecords');
@@ -1884,7 +2002,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
 
         // F7: dismissed dashboard lessons (dashboard).
-        if (selectedRestoreCategories.includes('dashboard') && data.dismissedDashboardLessons) {
+        if (selectedRestoreCategories.includes('dashboard') && hasSection('dismissedDashboardLessons') && data.dismissedDashboardLessons) {
           if (restoreMode === 'replace') finalDismissedDashboardLessons = [...data.dismissedDashboardLessons];
           else {
             finalDismissedDashboardLessons = mergeDismissedDashboardLessons(dismissedDashboardLessonIds, data.dismissedDashboardLessons, false);
@@ -1895,16 +2013,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let startedAdvancedCommit = false;
         try {
           startedAdvancedCommit = true;
-          if (selectedRestoreCategories.includes('students') && data.students) {
+          if (selectedRestoreCategories.includes('students') && hasSection('students') && data.students) {
             setStudents(finalStudents);
             await storage.setItem('dl_students', finalStudents);
           }
-        if (selectedRestoreCategories.includes('groups') && data.groups) {
+        if (selectedRestoreCategories.includes('groups') && hasSection('groups') && data.groups) {
           const englishFinalGroups = englishizeGroupNames(finalGroups, finalStudents || []).groups;
           setGroups(englishFinalGroups);
           await storage.setItem('dl_groups', englishFinalGroups);
         }
-        if (selectedRestoreCategories.includes('schedule') && data.lessons) {
+        if (selectedRestoreCategories.includes('schedule') && hasSection('lessons') && data.lessons) {
           if (restoreMode === 'replace') {
             await updateFullLessonsStorage(() => finalLessons);
           } else {
@@ -1927,7 +2045,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
         }
         if (selectedRestoreCategories.includes('financial')) {
-          if (data.payments) {
+          if (hasSection('payments') && hasSection('payments') && data.payments) {
             if (restoreMode === 'replace') {
               await updateFullPaymentsStorage(() => finalPayments);
             } else {
@@ -1949,41 +2067,41 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
           // FIX165: also write accounts when only transactions were
           // restored — their recalculated balances changed.
-          if (data.financeAccounts || data.financeTransactions) {
+          if (hasSection('financeAccounts') || hasSection('financeTransactions')) {
             setFinanceAccounts(finalFinanceAccounts);
             await storage.setItem('dl_finance_accounts', finalFinanceAccounts);
           }
-          if (data.financeCategories) {
+          if (hasSection('financeCategories') && hasSection('financeCategories') && data.financeCategories) {
             setFinanceCategories(finalFinanceCategories);
             await storage.setItem('dl_finance_categories', finalFinanceCategories);
           }
-          if (data.financeTransactions) {
+          if (hasSection('financeTransactions') && hasSection('financeTransactions') && data.financeTransactions) {
             setFinanceTransactions(finalFinanceTransactions);
             await storage.setItem('dl_finance_transactions', finalFinanceTransactions);
           }
-          if (data.financeRecurring) {
+          if (hasSection('financeRecurring') && hasSection('financeRecurring') && data.financeRecurring) {
             setFinanceRecurring(finalFinanceRecurring);
             await storage.setItem('dl_finance_recurring', finalFinanceRecurring);
           }
-          if (data.financeInstallments) {
+          if (hasSection('financeInstallments') && hasSection('financeInstallments') && data.financeInstallments) {
             setFinanceInstallments(finalFinanceInstallments);
             await storage.setItem('dl_finance_installments', finalFinanceInstallments);
           }
-          if (data.financeNotifications) {
+          if (hasSection('financeNotifications') && hasSection('financeNotifications') && data.financeNotifications) {
             setFinanceNotifications(finalFinanceNotifications);
             await storage.setItem('dl_finance_notifications', finalFinanceNotifications);
           }
         }
-        if (selectedRestoreCategories.includes('certificates') && data.certificates) {
+        if (selectedRestoreCategories.includes('certificates') && hasSection('certificates') && data.certificates) {
           setCertificates(finalCertificates);
           await storage.setItem('dl_certificates', finalCertificates);
         }
-        if (selectedRestoreCategories.includes('school_notes') && data.schoolNotes) {
+        if (selectedRestoreCategories.includes('school_notes') && hasSection('schoolNotes') && data.schoolNotes) {
           setSchoolNotes(finalSchoolNotes);
           await storage.setItem('dl_school_notes', finalSchoolNotes);
         }
         if (selectedRestoreCategories.includes('notifications')) {
-          if (data.notifications) {
+          if (hasSection('notifications') && hasSection('notifications') && data.notifications) {
             setNotifications(finalNotifications);
             await storage.setItem('dl_notifications', finalNotifications);
           }
@@ -2013,7 +2131,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (finalReportLanguage !== undefined) setReportLanguage(finalReportLanguage);
           if (finalBottomNavOrder !== undefined) setBottomNavOrder(finalBottomNavOrder);
           if (finalSidebarNavOrder !== undefined) setSidebarNavOrder(finalSidebarNavOrder);
-          if (data.customAiBackgrounds) {
+          if (hasSection('customAiBackgrounds') && hasSection('customAiBackgrounds') && data.customAiBackgrounds) {
             setCustomAiBackgrounds(finalCustomAiBackgrounds);
             await storage.setItem('dl_custom_ai_backgrounds', finalCustomAiBackgrounds);
             if (typeof window !== 'undefined') {
@@ -2022,8 +2140,18 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
           if (finalPickerNames !== undefined) writeSyncedPickerNames(finalPickerNames, true);
           if (finalDispatchedSentState !== undefined) restoreDispatchedSentState(finalDispatchedSentState);
+          if (finalLocalState !== undefined) {
+            const writtenLocal = restoreBackupLocalState(finalLocalState);
+            if (writtenLocal.length < Object.keys(finalLocalState).length) {
+              throw new Error(_t(
+                'تعذّرت استعادة حالة العبادة وبودي بالكامل — مساحة التخزين ممتلئة.',
+                'Could not fully restore worship/Boody state — storage is full.',
+                'Gebets-/Boody-Status konnte nicht vollständig wiederhergestellt werden — Speicher voll.'
+              ));
+            }
+          }
         }
-        if ((selectedRestoreCategories.includes('lernstudio') || selectedRestoreCategories.includes('settings')) && data.lernstudioSets) {
+        if ((selectedRestoreCategories.includes('lernstudio') || selectedRestoreCategories.includes('settings')) && hasSection('lernstudioSets') && data.lernstudioSets) {
           // P0-2: smart/merge must merge sets through mergeEntities (newer wins,
           // purged sets stay deleted) instead of wholesale replacing them with
           // the backup's copy; 'replace' keeps its explicit full-replace meaning.
@@ -2035,19 +2163,19 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           await storage.setItem('dl_lernstudio_sets', finalLernstudioSets);
         }
         if (selectedRestoreCategories.includes('school_hod')) {
-          if (data.hodStudents) {
+          if (hasSection('hodStudents') && hasSection('hodStudents') && data.hodStudents) {
             setHodStudents(finalHodStudents);
             await storage.setItem('hod_german_students', finalHodStudents);
           }
-          if (data.hodComplaints) {
+          if (hasSection('hodComplaints') && hasSection('hodComplaints') && data.hodComplaints) {
             setHodComplaints(finalHodComplaints);
             await storage.setItem('hod_complaints', finalHodComplaints);
           }
-          if (data.hodActionPlans) {
+          if (hasSection('hodActionPlans') && hasSection('hodActionPlans') && data.hodActionPlans) {
             setHodActionPlans(finalHodActionPlans);
             await storage.setItem('hod_student_action_plans', finalHodActionPlans);
           }
-          if (data.hodVisits) {
+          if (hasSection('hodVisits') && hasSection('hodVisits') && data.hodVisits) {
             setHodVisits(finalHodVisits);
             await storage.setItem('hod_visit_records', finalHodVisits);
           }
@@ -2063,39 +2191,39 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // F7: homework — the scope writes filter by owner (like
         // importBackupFile) and the storage write mirrors its durable copy.
         if (selectedRestoreCategories.includes('homework')) {
-          if (data.homeworkAssignments) {
+          if (hasSection('homeworkAssignments') && hasSection('homeworkAssignments') && data.homeworkAssignments) {
             writeLocalAssignmentsForScope(finalHomeworkAssignments);
             await storage.setItem(getAssignmentsStorageKey(), finalHomeworkAssignments);
           }
-          if (data.homeworkSubmissions) {
+          if (hasSection('homeworkSubmissions') && hasSection('homeworkSubmissions') && data.homeworkSubmissions) {
             writeLocalSubmissionsForScope(finalHomeworkSubmissions);
             await storage.setItem(getSubmissionsStorageKey(), finalHomeworkSubmissions);
           }
         }
         // F7: Zoom/Grain records.
         if (selectedRestoreCategories.includes('meeting_links')) {
-          if ((data as any).zoomMeetingRecords) {
+          if (hasSection('zoomMeetingRecords') && (data as any).zoomMeetingRecords) {
             setZoomMeetingRecords(finalZoomMeetingRecords);
             await storage.setItem('glueck_zoom_meeting_records_v1', finalZoomMeetingRecords);
           }
-          if ((data as any).zoomMeetingHistory) {
+          if (hasSection('zoomMeetingHistory') && (data as any).zoomMeetingHistory) {
             setZoomMeetingHistory(finalZoomMeetingHistory);
             await storage.setItem('glueck_zoom_meeting_history_v1', finalZoomMeetingHistory);
           }
-          if ((data as any).grainRecordingMatches) {
+          if (hasSection('grainRecordingMatches') && (data as any).grainRecordingMatches) {
             setGrainRecordingMatches(finalGrainRecordingMatches);
             await storage.setItem('glueck_grain_recording_matches_v1', finalGrainRecordingMatches);
           }
-          if ((data as any).groupWeeklySessions) {
+          if (hasSection('groupWeeklySessions') && (data as any).groupWeeklySessions) {
             setGroupWeeklySessions(finalGroupWeeklySessions);
             await storage.setItem('glueck_group_weekly_sessions_v1', finalGroupWeeklySessions);
           }
-          if ((data as any).grainGroupLearningRecords) {
+          if (hasSection('grainGroupLearningRecords') && (data as any).grainGroupLearningRecords) {
             saveGrainGroupLearningRecords(finalGrainGroupLearningRecords);
           }
         }
         // F7: dismissed dashboard lessons.
-        if (selectedRestoreCategories.includes('dashboard') && data.dismissedDashboardLessons) {
+        if (selectedRestoreCategories.includes('dashboard') && hasSection('dismissedDashboardLessons') && data.dismissedDashboardLessons) {
           setDismissedDashboardLessonIds(finalDismissedDashboardLessons);
           await storage.setItem('dl_dismissed_dashboard_lessons', finalDismissedDashboardLessons);
         }
@@ -2120,7 +2248,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 : null;
               const isTargetActive =
                 nextSession &&
-                (!matchingLesson || (!matchingLesson.deleted && matchingLesson.status !== 'completed' && matchingLesson.status !== 'cancelled'));
+                (!matchingLesson || (!normalizeArchivedState(matchingLesson).deleted && matchingLesson.status !== 'completed' && matchingLesson.status !== 'cancelled')); // R23R34 raw flag
               await storage.setItem('dl_active_lesson_session_updated_at', finalActiveLessonSessionState.updatedAt);
               if (isTargetActive && nextSession) {
                 setActiveLessonSession(nextSession);
@@ -2281,6 +2409,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               });
             }
             await tracker.attempt('pickerNames/dispatchedSentState', async () => { restorePickerAndDispatchedExact(currentSnapshot); });
+            await tracker.attempt('localState', async () => {
+              const failed = restoreBackupLocalStateExact(currentSnapshot.localState);
+              if (failed.length > 0) throw new Error(`localState rollback failed: ${failed.join(', ')}`);
+            });
             bumpExternalDataVersion();
             if (tracker.failedSections.length > 0) {
               throw new Error(formatPartialRollbackMessage(tracker.failedSections));
@@ -2495,6 +2627,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
         // R20-sync10: picker names + dispatched markers revert too.
         await tracker.attempt('pickerNames/dispatchedSentState', async () => { restorePickerAndDispatchedExact(rp); });
+        // Team25: worship/Boody state reverts exactly too.
+        await tracker.attempt('localState', async () => {
+          const failed = restoreBackupLocalStateExact(rp.localState);
+          if (failed.length > 0) throw new Error(`localState undo failed: ${failed.join(', ')}`);
+        });
         if (rp.theme) setTheme(rp.theme);
         if (rp.accentColor) setAccentColor(rp.accentColor);
         if (rp.reportLanguage) setReportLanguage(rp.reportLanguage);

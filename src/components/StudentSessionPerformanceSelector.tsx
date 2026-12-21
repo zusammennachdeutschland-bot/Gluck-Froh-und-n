@@ -58,11 +58,13 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
 
   // Skill sliders (0-10). The eight skills are rated with a slider + number
   // instead of qualitative pills. Numeric values are stored in the matching
-  // `<skill>Score` field; the legacy qualitative fields are left untouched
-  // (the feedback generator still reads them, and the portal falls back to
-  // them for old reports). For an old report that only has a qualitative
+  // `<skill>Score` field. For an old report that only has a qualitative
   // value, the slider shows its rescaled equivalent (×2, same as the portal
-  // publisher) until the teacher moves it.
+  // publisher) until the teacher moves it. Discovery A3: moving or
+  // clearing a slider DROPS the legacy qualitative value (same as a
+  // level change does) — otherwise clearing a rating resurrected the
+  // old value in the slider, the generated feedback and the portal,
+  // and a moved slider left feedback text describing the old band.
   const LEGACY_SKILL_TO_TEN: Record<SkillKey, Record<string, number>> = {
     participation: { active: 10, good: 8, quiet: 6, needs_encouragement: 4 },
     understanding: { excellent: 10, good: 8, developing: 6, needs_review: 4 },
@@ -232,10 +234,10 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
                         <span className="text-[11px] font-black text-primary tabular-nums">
                           {display === undefined ? '—' : `${display}/10`}
                         </span>
-                        {numeric !== undefined && (
+                        {(numeric !== undefined || display !== undefined) && (
                           <button
                             type="button"
-                            onClick={() => handleUpdate({ [s.scoreKey]: undefined } as Partial<StudentSessionPerformance>)}
+                            onClick={() => handleUpdate({ [s.scoreKey]: undefined, [s.key]: undefined } as Partial<StudentSessionPerformance>)}
                             className="w-4 h-4 rounded-full bg-surface border border-surface-border text-text-muted text-[10px] leading-none flex items-center justify-center cursor-pointer hover:text-red-500"
                             title={_t('مسح التقييم', 'Clear rating', 'Bewertung löschen')}
                           >
@@ -250,7 +252,7 @@ export const StudentSessionPerformanceSelector: React.FC<Props> = ({
                       max={10}
                       step={1}
                       value={display ?? 0}
-                      onChange={(e) => handleUpdate({ [s.scoreKey]: Number(e.target.value) } as Partial<StudentSessionPerformance>)}
+                      onChange={(e) => handleUpdate({ [s.scoreKey]: Number(e.target.value), [s.key]: undefined } as Partial<StudentSessionPerformance>)}
                       className="w-full accent-primary cursor-pointer"
                       aria-label={s.label}
                     />

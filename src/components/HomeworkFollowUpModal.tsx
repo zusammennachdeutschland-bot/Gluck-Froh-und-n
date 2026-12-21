@@ -8,13 +8,15 @@ import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, C
 import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { inAppToast } from '../shared/inAppDialog';
-import { getStudentRoleLabel, isLikelyFemaleStudent } from '../utils/genderUtils';
+import { getStudentGender, getStudentRoleLabel } from '../utils/genderUtils'; // R23R24
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { evaluateOnlineHomeworkFollowUp, resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { normalizeName } from '../utils/lessonUtils';
+import { isLiveActiveRecord } from '../utils/studentGroupGuards'; // R33 variant archived/deleted
+const trimId33 = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
 import {
   restoreOriginalHomeworkShortLink,
   regenerateHomeworkShortLink,
@@ -396,7 +398,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         ? evaluateOnlineHomeworkFollowUp(
             activeOnlineValidation.assignment,
             syncedSubmissions,
-            students.filter((s) => s && !s.deleted && s.status !== 'archived'),
+            students, // F1: full roster so archived snapshot members are excluded
             prevLesson
           )
         : selectedGroup.onlineFollowUpSummary || null;
@@ -429,24 +431,22 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         ? students.filter(
             (s) =>
               s &&
-              !s.deleted &&
-              s.status !== 'archived' &&
+              isLiveActiveRecord(s) &&
               normalizeName(s.name) === normalizeName(prevLesson.studentName)
           )
         : [];
     const groupStudents = isPrivateScope
       ? privateStudentId
         ? students.filter(
-            (s) => s && !s.deleted && s.status !== 'archived' && s.id === privateStudentId
+            (s) => s && isLiveActiveRecord(s) && trimId33(s.id) === trimId33(privateStudentId)
           )
         : privateNameMatches.length === 1
           ? privateNameMatches
           : []
       : students.filter(
           (s) =>
-            !s.deleted &&
-            s.status !== 'archived' &&
-            s.groupId === selectedGroup.groupId &&
+            isLiveActiveRecord(s) &&
+            trimId33(s.groupId) === trimId33(selectedGroup.groupId) &&
             (!lessonDate || isStudentMatchingLessonWeek(s.scheduleRecurrence, lessonDate))
         );
     const allStudentNames = groupStudents.map(s => {
@@ -545,7 +545,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           message += `${arG}\n\n`;
           if (isMultiple) {
             const targetStudents = groupStudents.filter(s => names.includes(s.name));
-            const allFemale = targetStudents.length > 0 && targetStudents.every(s => (s.gender === 'female' || (!s.gender && isLikelyFemaleStudent(s.name))));
+            const allFemale = targetStudents.length > 0 && targetStudents.every(s => getStudentGender(s) === 'female'); // R23R24 variants
             message += allFemale ? `تذكير بمتابعة واجب الطالبات:\n` : `تذكير بمتابعة واجب الطلاب:\n`;
             names.forEach(name => {
               message += `• ${name}\n`;
@@ -560,7 +560,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           message += `السلام عليكم ورحمة الله وبركاته،\n\n`;
           if (isMultiple) {
             const targetStudents = groupStudents.filter(s => names.includes(s.name));
-            const allFemale = targetStudents.length > 0 && targetStudents.every(s => (s.gender === 'female' || (!s.gender && isLikelyFemaleStudent(s.name))));
+            const allFemale = targetStudents.length > 0 && targetStudents.every(s => getStudentGender(s) === 'female'); // R23R24 variants
             message += allFemale ? `تذكير بمتابعة واجب الطالبات:\n` : `تذكير بمتابعة واجب الطلاب:\n`;
             names.forEach(name => {
               message += `• ${name}\n`;

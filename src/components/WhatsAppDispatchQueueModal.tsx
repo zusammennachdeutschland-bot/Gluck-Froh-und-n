@@ -66,7 +66,7 @@ import { playLernstudioSound } from '../utils/lernstudioAudioUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime, compareLessonsChronologically } from '../utils/lessonUtils';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
-import { getLocalDateStr, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
+import { getLocalDateStr, normalizeDateToISO, parseLocalDate, parseHumanNumber } from '../utils/timeUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import {
@@ -80,6 +80,103 @@ import { buildTokensByStudentMap } from '../shared/parentPortalToken';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
+
+// Review23 round26: stored tokens arrive padded/capitalised and
+// deleted/archived have several spellings — dispatch reads go
+// through these so a variant equals canonical and archived/deleted
+// = doesn't exist (no message to a parent who isn't there).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
+const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
+const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+const text26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const isGone26 = (e: any): boolean => Boolean(e) && (
+  flag26(e.deleted) || flag26(e.isDeleted)
+  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
+  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok26(e.status))
+  || (typeof e.archivedAt === 'string' && e.archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.archivedAt)))
+  || (typeof e.archivedAt === 'number' && e.archivedAt > 0)
+  || flag26(e.archived) || flag26(e.isArchived));
+export const isDispatchQueueStudentLive = (student: any): boolean =>
+  Boolean(student) && !isGone26(student);
+const money26 = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+};
+const dedupe26 = <T,>(rows: T[]): T[] => {
+  const seen = new Set<string>(); const out: T[] = [];
+  for (const r of rows || []) {
+    const id = trimId26((r as any)?.id);
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    out.push(r);
+  }
+  return out;
+};
+
+export function sumDispatchDueReminderAmount(cycles: any[]): number {
+  return (cycles || []).reduce((sum, c) => sum + money26(c?.amountDue), 0);
+}
+
+/** Lessons for the selected dispatch day: explicit live rows plus
+ * per-slot projections for live recurring groups. A cancelled/
+ * deleted slot is never re-projected; duplicate sync rows queue
+ * once; an offline-variant projection carries no pending-on-0. */
+export function selectDispatchDayLessons(
+  lessons: any[], groups: any[], effectiveDateStr: string,
+): Lesson[] {
+  if (effectiveDateStr === 'all') return [];
+  const targetDate = normalizeDateToISO(effectiveDateStr);
+  if (!targetDate) return [];
+  const matchingExplicit = dedupe26((lessons || []).filter(l =>
+    l && !isGone26(l) && normTok26(l.status) !== 'cancelled'
+    && normalizeDateToISO(text26(l.date)) === targetDate));
+  const dayNum = parseLocalDate(targetDate).getDay();
+  const activeGroups = dedupe26((groups || []).filter(g => g && !isGone26(g)));
+  // N23 (third pass): a slot is occupied when ANY stored lesson
+  // (live, cancelled or deleted) sits at that group + date + time.
+  const occupiedSlotKeys = new Set(
+    (lessons || [])
+      .filter(l => l && trimId26(l.groupId) && text26(l.time)
+        && normalizeDateToISO(text26(l.date)) === targetDate)
+      .map(l => `${trimId26(l.groupId)}_${targetDate}_${normalizeTime(text26(l.time)) || text26(l.time)}`)
+  );
+  const projectedForDate: Lesson[] = [];
+  activeGroups.forEach(group => {
+    if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, targetDate)) return;
+    const matchingSlots = getGroupScheduleSlots(group)
+      .filter(slot => getDayNumber(slot.day) === dayNum);
+    matchingSlots.forEach(slot => {
+      const rawTime = text26(slot.time) || text26(group.scheduleTime) || '17:00';
+      const sessionTime = normalizeTime(rawTime) || rawTime;
+      if (occupiedSlotKeys.has(`${trimId26(group.id)}_${targetDate}_${sessionTime}`)) return;
+      const duration = Math.floor(money26(group.lessonDurationMinutes));
+      const sessionCount = Math.floor(money26(group.sessionCount));
+      projectedForDate.push({
+        id: `proj_${trimId26(group.id)}_${targetDate}_${sessionTime.replace(':', '')}`,
+        groupId: group.id,
+        groupName: group.name,
+        title: `${group.name} - ${sessionTime}`,
+        date: targetDate,
+        time: sessionTime,
+        durationMinutes: duration > 0 ? duration : 60,
+        duration: duration > 0 ? duration : 60,
+        type: (normTok26(group.type) || group.type) as Lesson['type'],
+        grade: group.grade,
+        sessionNumber: 1,
+        totalSessionsInPackage: sessionCount > 0 ? sessionCount : 4,
+        status: 'scheduled',
+        paymentStatus: normTok26(group.type) === 'offline' ? undefined : 'pending',
+        amountDue: 0,
+        amountPaid: 0,
+        scheduleRecurrence: group.scheduleRecurrence || 'weekly',
+        // S8-65: projected (not yet held) lesson — NO report.
+      } as Lesson);
+    });
+  });
+  return [...matchingExplicit, ...projectedForDate].sort(compareLessonsChronologically);
+}
 
 interface WhatsAppDispatchQueueModalProps {
   isOpen: boolean;
@@ -118,7 +215,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // dropping the portal line from queue messages. Load the server token
   // docs while open and pass them to the message builders + coverage
   // counter; local map stays as fallback. Group sends never get tokens.
-  const { tokens: portalTokenDocs } = useParentPortalTokens(isOpen);
+  const { tokens: portalTokenDocs, docsLoaded: portalDocsLoaded, error: portalDocsError } = useParentPortalTokens(isOpen);
   const portalTokensByStudent = useMemo<Record<string, string>>(() => {
     // Review20 fix3 (army18 P2-2): family-first canonical pick, not
     // last-doc-wins — a solo duplicate sent here is exactly the link a
@@ -130,9 +227,22 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     return map;
   }, [portalTokenDocs]);
   const portalTokenForStudent = useCallback(
-    (studentId: string): string | null =>
-      portalTokensByStudent[studentId] || getLocalParentPortalToken(studentId),
-    [portalTokensByStudent]
+    (studentId: string): string | null => {
+      // Archived/deleted = portal link revoked: a leftover token in
+      // the docs/local map must never ride a queue message (report,
+      // morning or payment reminder) — same guard the parent-report
+      // modal's resolver already applies. The queue list itself is
+      // active-only, but payment-reminder cycles are not.
+      const known = (students || []).find((s) => trimId26(s.id) === trimId26(studentId));
+      if (known && !isDispatchQueueStudentLive(known)) return null;
+      if (portalTokensByStudent[studentId]) return portalTokensByStudent[studentId];
+      // Team30 #11: local fallback only before server docs load or
+      // on load failure — loaded docs showing no live token mean the
+      // local entry is revoked/rotated and must not be sent.
+      if (portalDocsLoaded && !portalDocsError) return null;
+      return getLocalParentPortalToken(studentId);
+    },
+    [portalTokensByStudent, students, portalDocsLoaded, portalDocsError]
   );
 
   // 1. Day / Date Selection State
@@ -170,11 +280,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const targetGroup = useMemo(() => {
     if (initialGroup) return initialGroup;
     if (lesson?.groupId) {
-      return (groups || []).find(g => g.id === lesson.groupId) ||
-        (groups || []).find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId!.trim().toLowerCase());
+      return (groups || []).find(g => !isGone26(g) && trimId26(g.id) === trimId26(lesson.groupId)) ||
+        (groups || []).find(g => !isGone26(g) && normTok26(g.name) === normTok26(lesson.groupId));
     }
     if (lesson?.groupName) {
-      return (groups || []).find(g => typeof g.name === 'string' && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase());
+      return (groups || []).find(g => !isGone26(g) && normTok26(g.name) === normTok26(lesson.groupName));
     }
     return undefined;
   }, [initialGroup, lesson, groups]);
@@ -207,70 +317,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   }, [lesson, targetGroup, title, effectiveDateStr]);
 
   // 4. Resolve Lessons for the Selected Day (Accurate, Day-Specific, No Unbounded Projection)
-  const dayLessons = useMemo(() => {
-    if (effectiveDateStr === 'all') return [];
-    const targetDate = normalizeDateToISO(effectiveDateStr);
-    if (!targetDate) return [];
-
-    // 1. Explicit stored lessons matching this exact date.
-    // Cancelled lessons never belong in any queue (report or morning):
-    // there is no report to send and no time to confirm.
-    const matchingExplicit = (lessons || []).filter(
-      l => !l.deleted && l.status !== 'cancelled' && normalizeDateToISO(l.date) === targetDate
-    );
-
-    // 2. Projected lessons for active recurring groups on this specific day of week
-    const targetD = parseLocalDate(targetDate);
-    const dayNum = targetD.getDay();
-    const activeGroups = (groups || []).filter(g => !g.deleted && g.status !== 'archived');
-    // N23 (third pass): per-slot projection, like getProjectedLessonsForRange
-    // — a group with two slots on one day must still project the slot that
-    // has no explicit lesson. A slot is occupied when ANY stored lesson
-    // (live, cancelled or deleted) sits at that group + date + time, so a
-    // cancelled slot is never re-projected into the queue.
-    const occupiedSlotKeys = new Set(
-      (lessons || [])
-        .filter(l => l.groupId && l.time && normalizeDateToISO(l.date) === targetDate)
-        .map(l => `${l.groupId}_${targetDate}_${normalizeTime(l.time) || l.time}`)
-    );
-
-    const projectedForDate: Lesson[] = [];
-    activeGroups.forEach(group => {
-      if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, targetDate)) return;
-
-      const slots = getGroupScheduleSlots(group);
-      const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum);
-
-      matchingSlots.forEach(slot => {
-        const sessionTime = slot.time || group.scheduleTime || '17:00';
-        if (occupiedSlotKeys.has(`${group.id}_${targetDate}_${normalizeTime(sessionTime) || sessionTime}`)) return;
-        projectedForDate.push({
-          id: `proj_${group.id}_${targetDate}_${sessionTime.replace(':', '')}`,
-          groupId: group.id,
-          groupName: group.name,
-          title: `${group.name} - ${sessionTime}`,
-          date: targetDate,
-          time: sessionTime,
-          durationMinutes: group.lessonDurationMinutes || 60,
-          duration: group.lessonDurationMinutes || 60,
-          type: group.type,
-          grade: group.grade,
-          sessionNumber: 1,
-          totalSessionsInPackage: group.sessionCount || 4,
-          status: 'scheduled',
-          paymentStatus: group.type === 'offline' ? undefined : 'pending',
-          amountDue: 0,
-          amountPaid: 0,
-          scheduleRecurrence: group.scheduleRecurrence || 'weekly',
-          // S8-65: projected (not yet held) lesson — NO report. Seeded
-          // topic/homework would be sent as a fabricated report.
-        } as Lesson);
-      });
-    });
-
-    const allLessons = [...matchingExplicit, ...projectedForDate];
-    return allLessons.sort(compareLessonsChronologically); // Fix165-L
-  }, [effectiveDateStr, lessons, groups]);
+  const dayLessons = useMemo(
+    () => selectDispatchDayLessons(lessons || [], groups || [], effectiveDateStr),
+    [effectiveDateStr, lessons, groups]);
 
   // Filter lessons if a specific session is selected
   const activeLessonsForDay = useMemo(() => {
@@ -311,9 +360,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
     // Mode: ALL STUDENTS (or explicit initialStudents prop)
     if (effectiveDateStr === 'all') {
-      const baseList = (initialStudents && initialStudents.length > 0)
+      const baseList = dedupe26(((initialStudents && initialStudents.length > 0)
         ? initialStudents
-        : (students || []).filter(s => !s.deleted && s.status !== 'archived');
+        : (students || [])).filter(s => isDispatchQueueStudentLive(s))); // Round10: prop list too
 
       // N9-L3: 'all' mode builds each student's report from the group's
       // latest COMPLETED-or-reported lesson (the
@@ -365,7 +414,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         // the student's groupId, and expanding it put every classmate's
         // parent in the queue for a private lesson.
         if (ls.studentId) {
-          const st = (students || []).find(s => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
+          const st = (students || []).find(s => isDispatchQueueStudentLive(s) && trimId26(s.id) === trimId26(ls.studentId));
           if (st) lessonStudents = [st];
         } else if (ls.groupId) {
           // Review20 #23: a held lesson's own attendance/report keys
@@ -376,23 +425,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           const snapshotIds = [
             ...Object.keys(ls.report?.studentAttendance || {}),
             ...Object.keys((ls as any).attendance || {})
-          ];
+          ].map(id => trimId26(id)).filter(Boolean);
           // Biweekly off-week members are not in this lesson's queue
           // (morning/report), unless explicit attendance snapshot
           // membership above proves they were in THIS lesson.
           const snapshotIdSet = new Set(snapshotIds);
-          const currentMemberIds = (students || [])
-            .filter(s => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
-              && (snapshotIdSet.has(s.id) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date)))
-            .map(s => s.id);
+          const currentMemberIds = dedupe26(students || [])
+            .filter(s => isDispatchQueueStudentLive(s) && trimId26(s.groupId) === trimId26(ls.groupId)
+              && (snapshotIdSet.has(trimId26(s.id)) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date)))
+            .map(s => trimId26(s.id));
           // Pass2 #2: partial snapshot (1 edited student) unions with
           // current membership instead of hiding the rest of the group.
           const memberIds = new Set(resolveDispatchQueueStudentIds(snapshotIds, currentMemberIds));
-          lessonStudents = (students || []).filter(
-            s => !s.deleted && s.status !== 'archived' && memberIds.has(s.id)
+          lessonStudents = dedupe26(students || []).filter(
+            s => isDispatchQueueStudentLive(s) && memberIds.has(trimId26(s.id))
           );
         } else if (ls.studentName) {
-          const st = (students || []).find(s => !s.deleted && s.status !== 'archived' && typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase());
+          const st = (students || []).find(s => isDispatchQueueStudentLive(s) && normTok26(s.name) === normTok26(ls.studentName));
           if (st) lessonStudents = [st];
         }
 
@@ -409,8 +458,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       // intersects nothing — falling back to the whole day's queue
       // could send to parents who were never selected.
       if (initialStudents && initialStudents.length > 0) {
-        const allowedIds = new Set(initialStudents.map(s => s.id));
-        const filtered = resolvedList.filter(s => allowedIds.has(s.id));
+        const allowedIds = new Set(initialStudents.map(s => trimId26(s.id)));
+        const filtered = resolvedList.filter(s => allowedIds.has(trimId26(s.id)));
         return { queueStudents: filtered, studentLessonMap: sMap, studentLessonsMap: sLessonsMap };
       }
 
@@ -1168,7 +1217,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   }, [morningMode, students, groups, lessons, payments, paymentSentToday]);
 
   const totalDueReminderAmount = useMemo(
-    () => duePaymentReminders.reduce((sum, cycle) => sum + Math.max(0, Number(cycle.amountDue) || 0), 0),
+    () => sumDispatchDueReminderAmount(duePaymentReminders),
     [duePaymentReminders]
   );
 
@@ -1177,7 +1226,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // confirmation is recorded ONLY in the payment-reminder store — never as
   // a parent-report dispatch and never as a payment change.
   const handleSendPaymentReminder = async (cycle: DuePaymentCycle) => {
-    const cycleStudent = (students || []).find(s => s.id === cycle.studentId);
+    const cycleStudent = (students || []).find(s => trimId26(s.id) === trimId26(cycle.studentId));
+    // Archived/deleted = doesn't exist: never remind their parent.
+    if (cycleStudent && !isDispatchQueueStudentLive(cycleStudent)) return;
     const contact = cycleStudent
       ? resolveStudentWhatsAppContact(cycleStudent, { parentOnly: true })
       : { contact: cycle.parentPhone || '', cleanForUrl: formatWhatsAppPhone(cycle.parentPhone || ''), hasContact: isValidWhatsAppContact(formatWhatsAppPhone(cycle.parentPhone || ''), false) };

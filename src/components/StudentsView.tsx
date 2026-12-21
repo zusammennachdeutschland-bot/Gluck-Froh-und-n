@@ -26,16 +26,134 @@ import { RandomStudentPickerModal } from './RandomStudentPickerModal';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { formatGroupScheduleDisplay, getDayNumber } from '../utils/scheduleUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
-import { isLikelyFemaleStudent } from '../utils/genderUtils';
+import { getStudentGender, resolveExplicitStudentGender } from '../utils/genderUtils'; // R23R24
 import { normalizeSearchText } from '../utils/nameUtils';
 import { DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
 import { getGroupCycleInfo, isGroupPerLesson } from '../utils/lessonUtils';
-import { selectGroupArchiveRestoreBatch } from '../utils/studentGroupGuards';
+import { selectGroupArchiveRestoreBatch, normalizeStudentNameForGuard, isLiveActiveRecord, isArchivedRecord, isDeletedRecord } from '../utils/studentGroupGuards'; // R23R23
 import { isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
+import { parseHumanNumber, normalizeDateToISO } from '../utils/timeUtils'; // R23R24
 import { Pagination } from './common/Pagination';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { holdDeferredSingleton, releaseDeferredSingleton } from '../shared/deferredTabSwitch';
+import { revokePortalAccessForArchivedStudent } from '../shared/parentPortalService';
+import { requestPortalRepublish } from '../shared/portalPublishEvents';
+
+
+// R23R24: inline summary/filter tokens. A stored group/lesson type
+// ' Online ' read as offline everywhere in this view (summary,
+// mode filter, icon) and a padded/numeric grade split summary
+// buckets, never matched the grade filter, or crashed .trim().
+export const isOnlineModeToken = (v: unknown): boolean =>
+  typeof v === 'string' && v.trim().toLowerCase() === 'online';
+export const normalizeGradeToken = (v: unknown): string =>
+  typeof v === 'string' ? v.trim()
+  : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'مجدولة': 'scheduled', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok24 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+
+export interface StudentListStats {
+  attendanceRate: number; homeworkRate: number; avgDictation: number; avgExam: number;
+}
+
+/**
+ * R23R24: completed-lesson sort stats, extracted pure. Variant
+ * status/attendance/homework tokens equal canonical; deleted
+ * spellings (isDeleted/deletedAt) are absent while deleted:'false'
+ * lives; homework 'none' (none set) is skipped like the parent
+ * report, not counted undone; string/Arabic grades read, boolean
+ * grade is not 1 and the -1 sentinel stays excluded.
+ */
+export function computeStudentListStats(
+  activeStudents: any[], lessons: any[],
+): Map<string, StudentListStats> {
+  const map = new Map<string, StudentListStats>();
+  const completedLessons = (lessons || []).filter(
+    (l: any) => l && !isDeletedRecord(l) && normTok24(l.status) === 'completed' && l.report);
+  const groupStudentsMap = new Map<string, any[]>();
+  (activeStudents || []).forEach((s: any) => {
+    if (s.groupId) {
+      const arr = groupStudentsMap.get(s.groupId) || [];
+      arr.push(s);
+      groupStudentsMap.set(s.groupId, arr);
+    }
+  });
+  const studentLessonsMap = new Map<string, any[]>();
+  for (const l of completedLessons) {
+    if (l.groupId && groupStudentsMap.has(l.groupId)) {
+      for (const member of groupStudentsMap.get(l.groupId)!) {
+        // P3-12: never credit lessons from before the student joined.
+        if (isLessonBeforeStudentJoinedGroup(l, member, l.groupId)) continue;
+        const arr = studentLessonsMap.get(member.id) || [];
+        arr.push(l);
+        studentLessonsMap.set(member.id, arr);
+      }
+    } else if (l.studentId) {
+      const arr = studentLessonsMap.get(l.studentId) || [];
+      arr.push(l);
+      studentLessonsMap.set(l.studentId, arr);
+    }
+  }
+  for (const s of activeStudents || []) {
+    const sLessons = studentLessonsMap.get(s.id) || [];
+    let presentCount = 0; let attendanceTotal = 0;
+    let homeworkCount = 0; let homeworkTotal = 0;
+    let dictSum = 0; let dictCount = 0;
+    let examSum = 0; let examCount = 0;
+    for (const l of sLessons) {
+      // P3-12: a missing per-student entry is NOT 'present'.
+      const att = normTok24(l.report?.studentAttendance?.[s.id] ??
+        (l.studentId === s.id ? l.report?.attendanceStatus : undefined));
+      if (att === 'present' || att === 'late' || att === 'absent') {
+        attendanceTotal++;
+        if (att !== 'absent') presentCount++;
+      }
+      let hw = normTok24(l.report?.studentHomeworkDone?.[s.id]);
+      if (!hw && l.studentId === s.id) {
+        const hs = normTok24(l.report?.homeworkStatus);
+        if (hs === 'completed') hw = 'yes';
+        else if (hs === 'not_completed') hw = 'no';
+      }
+      if (hw === 'yes' || hw === 'no') { // 'none'/missing skipped
+        homeworkTotal++;
+        if (hw === 'yes') homeworkCount++;
+      }
+      const dg = parseHumanNumber(l.report?.studentDictationGrade?.[s.id]);
+      if (Number.isFinite(dg) && dg >= 0) { dictSum += dg; dictCount++; }
+      const eg = parseHumanNumber(l.report?.studentExamGrade?.[s.id]);
+      if (Number.isFinite(eg) && eg >= 0) { examSum += eg; examCount++; }
+    }
+    map.set(s.id, {
+      attendanceRate: attendanceTotal > 0 ? (presentCount / attendanceTotal) * 100 : 0,
+      homeworkRate: homeworkTotal > 0 ? (homeworkCount / homeworkTotal) * 100 : 0,
+      avgDictation: dictCount > 0 ? dictSum / dictCount : 0,
+      avgExam: examCount > 0 ? examSum / examCount : 0,
+    });
+  }
+  return map;
+}
+
+/**
+ * R23R24: a student's current mode from their LATEST live lesson.
+ * Array order decided before (an old online row after a newer
+ * offline row flipped the summary/filter), and variant
+ * type/status/deleted spellings read raw. Identity by studentId
+ * only (Review21 — a name key merges the three Judys).
+ */
+export function buildStudentLessonOnlineMap(lessons: any[]): Map<string, boolean> {
+  const map = new Map<string, boolean>();
+  const latestKey = new Map<string, string>();
+  for (const l of lessons || []) {
+    if (!l || !l.studentId || !normTok24(l.type)) continue;
+    if (isDeletedRecord(l) || normTok24(l.status) === 'cancelled') continue;
+    const key = `${normalizeDateToISO(String(l.date || ''))}T${String(l.time || '')}`;
+    if (key < (latestKey.get(l.studentId) || '')) continue;
+    latestKey.set(l.studentId, key);
+    map.set(l.studentId, isOnlineModeToken(l.type));
+  }
+  return map;
+}
 
 export const StudentsView: React.FC = () => {
   const { 
@@ -77,7 +195,7 @@ export const StudentsView: React.FC = () => {
   React.useEffect(() => {
     if (!globalSearchTarget) return;
     if (globalSearchTarget.kind === 'student') {
-      const target = students.find((st) => st.id === globalSearchTarget.id && !st.deleted);
+      const target = students.find((st) => st.id === globalSearchTarget.id && !isDeletedRecord(st)); // R23R23
       if (target) {
         setSelectedStudentTab('overview');
         setSelectedStudent(target);
@@ -88,7 +206,7 @@ export const StudentsView: React.FC = () => {
       }
       setGlobalSearchTarget(null);
     } else if (globalSearchTarget.kind === 'group') {
-      const target = groups.find((g) => g.id === globalSearchTarget.id && !g.deleted);
+      const target = groups.find((g) => g.id === globalSearchTarget.id && !isDeletedRecord(g)); // R23R23
       if (target) {
         setSelectedGroupInitialTab('details');
         setSelectedGroup(target);
@@ -169,11 +287,17 @@ export const StudentsView: React.FC = () => {
     return group.scheduleDays.some(d => getDayNumber(d) === targetDayNum);
   };
 
-  const activeStudents = useMemo(() => students.filter(s => !s.deleted && s.status !== 'archived'), [students]);
-  const archivedStudents = useMemo(() => students.filter(s => !s.deleted && s.status === 'archived'), [students]);
+  // Round-6: legacy archived:true (status 'active') is archived —
+  // Boody/portal already treat it so; the lists must agree or the
+  // student is active here while their portal link is revoked.
+  const activeStudents = useMemo(() => students.filter(s => isLiveActiveRecord(s)), [students]); // R23R23 variants
+  const archivedStudents = useMemo(() => students.filter(s => isArchivedRecord(s)), [students]); // R23R23
 
-  const activeGroups = useMemo(() => groups.filter(g => !g.deleted && g.status !== 'archived'), [groups]);
-  const archivedGroups = useMemo(() => groups.filter(g => !g.deleted && g.status === 'archived'), [groups]);
+  // Round-7: group-side legacy archived:true counts too, mirroring
+  // the student lists above — otherwise such a group is active here
+  // (bulk-move target, counts) while archived by its flag.
+  const activeGroups = useMemo(() => groups.filter(g => isLiveActiveRecord(g)), [groups]); // R23R23
+  const archivedGroups = useMemo(() => groups.filter(g => isArchivedRecord(g)), [groups]); // R23R23
 
   // Review20 pass11 P3-11: prune bulk selection to live active
   // students — archived/deleted/filtered-out ids must not be counted
@@ -190,20 +314,28 @@ export const StudentsView: React.FC = () => {
   // or warns when the link cannot be restored.
   const handleRestoreStudent = (student: Student) => {
     const target = student.archivedGroupId
-      ? groups.find(g => g.id === student.archivedGroupId && !g.deleted && g.status !== 'archived')
+      ? groups.find(g => g.id === student.archivedGroupId && isLiveActiveRecord(g)) // R23R23
       : undefined;
     const restored = updateStudent(student.id, {
       status: 'active',
+      // Round-6: clear the legacy flag too, or a restored
+      // archived:true student stays archived everywhere.
+      archived: false,
       groupId: target ? target.id : '',
       archivedGroupId: ''
-    });
+    } as any);
     if (!restored) return; // duplicate-name veto already toasted (P2-3)
+    // Round11: restore never revives the old portal link —
+    // revoke unconditionally (AppContext does too; idempotent).
+    void revokePortalAccessForArchivedStudent(student.id).then(() => requestPortalRepublish());
     if (student.archivedGroupId && !target) {
       inAppToast(_t('تمت استعادة الطالب بدون مجموعة — مجموعته السابقة غير متاحة', 'Student restored without a group — previous group unavailable', 'Schüler ohne Gruppe wiederhergestellt'));
     }
   };
   const handleRestoreGroup = (group: Group) => {
-    updateGroup(group.id, { status: 'active', archivedBatchAt: undefined });
+    // Round-7: clear the legacy flag too, or a restored
+    // archived:true group stays archived in the lists above.
+    updateGroup(group.id, { status: 'active', archived: false, archivedBatchAt: undefined } as any);
     // P2-2: only the batch this group's archive took — a student
     // archived individually before stays archived. P2-3: skip a
     // batch member whose name now collides in the group.
@@ -211,27 +343,38 @@ export const StudentsView: React.FC = () => {
     const linked: Student[] = [];
     const batchNames = new Set<string>();
     for (const s of batch) {
-      const key = (s.name || '').trim().toLowerCase();
+      // Discovery A3: same normalization as every duplicate guard —
+      // an Arabic respelling must not restore into a collision.
+      const key = normalizeStudentNameForGuard(s.name);
       const collides = key && (batchNames.has(key) || students.some(o =>
-        o.id !== s.id && !o.deleted && o.status !== 'archived' && o.groupId === group.id &&
-        (o.name || '').trim().toLowerCase() === key));
+        o.id !== s.id && isLiveActiveRecord(o) && o.groupId === group.id && // R23R23
+        normalizeStudentNameForGuard(o.name) === key));
       if (collides) continue;
       if (key) batchNames.add(key);
       linked.push(s);
     }
     // Review21: count only restores that actually landed — a
     // duplicate-name veto returns false and the toast overcounted.
-    const restoredCount = linked.filter(s => updateStudent(s.id, { status: 'active', groupId: group.id, archivedGroupId: '' })).length;
+    const restoredCount = linked.filter(s => {
+      const ok = updateStudent(s.id, { status: 'active', archived: false, groupId: group.id, archivedGroupId: '' } as any);
+      // Round11: batch restore never revives old portal links.
+      if (ok) {
+        void revokePortalAccessForArchivedStudent(s.id).then(() => requestPortalRepublish());
+      }
+      return ok;
+    }).length;
     const skippedCount = batch.length - restoredCount;
     // Future lessons were soft-deleted on archive and are NOT revived.
     inAppToast(_t(`تمت استعادة المجموعة و${restoredCount} طالب${skippedCount ? ` — ${skippedCount} طالب لم يُستعد (اسم مكرر في المجموعة)` : ''} — الحصص القادمة المحذوفة عند الأرشفة لم تُستعد`, `Group and ${restoredCount} student(s) restored${skippedCount ? ` — ${skippedCount} not restored (duplicate name in group)` : ''} — lessons deleted on archive were not revived`, 'Gruppe wiederhergestellt — gelöschte Stunden nicht wiederhergestellt'));
   };
 
+  // R23R24: archived/deleted group doesn't exist — it must not
+  // drive an active student's online mode or search match.
   const groupMap = useMemo(() => {
     const map = new Map<string, Group>();
-    groups.forEach(g => map.set(g.id, g));
+    activeGroups.forEach(g => map.set(g.id, g));
     return map;
-  }, [groups]);
+  }, [activeGroups]);
 
   const groupStudentCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -243,20 +386,11 @@ export const StudentsView: React.FC = () => {
     return map;
   }, [activeStudents]);
 
-  const studentLessonOnlineMap = useMemo(() => {
-    const map = new Map<string, boolean>();
-    for (const l of lessons) {
-      // Review21: identity by studentId only (a name key merges the
-      // three Judys) and never from a deleted/cancelled lesson.
-      if (l.type && l.studentId && !l.deleted && l.status !== 'cancelled') {
-        map.set(l.studentId, l.type === 'online');
-      }
-    }
-    return map;
-  }, [lessons]);
+  const studentLessonOnlineMap = useMemo(
+    () => buildStudentLessonOnlineMap(lessons), [lessons]); // R23R24
 
   const unassignedGenderCount = useMemo(() => {
-    return activeStudents.filter(s => !s.gender).length;
+    return activeStudents.filter(s => !resolveExplicitStudentGender(s.gender)).length; // R23R24
   }, [activeStudents]);
 
   // Ultra-compact student summary calculation (Gender, Grades, Groups, Totals, Online/Offline)
@@ -269,20 +403,14 @@ export const StudentsView: React.FC = () => {
     const gradeMap: Record<string, { total: number; boys: number; girls: number; online: number; offline: number }> = {};
 
     activeStudents.forEach(s => {
-      const isGirl = s.gender === 'female' || (!s.gender && isLikelyFemaleStudent(s.name));
-      if (s.gender === 'female') {
-        girlsCount++;
-      } else if (s.gender === 'male') {
-        boysCount++;
-      } else {
-        if (isGirl) girlsCount++;
-        else boysCount++;
-      }
+      const isGirl = getStudentGender(s) === 'female'; // R23R24 variants
+      if (isGirl) girlsCount++;
+      else boysCount++;
 
       // Check online / offline status via O(1) maps
       let isOnline = false;
       if (s.groupId && groupMap.has(s.groupId)) {
-        isOnline = groupMap.get(s.groupId)?.type === 'online';
+        isOnline = isOnlineModeToken(groupMap.get(s.groupId)?.type); // R23R24
       } else {
         isOnline = studentLessonOnlineMap.get(s.id) || false;
       }
@@ -293,7 +421,7 @@ export const StudentsView: React.FC = () => {
         offlineCount++;
       }
 
-      const g = (s.grade && s.grade.trim()) || _t('بدون مرحلة', 'No Grade', 'Ohne Klasse');
+      const g = normalizeGradeToken(s.grade) || _t('بدون مرحلة', 'No Grade', 'Ohne Klasse'); // R23R24
       if (!gradeMap[g]) {
         gradeMap[g] = { total: 0, boys: 0, girls: 0, online: 0, offline: 0 };
       }
@@ -335,8 +463,8 @@ export const StudentsView: React.FC = () => {
     const inGroupsPct = totalActive > 0 ? Math.round((inGroups / totalActive) * 100) : 0;
     const individualPct = totalActive > 0 ? 100 - inGroupsPct : 0;
 
-    const onlineGroupsCount = activeGroups.filter(g => g.type === 'online').length;
-    const offlineGroupsCount = activeGroups.filter(g => g.type === 'offline').length;
+    const onlineGroupsCount = activeGroups.filter(g => isOnlineModeToken(g.type)).length; // R23R24
+    const offlineGroupsCount = activeGroups.filter(g => normTok24(g.type) === 'offline').length; // R23R24
 
     return {
       totalActive,
@@ -364,94 +492,10 @@ export const StudentsView: React.FC = () => {
 
   const [studentSortBy, setStudentSortBy] = useState<'name' | 'attendance' | 'homework' | 'dictation' | 'exam'>('name');
 
-  // Single-pass memoized student stats calculation
+  // Single-pass memoized student stats calculation (R23R24 pure helper)
   const studentStatsMap = useMemo(() => {
-    const map = new Map<string, { attendanceRate: number; homeworkRate: number; avgDictation: number; avgExam: number }>();
-    if (studentSortBy === 'name') return map;
-
-    const studentLessonsMap = new Map<string, typeof lessons>();
-    const completedLessons = lessons.filter(l => l.status === 'completed' && l.report);
-
-    const groupStudentsMap = new Map<string, Student[]>();
-    activeStudents.forEach(s => {
-      if (s.groupId) {
-        const arr = groupStudentsMap.get(s.groupId) || [];
-        arr.push(s);
-        groupStudentsMap.set(s.groupId, arr);
-      }
-    });
-
-    for (const l of completedLessons) {
-      if (l.groupId && groupStudentsMap.has(l.groupId)) {
-        for (const member of groupStudentsMap.get(l.groupId)!) {
-          // P3-12: never credit lessons from before the student
-          // joined this group (joinedDate tracks the current group).
-          if (isLessonBeforeStudentJoinedGroup(l, member, l.groupId)) continue;
-          const arr = studentLessonsMap.get(member.id) || [];
-          arr.push(l);
-          studentLessonsMap.set(member.id, arr);
-        }
-      } else if (l.studentId) {
-        const arr = studentLessonsMap.get(l.studentId) || [];
-        arr.push(l);
-        studentLessonsMap.set(l.studentId, arr);
-      }
-    }
-
-    for (const s of activeStudents) {
-      const sLessons = studentLessonsMap.get(s.id) || [];
-      const total = sLessons.length;
-      if (total === 0) {
-        map.set(s.id, { attendanceRate: 0, homeworkRate: 0, avgDictation: 0, avgExam: 0 });
-        continue;
-      }
-
-      let presentCount = 0;
-      let attendanceTotal = 0;
-      let homeworkCount = 0;
-      let homeworkTotal = 0;
-      let dictSum = 0;
-      let dictCount = 0;
-      let examSum = 0;
-      let examCount = 0;
-
-      for (const l of sLessons) {
-        // P3-12: a missing per-student entry is NOT 'present' — only
-        // lessons with an entry for this student count (the whole-
-        // lesson status counts only on their own 1:1 lessons).
-        const att = l.report?.studentAttendance?.[s.id] ??
-          (l.studentId === s.id ? l.report?.attendanceStatus : undefined);
-        if (att) {
-          attendanceTotal++;
-          if (att === 'present' || att === 'late') presentCount++;
-        }
-        const hw = l.report?.studentHomeworkDone?.[s.id] ??
-          (l.studentId === s.id && l.report?.homeworkStatus ? (l.report.homeworkStatus === 'completed' ? 'yes' : 'no') : undefined);
-        if (hw !== undefined) {
-          homeworkTotal++;
-          if (hw === 'yes') homeworkCount++;
-        }
-        const dg = l.report?.studentDictationGrade?.[s.id];
-        if (dg !== undefined && dg !== null && dg >= 0) {
-          dictSum += dg;
-          dictCount++;
-        }
-        const eg = l.report?.studentExamGrade?.[s.id];
-        if (eg !== undefined && eg !== null && eg >= 0) {
-          examSum += eg;
-          examCount++;
-        }
-      }
-
-      map.set(s.id, {
-        attendanceRate: attendanceTotal > 0 ? (presentCount / attendanceTotal) * 100 : 0,
-        homeworkRate: homeworkTotal > 0 ? (homeworkCount / homeworkTotal) * 100 : 0,
-        avgDictation: dictCount > 0 ? dictSum / dictCount : 0,
-        avgExam: examCount > 0 ? examSum / examCount : 0,
-      });
-    }
-
-    return map;
+    if (studentSortBy === 'name') return new Map<string, StudentListStats>();
+    return computeStudentListStats(activeStudents, lessons);
   }, [activeStudents, lessons, studentSortBy]);
 
   const filteredStudents = useMemo(() => {
@@ -466,11 +510,11 @@ export const StudentsView: React.FC = () => {
                             normalizeSearchText(s.parentPhone).includes(term) ||
                             normalizeSearchText(s.grade).includes(term) ||
                             (studentGroup && normalizeSearchText(studentGroup.name).includes(term));
-      const matchesGrade = selectedGrade === 'all' || s.grade === selectedGrade;
+      const matchesGrade = selectedGrade === 'all' || normalizeGradeToken(s.grade) === normalizeGradeToken(selectedGrade); // R23R24
 
       let isOnline = false;
       if (studentGroup) {
-        isOnline = studentGroup.type === 'online';
+        isOnline = isOnlineModeToken(studentGroup.type); // R23R24
       } else {
         isOnline = studentLessonOnlineMap.get(s.id) || false;
       }
@@ -510,9 +554,9 @@ export const StudentsView: React.FC = () => {
       const matchesSearch = !term ||
                             normalizeSearchText(g.name).includes(term) ||
                             normalizeSearchText(g.grade).includes(term);
-      const matchesGrade = selectedGrade === 'all' || g.grade === selectedGrade;
+      const matchesGrade = selectedGrade === 'all' || normalizeGradeToken(g.grade) === normalizeGradeToken(selectedGrade); // R23R24
       const matchesDay = matchGroupDay(g, selectedGroupDay);
-      const matchesMode = selectedMode === 'all' || g.type === selectedMode;
+      const matchesMode = selectedMode === 'all' || (selectedMode === 'online' ? isOnlineModeToken(g.type) : normTok24(g.type) === 'offline'); // R23R24
       return matchesSearch && matchesGrade && matchesDay && matchesMode;
     });
   }, [activeGroups, searchTerm, selectedGrade, selectedGroupDay, selectedMode]);
@@ -1032,16 +1076,16 @@ export const StudentsView: React.FC = () => {
                         </h3>
 
                         {/* Student Gender Badge - Visual non-interactive badge */}
-                        {student.gender ? (
+                        {resolveExplicitStudentGender(student.gender) ? (
                           <span
                             className="inline-flex items-center justify-center p-0.5 shrink-0"
                             title={
-                              student.gender === 'female'
+                              resolveExplicitStudentGender(student.gender) === 'female'
                                 ? _t('طالبة (بنت)', 'Female student (Girl)', 'Schülerin (Mädchen)')
                                 : _t('طالب (ولد)', 'Male student (Boy)', 'Schüler (Junge)')
                             }
                           >
-                            {student.gender === 'female' ? (
+                            {resolveExplicitStudentGender(student.gender) === 'female' ? (
                               <Venus className="w-3.5 h-3.5 text-pink-500 stroke-[2.2]" />
                             ) : (
                               <Mars className="w-3.5 h-3.5 text-blue-500 stroke-[2.2]" />
@@ -1384,7 +1428,7 @@ export const StudentsView: React.FC = () => {
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center shrink-0 border transition-all bg-primary-soft border-primary-border text-primary">
-                    {group.type === 'online' ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
+                    {isOnlineModeToken(group.type) ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
                   </div>
 
                   <div className="flex-1 min-w-0 space-y-1">
@@ -1925,8 +1969,10 @@ export const StudentsView: React.FC = () => {
           itemType={deleteTarget.type}
           itemName={deleteTarget.name}
           alreadyArchived={deleteTarget.type === 'student'
-            ? students.find(s => s.id === deleteTarget.id)?.status === 'archived'
-            : groups.find(g => g.id === deleteTarget.id)?.status === 'archived'}
+            // Round-7: legacy archived:true hides the re-archive
+            // option too (re-archiving destroys the restore batch).
+            ? (() => { const s = students.find(x => x.id === deleteTarget.id); return isArchivedRecord(s); })() // R23R23
+            : (() => { const g = groups.find(x => x.id === deleteTarget.id); return isArchivedRecord(g); })()} // R23R23
           recordsSummary={
             deleteTarget.type === 'student'
               ? {

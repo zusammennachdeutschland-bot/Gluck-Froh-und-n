@@ -43,6 +43,9 @@ import { formatLocalDate } from '../utils/timeUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { inAppConfirm } from '../shared/inAppDialog';
 import { copyText, COPY_FAILED } from '../shared/clipboard';
+// R23R30: raw supervision rows (sync/localStorage) carry variant
+// spellings — one shared reading for notes/plans/complaints/attendance.
+import { normalizeSchoolNoteType, isSchoolNotePinned, isHodRecordDeleted, normalizeStaffAttendanceType, isParentComplaintResolved, isActionPlanActive, normalizeWeeklyPlanStatus, isWeeklyPlanSent, normalizeAbsenceStatus, normalizeAbsenceScope } from '../utils/hodRecordUtils';
 
 const QUICK_TEACHER_NOTE_TAGS = [
   { ar: '📝 واجب', en: '📝 Homework', de: '📝 Hausaufgabe', color: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20' },
@@ -190,8 +193,13 @@ export const HodHubView: React.FC = () => {
       // Calculate true KPIs
       const kpiData = {
         visitsCount: allVisitMap.size,
-        activePlansCount: (hodActionPlans && hodActionPlans.length > 0 ? hodActionPlans : (storedPlans || schoolSettings.actionPlans || [])).filter((p: any) => p && !p.deleted && p.status === 'ACTIVE').length, // S8-76
-        pendingComplaintsCount: storedComplaints ? storedComplaints.filter(c => c.status !== 'resolved').length : parentComplaints.filter(c => c.status !== 'resolved').length
+        activePlansCount: (hodActionPlans && hodActionPlans.length > 0 ? hodActionPlans : (storedPlans || schoolSettings.actionPlans || [])).filter((p: any) => isActionPlanActive(p)).length, // S8-76
+        // Team35: hod_complaints rows are Complaint (weeklyReportSent,
+        // no status) — c.status!=='resolved' counted every complaint
+        // ever logged as pending, including dispatched ones.
+        pendingComplaintsCount: (storedComplaints
+          ? storedComplaints.filter((c: any) => c && !isHodRecordDeleted(c) && !c.weeklyReportSent).length
+          : 0) + parentComplaints.filter((c: any) => !isHodRecordDeleted(c) && !isParentComplaintResolved(c)).length
       };
 
       // Calculate exact true student counts by grade
@@ -310,8 +318,8 @@ export const HodHubView: React.FC = () => {
   const [activePlans, setActivePlans] = useState<any[]>(() => {
     const map = new Map<string, any>();
     (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
-    (hodActionPlans || []).forEach((p: any) => p?.id && !p.deleted && map.set(p.id, p));
-    return Array.from(map.values()).filter((p: any) => p.status === 'ACTIVE');
+    (hodActionPlans || []).forEach((p: any) => p?.id && !isHodRecordDeleted(p) && map.set(p.id, p));
+    return Array.from(map.values()).filter((p: any) => isActionPlanActive(p));
   });
 
   useEffect(() => {
@@ -325,15 +333,15 @@ export const HodHubView: React.FC = () => {
     setActivePlans((() => {
       const map = new Map<string, any>();
       (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
-      (hodActionPlans || []).forEach((p: any) => p?.id && !p.deleted && map.set(p.id, p));
-      return Array.from(map.values()).filter((p: any) => p.status === 'ACTIVE');
+      (hodActionPlans || []).forEach((p: any) => p?.id && !isHodRecordDeleted(p) && map.set(p.id, p));
+      return Array.from(map.values()).filter((p: any) => isActionPlanActive(p));
     })());
   }, [externalDataVersion]);
   useEffect(() => {
     const map = new Map<string, any>();
     (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
-    (hodActionPlans || []).forEach((p: any) => p?.id && !p.deleted && map.set(p.id, p));
-    setActivePlans(Array.from(map.values()).filter((p: any) => p.status === 'ACTIVE'));
+    (hodActionPlans || []).forEach((p: any) => p?.id && !isHodRecordDeleted(p) && map.set(p.id, p));
+    setActivePlans(Array.from(map.values()).filter((p: any) => isActionPlanActive(p)));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- S8-76 single source
   }, [hodActionPlans]);
   const [isComplaintModalOpen, setIsComplaintModalOpen] = useState(false);
@@ -478,15 +486,15 @@ export const HodHubView: React.FC = () => {
     const teacherName = recordData.teacherName || 'المعلم';
     let notifTitle = 'سجل الحضور والانضباط';
     let notifMsg = '';
-    if (recordData.type === 'absence') {
-      const scopeLabel = recordData.absenceScope === 'lesson_based' ? 'غياب حصص' : 'غياب يوم كامل';
-      const excLabel = recordData.absenceStatus === 'excused' ? 'بعذر' : 'بدون عذر';
+    if (normalizeStaffAttendanceType(recordData.type) === 'absence') {
+      const scopeLabel = normalizeAbsenceScope(recordData.absenceScope) === 'lesson_based' ? 'غياب حصص' : 'غياب يوم كامل'; // R23R31 raw scope variants showed full-day
+      const excLabel = normalizeAbsenceStatus(recordData.absenceStatus) === 'excused' ? 'بعذر' : 'بدون عذر'; // R23R31
       notifTitle = `⚠️ تسجيل غياب: ${teacherName}`;
       notifMsg = `تم رصد ${scopeLabel} (${excLabel}) للمعلم ${teacherName} بتاريخ ${recordData.date || ''}.`;
-    } else if (recordData.type === 'late_arrival') {
+    } else if (normalizeStaffAttendanceType(recordData.type) === 'late_arrival') {
       notifTitle = `⏰ تسجيل تأخير صباحي: ${teacherName}`;
       notifMsg = `تم رصد تأخير للمعلم ${teacherName} بمقدار ${recordData.delayMinutes || 0} دقيقة (الوصول: ${recordData.actualArrivalTime || ''}).`;
-    } else if (recordData.type === 'early_leave') {
+    } else if (normalizeStaffAttendanceType(recordData.type) === 'early_leave') {
       notifTitle = `🚪 تسجيل انصراف مبكر: ${teacherName}`;
       notifMsg = `تم رصد خروج مبكر للمعلم ${teacherName} بمقدار ${recordData.lostMinutes || 0} دقيقة مفقودة (الانصراف: ${recordData.actualLeaveTime || ''}).`;
     }
@@ -1428,14 +1436,11 @@ export const HodHubView: React.FC = () => {
   const [visitRecords, setVisitRecords] = useState<any[]>(initialMergedVisits);
 
   useEffect(() => {
-    if (initialMergedVisits.length > 0) {
-      setVisitRecords(prev => {
-        const map = new Map<string, any>();
-        prev.forEach((v: any) => v?.id && map.set(v.id, v));
-        initialMergedVisits.forEach((v: any) => v?.id && map.set(v.id, v));
-        return Array.from(map.values());
-      });
-    }
+    // Team35: replace, don't union — unioning prev resurrected visits
+    // deleted on another device/restore, and the next persist wrote
+    // them back. Local adds persist to profile+hodVisits immediately,
+    // so they reappear here through initialMergedVisits.
+    setVisitRecords(initialMergedVisits);
   }, [initialMergedVisits]);
   const [bookletObservations, setBookletObservations] = useState<any[]>(schoolSettings.bookletObservations || []);
   const [isVisitModalOpen, setIsVisitModalOpen] = useState(false);
@@ -2027,8 +2032,11 @@ export const HodHubView: React.FC = () => {
       const wl = getWorkload(t.id);
       const tVisits = visitRecords.filter(v => v.teacherId === t.id);
       const totalVisits = tVisits.length;
-      const avgScore = totalVisits > 0 
-        ? Math.round(tVisits.reduce((acc, v) => acc + (v.overallScore || 70), 0) / totalVisits)
+      // Team35: average scored visits only — a scoreless visit used
+      // to count as an invented 70/75 in the stage report.
+      const scoredVisits = tVisits.filter(v => Number(v.overallScore) > 0);
+      const avgScore = scoredVisits.length > 0
+        ? Math.round(scoredVisits.reduce((acc, v) => acc + Number(v.overallScore), 0) / scoredVisits.length)
         : 0;
       const tComplaints = parentComplaints.filter(c => c.teacherId === t.id);
 
@@ -2038,7 +2046,7 @@ export const HodHubView: React.FC = () => {
         assignedClasses: wl.assignedClasses,
         totalSessions: wl.totalSessions,
         visitsCount: totalVisits,
-        visitsAvgScore: totalVisits > 0 ? avgScore : 'لا توجد',
+        visitsAvgScore: scoredVisits.length > 0 ? avgScore : 'لا توجد',
         complaintsCount: tComplaints.length,
         curriculumAdherence: 'ممتاز وفي الخطة',
         bookletChecking: 'متابعة دقيقة ومنتظمة',
@@ -2120,8 +2128,11 @@ export const HodHubView: React.FC = () => {
     // S8-10: write ONLY the edited field(s) over the latest
     // schoolSettings — stale local copies of the other collections
     // must not overwrite newer data.
+    // Team35: actually use the latest settings (ref updated every
+    // render) — async handlers (PDF download marking, imports) held
+    // a render-time snapshot and reverted newer collections.
     const updatedSettings = {
-      ...schoolSettings,
+      ...(dashboardLatestRef.current?.schoolSettings || schoolSettings),
       ...updates
     };
     updateProfile({ schoolSettings: updatedSettings });
@@ -2224,8 +2235,8 @@ export const HodHubView: React.FC = () => {
 
     const weekNum = targetPlan.weekNumber || selectedPlanWeekNumber;
     const band = targetPlan.gradeBand;
-    const currentStatus = targetPlan.status || 'not_sent';
-    const nextStatus = currentStatus === 'sent' ? 'not_sent' : 'sent';
+    const currentStatus = normalizeWeeklyPlanStatus(targetPlan.status); // R23R31 'Sent'/تم الإرسال re-sent
+    const nextStatus = currentStatus === 'sent' || currentStatus === 'confirmed' ? 'not_sent' : 'sent';
     const freshSentAt = nextStatus === 'sent' ? formatLocalDate() : undefined;
 
     const targetId = `${band}_w${weekNum}`;
@@ -2563,7 +2574,7 @@ export const HodHubView: React.FC = () => {
               <div className="w-8 h-8 rounded-xl bg-rose-500/10 text-rose-600 flex items-center justify-center mb-1">
                 <AlertTriangle className="w-4 h-4" />
               </div>
-              <span className="text-lg font-black text-text-main">{liveKpis?.pendingComplaintsCount ?? parentComplaints.filter(c => c.status !== 'resolved').length}</span>
+              <span className="text-lg font-black text-text-main">{liveKpis?.pendingComplaintsCount ?? parentComplaints.filter(c => !isHodRecordDeleted(c) && !isParentComplaintResolved(c)).length}</span>
               <span className="text-[10px] font-bold text-text-muted">{_t('شكاوى معلقة', 'Pending Issues', 'Beschwerden')}</span>
             </div>
           </div>
@@ -2652,7 +2663,7 @@ export const HodHubView: React.FC = () => {
             <div className="space-y-2">
               {gradeBands.map(band => {
                 const plan = weeklyPlans.find(p => p.gradeBand === band && Number(p.weekNumber || 1) === Number(selectedPlanWeekNumber)) || createDefaultPlanForBandAndWeek(band, selectedPlanWeekNumber);
-                const isSent = plan.status === 'sent';
+                const isSent = isWeeklyPlanSent(plan); // R23R31 raw status variants showed not-sent
                 return (
                   <div key={band} className="bg-surface-hover p-3 rounded-xl border border-surface-border flex items-center justify-between gap-1.5">
                     <div className="space-y-0.5 min-w-0">
@@ -3951,7 +3962,7 @@ export const HodHubView: React.FC = () => {
           {/* Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {currentWeekPlans.map(plan => {
-              const isSent = plan.status === 'sent';
+              const isSent = isWeeklyPlanSent(plan); // R23R31 raw status variants showed not-sent
               const currentWeek = plan.weekNumber || selectedPlanWeekNumber;
               const grades = (plan.gradesContent && plan.gradesContent.length > 0)
                 ? sanitizeGradesContent(plan.gradesContent, plan.gradeBand)
@@ -4500,14 +4511,14 @@ export const HodHubView: React.FC = () => {
                   const nameIsUnique = teachers.filter((x: any) => x.name === t.name).length === 1;
                   const todayIso = formatLocalDate();
                   const teacherRecords = (schoolSettings.staffAttendanceRecords || []).filter(
-                    (r: any) => !r.deleted && (!r.date || r.date <= todayIso) &&
+                    (r: any) => !isHodRecordDeleted(r) && (!r.date || r.date <= todayIso) &&
                       (r.teacherId === t.id || (!r.teacherId && nameIsUnique && r.teacherName === t.name))
                   );
-                  const absences = teacherRecords.filter((r: any) => r.type === 'absence' || r.type === 'ABSENCE').length;
-                  const lateArrivals = teacherRecords.filter((r: any) => r.type === 'late_arrival' || r.type === 'LATE_ARRIVAL').length;
-                  const earlyLeaves = teacherRecords.filter((r: any) => r.type === 'early_leave' || r.type === 'EARLY_LEAVE').length;
+                  const absences = teacherRecords.filter((r: any) => normalizeStaffAttendanceType(r.type) === 'absence').length;
+                  const lateArrivals = teacherRecords.filter((r: any) => normalizeStaffAttendanceType(r.type) === 'late_arrival').length;
+                  const earlyLeaves = teacherRecords.filter((r: any) => normalizeStaffAttendanceType(r.type) === 'early_leave').length;
                   const delayMinutes = teacherRecords
-                    .filter((r: any) => r.type === 'late_arrival' || r.type === 'LATE_ARRIVAL')
+                    .filter((r: any) => normalizeStaffAttendanceType(r.type) === 'late_arrival')
                     .reduce((sum: number, r: any) => sum + (r.delayMinutes || 0), 0);
 
                   // FIX165-D (28 P3): canonical discipline formula,
@@ -4515,9 +4526,9 @@ export const HodHubView: React.FC = () => {
                   // type/scope values normalized first).
                   const score = calculateTeacherDisciplineScore(teacherRecords.map((r: any) => ({
                     ...r,
-                    type: String(r.type || '').toLowerCase(),
-                    absenceScope: r.absenceScope ? String(r.absenceScope).toLowerCase() : r.absenceScope,
-                    absenceStatus: r.absenceStatus || (r.absenceReasonType === 'UNEXCUSED' ? 'unexcused' : r.absenceStatus)
+                    type: normalizeStaffAttendanceType(r.type),
+                    absenceScope: normalizeAbsenceScope(r.absenceScope) ?? r.absenceScope, // R23R31
+                    absenceStatus: normalizeAbsenceStatus(r.absenceStatus) ?? normalizeAbsenceStatus(r.absenceReasonType) ?? r.absenceStatus // R23R31
                   })));
 
                   return (
@@ -4598,12 +4609,12 @@ export const HodHubView: React.FC = () => {
                               <div key={rec.id} className="p-1.5 rounded-lg bg-surface border border-surface-border flex items-center justify-between text-[10px]">
                                 <div className="flex items-center gap-1.5">
                                   <span className={`px-1.5 py-0.5 rounded font-bold text-[9px] ${
-                                    (rec.type === 'absence' || rec.type === 'ABSENCE') ? 'bg-rose-50 text-rose-700 border border-rose-200' :
-                                    (rec.type === 'late_arrival' || rec.type === 'LATE_ARRIVAL') ? 'bg-amber-50 text-amber-700 border border-amber-200' :
+                                    normalizeStaffAttendanceType(rec.type) === 'absence' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
+                                    normalizeStaffAttendanceType(rec.type) === 'late_arrival' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
                                     'bg-orange-50 text-orange-700 border border-orange-200'
                                   }`}>
-                                    {(rec.type === 'absence' || rec.type === 'ABSENCE') ? _t('غياب', 'Absence', 'Abwesend') :
-                                     (rec.type === 'late_arrival' || rec.type === 'LATE_ARRIVAL') ? _t('تأخير', 'Late', 'Verspätet') :
+                                    {normalizeStaffAttendanceType(rec.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesend') :
+                                     normalizeStaffAttendanceType(rec.type) === 'late_arrival' ? _t('تأخير', 'Late', 'Verspätet') :
                                      _t('انصراف مبكر', 'Early Leave', 'Früh')}
                                   </span>
                                   <span className="font-bold text-text-main">{rec.date}</span>
@@ -4611,7 +4622,7 @@ export const HodHubView: React.FC = () => {
                                   {rec.lostMinutes ? <span className="text-orange-600 font-bold">({rec.lostMinutes} د)</span> : null}
                                 </div>
                                 <span className="text-text-muted truncate max-w-[160px]">
-                                  {rec.reason || (rec.absenceStatus === 'unexcused' || rec.absenceReasonType === 'UNEXCUSED' ? 'بدون عذر' : 'بعذر')}
+                                  {rec.reason || ((normalizeAbsenceStatus(rec.absenceStatus) ?? normalizeAbsenceStatus(rec.absenceReasonType)) === 'unexcused' ? 'بدون عذر' : 'بعذر')} {/* R23R31 */}
                                 </span>
                               </div>
                             ))}
@@ -5033,24 +5044,24 @@ export const HodHubView: React.FC = () => {
 
                     // 2. Filter notes belonging to this teacher, their classes, or students
                     const allTeacherNotes = (schoolNotes || []).filter(n => {
-                      if (n.deleted) return false;
-                      if (n.teacherId && n.teacherId === t.id) return true;
+                      if (isHodRecordDeleted(n)) return false;
+                      if (n.teacherId && String(n.teacherId) === String(t.id)) return true;
                       if (n.teacherName && n.teacherName.trim().toLowerCase() === t.name.trim().toLowerCase()) return true;
                       if (n.className && teacherClassesList.some(c => c.toLowerCase() === n.className!.trim().toLowerCase())) return true;
                       return false;
                     });
 
                     // Sub-counts
-                    const pinnedNotesCount = allTeacherNotes.filter(n => n.pinned).length;
-                    const lessonNotesCount = allTeacherNotes.filter(n => n.type === 'lesson').length;
-                    const classNotesCount = allTeacherNotes.filter(n => n.type === 'class').length;
-                    const studentNotesCount = allTeacherNotes.filter(n => n.type === 'student').length;
+                    const pinnedNotesCount = allTeacherNotes.filter(n => isSchoolNotePinned(n)).length;
+                    const lessonNotesCount = allTeacherNotes.filter(n => normalizeSchoolNoteType(n.type) === 'lesson').length;
+                    const classNotesCount = allTeacherNotes.filter(n => normalizeSchoolNoteType(n.type) === 'class').length;
+                    const studentNotesCount = allTeacherNotes.filter(n => normalizeSchoolNoteType(n.type) === 'student').length;
 
                     // Filtered by Search & Filter Tabs
                     const filteredNotes = allTeacherNotes.filter(n => {
                       // Type Filter
-                      if (teacherNotesFilterType === 'pinned' && !n.pinned) return false;
-                      if (teacherNotesFilterType !== 'all' && teacherNotesFilterType !== 'pinned' && n.type !== teacherNotesFilterType) return false;
+                      if (teacherNotesFilterType === 'pinned' && !isSchoolNotePinned(n)) return false;
+                      if (teacherNotesFilterType !== 'all' && teacherNotesFilterType !== 'pinned' && normalizeSchoolNoteType(n.type) !== teacherNotesFilterType) return false;
                       // Class Filter
                       if (teacherNotesClassFilter !== 'all' && n.className?.trim().toLowerCase() !== teacherNotesClassFilter.trim().toLowerCase()) return false;
                       // Search
@@ -5059,13 +5070,13 @@ export const HodHubView: React.FC = () => {
                         const matchesText = n.text?.toLowerCase().includes(q);
                         const matchesStudent = n.studentName?.toLowerCase().includes(q);
                         const matchesClass = n.className?.toLowerCase().includes(q);
-                        const matchesTags = (n.tags || []).some(tag => tag.toLowerCase().includes(q));
+                        const matchesTags = (Array.isArray(n.tags) ? n.tags : []).some(tag => typeof tag === 'string' && tag.toLowerCase().includes(q));
                         if (!matchesText && !matchesStudent && !matchesClass && !matchesTags) return false;
                       }
                       return true;
                     }).sort((a, b) => {
-                      if (a.pinned && !b.pinned) return -1;
-                      if (!a.pinned && b.pinned) return 1;
+                      if (isSchoolNotePinned(a) && !isSchoolNotePinned(b)) return -1;
+                      if (!isSchoolNotePinned(a) && isSchoolNotePinned(b)) return 1;
                       return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
                     });
 
@@ -5126,14 +5137,14 @@ export const HodHubView: React.FC = () => {
                     const handleStartEditTeacherNote = (note: SchoolNote) => {
                       setEditingTeacherNoteId(note.id);
                       setTeacherNoteForm({
-                        type: note.type,
+                        type: normalizeSchoolNoteType(note.type),
                         className: note.className || teacherClassesList[0] || '',
                         studentId: note.studentId || '',
                         studentName: note.studentName || '',
                         periodNumber: note.periodNumber || 1,
                         date: note.date || formatLocalDate(),
-                        tags: note.tags || [],
-                        pinned: !!note.pinned,
+                        tags: Array.isArray(note.tags) ? note.tags : [],
+                        pinned: isSchoolNotePinned(note),
                         text: note.text
                       });
                       setIsTeacherNoteFormOpen(true);
@@ -5567,13 +5578,13 @@ export const HodHubView: React.FC = () => {
                                   label: _t('طالب', 'Student', 'Schüler'),
                                   bg: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
                                 }
-                              }[note.type] || { label: _t('ملاحظة', 'Note', 'Notiz'), bg: 'bg-slate-500/10 text-slate-700' };
+                              }[normalizeSchoolNoteType(note.type)] || { label: _t('ملاحظة', 'Note', 'Notiz'), bg: 'bg-slate-500/10 text-slate-700' };
 
                               return (
                                 <div
                                   key={note.id}
                                   className={`p-3 rounded-xl border transition-all relative group bg-surface ${
-                                    note.pinned 
+                                    isSchoolNotePinned(note) 
                                       ? 'border-amber-500/40 bg-amber-500/5 shadow-2xs' 
                                       : 'border-surface-border hover:border-amber-500/30'
                                   }`}
@@ -5600,7 +5611,7 @@ export const HodHubView: React.FC = () => {
                                           <span>{note.studentName}</span>
                                         </span>
                                       )}
-                                      {note.pinned && (
+                                      {isSchoolNotePinned(note) && (
                                         <span className="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-amber-500 text-white flex items-center gap-0.5 shadow-2xs">
                                           <Pin className="w-2.5 h-2.5 fill-current" />
                                           <span>{_t('مثبتة', 'Pinned', 'Angeheftet')}</span>
@@ -5613,15 +5624,15 @@ export const HodHubView: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          updateSchoolNote(note.id, { pinned: !note.pinned });
-                                          triggerToast(note.pinned ? _t('تم إلغاء التثبيت', 'Unpinned', 'Gelöst') : _t('تم تثبيت الملاحظة 📌', 'Pinned 📌', 'Angeheftet 📌'));
+                                          updateSchoolNote(note.id, { pinned: !isSchoolNotePinned(note) });
+                                          triggerToast(isSchoolNotePinned(note) ? _t('تم إلغاء التثبيت', 'Unpinned', 'Gelöst') : _t('تم تثبيت الملاحظة 📌', 'Pinned 📌', 'Angeheftet 📌'));
                                         }}
                                         className={`p-1 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                                          note.pinned ? 'text-amber-500 hover:bg-amber-500/10' : 'text-text-muted hover:text-amber-500 hover:bg-surface-hover'
+                                          isSchoolNotePinned(note) ? 'text-amber-500 hover:bg-amber-500/10' : 'text-text-muted hover:text-amber-500 hover:bg-surface-hover'
                                         }`}
-                                        title={note.pinned ? _t('إلغاء التثبيت', 'Unpin', 'Lösen') : _t('تثبيت', 'Pin', 'Anheften')}
+                                        title={isSchoolNotePinned(note) ? _t('إلغاء التثبيت', 'Unpin', 'Lösen') : _t('تثبيت', 'Pin', 'Anheften')}
                                       >
-                                        <Pin className={`w-3.5 h-3.5 ${note.pinned ? 'fill-current' : ''}`} />
+                                        <Pin className={`w-3.5 h-3.5 ${isSchoolNotePinned(note) ? 'fill-current' : ''}`} />
                                       </button>
 
                                       <button

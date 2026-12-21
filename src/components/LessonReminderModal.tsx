@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
 import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
-import { getLocalDateStr, parseLocalDate } from '../utils/timeUtils';
+import { getLocalDateStr, parseLocalDate, parseHumanNumber } from '../utils/timeUtils';
 import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
 import { 
   X, Send, Copy, Check, MessageSquare, AlertTriangle, Clock, Link as LinkIcon, 
@@ -17,6 +17,24 @@ import { inAppToast } from '../shared/inAppDialog';
 import { inAppConfirm } from '../shared/inAppDialog';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 
+// Review23 round26: variant deleted/archived/cancelled spellings
+// read canonically; archived/deleted = doesn't exist.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
+const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
+const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+const text26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const isGone26 = (e: any): boolean => Boolean(e) && (
+  flag26(e.deleted) || flag26(e.isDeleted)
+  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
+  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok26(e.status))
+  || (typeof e.archivedAt === 'string' && e.archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.archivedAt)))
+  || (typeof e.archivedAt === 'number' && e.archivedAt > 0)
+  || flag26(e.archived) || flag26(e.isArchived));
+const isLive26 = (e: any): boolean => Boolean(e) && !isGone26(e);
+
 interface LessonReminderModalProps {
   lesson?: Lesson | null;
   group?: Group | null;
@@ -29,7 +47,7 @@ interface LessonReminderModalProps {
 // the reminder message text uses this value, and without it "6:00" is
 // ambiguous (6 AM or 6 PM). `lang` picks the marker language.
 export const formatTimeTo12Hour = (timeStr?: string, lang: 'ar' | 'en' = 'en'): string => {
-  if (!timeStr) return '';
+  if (!timeStr || typeof timeStr !== 'string') return '';
   const clean = timeStr.trim();
   // Army09 #5: normalize first — stored 12-hour forms ('5:00 PM',
   // '٥:٠٠ م') and ranges ('17:00 - 18:00') must not flip to AM or
@@ -60,11 +78,11 @@ export function findReminderPreviousHomework(
   studentId: string | undefined
 ): string {
   // 1. Direct from current lesson report if already noted
-  if (currentLesson?.report?.previousHomeworkDescription?.trim()) {
-    return currentLesson.report.previousHomeworkDescription.trim();
+  if (text26(currentLesson?.report?.previousHomeworkDescription)) {
+    return text26(currentLesson?.report?.previousHomeworkDescription);
   }
-  if (currentLesson?.report?.arabicPreviousHomework?.trim()) {
-    return currentLesson.report.arabicPreviousHomework.trim();
+  if (text26(currentLesson?.report?.arabicPreviousHomework)) {
+    return text26(currentLesson?.report?.arabicPreviousHomework);
   }
 
   // 2. Search previous lessons for this group or student.
@@ -76,22 +94,26 @@ export function findReminderPreviousHomework(
   // never count. The current lesson's own studentId constrains too,
   // so a mismatched explicit studentId cannot leak either way.
   const allowedStudentIds = new Set(
-    [studentId, currentLesson?.studentId].map(id => (id || '').trim()).filter(Boolean)
+    [studentId, currentLesson?.studentId].map(id => trimId26(id)).filter(Boolean)
   );
-  const realGroupId = groupId && groupId !== 'quick_group' ? groupId : undefined;
+  const realGroupId = trimId26(groupId) && normTok26(groupId) !== 'quick_group' ? trimId26(groupId) : undefined;
   const candidates = (lessons || []).filter(l => {
-    if (currentLesson && l.id === currentLesson.id) return false;
-    if (l.deleted) return false;
-    if (l.status === 'cancelled') return false;
+    if (!l) return false;
+    if (currentLesson && trimId26(l.id) && trimId26(l.id) === trimId26(currentLesson.id)) return false;
+    if (isGone26(l)) return false;
+    if (normTok26(l.status) === 'cancelled') return false;
 
-    const lStudentId = (l.studentId || '').trim();
+    const lStudentId = trimId26(l.studentId);
     if (lStudentId && !allowedStudentIds.has(lStudentId)) return false;
     // Both an explicit student and a different current-lesson student
     // named: only shared group lessons are safe for either.
     if (lStudentId && allowedStudentIds.size > 1) return false;
 
-    const matchGroup = realGroupId && l.groupId === realGroupId;
-    const matchStudent = studentId && (lStudentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined);
+    const matchGroup = realGroupId && trimId26(l.groupId) === realGroupId;
+    const attendanceKeys = l.report?.studentAttendance && typeof l.report.studentAttendance === 'object'
+      ? Object.keys(l.report.studentAttendance).map(k => trimId26(k)) : [];
+    const matchStudent = trimId26(studentId)
+      && (lStudentId === trimId26(studentId) || attendanceKeys.includes(trimId26(studentId)));
 
     return Boolean(matchGroup || matchStudent);
   });
@@ -144,7 +166,8 @@ export function findReminderPreviousHomework(
     }
     if (timeA !== null && timeB === null) return -1;
     if (timeA === null && timeB !== null) return 1;
-    return (b.sessionNumber || 0) - (a.sessionNumber || 0);
+    const num26 = (v: unknown) => { const n = parseHumanNumber(v); return Number.isFinite(n) ? n : 0; };
+    return num26(b.sessionNumber) - num26(a.sessionNumber);
   });
 
   const currentLessonTime = currentLesson ? reminderLessonStartMs(currentLesson) : Date.now();
@@ -154,23 +177,20 @@ export function findReminderPreviousHomework(
 
   const earlier = candidates.find(l => {
     const isPrior = isPriorLesson(l, currentLessonTime, currentLessonDateMs);
-    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
-    return isPrior && Boolean(hw && hw.trim());
+    const hw = text26(l.report?.arabicHomeworkRequired) || text26(l.report?.homeworkDescription) || text26(l.report?.homeworkTitle);
+    return isPrior && Boolean(hw);
   });
 
   // X-P2-16: the fallback used to have NO time condition — same fix as above.
   const fallback = earlier || candidates.find(l => {
     const isPrior = isPriorLesson(l, currentLessonTime, currentLessonDateMs);
-    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle;
-    return isPrior && Boolean(hw && hw.trim());
+    const hw = text26(l.report?.arabicHomeworkRequired) || text26(l.report?.homeworkDescription) || text26(l.report?.homeworkTitle);
+    return isPrior && Boolean(hw);
   });
 
-  return (
-    fallback?.report?.arabicHomeworkRequired ||
-    fallback?.report?.homeworkDescription ||
-    fallback?.report?.homeworkTitle ||
-    ''
-  ).trim();
+  return text26(fallback?.report?.arabicHomeworkRequired)
+    || text26(fallback?.report?.homeworkDescription)
+    || text26(fallback?.report?.homeworkTitle);
 }
 
 export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
@@ -199,12 +219,12 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   // Find nearest upcoming lesson chronologically if lesson is not directly passed
   // S7-2: today-or-later only — a stale past scheduled row is not "next".
   const upcomingLesson = lesson || (targetGroup
-    ? pickUpcomingGroupLesson(lessons || [], targetGroup.id, getLocalDateStr())
+    ? pickUpcomingGroupLesson(lessons || [], targetGroup.id, getLocalDateStr(), new Date())
     : null);
   
   const lessonDate = lesson?.date || upcomingLesson?.date;
-  const groupStudents = targetGroup 
-    ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id && (!lessonDate || isStudentMatchingLessonWeek(s.scheduleRecurrence, lessonDate)))
+  const groupStudents = targetGroup
+    ? students.filter(s => isLive26(s) && trimId26(s.groupId) === trimId26(targetGroup.id) && (!lessonDate || isStudentMatchingLessonWeek(s.scheduleRecurrence, lessonDate)))
     : [];
   
   // Multi-student group flag
@@ -290,7 +310,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
       ).map(candidate => ({
         id: candidate.id,
         name: candidate.name,
-        deleted: Boolean(candidate.deleted),
+        deleted: isGone26(candidate),
         type: candidate.type
       })),
       groupWeeklySessionsForTargetId: zoomReminderDiagnostics.matchingGroupRows
@@ -303,11 +323,11 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   // not exist right now. (groupStudents above is already archived-filtered.)
   const firstStudent = groupStudents.length > 0
     ? groupStudents[0]
-    : (lesson?.studentId ? students.find(s => s.id === lesson.studentId && !s.deleted && s.status !== 'archived') : null);
+    : (lesson?.studentId ? students.find(s => isLive26(s) && trimId26(s.id) === trimId26(lesson.studentId)) : null);
 
   // Resolve target student / parent contact for 1-on-1 lessons (including groups with only 1 student)
   const targetStudent = lesson?.studentId
-    ? students.find(s => s.id === lesson.studentId && !s.deleted && s.status !== 'archived')
+    ? students.find(s => isLive26(s) && trimId26(s.id) === trimId26(lesson.studentId))
     : (groupStudents.length === 1 ? groupStudents[0] : (targetGroup && !isMultiStudentGroup ? groupStudents[0] : null));
 
   const resolvedContact = resolveStudentWhatsAppContact(targetStudent, {

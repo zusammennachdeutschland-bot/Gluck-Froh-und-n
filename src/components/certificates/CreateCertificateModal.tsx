@@ -18,9 +18,9 @@ import {
   shareCertificate,
   saveCertificateToPhoneFolder
 } from '../../utils/certificateExportUtils';
-import { resolveCertificateRecipientName, validateCertificateForm } from '../../utils/certificateUtils';
+import { resolveCertificateRecipientName, validateCertificateForm, resolveInitialCertificateRecipientName, decideCertificateAttendance, isCertificateRecordGone } from '../../utils/certificateUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
-import { getTeacherEnglishName } from '../../utils/teacherUtils';
+import { getTeacherEnglishName, resolveCertificateTeacherName, TEACHER_BRAND_NAME } from '../../utils/teacherUtils';
 import { getSavedAIBackgrounds } from '../../utils/aiBackgroundUtils';
 import { getDayNumber } from '../../utils/scheduleUtils';
 import {
@@ -76,19 +76,15 @@ const CEFR_LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
  *   leaving it unset lets the modal fall back to its default title.
  */
 export function buildOneTapCertificatePrefill(input: OneTapCertificateInput): OneTapCertificatePrefill {
-  const completed = input.presentCount + input.lateCount + input.absentCount;
-  const attended = input.presentCount + input.lateCount;
-  const attendanceRate = completed > 0 ? Math.round((attended / completed) * 100) : null;
+  // F2: exact fraction — rounding minted perfect_attendance at
+  // 199/200 and excellent_attendance at 89.6%.
+  const { type: attendanceType, attendanceRate, attended, completed } =
+    decideCertificateAttendance(input);
   const level = (input.level || '').trim();
   const grade = (input.grade || '').trim();
   const courseLevel = level || (CEFR_LEVELS.includes(grade) ? grade : '');
   return {
-    type:
-      attendanceRate === 100
-        ? 'perfect_attendance'
-        : attendanceRate !== null && attendanceRate >= 90
-          ? 'excellent_attendance'
-          : 'achievement',
+    type: attendanceType,
     language: 'de',
     courseOrLevelTitle: courseLevel ? `Deutschkurs ${courseLevel}` : undefined,
     gradeOrScore: attendanceRate !== null ? `${attendanceRate}% (${attended}/${completed})` : undefined
@@ -125,8 +121,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   const [filterGroupId, setFilterGroupId] = useState<string>('all');
   const [filterDay, setFilterDay] = useState<string>('all');
 
-  const activeStudents = useMemo(() => students.filter(s => !s.deleted && s.status !== 'archived'), [students]); // Review21: deleted students were selectable
-  const activeGroups = useMemo(() => groups.filter(g => g.status !== 'archived'), [groups]);
+  const activeStudents = useMemo(() => students.filter(s => !isCertificateRecordGone(s)), [students]);
+  const activeGroups = useMemo(() => groups.filter(g => !isCertificateRecordGone(g)), [groups]);
 
   const filteredStudents = useMemo(() => {
     return activeStudents
@@ -217,11 +213,13 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   }, [initialCertificate, initialCustomBackground]);
 
   const [studentCertificateName, setStudentCertificateName] = useState<string>(() => {
-    if (initialCertificate?.studentCertificateName || initialCertificate?.recipientName) {
-      return initialCertificate.studentCertificateName || initialCertificate.recipientName || '';
+    // F2: an Arabic certificate reopens with its Arabic recipient,
+    // not the Latin studentCertificateName field.
+    if (initialCertificate) {
+      return resolveInitialCertificateRecipientName(initialCertificate, selectedStudent);
     }
     if (selectedStudent) {
-      return (initialCertificate?.language || 'de') === 'ar' ? selectedStudent.name : (selectedStudent.certificateName || '');
+      return (prefill?.language || 'de') === 'ar' ? selectedStudent.name : (selectedStudent.certificateName || '');
     }
     return '';
   });
@@ -244,10 +242,18 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     initialCertificate?.issueDate || formatLocalDate()
   );
 
-  const currentTeacherName = getTeacherEnglishName(profile, 'Teacher');
+  const currentTeacherName = getTeacherEnglishName(profile, TEACHER_BRAND_NAME);
 
   const [instructorName, setInstructorName] = useState<string>(
-    initialCertificate?.instructorName || initialCertificate?.teacherName || currentTeacherName || 'Lehrer/in'
+    // Team34: a legacy generic signer ('Lehrer/in') must not re-save —
+    // resolve to the real/brand name in the field itself.
+    resolveCertificateTeacherName(
+      {
+        teacherName: initialCertificate?.instructorName || initialCertificate?.teacherName || currentTeacherName,
+        instructorName: currentTeacherName
+      },
+      initialCertificate?.language
+    )
   );
 
   const [centerOrSchoolName, setCenterOrSchoolName] = useState<string>(
@@ -311,12 +317,25 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     if (!initialCertificate && !prefill) {
       setCourseOrLevelTitle(defaults.title);
     }
-    // Update recipient name input when switching between Arabic and Latin languages
-    if (selectedStudent && !initialCertificate) {
+    // Update recipient name input when switching between Arabic and
+    // Latin languages — F2: also while EDITING (the old guard kept
+    // the Arabic name on a switched-to-German certificate, blocked
+    // only by validation, and kept the Latin name on a switched-to-
+    // Arabic one, which saved silently).
+    if (selectedStudent) {
       if (newLang === 'ar') {
-        setStudentCertificateName(selectedStudent.name);
+        setStudentCertificateName(
+          initialCertificate?.language === 'ar'
+            ? resolveInitialCertificateRecipientName(initialCertificate, selectedStudent)
+            : selectedStudent.name
+        );
       } else {
-        setStudentCertificateName(selectedStudent.certificateName || '');
+        setStudentCertificateName(
+          selectedStudent.certificateName ||
+            (initialCertificate && initialCertificate.language !== 'ar'
+              ? resolveInitialCertificateRecipientName(initialCertificate, selectedStudent)
+              : '')
+        );
       }
     }
     setValidationError(null);
@@ -331,7 +350,11 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     studentId,
     studentName: selectedStudent?.name || 'Student Name',
     recipientName: resolvedRecipient.name || (language === 'ar' ? selectedStudent?.name || 'اسم الطالب' : '⚠️ Certificate Name Required'),
-    studentCertificateName: studentCertificateName.trim() || undefined,
+    // F2: Latin field only — an Arabic preview must not carry the
+    // Arabic recipient as studentCertificateName.
+    studentCertificateName: language === 'ar'
+      ? (selectedStudent?.certificateName || undefined)
+      : (studentCertificateName.trim() || undefined),
     groupId: selectedStudent?.groupId,
     groupName: selectedGroup?.name,
     certificateType: type,
@@ -348,8 +371,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     score: gradeOrScore.trim() || undefined,
     gradeOrScore: gradeOrScore.trim() || undefined,
     issueDate,
-    teacherName: instructorName.trim() || profile.displayName || profile.name,
-    instructorName: instructorName.trim() || profile.displayName || profile.name,
+    teacherName: instructorName.trim() || currentTeacherName || profile.displayName || profile.name,
+    instructorName: instructorName.trim() || currentTeacherName || profile.displayName || profile.name,
     centerOrSchoolName: centerOrSchoolName.trim() || undefined,
     createdAt: initialCertificate?.createdAt || Date.now(),
     updatedAt: Date.now()
@@ -377,6 +400,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         student_missing: ['يرجى اختيار طالب أولاً', 'Please select a student', 'Bitte wählen Sie einen Schüler aus'],
         student_changed: ['⚠️ لا يمكن نقل الشهادة لطالب آخر — أنشئ شهادة جديدة للطالب الصحيح.', '⚠️ A certificate cannot be transferred to another student — create a new one for the right student.', '⚠️ Ein Zertifikat kann nicht auf einen anderen Schüler übertragen werden.'],
         student_archived: ['⚠️ هذا الطالب مؤرشف — لا يمكن إصدار شهادة جديدة له. أعد تفعيله أولاً.', '⚠️ This student is archived — unarchive them before issuing a new certificate.', '⚠️ Dieser Schüler ist archiviert — bitte zuerst reaktivieren.'],
+        recipient_name_required: ['⚠️ اسم الطالب على الشهادة مطلوب.', '⚠️ Recipient name on the certificate is required.', '⚠️ Der Name auf dem Zertifikat ist erforderlich.'],
         latin_name_required: ['⚠️ اسم الشهادة باللاتينية مطلوب للشهادات باللغة الألمانية أو الإنجليزية.', '⚠️ Latin Certificate Name is required for English & German certificates.', '⚠️ Lateinischer Zertifikatsname ist für deutsche/englische Zertifikate erforderlich.'],
         arabic_name_in_latin_certificate: ['⚠️ الاسم مكتوب بالعربية — شهادة ألمانية/إنجليزية تحتاج الاسم بالحروف اللاتينية.', '⚠️ The name is in Arabic script — a German/English certificate needs the Latin-script name.', '⚠️ Der Name ist in arabischer Schrift — für ein deutsches/englisches Zertifikat ist der Name in lateinischer Schrift nötig.'],
         issue_date_required: ['⚠️ تاريخ الإصدار مطلوب.', '⚠️ Issue date is required.', '⚠️ Ausstellungsdatum ist erforderlich.'],
@@ -431,8 +455,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         issueDate,
         // Review21: empty instructor saved blank while preview fell
         // back to the profile name — export then had no teacher.
-        instructorName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
-        teacherName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
+        instructorName: resolveCertificateTeacherName({ teacherName: instructorName, instructorName: profile.displayName || profile.name }, language),
+        teacherName: resolveCertificateTeacherName({ teacherName: instructorName, instructorName: profile.displayName || profile.name }, language),
         centerOrSchoolName: centerOrSchoolName.trim() || undefined
       });
       /* confetti removed */
@@ -469,8 +493,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         issueDate,
         // Review21: empty instructor saved blank while preview fell
         // back to the profile name — export then had no teacher.
-        instructorName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
-        teacherName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
+        instructorName: resolveCertificateTeacherName({ teacherName: instructorName, instructorName: profile.displayName || profile.name }, language),
+        teacherName: resolveCertificateTeacherName({ teacherName: instructorName, instructorName: profile.displayName || profile.name }, language),
         centerOrSchoolName: centerOrSchoolName.trim() || undefined
       });
 
@@ -797,7 +821,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                 >
                   {selectedStudent && !filteredStudents.some(s => s.id === selectedStudent.id) && (
                     <option value={selectedStudent.id}>
-                      {selectedStudent.name}{selectedStudent.status === 'archived' ? ` (${_t('مؤرشف', 'Archived', 'Archiviert')})` : ''}
+                      {selectedStudent.name}{isCertificateRecordGone(selectedStudent) ? ` (${_t('مؤرشف', 'Archived', 'Archiviert')})` : ''}
                     </option>
                   )}
                   {filteredStudents.length === 0 && !selectedStudent ? (

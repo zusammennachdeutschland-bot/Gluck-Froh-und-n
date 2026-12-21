@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Group, Student, LessonType, AttendanceStatus, HomeworkStatus, PaymentStatus } from '../types';
 import { getDayNumber, getGroupScheduleSlots } from '../utils/scheduleUtils';
-import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
+import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards';
 import { areDuplicateLessons, getGroupCycleInfo, filterSelectableGroups, normalizeTime } from '../utils/lessonUtils';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { 
@@ -17,6 +18,66 @@ interface StartLessonNowModalProps {
   onClose: () => void;
 }
 
+// Review23 round27: variant stored tokens/flags must read as
+// canonical here too — archived-variant students were selectable,
+// deleted:'false' vanished, variant absent was paid offline, a
+// variant completed lesson was reopened, boolean money was due.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok27 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const idKey27 = (v: unknown): string => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+const money27 = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const dedupeLive27 = <T extends { id?: unknown }>(rows: T[] | null | undefined): T[] => {
+  const seen = new Set<string>();
+  return (rows || []).filter((r) => {
+    if (!r || !isLiveActiveRecord(r)) return false;
+    const key = idKey27(r.id);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+/** Live selectable students: archived/deleted do not exist,
+ *  deleted:'false' is live, duplicate sync rows count once. */
+export function selectStartLessonStudents(students: Student[] | null | undefined): Student[] {
+  return dedupeLive27(students);
+}
+
+/** Recorded amount due for the started lesson. Group target reads
+ *  package then per-session; 1:1 reads per-session then package.
+ *  Boolean/missing money is 0 — never an invented price. */
+export function startLessonAmountDue(
+  group: Pick<Group, 'monthlyPackagePrice' | 'pricePerSession'> | null | undefined,
+  isStudentTarget: boolean
+): number {
+  if (!group) return 0;
+  const pkg = money27((group as any).monthlyPackagePrice);
+  const per = money27((group as any).pricePerSession);
+  return isStudentTarget ? (per || pkg) : (pkg || per);
+}
+
+/** Offline instant-pay fee for one present student, from recorded
+ *  pricing only. A boolean sessionCount/money invents nothing. */
+export function resolveStartLessonInstantFee(
+  pricing: { cycleLength?: unknown; pricePerSession?: unknown; amountDue?: unknown } | null | undefined,
+  group: Pick<Group, 'sessionCount'> | null | undefined,
+  fallbackAmountDue: unknown
+): number {
+  if (!pricing) return money27(fallbackAmountDue);
+  const cycleRaw = parseHumanNumber(pricing.cycleLength);
+  const cycleLength = Number.isFinite(cycleRaw) && cycleRaw >= 1 ? Math.floor(cycleRaw) : 1;
+  const per = money27(pricing.pricePerSession);
+  if (cycleLength <= 1) return per;
+  const due = money27(pricing.amountDue);
+  if (due > 0) return due;
+  const countRaw = parseHumanNumber((group as any)?.sessionCount);
+  const count = Number.isFinite(countRaw) && countRaw >= 1 ? Math.floor(countRaw) : cycleLength;
+  return per * count;
+}
+
 /**
  * X-P2-24: which students get the direct-recording attendance control.
  * Groups show their members; an individual ("student" target) shows the
@@ -29,8 +90,8 @@ export function getDirectRecordingAttendanceStudents(
   groupStudents: Student[],
   selectedStudent: Student | undefined
 ): Student[] {
-  if (targetType === 'student') return selectedStudent ? [selectedStudent] : [];
-  return groupStudents;
+  if (targetType === 'student') return dedupeLive27(selectedStudent ? [selectedStudent] : []);
+  return dedupeLive27(groupStudents);
 }
 
 /**
@@ -55,8 +116,13 @@ export function resolveEffectiveStudentAttendance(
   marked: Record<string, AttendanceStatus>
 ): Record<string, AttendanceStatus> {
   const effective: Record<string, AttendanceStatus> = {};
+  const markedByKey = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(marked || {})) markedByKey.set(idKey27(k), v);
   for (const st of attendanceStudents || []) {
-    effective[st.id] = marked?.[st.id] || 'present';
+    const key = idKey27(st?.id);
+    if (!key || key in effective) continue;
+    const tok = normTok27(markedByKey.get(key));
+    effective[key] = tok === 'absent' || tok === 'late' ? tok : 'present';
   }
   return effective;
 }
@@ -66,7 +132,11 @@ export function resolveStartLessonTypeForTarget(args: {
   studentGroup?: Pick<Group, 'type'> | null;
   fallback?: LessonType;
 }): LessonType {
-  return args.group?.type || args.studentGroup?.type || args.fallback || 'online';
+  for (const raw of [args.group?.type, args.studentGroup?.type, args.fallback]) {
+    const tok = normTok27(raw);
+    if (tok === 'offline' || tok === 'online') return tok;
+  }
+  return 'online';
 }
 
 /**
@@ -93,8 +163,8 @@ export function findExistingLessonForStart(args: {
   const live = (lessonsForDate || []).filter(
     // CROSS A: a report-completed lesson still carrying status
     // 'scheduled' is history too — reopening it overwrites the report.
-    (l) => l && !l.deleted && l.status !== 'cancelled' && l.status !== 'completed'
-      && (l.report?.attendanceStatus as string | undefined) !== 'completed'
+    (l) => l && !isDeletedRecord(l) && normTok27(l.status) !== 'cancelled' && normTok27(l.status) !== 'completed'
+      && normTok27(l.report?.attendanceStatus) !== 'completed'
       && (normalizeDateToISO(l.date) || l.date) === candidateDate
   );
   const duplicate = live.find((l) => areDuplicateLessons(l, candidate, students));
@@ -113,12 +183,16 @@ export function findExistingLessonForStart(args: {
   const slot = live
     .filter(
       (l) =>
-        l.groupId === candidate.groupId && toMins(l.time) >= 0 &&
-        (l.status === 'scheduled' || l.status === 'in_progress')
+        idKey27(l.groupId) === idKey27(candidate.groupId) && toMins(l.time) >= 0 &&
+        (normTok27(l.status) === 'scheduled' || normTok27(l.status) === 'in_progress')
     )
     .sort((a, b) => Math.abs(toMins(a.time) - candMins) - Math.abs(toMins(b.time) - candMins))[0];
   if (!slot) return undefined;
-  const window = Math.max(candidate.durationMinutes || 60, slot.durationMinutes || 60);
+  const dur27 = (v: unknown) => {
+    const d = parseHumanNumber(v);
+    return Number.isFinite(d) && d > 0 ? d : 60;
+  };
+  const window = Math.max(dur27(candidate.durationMinutes), dur27(slot.durationMinutes));
   return Math.abs(toMins(slot.time) - candMins) <= window ? slot : undefined;
 }
 
@@ -152,7 +226,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
 
   // Review18 #14: archived AND soft-deleted groups/students are never selectable.
   const activeGroups = filterSelectableGroups(groups);
-  const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived');
+  const activeStudents = selectStartLessonStudents(students);
 
   const [selectedGroupId, setSelectedGroupId] = useState<string>(activeGroups[0]?.id || '');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(''); // For 1-on-1 individual
@@ -195,7 +269,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   // shown "all present" is what gets saved even without re-tapping it.
   const [studentAttendance, setStudentAttendance] = useState<Record<string, AttendanceStatus>>(() =>
     resolveEffectiveStudentAttendance(
-      activeStudents.filter(s => s.groupId === activeGroups[0]?.id),
+      activeStudents.filter(s => idKey27(s.groupId) === idKey27(activeGroups[0]?.id)),
       {}
     )
   );
@@ -206,11 +280,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const [examScore, setExamScore] = useState<number>(100);
   const [teacherNotes, setTeacherNotes] = useState('Spontane Lektion erfolgreich gestartet und durchgeführt.');
 
-  const selectedGroup = activeGroups.find(g => g.id === selectedGroupId);
-  const selectedStudent = activeStudents.find(s => s.id === selectedStudentId);
+  const selectedGroup = activeGroups.find(g => idKey27(g.id) === idKey27(selectedGroupId));
+  const selectedStudent = activeStudents.find(s => idKey27(s.id) === idKey27(selectedStudentId));
 
   const groupStudents = selectedGroupId 
-    ? activeStudents.filter(s => s.groupId === selectedGroupId)
+    ? activeStudents.filter(s => idKey27(s.groupId) === idKey27(selectedGroupId))
     : [];
 
   // X-P2-24: the attendance control also covers an individual student
@@ -222,14 +296,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const handleSelectGroup = (groupId: string) => {
     setSelectedGroupId(groupId);
     setSelectedStudentId('');
-    const groupSts = activeStudents.filter(s => s.groupId === groupId);
+    const groupSts = activeStudents.filter(s => idKey27(s.groupId) === idKey27(groupId));
     const initialAtt: Record<string, AttendanceStatus> = {};
     groupSts.forEach(s => {
       initialAtt[s.id] = 'present';
     });
     setStudentAttendance(initialAtt);
 
-    const targetG = activeGroups.find(g => g.id === groupId);
+    const targetG = activeGroups.find(g => idKey27(g.id) === idKey27(groupId));
     if (targetG) {
       setLessonType(resolveStartLessonTypeForTarget({ group: targetG }));
     }
@@ -238,13 +312,13 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const handleSelectStudent = (studentId: string) => {
     setSelectedStudentId(studentId);
     setSelectedGroupId('');
-    const st = activeStudents.find(s => s.id === studentId);
+    const st = activeStudents.find(s => idKey27(s.id) === idKey27(studentId));
     if (st) {
       setStudentAttendance({ [st.id]: 'present' });
       // R1-7: a 1-on-1 inherits its student's group type, like a group
       // selection does — picking a student of an offline group must not
       // leave an 'online' lesson behind.
-      const studentGroup = st.groupId ? activeGroups.find(g => g.id === st.groupId) : undefined;
+      const studentGroup = st.groupId ? activeGroups.find(g => idKey27(g.id) === idKey27(st.groupId)) : undefined;
       setLessonType(resolveStartLessonTypeForTarget({ studentGroup }));
     }
   };
@@ -265,16 +339,16 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       targetTitle = selectedGroup.name;
       targetGroupId = selectedGroup.id;
       targetGroupName = selectedGroup.name;
-      amountDue = selectedGroup.monthlyPackagePrice || selectedGroup.pricePerSession || 0;
+      amountDue = startLessonAmountDue(selectedGroup, false);
     } else {
       if (!selectedStudent) return;
       targetTitle = `Einzelunterricht - ${selectedStudent.name}`;
       targetStudentId = selectedStudent.id;
       targetStudentName = selectedStudent.name;
       targetGroupId = selectedStudent.groupId;
-      const grp = activeGroups.find(g => g.id === selectedStudent.groupId);
+      const grp = activeGroups.find(g => idKey27(g.id) === idKey27(selectedStudent.groupId));
       targetGroupName = grp?.name || 'Einzelunterricht';
-      amountDue = grp?.pricePerSession || grp?.monthlyPackagePrice || 0;
+      amountDue = startLessonAmountDue(grp, true);
     }
 
     // 1. Check if a lesson already exists on this date & time for the same group/student
@@ -319,15 +393,13 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       const entries: Record<string, { status: PaymentStatus; amount: number }> = {};
       for (const [stId, att] of Object.entries(effectiveStudentAttendance)) {
         if (att === 'absent') continue;
-        const st = activeStudents.find((s) => s.id === stId);
-        const grp = selectedGroup || activeGroups.find((g) => g.id === st?.groupId);
+        const st = activeStudents.find((s) => idKey27(s.id) === idKey27(stId));
+        const grp = selectedGroup || activeGroups.find((g) => idKey27(g.id) === idKey27(st?.groupId));
         const pricing = st ? getStudentCyclePricing(st, grp) : null;
-        const fee = pricing
-          ? (pricing.cycleLength <= 1
-              ? (pricing.pricePerSession || 0)
-              : (pricing.amountDue || (pricing.pricePerSession ? pricing.pricePerSession * (grp?.sessionCount || 4) : 0)))
-          : amountDue;
-        entries[stId] = { status: 'paid', amount: fee };
+        const fee = resolveStartLessonInstantFee(pricing, grp, amountDue);
+        // Round27: no recorded price = no paid entry (missing money
+        // is 0, never paid); the lesson stays pending for pricing.
+        if (fee > 0) entries[stId] = { status: 'paid', amount: fee };
       }
       return Object.keys(entries).length > 0 ? entries : undefined;
     })();
@@ -599,7 +671,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                 ) : (
                   filteredGroups.map((g) => {
                     const isSelected = selectedGroupId === g.id;
-                    const groupStsCount = activeStudents.filter(s => s.groupId === g.id).length;
+                    const groupStsCount = activeStudents.filter(s => idKey27(s.groupId) === idKey27(g.id)).length;
                     const cycleInfo = getGroupCycleInfo(g, getFullLessonsSnapshot(), language);
 
                     return (

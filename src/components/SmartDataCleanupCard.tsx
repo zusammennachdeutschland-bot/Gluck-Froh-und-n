@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   analyzeLessonCleanup,
@@ -37,6 +37,8 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
     payments,
     financeTransactions,
     executeSmartLessonCleanup,
+    getHistoricalLessons,
+    getHistoricalPayments,
     language
   } = useApp();
 
@@ -45,16 +47,30 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
   const [isExecuting, setIsExecuting] = useState(false);
   const [cleanupMessage, setCleanupMessage] = useState<string | null>(null);
 
+  // Team40: preview from FULL storage, like execution — the RAM
+  // `lessons` window undercounted prunable history, so the preview
+  // number differed from the executed number with no explanation.
+  const [fullLessons, setFullLessons] = useState<any[] | null>(null);
+  const [fullPayments, setFullPayments] = useState<any[] | null>(null);
+  const loadFullStorage = useCallback(async () => {
+    try {
+      const [fl, fp] = await Promise.all([getHistoricalLessons(), getHistoricalPayments()]);
+      setFullLessons(fl);
+      setFullPayments(fp);
+    } catch {}
+  }, [getHistoricalLessons, getHistoricalPayments]);
+  useEffect(() => { void loadFullStorage(); }, [loadFullStorage]);
+
   // Compute live analysis
   const analysis: LessonCleanupAnalysis = useMemo(() => {
     return analyzeLessonCleanup(
-      lessons || [],
+      fullLessons ?? lessons ?? [],
       groups || [],
       students || [],
-      payments || [],
+      fullPayments ?? payments ?? [],
       financeTransactions || []
     );
-  }, [lessons, groups, students, payments, financeTransactions]);
+  }, [fullLessons, fullPayments, lessons, groups, students, payments, financeTransactions]);
 
   // P2-24: what the last AUTOMATIC run archived (local archive only).
   const lastAutoCleanup = useMemo(() => getLastAutoCleanupSummary(), [lessons]);
@@ -140,6 +156,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
       );
 
       setIsPreviewOpen(false);
+      void loadFullStorage();
       onCleanupComplete?.();
     } catch (err) {
       console.error('Cleanup execution error:', err);

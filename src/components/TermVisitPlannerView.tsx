@@ -6,8 +6,8 @@ import {
   Filter, Users, User, BookOpen, Layers, Check, X, ShieldAlert, Sparkles,
   ChevronRight, ArrowRight, Eye, Edit3, Plus, ArrowLeftRight, FileText, ChevronDown, ChevronUp, Save
 } from 'lucide-react';
-import { 
-  generateTermVisitPlan, getDefaultTermDates, GenerationResult 
+import {
+  generateTermVisitPlan, getDefaultTermDates, GenerationResult, validateRescheduleSlot
 } from '../services/termVisitPlannerService';
 import { 
   downloadTermVisitPlanPdf, printTermVisitPlanReport, saveTermVisitPlanToPhoneStorage,
@@ -241,13 +241,13 @@ export const TermVisitPlannerView: React.FC = () => {
 
     let updatedVisits: PlannedVisitRecord[] = [];
     if (existing) {
-      // Removing an AUTO visit must leave a cancelled tombstone, or
+      // Removing a visit must leave a cancelled tombstone, or
       // regeneration recreates it and the deselection never sticks.
-      updatedVisits = existing.isManualOverride
-        ? planResult.plannedVisits.filter(v => v.id !== existing.id)
-        : planResult.plannedVisits.map(v => v.id === existing.id
-            ? { ...v, status: 'cancelled' as VisitPlannerStatus, isManualOverride: true }
-            : v);
+      // Team35: manual visits too — deleting the manual row left the
+      // requirement unsatisfied and auto-planning refilled the slot.
+      updatedVisits = planResult.plannedVisits.map(v => v.id === existing.id
+        ? { ...v, status: 'cancelled' as VisitPlannerStatus, isManualOverride: true }
+        : v);
       triggerToast(_t('تم إلغاء تحديد هذه الزيارة بنجاح', 'Visit deselected', 'Besuch entfernt'));
     } else {
       const pTiming = periodTimings.find(p => p.periodNumber === slot.periodNumber);
@@ -443,6 +443,14 @@ export const TermVisitPlannerView: React.FC = () => {
       && Number(v.periodNumber) === newPeriod && v.status !== 'cancelled');
     if (clash) {
       triggerToast(_t('يوجد زيارة أخرى في نفس التاريخ والحصة', 'Another visit already occupies this date and period', 'Termin bereits belegt'));
+      return;
+    }
+    // Team35: teacher must teach that class then; HOD must be free.
+    const slotCheck = validateRescheduleSlot(schoolSettings, editingVisit, newDate, newPeriod);
+    if (!slotCheck.ok) {
+      triggerToast(slotCheck.reason === 'hod_busy'
+        ? _t('لديك حصة في هذا الموعد — اختر حصة أخرى', 'You teach a lesson in that slot — pick another period', 'Sie unterrichten dann selbst')
+        : _t('المعلم لا يدرّس هذا الفصل في اليوم والحصة المختارين', 'The teacher does not teach this class at that day/period', 'Lehrer unterrichtet diese Klasse dann nicht'));
       return;
     }
     const newDayObj = parseLocalDate(newDate);

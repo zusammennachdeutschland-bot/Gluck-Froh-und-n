@@ -28,11 +28,12 @@ import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson, normalizeTime } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
+import { buildPaymentMethodLines } from '../utils/paymentMethodsUtils';
 import { resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../services/financeService';
-import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
@@ -66,6 +67,36 @@ import { inAppToast } from '../shared/inAppDialog';
 // behaviour for the paid-on-0 case only: an explicit paid entry WITH money
 // (amount > 0) or a fee still wins. A truly free (exempted) lesson is the
 // only exception — pass isExempted for it.
+// Round22: variant stored tokens equal canonical; boolean money is
+// 0 (never 1 EGP / a fee), grouped-string money reads; archived
+// (any spelling) = doesn't exist.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish22 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const money22 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: isDeleted/deletedAt/archivedAt/Arabic-status tombstones were
+// live here; deleted:'false' stays live (boolish, never truthiness).
+const isGone22 = (x: any): boolean => !!x
+  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
+    || boolish22(x.archived) || boolish22(x.isArchived));
+
 export function resolveAbsentSafeStudentPayment(
   attendance: AttendanceStatus | undefined,
   entry: { status: PaymentStatus; amount: number } | undefined,
@@ -73,11 +104,22 @@ export function resolveAbsentSafeStudentPayment(
   fee: number,
   isExempted?: boolean
 ): { status: PaymentStatus; amount: number } {
-  if (attendance === 'absent') {
+  if (normTok22(attendance) === 'absent') {
     return { status: 'pending', amount: 0 };
   }
-  const status: PaymentStatus = entry?.status || (isOfflineLesson && fee > 0 ? 'paid' : 'pending');
-  const amount = status === 'paid' ? (entry?.amount || fee) : 0;
+  const fee22 = Math.max(0, money22(fee));
+  const entryStatus = normTok22(entry?.status) as PaymentStatus;
+  const status: PaymentStatus = entryStatus || (isOfflineLesson && fee22 > 0 ? 'paid' : 'pending');
+  // Team12: a PARTIAL entry's collected amount was zeroed on every
+  // report save — the money vanished from the map and amountPaid.
+  const amount = status === 'paid'
+    ? (Math.max(0, money22(entry?.amount)) || fee22)
+    : status === 'partial'
+      ? Math.max(0, money22(entry?.amount))
+      : 0;
+  if (status === 'partial' && amount <= 0) {
+    return { status: 'pending', amount: 0 };
+  }
   if (status === 'paid' && amount <= 0 && !isExempted) {
     return { status: 'pending', amount: 0 };
   }
@@ -115,58 +157,65 @@ export function detectPreviousHomeworkWithSource(
   const studentId = selectedLesson.studentId;
   const studentName = (selectedLesson.studentName || '').trim().toLowerCase();
 
+  const trimId22 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
   const candidateLessons = (lessons || []).filter(l => {
-    if (l.id === selectedLesson.id) return false;
-    if (l.deleted) return false;
-    if (l.status === 'cancelled') return false;
+    if (!l || trimId22(l.id) === trimId22(selectedLesson.id)) return false; // R32
+    if (isGone22(l)) return false;
+    if (normTok22(l.status) === 'cancelled') return false;
 
-    const matchGroup = groupId && l.groupId === groupId;
-    const matchStudent = (studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined)) ||
-      (studentName && l.studentName && l.studentName.trim().toLowerCase() === studentName);
+    // Team12: a classmate's PRIVATE lesson shares the groupId — its
+    // homework is not this lesson's previous homework (the parent
+    // modal already guards this; this detector did not). Same for a
+    // same-named classmate's private lesson via the name match.
+    const matchGroup = groupId && trimId22(l.groupId) === trimId22(groupId) && (!trimId22(l.studentId) || trimId22(l.studentId) === trimId22(studentId));
+    const matchStudent = (studentId && (trimId22(l.studentId) === trimId22(studentId) || Object.keys(l.report?.studentAttendance || {}).some((k) => trimId22(k) === trimId22(studentId)))) ||
+      (studentName && l.studentName && l.studentName.trim().toLowerCase() === studentName && (!trimId22(l.studentId) || trimId22(l.studentId) === trimId22(studentId)));
 
     return Boolean(matchGroup || matchStudent);
   });
 
   if (candidateLessons.length === 0) return { text: '', sourceLesson: null };
 
+  // Team12: "21:00-22:00" range times and non-ISO dates made
+  // `new Date(dateTtime)` NaN, and NaN meant isPrior=true for EVERY
+  // candidate — a FUTURE lesson's homework became "previous".
+  // Parse date+start-time properly; unparseable = not provably prior.
+  // Same start time is not previous either, and an explicit
+  // "لا يوجد واجب" / "غير محدد" is not homework text to carry over.
+  const lessonMs = (l: Lesson): number | null => {
+    if (!l.date) return null;
+    const d = parseLocalDate(l.date);
+    if (Number.isNaN(d.getTime())) return null;
+    const token = normalizeTime((l.time || '').split('-')[0].trim());
+    const m = token.match(/^(\d{1,2}):(\d{2})/);
+    if (m) d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
+    return d.getTime();
+  };
+  const homeworkTextOf = (l: Lesson): string => {
+    const hw = (l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle || '').trim();
+    const bare = hw.toLowerCase().replace(/[.!؟?،,؛;]+$/u, '').trim();
+    if (!hw || bare === 'غير محدد' || bare === 'لا يوجد واجب' || bare === 'لا يوجد' || bare === 'none' || bare === 'none assigned' || bare === 'keine hausaufgabe' || bare === 'keine') return '';
+    return hw;
+  };
   candidateLessons.sort((a, b) => {
-    const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
-    const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
-    if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
-      return timeB - timeA;
-    }
-    return (b.sessionNumber || 0) - (a.sessionNumber || 0);
+    const timeA = lessonMs(a);
+    const timeB = lessonMs(b);
+    if (timeA !== null && timeB !== null && timeA !== timeB) return timeB - timeA;
+    if (timeA !== null && timeB === null) return -1;
+    if (timeA === null && timeB !== null) return 1;
+    return money22(b.sessionNumber) - money22(a.sessionNumber);
   });
 
-  const currentLessonTime = new Date(`${selectedLesson.date}T${selectedLesson.time || '00:00'}`).getTime();
-
-  const earlierLesson = candidateLessons.find(l => {
-    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
-    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
-    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle;
-    return isPrior && Boolean(hw && hw.trim());
-  });
-
-  // X-P2-16: the fallback used to have NO time condition, so with no earlier
-  // lesson carrying homework it returned the newest lesson's homework —
-  // possibly from a lesson AFTER the current one. Same guard as above.
-  const targetPrevLesson = earlierLesson || candidateLessons.find(l => {
-    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
-    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
-    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle;
-    return isPrior && Boolean(hw && hw.trim());
+  const currentLessonTime = lessonMs(selectedLesson);
+  const targetPrevLesson = candidateLessons.find(l => {
+    const lTime = lessonMs(l);
+    const isPrior = currentLessonTime !== null && lTime !== null && lTime < currentLessonTime;
+    return isPrior && Boolean(homeworkTextOf(l));
   });
 
   if (targetPrevLesson) {
     return {
-      text: (
-        targetPrevLesson.report?.arabicHomeworkRequired ||
-        targetPrevLesson.report?.homeworkDescription ||
-        targetPrevLesson.report?.homeworkTitle ||
-        targetPrevLesson.homeworkDescription ||
-        targetPrevLesson.homeworkTitle ||
-        ''
-      ).trim(),
+      text: homeworkTextOf(targetPrevLesson),
       sourceLesson: targetPrevLesson
     };
   }
@@ -347,10 +396,10 @@ export function hasReportDraftContent(s: LessonReportDraftContent): boolean {
     hasText(s.lessonRecordingLink) || hasText(s.lessonRecordingLink2) ||
     hasText(s.teacherNotes) || hasText(s.homeworkTitle) || hasText(s.homeworkDescription)
   ) return true;
-  if (s.attendance && s.attendance !== 'present') return true;
-  if (s.studentAttendance && Object.values(s.studentAttendance).some((a) => a !== 'present')) return true;
-  if (s.homeworkStatus && s.homeworkStatus !== 'assigned') return true;
-  if ((s.quizScore || 0) > 0 || (s.examScore || 0) > 0 || (s.participationScore || 0) > 0) return true;
+  if (s.attendance && normTok22(s.attendance) !== 'present') return true;
+  if (s.studentAttendance && Object.values(s.studentAttendance).some((a) => normTok22(a) !== 'present')) return true;
+  if (s.homeworkStatus && normTok22(s.homeworkStatus) !== 'assigned') return true;
+  if (money22(s.quizScore) > 0 || money22(s.examScore) > 0 || money22(s.participationScore) > 0) return true;
   if (s.previousHomeworkCleared) return true;
   for (const m of [s.studentHomeworkDone, s.studentDictationGrade, s.studentExamGrade, s.studentHomeworkGrade, s.studentNotes, s.studentPerformance]) {
     if (m && Object.keys(m).length > 0) return true;
@@ -498,9 +547,9 @@ export const LessonControlModal: React.FC = () => {
   const { toastMsg: cycleSaveToast, showToast: showCycleSaveToast, clearToast: clearCycleSaveToast } = useLocalToast(0); // pass8 P3-2
 
   // Payment Status & Receiving Account Controls (Integrated with Finance System)
-  const [isLessonPaid, setIsLessonPaid] = useState<boolean>(selectedLesson?.paymentStatus === 'paid');
+  const [isLessonPaid, setIsLessonPaid] = useState<boolean>(normTok22(selectedLesson?.paymentStatus) === 'paid');
   const [paymentAmountInput, setPaymentAmountInput] = useState<number>(() => {
-    return selectedLesson?.amountPaid || selectedLesson?.amountDue || 0;
+    return Math.max(0, money22(selectedLesson?.amountPaid)) || Math.max(0, money22(selectedLesson?.amountDue));
   });
   const [selectedReceivingAccountId, setSelectedReceivingAccountId] = useState<string>(() => {
     return resolveFinanceAccountId(undefined, financeAccounts);
@@ -521,7 +570,7 @@ export const LessonControlModal: React.FC = () => {
 
   // Group students for bulk/individual attendance
   const groupStudents = selectedLesson?.groupId 
-    ? students.filter(s => s.groupId === selectedLesson.groupId && !s.deleted && s.status !== 'archived')
+    ? students.filter(s => s.groupId === selectedLesson.groupId && !isGone22(s))
     : [];
 
   const lastInitializedLessonIdRef = useRef<string | null>(null);
@@ -541,7 +590,7 @@ export const LessonControlModal: React.FC = () => {
   const buildInitialStudentPayments = (
     saved: Record<string, any> | undefined
   ): Record<string, { status: PaymentStatus; amount: number }> => {
-    const isOfflineLesson = isEffectivelyOfflineLesson(selectedLesson, targetGroup) && selectedLesson?.status !== 'cancelled';
+    const isOfflineLesson = isEffectivelyOfflineLesson(selectedLesson, targetGroup) && normTok22(selectedLesson?.status) !== 'cancelled';
     const initialMap: Record<string, { status: PaymentStatus; amount: number }> = {};
     // F-P1-1: attendance known at open time comes from the saved report (a
     // fresh lesson defaults everyone to 'present', so nobody is known absent
@@ -549,13 +598,13 @@ export const LessonControlModal: React.FC = () => {
     // from a saved entry (which could only be 'paid' via the old bug) nor
     // from the offline default below.
     const knownAbsentAtOpen = (stId: string) =>
-      selectedLesson?.report?.studentAttendance?.[stId] === 'absent';
+      normTok22(selectedLesson?.report?.studentAttendance?.[stId]) === 'absent';
     // P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): a
     // truly free (exempted) lesson keeps its paid-on-0 entries — they are
     // legitimate there. Every other lesson converts them to pending.
     const isExemptedLesson =
-      selectedLesson?.paymentStatus === 'exempted' ||
-      selectedLesson?.report?.paymentStatus === 'exempted';
+      normTok22(selectedLesson?.paymentStatus) === 'exempted' ||
+      normTok22(selectedLesson?.report?.paymentStatus) === 'exempted';
     if (saved) {
       Object.entries(saved).forEach(([stId, pDetail]: [string, any]) => {
         if (pDetail) {
@@ -569,8 +618,8 @@ export const LessonControlModal: React.FC = () => {
           // silently settled at 0.
           const savedSt = students.find((s) => s.id === stId);
           const savedFee = getCollectionFeeForStudent(savedSt);
-          const savedStatus: PaymentStatus = pDetail.status || pDetail.paymentStatus || (isOfflineLesson && savedFee > 0 ? 'paid' : 'pending');
-          const savedAmount: number = typeof pDetail.amount === 'number' ? pDetail.amount : (typeof pDetail.amountPaid === 'number' ? pDetail.amountPaid : 0);
+          const savedStatus: PaymentStatus = (normTok22(pDetail.status) || normTok22(pDetail.paymentStatus) || (isOfflineLesson && savedFee > 0 ? 'paid' : 'pending')) as PaymentStatus;
+          const savedAmount: number = Math.max(0, money22(pDetail.amount !== undefined && pDetail.amount !== null ? pDetail.amount : pDetail.amountPaid));
           // P2-6: an old saved 'paid' entry with no money behind it
           // (amount 0) and no fee to resolve it to is "no price", not a
           // payment — return it to pending on open, so the next save
@@ -665,7 +714,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentAttendance(selectedLesson.report.studentAttendance);
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
-        const groupSts = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
+        const groupSts = students.filter(s => !isGone22(s) && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
         groupSts.forEach(st => {
           initialAtt[st.id] = selectedLesson.report?.attendanceStatus || 'present';
         });
@@ -714,14 +763,14 @@ export const LessonControlModal: React.FC = () => {
       // P2-3: the offline default is price-aware — no priced student, no
       // default paid.
       setPaymentStatus(resolveEffectiveLessonPaid(selectedLesson, groupStudents.map((st) => st.id), groupStudents.some((st) => getCollectionFeeForStudent(st) > 0), targetGroup) ? 'paid' : 'pending');
-      setAmountPaid(selectedLesson.report.amountPaid || selectedLesson.amountDue);
+      setAmountPaid(Math.max(0, money22(selectedLesson.report.amountPaid)) || Math.max(0, money22(selectedLesson.amountDue)));
       setTeacherNotes(selectedLesson.report.teacherNotes || '');
       setPackageChoice(selectedLesson.totalSessionsInPackage || 4);
       setStudentPayments(buildInitialStudentPayments(selectedLesson.studentPayments));
       setShowReportForm(true);
       setIsEditingReport(true);
     } else if (selectedLesson) {
-      setAmountPaid(selectedLesson.amountDue);
+      setAmountPaid(Math.max(0, money22(selectedLesson.amountDue)));
       // Same effective-status rule as the report branch above: a fresh
       // offline lesson defaults to paid even though creation stamped it
       // 'pending'; an explicit unpaid mark still wins. P2-3: price-aware
@@ -767,7 +816,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentHomeworkGrade({});
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
-        const groupSts = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
+        const groupSts = students.filter(s => !isGone22(s) && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
         groupSts.forEach(st => {
           initialAtt[st.id] = 'present';
         });
@@ -900,17 +949,27 @@ export const LessonControlModal: React.FC = () => {
     }
   }, [selectedLesson?.id, initializedLessonId, attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription, quizScore, examScore, participationScore, teacherNotes, lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle, lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance]);
 
-  const handleSendPaymentReminder = () => {
+  const handleSendPaymentReminder = async () => {
     const teacherAr = getTeacherArabicName(profile, 'المعلم');
     const teacherSig = teacherAr.startsWith('أ.') || teacherAr.startsWith('الأستاذ') ? teacherAr : `أ. ${teacherAr}`;
-    // G2 (sixth-pass 2026-12-07): NEVER fall back to a plausible-looking
-    // fake phone / InstaPay handle — a parent could send money to a
-    // stranger. Same honest fallback as SettingsView ('غير محدد'); the
-    // teacher fills the real details in Settings.
-    const text = `السلام عليكم ورحمة الله وبركاته.\nتم الانتهاء من عدد الحصص المتفق عليها. برجاء تحويل الرسوم المستحقة.\n\nبيانات التحويل:\n📱 رقم الهاتف: ${profile.phone || 'غير محدد'}\n💳 InstaPay: ${profile.instaPayId || 'غير محدد'}\n\nمع الشكر والتقدير\n${teacherSig}`;
-    navigator.clipboard.writeText(text);
+    // R2-B 2026-12-21 (Team15 partial): list every CONFIGURED
+    // destination via the shared builder — never 'غير محدد'
+    // placeholders, and Vodafone/bank/link are no longer omitted.
+    // No destination configured = no transfer block at all.
+    const methodLines = buildPaymentMethodLines(profile, 'ar');
+    const methodsBlock = methodLines.length > 0
+      ? `\n\nبيانات التحويل:\n${methodLines.join('\n')}` : '';
+    const text = `السلام عليكم ورحمة الله وبركاته.\nتم الانتهاء من عدد الحصص المتفق عليها. برجاء تحويل الرسوم المستحقة.${methodsBlock}\n\nمع الشكر والتقدير\n${teacherSig}`;
+    // R2-B: 'copied' was set before the clipboard promise settled —
+    // a rejected write still showed success and the teacher pasted
+    // stale clipboard content to the parent.
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      inAppToast(_t('تعذّر نسخ رسالة التذكير — انسخها يدوياً.', 'Could not copy the reminder — copy it manually.', 'Erinnerung konnte nicht kopiert werden – bitte manuell kopieren.'));
+      return;
+    }
     setReminderCopied(true);
-    /* confetti removed */
     setTimeout(() => setReminderCopied(false), 3000);
   };
 
@@ -928,7 +987,7 @@ export const LessonControlModal: React.FC = () => {
         setTimerSeconds(activeLessonSession.accumulatedSeconds);
         setIsTimerRunning(false);
       }
-    } else if (selectedLesson.status === 'in_progress' && !activeLessonSession) {
+    } else if (normTok22(selectedLesson.status) === 'in_progress' && !activeLessonSession) {
       // Auto-start active global timer if lesson is in_progress
       // G8: this fires ONLY when no session exists at all — when another
       // lesson's session is running, opening this lesson must not steal or
@@ -992,8 +1051,8 @@ export const LessonControlModal: React.FC = () => {
   const activeLessonStudents = isQuick
     ? [targetStudent || quickStudentSynthetic]
     : (selectedLesson.groupId 
-        ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date) || selectedLesson.report?.studentAttendance?.[s.id] !== undefined))
-        : (targetStudent && !targetStudent.deleted && targetStudent.status !== 'archived' ? [targetStudent] : []));
+        ? students.filter(s => !isGone22(s) && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date) || selectedLesson.report?.studentAttendance?.[s.id] !== undefined))
+        : (targetStudent && !isGone22(targetStudent) ? [targetStudent] : []));
   
   const safeLessonTitle = typeof selectedLesson.title === 'string' ? selectedLesson.title : '';
   const safeLessonTitleLower = safeLessonTitle.toLowerCase();
@@ -1022,15 +1081,15 @@ export const LessonControlModal: React.FC = () => {
     // payment collection, matching the isQuick rule in lessonUtils).
     isQuick ||
     isGroupPerLesson(targetGroup) ||
-    (!targetGroup && targetStudent && (targetStudent.paymentPlan === 'per_lesson' || targetStudent.bundleSize === 1)) ||
-    (!targetGroup && !targetStudent && selectedLesson.totalSessionsInPackage === 1)
+    (!targetGroup && targetStudent && (normTok22(targetStudent.paymentPlan) === 'per_lesson' || money22(targetStudent.bundleSize) === 1)) ||
+    (!targetGroup && !targetStudent && money22(selectedLesson.totalSessionsInPackage) === 1)
   );
   // Each group already has its cycle session count recorded in its settings!
   const cycleTotalSessions = isPerLessonGroup
     ? 1
-    : ((targetGroup?.sessionCount && targetGroup.sessionCount > 1) 
-        ? targetGroup.sessionCount 
-        : (selectedLesson?.totalSessionsInPackage && selectedLesson.totalSessionsInPackage > 1 ? selectedLesson.totalSessionsInPackage : 4));
+    : (Math.floor(money22(targetGroup?.sessionCount)) > 1
+        ? Math.floor(money22(targetGroup?.sessionCount))
+        : (Math.floor(money22(selectedLesson?.totalSessionsInPackage)) > 1 ? Math.floor(money22(selectedLesson?.totalSessionsInPackage)) : 4));
   const hasCycle = Boolean(selectedLesson && !isPerLessonGroup && cycleTotalSessions > 1);
   
   // UNIFIED numbering (2026-12-11): the STORED session number is shown; the
@@ -1064,9 +1123,9 @@ export const LessonControlModal: React.FC = () => {
   // returned amountDue (e.g. 2400 for a 4-lesson package), so one tap on
   // one lesson settled the whole package at full price.
   const getCollectionFeeForStudent = (st?: Student): number => {
-    if (!st) return selectedLesson.amountDue || 0;
+    if (!st) return Math.max(0, money22(selectedLesson.amountDue));
     const stPricing = getStudentCyclePricing(st, targetGroup);
-    return stPricing.pricePerSession || 0;
+    return Math.max(0, money22(stPricing.pricePerSession));
   };
 
   const handleUpdateSessionNumber = (newNumber: number) => {
@@ -1123,7 +1182,7 @@ export const LessonControlModal: React.FC = () => {
       // R1-6 (2026-12-06): the input default is the per-lesson share —
       // the old `pricing?.amountDue` default pre-filled the FULL bundle
       // price for one lesson.
-      const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.pricePerSession || 0;
+      const defaultAmt = Math.max(0, money22(selectedLesson.amountPaid)) || Math.max(0, money22(selectedLesson.amountDue)) || Math.max(0, money22(pricing?.pricePerSession));
       setPaymentAmountInput(defaultAmt);
       // Review20 money F1: a suspended group default resolves to the
       // default cash account visibly, never books elsewhere silently.
@@ -1156,7 +1215,7 @@ export const LessonControlModal: React.FC = () => {
       // whose attendance is 'absent' records 'pending' instead, so no
       // finance record is created for them (and no paid map entry survives
       // for the save path to pick up). Marking pending is unaffected.
-      const effectiveMarkPaid = markPaid && studentAttendance[stId] !== 'absent';
+      const effectiveMarkPaid = markPaid && normTok22(studentAttendance[stId]) !== 'absent';
       setStudentPayments(prev => ({
         ...prev,
         [stId]: {
@@ -1182,8 +1241,8 @@ export const LessonControlModal: React.FC = () => {
     // quick-lesson attendance key is the target/synthetic student id.
     const singleTargetId = selectedLesson?.studentId || targetStudent?.id;
     const singleTargetAbsent = !isGroup && (
-      (singleTargetId !== undefined && studentAttendance[singleTargetId] === 'absent') ||
-      (isQuick && studentAttendance[targetStudent?.id || quickStudentSynthetic.id] === 'absent')
+      (singleTargetId !== undefined && normTok22(studentAttendance[singleTargetId]) === 'absent') ||
+      (isQuick && normTok22(studentAttendance[targetStudent?.id || quickStudentSynthetic.id]) === 'absent')
     );
     const singleEffectiveMarkPaid = markPaid && !singleTargetAbsent;
     // P2-3 (re-review 2026-12-01): never mark paid for 0 — with no amount
@@ -1192,7 +1251,7 @@ export const LessonControlModal: React.FC = () => {
     // a real amount first; a typed amount > 0 still marks paid.) Group
     // lessons are unaffected here — the mark-all branch below skips
     // fee-less students one by one instead.
-    const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson?.amountDue || 0);
+    const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : Math.max(0, money22(selectedLesson?.amountDue));
     if (!isGroup && singleEffectiveMarkPaid && singleAmount <= 0) {
       showPaymentToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'), 3000);
       return;
@@ -1216,7 +1275,7 @@ export const LessonControlModal: React.FC = () => {
         // stay 'pending' and no finance record is created for them.
         // P2-3: so are students with no fee — marking paid for 0 would
         // silently settle them without a price.
-        const stMarkPaid = markPaid && studentAttendance[st.id] !== 'absent' && fee > 0;
+        const stMarkPaid = markPaid && normTok22(studentAttendance[st.id]) !== 'absent' && fee > 0;
         if (stMarkPaid) fundedCount++;
         newMap[st.id] = {
           status: stMarkPaid ? 'paid' : 'pending',
@@ -1265,7 +1324,7 @@ export const LessonControlModal: React.FC = () => {
 
   const isGroupLesson = Boolean(
     targetGroup && (
-      students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id).length > 1 ||
+      students.filter(s => !isGone22(s) && s.groupId === targetGroup.id).length > 1 ||
       activeLessonStudents.length > 1 ||
       !selectedLesson.studentId
     )
@@ -1461,6 +1520,8 @@ export const LessonControlModal: React.FC = () => {
     activeLessonStudents.forEach(st => {
       if (!finalStudentAttendance[st.id]) {
         finalStudentAttendance[st.id] = 'present';
+      } else {
+        finalStudentAttendance[st.id] = (normTok22(finalStudentAttendance[st.id]) || 'present') as AttendanceStatus;
       }
       if (finalStudentAttendance[st.id] === 'absent') {
         // If absent: strictly REMOVE any homework done or grades!
@@ -1483,7 +1544,7 @@ export const LessonControlModal: React.FC = () => {
     });
 
     const isSingleStudentAbsent = isQuick
-      ? (studentAttendance[qId] === 'absent')
+      ? (normTok22(studentAttendance[qId]) === 'absent')
       : (activeLessonStudents.length === 1 && finalStudentAttendance[activeLessonStudents[0].id] === 'absent');
 
     // Grades/level nudge (NON-BLOCKING) — same shared check as the
@@ -1506,7 +1567,13 @@ export const LessonControlModal: React.FC = () => {
       }
     }
 
-    const calculatedAttendanceStatus = isSingleStudentAbsent ? 'absent' : (attendance || 'present');
+    // Team12: a group lesson where EVERY student is absent saved
+    // overall attendanceStatus 'present', contradicting its own map.
+    const allStudentsAbsent = activeLessonStudents.length > 0 &&
+      activeLessonStudents.every(st => finalStudentAttendance[st.id] === 'absent');
+    const calculatedAttendanceStatus = (isSingleStudentAbsent || allStudentsAbsent)
+      ? 'absent'
+      : ((normTok22(attendance) || 'present') as AttendanceStatus);
 
     // P1-N6: single-student source of truth — the studentPayments map (which
     // already defaults offline lessons to 'paid' and mirrors the paid toggle).
@@ -1526,10 +1593,10 @@ export const LessonControlModal: React.FC = () => {
       // the invariant — an absent student is never paid).
       ? false
       : singleMapPayment
-        ? singleMapPayment.status === 'paid'
+        ? normTok22(singleMapPayment.status) === 'paid'
         : isLessonPaid;
-    const singleEffectiveAmount = singleMapPayment?.status === 'paid'
-      ? (singleMapPayment.amount || paymentAmountInput)
+    const singleEffectiveAmount = normTok22(singleMapPayment?.status) === 'paid'
+      ? (Math.max(0, money22(singleMapPayment?.amount)) || paymentAmountInput)
       : paymentAmountInput;
 
     // F-P1-1 / F-P1-2: the effective per-student payment map — the single
@@ -1551,8 +1618,8 @@ export const LessonControlModal: React.FC = () => {
           // P2-6: an explicitly exempted lesson is truly free — its paid-on-0
           // entries are legitimate and must not be converted to pending.
           const isExemptedLesson =
-            selectedLesson?.paymentStatus === 'exempted' ||
-            selectedLesson?.report?.paymentStatus === 'exempted';
+            normTok22(selectedLesson?.paymentStatus) === 'exempted' ||
+            normTok22(selectedLesson?.report?.paymentStatus) === 'exempted';
           activeLessonStudents.forEach(st => {
             finalMap[st.id] = resolveAbsentSafeStudentPayment(
               finalStudentAttendance[st.id],
@@ -1613,10 +1680,10 @@ export const LessonControlModal: React.FC = () => {
           ? multiStudentPaymentStatus
           : (singleEffectivePaid ? 'paid' : (selectedLesson.paymentStatus || 'pending')),
       amountPaid: !shouldShowPaymentCollection
-        ? (selectedLesson.amountPaid || 0)
+        ? Math.max(0, money22(selectedLesson.amountPaid))
         : (activeLessonStudents.length > 1)
-          ? Object.values(finalStudentPaymentsMap || {}).reduce((sum, sp: any) => sum + (sp?.status === 'paid' ? (sp.amount || 0) : 0), 0)
-          : (singleEffectivePaid ? singleEffectiveAmount : (selectedLesson.amountPaid || 0)),
+          ? Object.values(finalStudentPaymentsMap || {}).reduce((sum, sp: any) => sum + ((normTok22(sp?.status) === 'paid' || normTok22(sp?.status) === 'partial') ? Math.max(0, money22(sp.amount)) : 0), 0)
+          : (singleEffectivePaid ? singleEffectiveAmount : Math.max(0, money22(selectedLesson.amountPaid))),
       studentPayments: !shouldShowPaymentCollection
         ? undefined
         : (activeLessonStudents.length > 1)
@@ -1682,9 +1749,9 @@ export const LessonControlModal: React.FC = () => {
         // In group lesson, update individual student payments safely
         activeLessonStudents.forEach(st => {
           const sp = reportData.studentPayments?.[st.id];
-          if (sp?.status === 'paid' && sp.amount > 0) {
-            updateLessonPaymentStatus(selectedLesson.id, 'paid', sp.amount, targetAcc, st.id, selectedLesson);
-          } else if (sp?.status === 'pending') {
+          if (normTok22(sp?.status) === 'paid' && money22(sp.amount) > 0) {
+            updateLessonPaymentStatus(selectedLesson.id, 'paid', money22(sp.amount), targetAcc, st.id, selectedLesson);
+          } else if (normTok22(sp?.status) === 'pending') {
             // P1-N5: un-marking a student paid must reach Finance too —
             // otherwise the Finance record stays 'paid' while the report
             // says 'pending'. Only un-pay when the lesson previously had
@@ -1692,7 +1759,7 @@ export const LessonControlModal: React.FC = () => {
             const prevEntry: any =
               selectedLesson.studentPayments?.[st.id] ||
               selectedLesson.report?.studentPayments?.[st.id];
-            const prevStatus = prevEntry?.paymentStatus || prevEntry?.status;
+            const prevStatus = normTok22(prevEntry?.paymentStatus) || normTok22(prevEntry?.status);
             if (prevStatus === 'paid') {
               updateLessonPaymentStatus(selectedLesson.id, 'pending', 0, undefined, st.id, selectedLesson);
             }
@@ -1701,7 +1768,7 @@ export const LessonControlModal: React.FC = () => {
       } else {
         if (singleEffectivePaid && singleEffectiveAmount > 0) {
           updateLessonPaymentStatus(selectedLesson.id, 'paid', singleEffectiveAmount, targetAcc, selectedLesson.studentId || targetStudent?.id, selectedLesson);
-        } else if (!singleEffectivePaid && selectedLesson.paymentStatus === 'paid') {
+        } else if (!singleEffectivePaid && normTok22(selectedLesson.paymentStatus) === 'paid') {
           updateLessonPaymentStatus(selectedLesson.id, 'pending', 0, undefined, selectedLesson.studentId || targetStudent?.id, selectedLesson);
         }
       }
@@ -1767,7 +1834,7 @@ export const LessonControlModal: React.FC = () => {
   // footer BELOW the scroll area (see below), so its visibility/validity
   // must be derivable outside the form IIFE that renders the fields.
   const showReportSection = showReportForm || timerSeconds > 0
-    || selectedLesson.status === 'in_progress' || selectedLesson.status === 'completed';
+    || normTok22(selectedLesson.status) === 'in_progress' || normTok22(selectedLesson.status) === 'completed';
   const isReportFormValid = isQuick
     || (Boolean(lessonWhatWasTaught.trim())
       && Boolean(lessonNextHomework.trim() || onlineHomeworkAssignmentId.trim()));
@@ -1798,7 +1865,7 @@ export const LessonControlModal: React.FC = () => {
         <div className="bg-surface border-b border-surface-border px-3 py-1.5 sm:p-2.5 flex items-center justify-between relative shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <div className="p-1.5 bg-primary-soft text-primary rounded-lg shrink-0">
-              {selectedLesson.type === 'online' ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
+              {normTok22(selectedLesson.type) === 'online' ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
             </div>
 
             <div className="min-w-0">
@@ -2114,7 +2181,7 @@ export const LessonControlModal: React.FC = () => {
                           options + Arabic homework options to tap. No long
                           summary paragraph is shown. R1-7: isEffectivelyOnline,
                           like the Grain panel above. */}
-                      {isEffectivelyOnline && selectedLesson.status !== 'cancelled' && (
+                      {isEffectivelyOnline && normTok22(selectedLesson.status) !== 'cancelled' && (
                         <GrainTitlePicker
                           selectedLesson={selectedLesson}
                           lessons={lessons}
@@ -2540,7 +2607,7 @@ export const LessonControlModal: React.FC = () => {
 
                       <div className="space-y-2.5">
                         {activeLessonStudents.map(st => {
-                          const stAtt = studentAttendance[st.id] || 'present';
+                          const stAtt = normTok22(studentAttendance[st.id]) || 'present';
                           const stHw = studentHomeworkDone[st.id];
                           const stDict = studentDictationGrade[st.id];
                           const stHwGrade = studentHomeworkGrade[st.id];
@@ -2549,7 +2616,7 @@ export const LessonControlModal: React.FC = () => {
                           // Resolve the student's homework status from their last completed session
                           const lastSessionHwStatus = (() => {
                             const studentLessons = lessons.filter(l => 
-                              l.status === 'completed' && l.report && 
+                              normTok22(l.status) === 'completed' && l.report && 
                               (l.groupId === st.groupId || l.studentId === st.id || (typeof st.name === 'string' && l.studentName?.trim().toLowerCase() === st.name.trim().toLowerCase()))
                             );
                             const completedLessons = [...studentLessons].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -2921,9 +2988,9 @@ export const LessonControlModal: React.FC = () => {
                             <span className="text-[10.5px] text-text-main font-bold">
                               {activeLessonStudents.length > 1
                                 ? _t(
-                                    `مسدد: ${activeLessonStudents.filter(s => studentPayments[s.id]?.status === 'paid').length} من ${activeLessonStudents.length} طلاب`,
-                                    `Paid: ${activeLessonStudents.filter(s => studentPayments[s.id]?.status === 'paid').length}/${activeLessonStudents.length} students`,
-                                    `Bezahlt: ${activeLessonStudents.filter(s => studentPayments[s.id]?.status === 'paid').length}/${activeLessonStudents.length}`
+                                    `مسدد: ${activeLessonStudents.filter(s => normTok22(studentPayments[s.id]?.status) === 'paid').length} من ${activeLessonStudents.length} طلاب`,
+                                    `Paid: ${activeLessonStudents.filter(s => normTok22(studentPayments[s.id]?.status) === 'paid').length}/${activeLessonStudents.length} students`,
+                                    `Bezahlt: ${activeLessonStudents.filter(s => normTok22(studentPayments[s.id]?.status) === 'paid').length}/${activeLessonStudents.length}`
                                   )
                                 : `${_t('المبلغ المقدر:', 'Calculated Fee:', 'Berechneter Betrag:')} ${paymentAmountInput} ${profile.currency || 'EGP'}`}
                             </span>
@@ -2963,7 +3030,7 @@ export const LessonControlModal: React.FC = () => {
                         <div className="space-y-1.5 pt-1">
                           {activeLessonStudents.map(st => {
                             const stFee = getCollectionFeeForStudent(st);
-                            const isPaid = studentPayments[st.id]?.status === 'paid';
+                            const isPaid = normTok22(studentPayments[st.id]?.status) === 'paid';
                             return (
                               <div
                                 key={st.id}
@@ -3075,10 +3142,10 @@ export const LessonControlModal: React.FC = () => {
                                   const groupId = targetGroup?.id || selectedLesson.groupId || '';
                                   const groupName = targetGroup?.name || selectedLesson.groupName || 'Gruppe';
                                   const existingPaymentRecord = payments.find(p =>
-                                    !p.deleted &&
-                                    p.paymentType !== 'advance_payment' &&
-                                    p.paymentType !== 'exemption' &&
-                                    p.status !== 'exempted' &&
+                                    !isGone22(p) &&
+                                    normTok22(p.paymentType) !== 'advance_payment' &&
+                                    normTok22(p.paymentType) !== 'exemption' &&
+                                    normTok22(p.status) !== 'exempted' &&
                                     (p.studentId === studentId || !p.studentId) &&
                                     (p.lessonId === selectedLesson.id || (Array.isArray(p.lessonIds) && p.lessonIds.includes(selectedLesson.id)))
                                   );
@@ -3106,7 +3173,7 @@ export const LessonControlModal: React.FC = () => {
                               }}
                               className="w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:ring-1 focus:ring-primary focus:outline-none"
                             >
-                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                              {financeAccounts.filter(a => !isGone22(a) && !(a.isActive === false || (a.isActive as any) === 0 || ['false','no','off','n','0'].includes(normTok22(a.isActive)))).map(acc => (
                                 <option key={acc.id} value={acc.id}>
                                   {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || 'EGP'})
                                 </option>
@@ -3201,7 +3268,7 @@ export const LessonControlModal: React.FC = () => {
             </button>
             </div>
           {/* v2: cancel stays only as a small quiet red text line under Save. */}
-          {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
+          {normTok22(selectedLesson.status) !== 'completed' && normTok22(selectedLesson.status) !== 'cancelled' && (
             <button
               type="button"
               onClick={() => setShowCancelPrompt(true)}
@@ -3282,9 +3349,9 @@ export const LessonControlModal: React.FC = () => {
             totalSessionsInPackage: cycleTotalSessions || selectedLesson.totalSessionsInPackage || 4,
             report: {
               ...(selectedLesson.report || {}),
-              attendanceStatus: (activeLessonStudents.length === 1 && (studentAttendance[activeLessonStudents[0].id] === 'absent' || (isQuick && studentAttendance[targetStudent?.id || selectedLesson.studentId || selectedLesson.id || 'quick_student'] === 'absent'))) 
+              attendanceStatus: (activeLessonStudents.length === 1 && (normTok22(studentAttendance[activeLessonStudents[0].id]) === 'absent' || (isQuick && normTok22(studentAttendance[targetStudent?.id || selectedLesson.studentId || selectedLesson.id || 'quick_student']) === 'absent'))) 
                 ? 'absent' 
-                : (selectedLesson.report?.attendanceStatus || attendance || 'present'),
+                : ((normTok22(selectedLesson.report?.attendanceStatus) || normTok22(attendance) || 'present') as AttendanceStatus),
               studentAttendance: Object.keys(studentAttendance).length > 0 ? studentAttendance : (selectedLesson.report?.studentAttendance || {}),
               studentHomeworkDone: (showReportForm || isEditingReport) ? studentHomeworkDone : (selectedLesson.report?.studentHomeworkDone || studentHomeworkDone),
               studentDictationGrade: (showReportForm || isEditingReport) ? studentDictationGrade : (selectedLesson.report?.studentDictationGrade || studentDictationGrade),

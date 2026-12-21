@@ -4,6 +4,34 @@ import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/payme
 import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
+// Review23 round26: variant deleted/archived spellings read
+// canonically — a deleted:'false' unpriced group must warn, an
+// archived/deleted one must not (it doesn't exist), duplicates once.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
+const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
+const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+const isGone26 = (e: any): boolean => Boolean(e) && (
+  flag26(e.deleted) || flag26(e.isDeleted)
+  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
+  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok26(e.status))
+  || (typeof e.archivedAt === 'string' && e.archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.archivedAt)))
+  || (typeof e.archivedAt === 'number' && e.archivedAt > 0)
+  || flag26(e.archived) || flag26(e.isArchived));
+
+export function selectMissingPricingGroups(groups: any[]): any[] {
+  const seen = new Set<string>(); const out: any[] = [];
+  for (const g of groups || []) {
+    if (!g || isGone26(g) || !isGroupMissingPricing(g)) continue;
+    const id = trimId26(g.id);
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    out.push(g);
+  }
+  return out;
+}
+
 export const PaymentAlertsCard: React.FC = () => {
   const { students, groups, lessons, payments, profile, language, setActiveTab, t } = useApp();
 
@@ -18,11 +46,7 @@ export const PaymentAlertsCard: React.FC = () => {
   // an invented number since push2), so their cycles never appear in the due
   // list — they need a visible warning so the teacher sets the price.
   // Never show an invented number as if it were real.
-  const pricingGroups = useMemo(() => {
-    return (groups || []).filter(
-      (g) => g && !g.deleted && g.status !== 'archived' && isGroupMissingPricing(g)
-    );
-  }, [groups]);
+  const pricingGroups = useMemo(() => selectMissingPricingGroups(groups || []), [groups]);
 
   // P2-18: partially-overlapping pending records share lessons —
   // count/sum only the not-yet-counted share, never double-count.

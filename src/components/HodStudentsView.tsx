@@ -12,6 +12,7 @@ import { useLocalToast } from '../shared/useLocalToast';
 import { HodGermanStudent, Complaint, StudentActionPlan } from '../types';
 import { storage } from '../services/storageService';
 import { buildCsv } from '../utils/exportUtils';
+import { isHodRecordDeleted } from '../utils/hodRecordUtils';
 import { copyText, COPY_FAILED } from '../shared/clipboard';
 import { ActionPlansView } from './ActionPlansView';
 import { HodFamiliesView, findSiblingGroups, SiblingGroup } from './HodFamiliesView';
@@ -138,7 +139,9 @@ export const HodStudentsView: React.FC = () => {
         const stored = await storage.getItem<HodGermanStudent[]>('hod_german_students');
         const storedComplaints = await storage.getItem<Complaint[]>('hod_complaints');
         if (storedComplaints && Array.isArray(storedComplaints)) {
-          setComplaints(storedComplaints);
+          // R2-F: tombstoned complaints (sync soft-delete) still showed
+          // in the per-student complaint list/count here.
+          setComplaints(storedComplaints.filter((c: any) => c && !isHodRecordDeleted(c))); // R23R34 raw flag
         }
         const storedPlans = await storage.getItem<StudentActionPlan[]>('hod_student_action_plans');
         if (storedPlans && Array.isArray(storedPlans)) {

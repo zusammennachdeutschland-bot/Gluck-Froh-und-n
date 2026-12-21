@@ -82,6 +82,7 @@ import { getOtaDiagnostic } from '../shared/otaUpdate';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
 import { matchesSettingsSearch } from '../utils/settingsSearch';
+import { buildPaymentMethodLines } from '../utils/paymentMethodsUtils';
 
 type SettingsCategory =
   | 'sync'
@@ -460,8 +461,22 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleSharePaymentInfo = async () => {
-    const arabicSignature = profile.displayNameAr?.trim() || profile.displayName || 'المعلم';
-    const text = `السلام عليكم ورحمة الله وبركاته\n\nبيانات التحويل والدفع:\n\n📱 رقم الهاتف:\n${phone || 'غير محدد'}\n\n💳 InstaPay:\n${instaPayId || 'غير محدد'}\n${vodafoneCashNumber ? `\n💸 فودافون كاش:\n${vodafoneCashNumber}\n` : ''}${bankAccount ? `\n🏦 الحساب البنكي:\n${bankAccount}\n` : ''}${paymentLink ? `\n🔗 رابط الدفع:\n${paymentLink}\n` : ''}${whatsappNumber ? `\n💬 واتساب:\n${whatsappNumber}\n` : ''}\nشكراً لحضرتك.\n\nمع تحيات\nأ. ${arabicSignature}`;
+    const arabicName = profile.displayNameAr?.trim() || profile.displayName || 'المعلم';
+    // Team15: no «أ. أ.» double prefix, and only CONFIGURED
+    // destinations are shared — the old text printed «غير محدد»
+    // placeholders for phone/InstaPay to the parent.
+    const arabicSignature = /^(أ\.|أ\/|أستاذ|الأستاذ|د\.|د\/|دكتور|م\.|م\/|مهندس)/.test(arabicName)
+      ? arabicName : `أ. ${arabicName}`;
+    const methodLines = buildPaymentMethodLines(
+      { phone, instaPayId, vodafoneCashNumber, bankAccount, paymentLink, whatsappNumber },
+      'ar',
+      { includeWhatsapp: true }
+    );
+    if (methodLines.length === 0) {
+      triggerToast(_t('لا توجد وسيلة دفع مُدخلة بعد — املأ بيانات الدفع أولاً', 'No payment method entered yet — fill in the payment details first', 'Noch keine Zahlungsmethode eingetragen – bitte zuerst ausfüllen'));
+      return;
+    }
+    const text = `السلام عليكم ورحمة الله وبركاته\n\nبيانات التحويل والدفع:\n\n${methodLines.join('\n\n')}\n\nشكراً لحضرتك.\n\nمع تحيات\n${arabicSignature}`;
     // Review21: clipboard API rejects on PC/http — copyText has the
     // fallback. CrossD: honour its boolean like the other copy sites;
     // showing "copied" on failure sends the teacher to paste nothing.
@@ -475,13 +490,15 @@ export const SettingsView: React.FC = () => {
 
   const handleSavePaymentInfo = (e: React.FormEvent) => {
     e.preventDefault();
+    // Team15: trim before saving — a pasted number with stray
+    // spaces was stored (and shared to parents) verbatim.
     updateProfile({
-      phone,
-      instaPayId,
-      vodafoneCashNumber,
-      bankAccount,
-      paymentLink,
-      whatsappNumber
+      phone: phone.trim(),
+      instaPayId: instaPayId.trim(),
+      vodafoneCashNumber: vodafoneCashNumber.trim(),
+      bankAccount: bankAccount.trim(),
+      paymentLink: paymentLink.trim(),
+      whatsappNumber: whatsappNumber.trim()
     });
     triggerSaveToast();
   };
@@ -2534,7 +2551,11 @@ export const SettingsView: React.FC = () => {
                     await clearAllData();
                   } catch (err) {
                     console.error('Data wipe failed:', err);
-                    triggerToast(_t('تعذّر مسح البيانات — لم يُمسح شيء، أعد المحاولة.', 'Data wipe failed — nothing was deleted, please retry.', 'Löschen fehlgeschlagen — nichts wurde gelöscht.'));
+                    // R23R3: clearAllData deletes storage before its
+                    // later steps, so a throw can land AFTER data is
+                    // gone — never claim nothing was deleted. Point
+                    // at the preserved on-device backups instead.
+                    triggerToast(_t('تعذّر إكمال مسح البيانات — قد يكون جزء منها قد مُسح بالفعل. النسخ الاحتياطية على الجهاز محفوظة للاسترجاع.', 'Data wipe did not finish — some data may already be deleted. Your on-device backups are preserved for restore.', 'Löschen nicht abgeschlossen — Daten können bereits gelöscht sein. Sicherungen auf dem Gerät bleiben erhalten.'));
                     wipingRef.current = false;
                     setIsWiping(false);
                     return;

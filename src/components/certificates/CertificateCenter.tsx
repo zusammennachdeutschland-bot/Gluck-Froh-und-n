@@ -4,6 +4,7 @@ import { isRedundantScreenHidden } from '../../utils/boodyFeatureRegistry';
 import { useApp } from '../../context/AppContext';
 import { CertificateRecord, CertificateTypeKey, CertificateLanguage, AICertificateBackground } from '../../types';
 import { CERTIFICATE_TYPES } from '../../data/certificateTypes';
+import { isCertificateRecordGone } from '../../utils/certificateUtils';
 import { CreateCertificateModal } from './CreateCertificateModal';
 import { BulkCertificateModal } from './BulkCertificateModal';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
@@ -64,15 +65,15 @@ export const CertificateCenter: React.FC = () => {
   const safeStudents = students || [];
   const safeGroups = groups || [];
 
-  const activeCertificates = safeCertificates.filter(c => !c.deleted);
+  const activeCertificates = safeCertificates.filter(c => !isCertificateRecordGone(c));
 
   // Set of students with certificates
   const honoredStudentIds = new Set(activeCertificates.map(c => c.studentId));
   // Review21: numerator counted archived/deleted students while the
   // denominator excluded archived — honored could exceed total.
-  const countableStudents = safeStudents.filter(s => !s.deleted && s.status !== 'archived');
+  const countableStudents = safeStudents.filter(s => !isCertificateRecordGone(s));
   const totalHonoredStudents = countableStudents.filter(s => honoredStudentIds.has(s.id)).length;
-  const activeGroups = safeGroups.filter((g: any) => !g.deleted && !g.archived && g.status !== 'archived');
+  const activeGroups = safeGroups.filter((g: any) => !isCertificateRecordGone(g));
 
   const handleBatchExportToFolder = async () => {
     if (activeCertificates.length === 0 || isBatchExporting) return;
@@ -115,7 +116,7 @@ export const CertificateCenter: React.FC = () => {
 
   // Filtered Students to Honor (Only those who DO NOT have any certificates yet)
   const studentsToHonor = safeStudents.filter(s => {
-    if (s.deleted || s.status === 'archived') return false;
+    if (isCertificateRecordGone(s)) return false; // R23 R34
     if (honoredStudentIds.has(s.id)) return false; // Hide students who already have a certificate
     if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
     if (searchQuery.trim()) {
@@ -128,7 +129,7 @@ export const CertificateCenter: React.FC = () => {
 
   // Filtered Honored Students
   const honoredStudentsList = safeStudents.filter(s => {
-    if (s.deleted) return false;
+    if (isCertificateRecordGone(s)) return false; // R23 R34
     if (!honoredStudentIds.has(s.id)) return false;
     if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
     if (searchQuery.trim()) {
@@ -142,13 +143,18 @@ export const CertificateCenter: React.FC = () => {
   // Filtered Certificate Archive
   const filteredArchive = activeCertificates.filter(c => {
     if (selectedGroupFilter !== 'all' && c.groupId !== selectedGroupFilter) return false;
-    if (selectedTypeFilter !== 'all' && c.type !== selectedTypeFilter) return false;
+    // F2: older records carry only certificateType — the type filter hid them.
+    if (selectedTypeFilter !== 'all' && (c.type || c.certificateType) !== selectedTypeFilter) return false;
     if (selectedLanguageFilter !== 'all' && c.language !== selectedLanguageFilter) return false;
     if (searchQuery.trim()) {
       const q = normalizeSearchText(searchQuery); // Fix165-L
+      // F2: search the name actually printed (recipientName), the
+      // title and the (English) group name too.
       const match = normalizeSearchText(c.studentName).includes(q) ||
+                    normalizeSearchText(c.recipientName).includes(q) ||
                     (c.studentCertificateName && normalizeSearchText(c.studentCertificateName).includes(q)) ||
-                    normalizeSearchText(c.courseOrLevelTitle).includes(q);
+                    normalizeSearchText(c.courseOrLevelTitle || c.title).includes(q) ||
+                    normalizeSearchText(c.groupName).includes(q);
       if (!match) return false;
     }
     return true;

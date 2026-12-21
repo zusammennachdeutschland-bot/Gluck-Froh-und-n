@@ -10,6 +10,108 @@ import { AvatarImage } from './AvatarImage';
 import { DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { Toast } from '@capacitor/toast';
 import { readMergedPickerNames, writeSyncedPickerNames } from '../utils/pickerNamesUtils';
+import { isLiveActiveRecord } from '../utils/studentGroupGuards';
+
+// Review23 round27: archived-variant/deleted students could win the
+// draw, deleted:'false' never could, duplicate sync rows doubled a
+// chance, padded groupIds split counts into phantom 1-student
+// groups, duplicate/blank/non-string custom names double-weighted
+// or crashed the pool.
+const idKey27 = (v: unknown): string => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+const dedupeLive27 = <T extends { id?: unknown }>(rows: T[] | null | undefined): T[] => {
+  const seen = new Set<string>();
+  return (rows || []).filter((r) => {
+    if (!r || !isLiveActiveRecord(r)) return false;
+    const key = idKey27(r.id);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+export function countPickerGroupStudents(students: Student[] | null | undefined): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const s of dedupeLive27(students)) {
+    const gid = idKey27((s as any).groupId);
+    if (gid) map[gid] = (map[gid] || 0) + 1;
+  }
+  return map;
+}
+
+export function selectPickerAvailableGroups(
+  groups: Group[] | null | undefined,
+  groupCounts: Record<string, number>,
+  excludeSingleStudentGroups: boolean
+): Group[] {
+  const live = dedupeLive27(groups);
+  if (!excludeSingleStudentGroups) return live;
+  return live.filter((g) => (groupCounts[idKey27(g.id)] || 0) > 1);
+}
+
+export function selectPickerBaseStudents(
+  students: Student[] | null | undefined,
+  groupCounts: Record<string, number>,
+  excludeSingleStudentGroups: boolean
+): Student[] {
+  const live = dedupeLive27(students);
+  if (!excludeSingleStudentGroups) return live;
+  return live.filter((s) => {
+    const gid = idKey27((s as any).groupId);
+    return !!gid && (groupCounts[gid] || 0) > 1;
+  });
+}
+
+export function selectPickerGroupStudents(
+  base: Student[],
+  opts: { isMergeMode: boolean; selectedGroupId?: string; selectedGroupIds?: string[] }
+): Student[] {
+  if (opts.isMergeMode) {
+    const wanted = new Set((opts.selectedGroupIds || []).map(idKey27).filter(Boolean));
+    if (wanted.size === 0) return [];
+    return (base || []).filter((s) => wanted.has(idKey27((s as any).groupId)));
+  }
+  const selected = idKey27(opts.selectedGroupId);
+  if (selected && selected !== 'all') {
+    return (base || []).filter((s) => idKey27((s as any).groupId) === selected);
+  }
+  return base || [];
+}
+
+export function buildPickerCustomStudents(names: unknown[] | null | undefined): Student[] {
+  const seen = new Set<string>();
+  const out: Student[] = [];
+  for (const raw of names || []) {
+    if (typeof raw !== 'string') continue;
+    const name = raw.trim();
+    const key = name.toLowerCase();
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `manual_custom_${out.length}_${name}`,
+      name,
+      groupId: 'manual_custom',
+      grade: 'A1',
+      parentName: '',
+      parentPhone: '',
+      studentPhone: '',
+      documents: [],
+      joinedDate: '',
+      status: 'active' as const,
+      avatarUrl: DEFAULT_OFFLINE_AVATAR,
+    } as Student);
+  }
+  return out;
+}
+
+export function selectPickerEligibleStudents(
+  pool: Student[],
+  excludedStudentIds: string[] | null | undefined,
+  preventRepeatInRound: boolean
+): Student[] {
+  if (!preventRepeatInRound) return pool || [];
+  const excluded = new Set((excludedStudentIds || []).map(idKey27).filter(Boolean));
+  return (pool || []).filter((s) => !excluded.has(idKey27(s.id)));
+}
 
 interface RandomStudentPickerModalProps {
   isOpen: boolean;
@@ -143,61 +245,26 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
     }
   };
 
-  // Count active students per group
-  const groupCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    students.filter(s => s.status !== 'archived' && !s.deleted).forEach(s => { // S8-86
-      if (s.groupId) {
-        map[s.groupId] = (map[s.groupId] || 0) + 1;
-      }
-    });
-    return map;
-  }, [students]);
+  // Count active students per group (round27: live/deduped/padded-safe)
+  const groupCounts = useMemo(() => countPickerGroupStudents(students), [students]);
 
   // Available groups depending on excludeSingleStudentGroups setting
-  const availableGroups = useMemo(() => {
-    const live = groups.filter(g => !g.deleted && g.status !== 'archived'); // S8-86
-    if (!excludeSingleStudentGroups) return live;
-    return live.filter(g => (groupCounts[g.id] || 0) > 1);
-  }, [groups, groupCounts, excludeSingleStudentGroups]);
+  const availableGroups = useMemo(
+    () => selectPickerAvailableGroups(groups, groupCounts, excludeSingleStudentGroups),
+    [groups, groupCounts, excludeSingleStudentGroups]);
 
   // Base list of active registered students considering group size exclusion
-  const baseActiveStudents = useMemo(() => {
-    let list = students.filter(s => s.status !== 'archived' && !s.deleted); // S8-86
-    if (excludeSingleStudentGroups) {
-      list = list.filter(s => s.groupId && (groupCounts[s.groupId] || 0) > 1);
-    }
-    return list;
-  }, [students, excludeSingleStudentGroups, groupCounts]);
+  const baseActiveStudents = useMemo(
+    () => selectPickerBaseStudents(students, groupCounts, excludeSingleStudentGroups),
+    [students, excludeSingleStudentGroups, groupCounts]);
 
   // Virtual custom students created manually
-  const customStudents = useMemo<Student[]>(() => {
-    return customNames.map((name, idx) => ({
-      id: `manual_custom_${idx}_${name.trim()}`,
-      name: name.trim(),
-      groupId: 'manual_custom',
-      grade: 'A1',
-      parentName: '',
-      parentPhone: '',
-      studentPhone: '',
-      documents: [],
-      joinedDate: '',
-      status: 'active' as const,
-      avatarUrl: DEFAULT_OFFLINE_AVATAR
-    }));
-  }, [customNames]);
+  const customStudents = useMemo<Student[]>(() => buildPickerCustomStudents(customNames), [customNames]);
 
   // Filter students based on single or merged group selection
-  const groupStudents = useMemo(() => {
-    if (isMergeMode) {
-      if (selectedGroupIds.length === 0) return [];
-      return baseActiveStudents.filter(s => s.groupId && selectedGroupIds.includes(s.groupId));
-    }
-    if (selectedGroupId && selectedGroupId !== 'all') {
-      return baseActiveStudents.filter(s => s.groupId === selectedGroupId);
-    }
-    return baseActiveStudents;
-  }, [baseActiveStudents, isMergeMode, selectedGroupIds, selectedGroupId]);
+  const groupStudents = useMemo(
+    () => selectPickerGroupStudents(baseActiveStudents, { isMergeMode, selectedGroupId, selectedGroupIds }),
+    [baseActiveStudents, isMergeMode, selectedGroupIds, selectedGroupId]);
 
   // Combined pool of students (registered groups + custom names)
   const allPoolStudents = useMemo(() => {
@@ -205,13 +272,9 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   }, [groupStudents, customStudents, includeCustomNames]);
 
   // Filter eligible students taking round exclusion into account
-  const eligibleStudents = useMemo(() => {
-    let list = allPoolStudents;
-    if (preventRepeatInRound) {
-      list = list.filter(s => !excludedStudentIds.includes(s.id));
-    }
-    return list;
-  }, [allPoolStudents, excludedStudentIds, preventRepeatInRound]);
+  const eligibleStudents = useMemo(
+    () => selectPickerEligibleStudents(allPoolStudents, excludedStudentIds, preventRepeatInRound),
+    [allPoolStudents, excludedStudentIds, preventRepeatInRound]);
 
   const totalPoolCount = allPoolStudents.length;
 
@@ -554,7 +617,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
 
             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto py-1">
               {availableGroups.map((g) => {
-                const count = groupCounts[g.id] || 0;
+                const count = groupCounts[idKey27(g.id)] || 0;
                 const isSelected = selectedGroupIds.includes(g.id);
                 return (
                   <button
@@ -602,7 +665,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                   {_t('كل المجموعات', 'All groups', 'Alle Gruppen')} {excludeSingleStudentGroups ? _t('(أكثر من طالب)', '(more than one student)', '(mehr als ein Schüler)') : ''} ({baseActiveStudents.length} {_t('طالب', 'students', 'Schüler')})
                 </option>
                 {availableGroups.map(g => {
-                  const count = groupCounts[g.id] || 0;
+                  const count = groupCounts[idKey27(g.id)] || 0;
                   return (
                     <option key={g.id} value={g.id}>
                       {g.name} ({count} {_t('طالب', 'students', 'Schüler')})

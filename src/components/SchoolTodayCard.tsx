@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { getSchoolSettings, calculatePeriodsTimings, parseTimeToMinutes, getMergedDayScheduleItems } from '../utils/schoolUtils';
 import { Clock, ChevronRight, CheckCircle2, Calendar, BookOpen, AlertCircle, MessageSquare, Plus, Edit3 } from 'lucide-react';
 import { SchoolLessonNotesModal } from './SchoolLessonNotesModal';
+import { isHodRecordDeleted } from '../utils/hodRecordUtils'; // R23R35
 
 export const SchoolTodayCard: React.FC = () => {
   const { profile, setActiveTab, schoolNotes, _t, language } = useApp();
@@ -188,7 +189,7 @@ export const SchoolTodayCard: React.FC = () => {
     const keyOf = (item: any) => `${item.period.periodNumber}|${item.period.startTime}`;
 
     (schoolNotes || []).forEach(n => {
-      if (n.deleted) return;
+      if (isHodRecordDeleted(n)) return; // R23R35 raw flag
       if (n.type === 'lesson' && n.date === dateStr && n.periodNumber !== undefined) {
         const first = filledTimeline.find(item => item.period.periodNumber === n.periodNumber);
         if (first) map.set(keyOf(first), (map.get(keyOf(first)) || 0) + 1);

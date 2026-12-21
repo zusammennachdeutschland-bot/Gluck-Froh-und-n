@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Sparkles, Copy, Check, X, AlertCircle, FileSpreadsheet, CheckCircle2, Edit3, ArrowRight, Search } from 'lucide-react';
 import { useLocalToast } from '../../shared/useLocalToast';
+import { isCertificateRecordGone } from '../../utils/certificateUtils';
 
 interface AINameTransliterationModalProps {
   onClose: () => void;
@@ -30,7 +31,7 @@ export const AINameTransliterationModal: React.FC<AINameTransliterationModalProp
   }, []);
 
   const filteredStudents = students.filter(s => {
-    if (s.status === 'archived') return false;
+    if (isCertificateRecordGone(s)) return false; // R23 R34 variant tombstones
     if (selectedGroupId !== 'all' && s.groupId !== selectedGroupId) return false;
     if (filterMode === 'missing_only' && s.certificateName && s.certificateName.trim().length > 0) return false;
     if (searchQuery.trim().length > 0) {
@@ -125,10 +126,10 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
       const mapped = items.map(item => {
         let matchedStudent = null;
         if (item.id) {
-          matchedStudent = students.find(s => s.id === item.id);
+          matchedStudent = students.find(s => s.id === item.id && !isCertificateRecordGone(s));
         }
         if (!matchedStudent && item.arabicName) {
-          matchedStudent = students.find(s => s.name.trim().toLowerCase() === item.arabicName.trim().toLowerCase());
+          matchedStudent = students.find(s => !isCertificateRecordGone(s) && s.name.trim().toLowerCase() === item.arabicName.trim().toLowerCase());
         }
 
         const certName = (item.certificateName || item.englishName || item.latinName || '').trim();
@@ -265,7 +266,7 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
                     : 'bg-surface dark:bg-slate-900 text-text-muted hover:text-text-main border border-surface-border dark:border-slate-700'
                 }`}
               >
-                {_t(`بدون اسم لاتيني (${students.filter(s => !s.certificateName).length})`, `Missing Latin Name (${students.filter(s => !s.certificateName).length})`, `Ohne lateinischen Namen`)}
+                {_t(`بدون اسم لاتيني (${students.filter(s => !isCertificateRecordGone(s) && !s.certificateName).length})`, `Missing Latin Name (${students.filter(s => !isCertificateRecordGone(s) && !s.certificateName).length})`, `Ohne lateinischen Namen`)}
               </button>
               <button
                 type="button"

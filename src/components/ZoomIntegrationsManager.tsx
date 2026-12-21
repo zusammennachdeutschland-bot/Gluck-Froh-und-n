@@ -3,6 +3,7 @@ import { useDialogFocus } from '../shared/useDialogFocus';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { normalizeSearchText } from '../utils/nameUtils';
 import { normalizeTime } from '../utils/lessonUtils';
+import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards'; // R33 variant tombstones
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import {
   Video,
@@ -37,6 +38,8 @@ import { useApp } from '../context/AppContext';
 import {
   DEFAULT_ZOOM_TIMEZONE,
   isApprovedSyncedZoomSession,
+  isOfflineWeeklySession,
+  normalizeModeToken,
   reconcileOfflineGroupsWeeklySessions
 } from '../services/zoomSessionStandardizer';
 import {
@@ -229,7 +232,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
   }, [profile.defaultZoomTimezone]);
 
   const activeOnlineGroups = useMemo(
-    () => (groups || []).filter((g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived'),
+    () => (groups || []).filter((g) => g && isLiveActiveRecord(g) && normalizeModeToken(g.type) === 'online'),
     [groups]
   );
 
@@ -267,7 +270,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
   );
 
   const activeSessions = useMemo(
-    () => livePreviewSummary.reconciledSessions.filter((s) => s && !s.deleted && s.sessionMode !== 'offline'),
+    () => livePreviewSummary.reconciledSessions.filter((s) => s && !isDeletedRecord(s) && !isOfflineWeeklySession(s)),
     [livePreviewSummary.reconciledSessions]
   );
 
@@ -279,7 +282,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
   const displayedSessions = useMemo(() => {
     const q = normalizeSearchText(searchQuery);
     return (groupWeeklySessions || [])
-      .filter((s) => s && !s.deleted && s.sessionMode !== 'offline')
+      .filter((s) => s && !isDeletedRecord(s) && !isOfflineWeeklySession(s))
       .filter((s) => {
         if (statusFilter === 'all') return true;
         if (statusFilter === 'manual') return s.syncState === 'manual' || s.syncState === 'manual_only';
@@ -307,8 +310,8 @@ export const ZoomIntegrationsManager: React.FC = () => {
     }
     return combinedCalendarWorkspaceSessions.filter((s) => {
       if (!s) return false;
-      if (s.deleted) return Boolean(s.googleCalendarEventId);
-      if (s.sessionMode === 'offline') return includeOfflineInCalendar;
+      if (isDeletedRecord(s)) return Boolean(s.googleCalendarEventId); // R33 deleted:'false' session is live, not calendar cleanup
+      if (isOfflineWeeklySession(s)) return includeOfflineInCalendar;
       return true;
     });
   }, [combinedCalendarWorkspaceSessions, calendarTargetSession, includeOfflineInCalendar]);
@@ -330,7 +333,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
   const apiManagedSessionsCount = useMemo(
     () =>
       (groupWeeklySessions || []).filter(
-        (s) => s && !s.deleted && s.sessionMode !== 'offline' && s.meetingSource === 'zoom_api' && Boolean(s.zoomMeetingId)
+        (s) => s && !isDeletedRecord(s) && !isOfflineWeeklySession(s) && s.meetingSource === 'zoom_api' && Boolean(s.zoomMeetingId)
       ).length,
     [groupWeeklySessions]
   );
@@ -347,7 +350,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         s.calendarSyncStatus === 'error'
     ).length;
     const deletedOrphanCalEvents = combinedCalendarWorkspaceSessions.filter(
-      (s) => s && s.deleted && Boolean(s.googleCalendarEventId)
+      (s) => s && isDeletedRecord(s) && Boolean(s.googleCalendarEventId)
     ).length;
     return { total, zoomSynced, calSynced, needsAttention, deletedOrphanCalEvents };
   }, [activeSessions, activeCalendarSessions, combinedCalendarWorkspaceSessions]);
@@ -416,7 +419,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
       }
       updateProfile({ defaultZoomTimezone: cleanTz });
       const keptOldTz = (groupWeeklySessions || []).filter(
-        (sess: any) => sess && !sess.deleted && sess.timezone && sess.timezone !== cleanTz
+        (sess: any) => sess && !isDeletedRecord(sess) && sess.timezone && sess.timezone !== cleanTz
       ).length;
       triggerToast(
         _t(`تم حفظ المنطقة الزمنية: ${cleanTz}`, `Default timezone saved: ${cleanTz}`, `Zeitzone gespeichert: ${cleanTz}`) +
@@ -548,6 +551,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
         history: pendingPersistRetry?.history || zoomMeetingHistory,
         reason: 'Teacher selected existing Zoom meeting from ambiguous candidates'
       });
+      if (!linked.ok) {
+        triggerToast(linked.error || _t('رابط الاجتماع غير صالح', 'Invalid Zoom meeting link', 'Ungültiger Zoom-Link'));
+        return;
+      }
       const persistRes = await applyZoomWorkspaceSnapshot({
         sessions: linked.sessions,
         records: linked.records,
@@ -612,6 +619,11 @@ export const ZoomIntegrationsManager: React.FC = () => {
           if (ckptPersist.ok && ckptPersist.verified) {
             setResumeSkipIds([...workingProcessed, ...ckpt.processedSessionIds]);
           }
+          // Team28: report checkpoint failure to the migration so it
+          // aborts instead of creating more meetings unpersisted.
+          return ckptPersist.ok && ckptPersist.verified
+            ? { ok: true }
+            : { ok: false, error: ckptPersist.error || 'Checkpoint persistence failed.' };
         }
       });
 
@@ -630,7 +642,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         sessions: result.sessions.map(session => ({
           id: session.id,
           groupId: session.groupId,
-          deleted: Boolean(session.deleted),
+          deleted: isDeletedRecord(session), // R33 variant tombstone in snapshot
           meetingSource: session.meetingSource,
           syncState: session.syncState,
           hasZoomJoinUrl: Boolean((session.zoomJoinUrl || '').trim()),
@@ -2641,7 +2653,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
             <div className="overflow-y-auto flex-1 max-h-52 rounded-xl border border-surface-border divide-y divide-surface-border text-xs">
               {calendarPreview.items.map((item) => {
                 const act = calendarActionLabel(item.action);
-                const isOfflineItem = item.sessionMode === 'offline';
+                const isOfflineItem = normalizeModeToken(item.sessionMode) === 'offline';
                 return (
                   <div key={item.sessionId} className="px-3 py-2 flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">

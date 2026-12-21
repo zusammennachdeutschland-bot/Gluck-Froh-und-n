@@ -202,6 +202,14 @@ export const StageCommunicationView: React.FC = () => {
 
       // Check match by grade / class
       const visitGradeClass = visit.className || (visit as any).class || (visit as any).gradeClass || '';
+      if (visitGradeClass && currentManagerGrades.size > 0) {
+        // Team35: a visit to a class outside this stage must not leak
+        // in just because its teacher also teaches inside the stage.
+        return matchesStage(visitGradeClass)
+          && extractGradeNumbers(visitGradeClass).size > 0
+          ? [...extractGradeNumbers(visitGradeClass)].some(g => currentManagerGrades.has(g))
+          : matchesStage(visitGradeClass);
+      }
       if (visitGradeClass && matchesStage(visitGradeClass)) return true;
 
       // If no grade in visit record, check if teacher is one of the supervised teachers for this stage
@@ -261,18 +269,23 @@ export const StageCommunicationView: React.FC = () => {
   const activePlans = stageActionPlans.filter(p => p.status === 'ACTIVE');
   const newlyResolvedPlans = stageActionPlans.filter(p => p.status === 'RESOLVED' && !p.reportedAsResolved);
 
-  // Synchronize selection arrays when manager or available items change
+  // Synchronize selection arrays when manager or available items change.
+  // Team35: depend on the IDS — manager-only deps left new complaints/
+  // plans unselected (and stale ids selected) while the view stayed open.
+  const stageVisitIdsKey = stageVisits.map(v => v.id).join(',');
+  const stageComplaintIdsKey = stageComplaints.map(c => c.id).join(',');
+  const stageActionPlanIdsKey = stageActionPlans.map(p => p.id).join(',');
   React.useEffect(() => {
-    setSelectedVisitIds(stageVisits.map(v => v.id));
-  }, [selectedManager?.id, stageVisits.length]);
+    setSelectedVisitIds(stageVisitIdsKey ? stageVisitIdsKey.split(',') : []);
+  }, [selectedManager?.id, stageVisitIdsKey]);
 
   React.useEffect(() => {
-    setSelectedComplaintIds(stageComplaints.map(c => c.id));
-  }, [selectedManager?.id]);
+    setSelectedComplaintIds(stageComplaintIdsKey ? stageComplaintIdsKey.split(',') : []);
+  }, [selectedManager?.id, stageComplaintIdsKey]);
 
   React.useEffect(() => {
-    setSelectedActionPlanIds(stageActionPlans.map(p => p.id));
-  }, [selectedManager?.id]);
+    setSelectedActionPlanIds(stageActionPlanIdsKey ? stageActionPlanIdsKey.split(',') : []);
+  }, [selectedManager?.id, stageActionPlanIdsKey]);
 
   // Names formatting for signature blocks
   const rawHod = schoolSettings.hodName || '';
@@ -340,17 +353,26 @@ export const StageCommunicationView: React.FC = () => {
       }
       const scheduleClasses = teacherScheduleRecords.map(r => r.className).filter(Boolean);
       const allClasses = Array.from(new Set([...directClasses, ...scheduleClasses]));
-      const totalSessions = teacherScheduleRecords.length > 0 ? teacherScheduleRecords.length : (teacher.totalSessions || 3);
+      // Team35: real counts from the items included in THIS report —
+      // visits/complaints were hardcoded 0 and sessions invented as 3,
+      // so the printed teacher table contradicted its own attachments.
+      const totalSessions = teacherScheduleRecords.filter((r: any) => r.className || r.subjectName).length
+        || (teacher as any).totalSessions || 0;
+      const teacherVisits = includedVisitsList.filter(v => v.teacherId === teacher.id);
+      const scoredVisits = teacherVisits.filter(v => Number((v as any).overallScore) > 0);
+      const teacherComplaints = includedComplaintsList.filter(c => c.teacherId === teacher.id);
 
       return {
         teacherId: teacher.id,
         teacherName: teacher.name,
         assignedClasses: allClasses,
         totalSessions: totalSessions,
-        visitsCount: 0,
-        visitsAvgScore: 0,
-        complaintsCount: 0,
-        complaintsStatus: 'منتظم',
+        visitsCount: teacherVisits.length,
+        visitsAvgScore: scoredVisits.length > 0
+          ? Math.round(scoredVisits.reduce((acc, v) => acc + Number((v as any).overallScore), 0) / scoredVisits.length)
+          : 'لا توجد',
+        complaintsCount: teacherComplaints.length,
+        complaintsStatus: teacherComplaints.length > 0 ? 'جاري متابعة الشكوى' : 'منتظم',
         curriculumAdherence: 'ممتاز',
         bookletChecking: 'منتظم',
         classroomManagement: 'ممتاز',
@@ -1234,14 +1256,21 @@ export const StageCommunicationView: React.FC = () => {
                 </thead>
                 <tbody>
                   {supervisedTeachers.map((teacher, index) => {
+                    // Team35: same real counts as the printed draft —
+                    // this table hardcoded 0 visits/complaints.
+                    const rowVisits = includedVisitsList.filter(v => v.teacherId === teacher.id);
+                    const rowScored = rowVisits.filter(v => Number((v as any).overallScore) > 0);
+                    const rowComplaints = includedComplaintsList.filter(c => c.teacherId === teacher.id);
                     const td = teachersEvalData[teacher.id] || {
                       teacherName: teacher.name,
                       assignedClasses: teacher.assignedClasses || [],
                       totalSessions: teacher.totalSessions || 0,
-                      visitsCount: 0,
-                      visitsAvgScore: 0,
-                      complaintsCount: 0,
-                      complaintsStatus: 'منتظم',
+                      visitsCount: rowVisits.length,
+                      visitsAvgScore: rowScored.length > 0
+                        ? Math.round(rowScored.reduce((acc, v) => acc + Number((v as any).overallScore), 0) / rowScored.length)
+                        : 'لا توجد',
+                      complaintsCount: rowComplaints.length,
+                      complaintsStatus: rowComplaints.length > 0 ? 'جاري متابعة الشكوى' : 'منتظم',
                       curriculumAdherence: 'ممتاز',
                       bookletChecking: 'منتظم',
                       classroomManagement: 'ممتاز',

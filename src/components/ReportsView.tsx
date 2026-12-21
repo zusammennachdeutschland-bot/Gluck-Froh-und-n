@@ -11,6 +11,34 @@ import { getReportUnpaidContributions, getStudentCyclePricing, isLessonBeforeStu
 import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { reconcilePaymentHistoryEntries } from '../services/financeService';
 
+// Review23 round20: variant stored tokens + boolean money on the
+// report pay/collected surfaces (rounds 14-19 fixed neighbours).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok20 = (v: unknown): string => { const t = String(v ?? '').trim().toLowerCase(); return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+// R23R23: grouped/Arabic-digit money read NaN (collected 0, due lost);
+// boolean stays NaN so callers read it as no money.
+const money20 = (v: unknown): number => {
+  if (typeof v === 'boolean' || v === null || v === undefined) return NaN;
+  if (typeof v === 'string') {
+    const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/,/g, '').trim();
+    return t ? Number(t) : NaN;
+  }
+  return Number(v);
+};
+// R23R23: deleted/archived/exempted flag spellings on report surfaces.
+const boolish20 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp20 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: archivedAt/Arabic-status tombstones billed/collected here.
+const isDeleted20 = (x: any): boolean => !!x && (boolish20(x.deleted) || boolish20(x.isDeleted)
+  || stamp20(x.deletedAt) || stamp20(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok20(x.status))
+  || boolish20(x.archived) || boolish20(x.isArchived));
+const isArchived20 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok20(x.status)) || boolish20(x.archived) || boolish20(x.isArchived) || stamp20(x.archivedAt));
+
 /**
  * Review 2026-12-16 P2: who the Reports 'سداد' button may actually bill
  * for a group lesson. Absent students, students who had not joined the
@@ -29,38 +57,54 @@ export function resolveReportGroupPayTargets(
 ): Array<{ studentId: string; amount: number; remaining: number }> {
   const targets: Array<{ studentId: string; amount: number; remaining: number }> = [];
   // Review 2026-12-16 (13th) P7: a cancelled lesson bills nobody.
-  if (!lesson || lesson.status === 'cancelled') return targets;
+  // Team12: a deleted or exempted lesson billed its group; an
+  // unparseable date bypassed the future guard and billed too.
+  if (!lesson || isDeleted20(lesson) || normTok20(lesson.status) === 'cancelled') return targets; // R23R23
+  if (boolish20((lesson as any).isExempted) || normTok20(lesson.paymentStatus) === 'exempted' || normTok20(lesson.report?.paymentStatus) === 'exempted') return targets; // R23R23 isExempted:'false' billed nobody
   // Review17 #1: a future lesson has not been taught — it bills
   // nobody today (advance money goes through the prepaid path, never
   // a one-tap 'paid' that books income for a lesson not yet held).
   const lessonIso = normalizeDateToISO(lesson.date || '');
-  if (lessonIso && lessonIso > todayStr) return targets;
-  for (const st of groupStudents) {
+  if (!lessonIso || lessonIso > todayStr) return targets;
+  const seenStudentIds = new Set<string>();
+  for (const st of groupStudents || []) {
+    if (!st || isDeleted20(st) || isArchived20(st)) continue; // R23R23 variants
+    // Round20: a duplicated student row was billed twice.
+    const stId35 = String(st.id ?? '').trim(); // R35 padded dup billed twice
+    if (stId35) { if (seenStudentIds.has(stId35)) continue; seenStudentIds.add(stId35); }
     // Review18 #17: old reports may carry the absence only in the
     // GENERAL attendance state, with no per-student map — the settle
     // button billed the absent group. Same precedence as the portal
     // billing predicate: the per-student entry wins, the general
     // state is the fallback.
-    const attendance = lesson.report?.studentAttendance?.[st.id]
-      || lesson.report?.attendanceStatus;
-    if (attendance === 'absent') continue;
+    const attMap35: any = lesson.report?.studentAttendance || {};
+    const attendance = (attMap35[st.id] ?? attMap35[stId35]
+      ?? Object.entries(attMap35).find(([k]) => k.trim() === stId35)?.[1])
+      || lesson.report?.attendanceStatus; // R35 padded attendance key
+    if (normTok20(attendance) === 'absent') continue;
     if (isLessonBeforeStudentJoinedGroup(lesson, st as any, lesson.groupId || st.groupId)) continue;
-    const entry: any = (lesson.studentPayments as any)?.[st.id]
-      || (lesson.report?.studentPayments as any)?.[st.id];
-    const entryStatus = entry?.paymentStatus || entry?.status;
-    if (entryStatus === 'exempted') continue;
+    const payMap35: any = { ...((lesson.report?.studentPayments as any) || {}), ...((lesson.studentPayments as any) || {}) };
+    const entry: any = payMap35[st.id] ?? payMap35[stId35]
+      ?? Object.entries(payMap35).find(([k]) => k.trim() === stId35)?.[1]; // R35 padded payment key re-billed paid
+    const entryStatus = normTok20(entry?.paymentStatus || entry?.status);
+    if (entryStatus === 'exempted' || normTok20(entry?.paymentType) === 'exemption' || boolish20(entry?.isExempted)) continue; // R23R23
+    // Team12: a 'paid' entry is settled even when its recorded
+    // amountPaid is below the current price (discount/agreed sum) —
+    // the remainder math re-billed the difference.
+    if (entryStatus === 'paid') continue;
     // Review17 #2: THIS student's own price, not the group's. The
     // recorded per-student share wins; otherwise the canonical cycle
     // pricing (custom-bundle override beats the group price, exactly
     // as Finance dues and the lesson modal compute it); the lesson's
     // group amount is only the fallback when no price is recorded.
-    const entryDue = Number(entry?.amountDue) || 0;
+    const entryDue = money20(entry?.amountDue) || 0;
     const ownPrice = entryDue > 0
       ? entryDue
       : (getStudentCyclePricing(st as any, group as any).pricePerSession || 0);
-    const studentDue = ownPrice > 0 ? ownPrice : duePerStudent;
-    const alreadyPaid = entryStatus === 'paid' || entryStatus === 'partial'
-      ? (Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0)
+    const dueFallback = money20(duePerStudent);
+    const studentDue = ownPrice > 0 ? ownPrice : (Number.isFinite(dueFallback) ? dueFallback : 0);
+    const alreadyPaid = entryStatus === 'partial'
+      ? Math.max(0, money20(entry?.amountPaid ?? entry?.amount ?? 0) || 0)
       : 0;
     const remaining = Math.round((studentDue - alreadyPaid) * 100) / 100;
     if (remaining <= 0) continue;
@@ -69,6 +113,41 @@ export function resolveReportGroupPayTargets(
   return targets;
 }
 import { Pagination } from './common/Pagination';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 /**
  * Review 13 #65: merge fresh context rows over the loaded history.
@@ -81,13 +160,24 @@ export function mergeReportRows<T extends { id: string }>(
   fresh: T[],
   seenActiveIds: ReadonlySet<string>
 ): T[] {
-  const freshById = new Map(fresh.map((item) => [item.id, item]));
-  const merged = prev
-    .filter((item) => freshById.has(item.id) || !seenActiveIds.has(item.id))
-    .map((item) => freshById.get(item.id) ?? item);
-  const prevIds = new Set(prev.map((item) => item.id));
-  for (const item of fresh) {
-    if (!prevIds.has(item.id)) merged.push(item);
+  const trimId20 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+  const seenActive = new Set(Array.from(seenActiveIds || []).map(trimId20)); // R32 padded ids
+  const freshById = new Map<string, T>();
+  for (const item of fresh || []) if (item && trimId20(item.id) && !freshById.has(trimId20(item.id))) freshById.set(trimId20(item.id), item);
+  // Round20: duplicate rows (sync echo) in prev/fresh duplicated the
+  // report row, double-counting its money in weekly totals.
+  const merged: T[] = [];
+  const mergedIds = new Set<string>();
+  for (const item of prev || []) {
+    const id = trimId20(item?.id);
+    if (!item || !id || mergedIds.has(id)) continue;
+    if (!freshById.has(id) && seenActive.has(id)) continue;
+    mergedIds.add(id);
+    merged.push(freshById.get(id) ?? item);
+  }
+  for (const item of fresh || []) {
+    const id = trimId20(item?.id);
+    if (item && id && !mergedIds.has(id)) { mergedIds.add(id); merged.push(item); }
   }
   return merged;
 }
@@ -101,12 +191,15 @@ export function mergeReportRows<T extends { id: string }>(
  * amountPaid collected nothing — never invent it. Exempted = 0.
  */
 export function reportCollectedAmount(p: PaymentRecord): number {
-  if (!p || p.deleted || p.status === 'exempted') return 0;
+  if (!p || isDeleted20(p) || normTok20(p.status) === 'exempted' || normTok20((p as any).paymentType) === 'exemption') return 0; // R23R23
+  // Review23 round4: Infinity amountPaid/due made weekly revenue Infinity.
+  // Round20: boolean money read as 1 EGP collected.
+  const finite = (v: unknown) => (Number.isFinite(money20(v)) ? money20(v) : 0);
   if (p.amountPaid !== undefined && p.amountPaid !== null) {
-    return Math.max(0, Number(p.amountPaid) || 0);
+    return Math.max(0, finite(p.amountPaid));
   }
-  if (p.status === 'paid') {
-    return Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0));
+  if (normTok20(p.status) === 'paid') {
+    return Math.max(0, finite(p.amountDue) - finite(p.discountAmount));
   }
   return 0;
 }
@@ -132,19 +225,19 @@ export function reportCollectedEntries(
   if (Array.isArray(history) && history.length > 0) {
     const entries = history
       .map(h => ({
-        date: String(h?.date || '').substring(0, 10),
-        amount: Math.max(0, Number(h?.amount) || 0)
+        date: normalizeDateToISO(String(h?.date || '')) || '', // Review23r3: variant/zoned history date
+        amount: Number.isFinite(money20(h?.amount)) ? Math.max(0, money20(h?.amount)) : 0
       }))
       .filter(h => h.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(h.date));
     // R20P2-2: reconcile to the collected total — a drifted history
     // must not make weekly revenue exceed total collected.
     if (entries.length > 0) {
-      const fallback = (p.paidDate || p.dueDate || p.createdAt || '').substring(0, 10);
+      const fallback = normalizeDateToISO(String(p.paidDate || p.dueDate || p.createdAt || '')) || '';
       const reconciled = reconcilePaymentHistoryEntries(entries, collected, fallback);
       if (reconciled.length > 0) return reconciled;
     }
   }
-  const d = (p.paidDate || p.dueDate || p.createdAt || '').substring(0, 10);
+  const d = normalizeDateToISO(String(p.paidDate || p.dueDate || p.createdAt || '')) || '';
   return d ? [{ date: d, amount: collected }] : [];
 }
 
@@ -210,13 +303,14 @@ export const ReportsView: React.FC = () => {
   }, [activeFilter]);
 
   // Helper to format date display (DD.MM.YYYY)
+  // Review23 round3: variant stored dates mangled ("21-12-2026" ->
+  // "2026.12.21", zoned ISO -> garbage) — normalize first.
   const formatDateDisplay = (dateStr: string) => {
     if (!dateStr) return '';
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-      return `${parts[2]}.${parts[1]}.${parts[0]}`;
-    }
-    return dateStr;
+    const iso = normalizeDateToISO(String(dateStr));
+    if (!iso) return dateStr;
+    const parts = iso.split('-');
+    return `${parts[2]}.${parts[1]}.${parts[0]}`;
   };
 
   // Helper to compute start of week date (Monday)
@@ -261,8 +355,10 @@ export const ReportsView: React.FC = () => {
     const currentWeekStartStr = formatLocalDate(currentWeekStart);
 
     return sortedLessons.filter(l => {
-      if (activeFilter === 'paid') return l.paymentStatus === 'paid';
-      if (activeFilter === 'unpaid') return l.paymentStatus !== 'paid';
+      if (activeFilter === 'paid') return normTok21(l.paymentStatus) === 'paid';
+      // Team12: 'unpaid' listed cancelled, exempted and future
+      // scheduled lessons as if they were open debt.
+      if (activeFilter === 'unpaid') return normTok21(l.status) === 'completed' && normTok21(l.paymentStatus) !== 'paid' && normTok21(l.paymentStatus) !== 'exempted';
       if (activeFilter === 'this_week') {
         const lDate = new Date(l.date);
         const lWeekStart = getWeekStart(lDate);
@@ -335,7 +431,7 @@ export const ReportsView: React.FC = () => {
         }
       }
       for (const { record: p, amount } of unpaidContributions) {
-        const d = (p.dueDate || p.createdAt || '').substring(0, 10);
+        const d = normalizeDateToISO(String(p.dueDate || p.createdAt || '')) || ''; // Review23r3: variant dueDate weekly bucket
         if (d >= wStartStr && d <= wEndStr) unp += amount;
       }
       result[weekTitle] = { weekRevenue: rev, weekUnpaid: unp };
@@ -357,14 +453,14 @@ export const ReportsView: React.FC = () => {
       .reduce((sum, c) => sum + c.amount, 0) * 100) / 100;
   }, [validPayments, students]);
 
-  const completedSessionsCount = useMemo(() => validLessons.filter(l => l.status === 'completed').length, [validLessons]);
+  const completedSessionsCount = useMemo(() => validLessons.filter(l => normTok21(l.status) === 'completed').length, [validLessons]);
 
   const unpaidLastSessionsCount = useMemo(() => {
     // #23: only lessons already taught — a future scheduled last
     // lesson is not an unpaid alert yet.
     return validLessons.filter(
-      l => l.status === 'completed' && l.paymentStatus !== 'paid' && l.paymentStatus !== 'exempted'
-        && l.sessionNumber === l.totalSessionsInPackage
+      l => normTok21(l.status) === 'completed' && normTok21(l.paymentStatus) !== 'paid' && normTok21(l.paymentStatus) !== 'exempted'
+        && money21(l.sessionNumber) > 0 && money21(l.sessionNumber) === money21(l.totalSessionsInPackage)
     ).length;
   }, [validLessons]);
 
@@ -379,7 +475,7 @@ export const ReportsView: React.FC = () => {
     // payable. updateLessonPaymentStatus already refuses it, but the
     // single-student branch below then wrote a fake 'paid' via
     // updateLesson — refuse here, before any write.
-    if (lesson.status === 'cancelled') {
+    if (normTok21(lesson.status) === 'cancelled') {
       triggerToast(_t('هذه الحصة ملغاة — لا يمكن تسجيل سداد لها', 'This lesson is cancelled — it cannot be marked paid', 'Diese Stunde ist abgesagt – sie kann nicht als bezahlt markiert werden.'));
       return;
     }
@@ -389,11 +485,11 @@ export const ReportsView: React.FC = () => {
       triggerToast(_t('هذه الحصة لم تُدرَّس بعد — لا يمكن تسجيل سداد لها قبل موعدها', 'This lesson has not been taught yet — it cannot be marked paid before its date', 'Diese Stunde hat noch nicht stattgefunden – sie kann nicht vor ihrem Termin als bezahlt markiert werden.'));
       return;
     }
-    if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
+    if (!(money21(lesson.amountDue) > 0)) { // round21 boolean/missing due = no price, never paid
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }
-    const due = lesson.amountDue;
+    const due = money21(lesson.amountDue);
     // N9-L1: a group lesson has one share per student — marking it paid
     // must settle EVERY student's per-student entry (and mint one payment
     // record per student), never a single unattributed top-level 'paid'
@@ -404,7 +500,7 @@ export const ReportsView: React.FC = () => {
     // paid billed every classmate.
     if (lesson.groupId && !lesson.studentId) {
       const groupStudents = students
-        .filter(s => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived');
+        .filter(s => s.groupId === lesson.groupId && !isGone21(s) && !isArchived21(s));
       if (groupStudents.length === 0) {
         triggerToast(_t('لا يوجد طلاب نشطون في هذه المجموعة — لا يمكن تعليم الحصة مدفوعة', 'This group has no active students — the lesson cannot be marked paid', 'Diese Gruppe hat keine aktiven Schüler – die Stunde kann nicht als bezahlt markiert werden.'));
         return;
@@ -419,7 +515,7 @@ export const ReportsView: React.FC = () => {
       }
       targets.forEach(t => updateLessonPaymentStatus(lesson.id, 'paid', t.amount, undefined, t.studentId));
       const newMoney = targets.reduce((sum, t) => sum + t.remaining, 0);
-      setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: (l.amountPaid || 0) + newMoney } : l));
+      setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: (money21(l.amountPaid)) + newMoney } : l));
       return;
     }
     // P2 (single student): an absent student is never billed, and a
@@ -428,7 +524,7 @@ export const ReportsView: React.FC = () => {
     const singleEntry: any = lesson.studentId
       ? ((lesson.studentPayments as any)?.[lesson.studentId] || (lesson.report?.studentPayments as any)?.[lesson.studentId])
       : undefined;
-    const singleAbsent = lesson.report?.attendanceStatus === 'absent'
+    const singleAbsent = normTok21(lesson.report?.attendanceStatus) === 'absent'
       || (lesson.studentId ? lesson.report?.studentAttendance?.[lesson.studentId] === 'absent' : false);
     if (singleAbsent || (singleEntry?.paymentStatus || singleEntry?.status) === 'exempted') {
       triggerToast(_t('لا يمكن تسجيل سداد لحصة غاب عنها الطالب أو معفاة', 'An absent or exempt lesson cannot be marked paid', 'Eine Stunde mit Abwesenheit oder Befreiung kann nicht als bezahlt markiert werden.'));
@@ -437,7 +533,7 @@ export const ReportsView: React.FC = () => {
     // Review17 #2 (single): the student's own recorded share / cycle
     // price wins over the lesson's group amount.
     const singleStudent = lesson.studentId ? students.find(s => s.id === lesson.studentId) : undefined;
-    const singleEntryDue = Number(singleEntry?.amountDue) || 0;
+    const singleEntryDue = money21(singleEntry?.amountDue);
     const singleOwnPrice = singleEntryDue > 0
       ? singleEntryDue
       : (singleStudent
@@ -739,8 +835,11 @@ export const ReportsView: React.FC = () => {
                   {open && (
                     <div className="divide-y divide-surface-border p-0.5 animate-in fade-in duration-150">
                       {weekLessons.map(l => {
-                        const isLastSession = l.status !== 'cancelled' && l.sessionNumber === l.totalSessionsInPackage;
-                        const isUnpaidLastSession = isLastSession && l.paymentStatus !== 'paid';
+                        const isLastSession = normTok21(l.status) !== 'cancelled' && money21(l.sessionNumber) > 0 && money21(l.sessionNumber) === money21(l.totalSessionsInPackage);
+                        // Team12: a future scheduled / exempted last
+                        // session showed the urgent unpaid warning
+                        // (the KPI above already requires completed).
+                        const isUnpaidLastSession = isLastSession && normTok21(l.status) === 'completed' && normTok21(l.paymentStatus) !== 'paid' && normTok21(l.paymentStatus) !== 'exempted';
 
                         return (
                           <div 
@@ -756,14 +855,14 @@ export const ReportsView: React.FC = () => {
                                 </span>
 
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-soft text-primary border border-primary-border font-mono">
-                                  {_t('حصة', 'Session', 'Sitzung')} {l.sessionNumber}/{l.totalSessionsInPackage}
+                                  {_t('حصة', 'Session', 'Sitzung')} {money21(l.sessionNumber)}/{money21(l.totalSessionsInPackage)}
                                 </span>
 
-                                {l.status === 'completed' ? (
+                                {normTok21(l.status) === 'completed' ? (
                                   <span className="text-[9px] font-bold text-primary bg-primary-soft px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-primary-border/40">
                                     <CheckCircle2 className="w-2.5 h-2.5" /> {_t('مكتملة', 'Completed', 'Absolviert')}
                                   </span>
-                                ) : l.status === 'cancelled' ? (
+                                ) : normTok21(l.status) === 'cancelled' ? (
                                   <span className="text-[9px] font-bold text-text-muted bg-surface-hover px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-surface-border">
                                     <Clock className="w-2.5 h-2.5" /> {_t('ملغاة', 'Cancelled', 'Abgesagt')}
                                   </span>
@@ -787,29 +886,29 @@ export const ReportsView: React.FC = () => {
                                 <span>•</span>
                                 <span>{l.grade}</span>
                                 <span>•</span>
-                                <span>{l.type === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('حضوري', 'In-Person', 'Vor Ort')}</span>
+                                <span>{normTok21(l.type) === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('حضوري', 'In-Person', 'Vor Ort')}</span>
                               </div>
                             </div>
 
                             {/* Right: Payment collected status & action */}
                             <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
                               <div className="text-right">
-                                {l.paymentStatus === 'paid' ? (
+                                {normTok21(l.paymentStatus) === 'paid' ? (
                                   <div>
                                     <span className="font-bold font-mono text-xs text-primary">
-                                      +{l.amountPaid || l.amountDue} {profile.currency}
+                                      +{money21(l.amountPaid) || money21(l.amountDue)} {profile.currency}
                                     </span>
                                     <span className="block text-[9px] font-bold text-primary uppercase">
                                       ✓ {_t('تم السداد', 'Paid', 'Bezahlt')}
                                     </span>
                                   </div>
-                                ) : l.paymentStatus === 'partial' ? (
+                                ) : normTok21(l.paymentStatus) === 'partial' ? (
                                   <div>
                                     <span className="font-bold font-mono text-xs text-primary">
-                                      +{l.amountPaid} {profile.currency}
+                                      +{money21(l.amountPaid)} {profile.currency}
                                     </span>
                                     <span className="block text-[9px] font-bold text-text-muted uppercase">
-                                      {_t('سداد جزئي', 'Partial', 'Teilweise')} ({l.amountDue - (l.amountPaid || 0)} {_t('متبقي', 'due', 'offen')})
+                                      {_t('سداد جزئي', 'Partial', 'Teilweise')} ({l.amountDue - (money21(l.amountPaid))} {_t('متبقي', 'due', 'offen')})
                                     </span>
                                   </div>
                                 ) : (
@@ -818,14 +917,15 @@ export const ReportsView: React.FC = () => {
                                       0 {profile.currency}
                                     </span>
                                     <span className="block text-[9px] font-bold text-text-muted uppercase">
-                                      ⚠️ {_t('غير مسدد', 'Unpaid', 'Offen')} ({l.amountDue} {profile.currency})
+                                      ⚠️ {_t('غير مسدد', 'Unpaid', 'Offen')} ({money21(l.amountDue)} {profile.currency})
                                     </span>
                                   </div>
                                 )}
                               </div>
 
                               {/* Action Button to mark paid quickly */}
-                              {l.paymentStatus !== 'paid' && l.status !== 'cancelled'
+                              {normTok21(l.paymentStatus) !== 'paid' && normTok21(l.paymentStatus) !== 'exempted' && normTok21(l.status) !== 'cancelled'
+                                && normalizeDateToISO(l.date || '') !== ''
                                 && !(normalizeDateToISO(l.date || '') > formatLocalDate()) && (
                                 <button
                                   onClick={(e) => handleMarkAsPaid(e, l)}

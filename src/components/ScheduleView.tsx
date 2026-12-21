@@ -30,6 +30,43 @@ import { patchZoomMeetingForLessonReschedule } from '../services/zoomService';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from '../utils/exportUtils';
 
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isDeletedRecord21 = isGone21; // R32: ICS tombstone = gone row
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
+
 export const SCHEDULE_ICS_TIMEZONE = ICS_TIMEZONE;
 
 /**
@@ -49,24 +86,27 @@ export function buildTutoringLessonIcsEvent(params: {
   const l = params.lesson;
   // Review19 #31: a soft-deleted lesson must not resurrect in the
   // exported calendar (cancelled already returned null).
-  if (l.deleted || l.status === 'cancelled') return null;
+  if (isDeletedRecord21(l) || normTok21(l.status) === 'cancelled') return null; // R23R23
   // Review21: an impossible/dateless lesson exported NaNNaN DTSTART
   // and corrupted the whole .ics import — skip it instead.
   if (!normalizeDateToISO(l.date || '')) return null;
 
   // Review16 #17: 12-hour stored times ("5:00 PM") must export as 170000,
   // not "500 PM00" with a NaN DTEND.
-  const { startDT, endDT } = icsDateTimeRange(l.date, l.time, l.durationMinutes || 60);
+  const { startDT, endDT } = icsDateTimeRange(l.date, l.time, money21(l.durationMinutes) || 60);
+  // Review23 round5: corrupt/missing time -> empty pair; skip the
+  // event instead of exporting an invented 17:00 with alarms.
+  if (!startDT || !endDT) return null;
 
   const lines: string[] = [
     'BEGIN:VEVENT',
-    `UID:lesson_${l.id}@teacherassistant`,
+    `UID:lesson_${String(l.id).trim()}@teacherassistant`, // R35 padded id
     // calendar #10: advancing SEQUENCE (from updatedAt, like the
     // monthly export) so a re-imported reschedule is not ignored.
-    `SEQUENCE:${Number.isFinite(Number((l as any).updatedAt || 0)) ? Math.max(0, Math.floor(Number((l as any).updatedAt || 0) / 1000)) : 0}`,
+    `SEQUENCE:${Number.isFinite(Number((l as any).updatedAt || 0)) ? Math.min(Math.floor(Date.now() / 1000), Math.max(0, Math.floor(Number((l as any).updatedAt || 0) / 1000))) : 0}`, // R35 future stamp poisoned SEQUENCE forever
     `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
     `SUMMARY:${escapeIcsText(`🇩🇪 German - ${params.groupName} (${params.grade})`)}`,
-    `DESCRIPTION:${escapeIcsText(`Lesson ${l.sessionNumber || 1}/${l.totalSessionsInPackage || 8} - Type: ${(l.type || '').toUpperCase()}`)}`,
+    `DESCRIPTION:${escapeIcsText(`Lesson ${money21(l.sessionNumber) || 1}/${money21(l.totalSessionsInPackage) || 8} - Type: ${normTok21(l.type).toUpperCase()}`)}`,
     `DTSTART;TZID=${SCHEDULE_ICS_TIMEZONE}:${startDT}`,
     `DTEND;TZID=${SCHEDULE_ICS_TIMEZONE}:${endDT}`
   ];
@@ -98,11 +138,12 @@ export function buildTutoringLessonIcsEvent(params: {
  */
 export function mergeExportLessons(explicit: Lesson[], projected: Lesson[]): Lesson[] {
   const byId = new Map<string, Lesson>();
-  for (const l of explicit || []) if (l && l.id) byId.set(l.id, l);
-  for (const l of projected || []) if (l && l.id && !byId.has(l.id)) byId.set(l.id, l);
+  const trimId21 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+  for (const l of explicit || []) if (l && trimId21(l.id) && !byId.has(trimId21(l.id))) byId.set(trimId21(l.id), l); // R32 padded dup
+  for (const l of projected || []) if (l && trimId21(l.id) && !byId.has(trimId21(l.id))) byId.set(trimId21(l.id), l);
   // Review19 #31: deleted rows stay in the map only as tombstones
   // suppressing their projected twin — they never export themselves.
-  return Array.from(byId.values()).filter((l) => !l.deleted);
+  return Array.from(byId.values()).filter((l) => !isDeletedRecord21(l) && normTok21(l.status) !== 'cancelled'); // R35 ملغاة twin suppresses projected, never exports
 }
 
 export const ScheduleView: React.FC = () => {
@@ -226,7 +267,7 @@ export const ScheduleView: React.FC = () => {
   const conflictsMap = useMemo(() => {
     const map: Record<string, Lesson[]> = {};
     activeLessons.forEach((l) => {
-      if (l.status === 'cancelled' || l.status === 'completed') return;
+      if (normTok21(l.status) === 'cancelled' || normTok21(l.status) === 'completed') return;
       const key = `${l.date}_${l.time}`;
       if (!map[key]) map[key] = [];
       map[key].push(l);
@@ -237,7 +278,7 @@ export const ScheduleView: React.FC = () => {
   const allConflicts = useMemo(() => {
     const conflicts: string[] = [];
     // Only active, uncompleted, non-cancelled sessions participate in schedule conflicts
-    const activeUnfinished = activeLessons.filter(l => l.status !== 'cancelled' && l.status !== 'completed');
+    const activeUnfinished = activeLessons.filter(l => normTok21(l.status) !== 'cancelled' && normTok21(l.status) !== 'completed');
     
     // Group by date first to avoid O(N^2) across the entire dataset
     const lessonsByDate: Record<string, Lesson[]> = {};
@@ -265,22 +306,22 @@ export const ScheduleView: React.FC = () => {
 
   const hasConflict = (lessonId: string) => {
     const target = activeLessons.find(l => l.id === lessonId);
-    if (!target || target.status === 'completed' || target.status === 'cancelled') return false;
+    if (!target || normTok21(target.status) === 'completed' || normTok21(target.status) === 'cancelled') return false;
     return allConflicts.includes(lessonId);
   };
 
   const getConflictingLessonsForLesson = (lesson: Lesson) => {
-    if (lesson.status === 'cancelled' || lesson.status === 'completed') return [];
-    return dayLessons.filter(l => l.id !== lesson.id && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlapIncludingSameGroup(lesson, l));
+    if (normTok21(lesson.status) === 'cancelled' || normTok21(lesson.status) === 'completed') return [];
+    return dayLessons.filter(l => l.id !== lesson.id && normTok21(l.status) !== 'cancelled' && normTok21(l.status) !== 'completed' && checkOverlapIncludingSameGroup(lesson, l));
   };
 
   const findConflictingLesson = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number, targetGroupId?: string) => {
-    const dummy = { id: 'dummy', date, time, durationMinutes: durationMinutes || 60, groupId: targetGroupId };
+    const dummy = { id: 'dummy', date, time, durationMinutes: money21(durationMinutes) || 60, groupId: targetGroupId };
     // Review21: rescheduling onto the SAME group's overlapping (or
     // exact-slot) lesson is a real double-booking — plain
     // checkOverlap exempted every same-group pair.
-    const conflictsWith = (l: Lesson) => l.id !== excludeLessonId && !l.deleted
-      && l.status !== 'cancelled' && l.status !== 'completed'
+    const conflictsWith = (l: Lesson) => l.id !== excludeLessonId && !isGone21(l)
+      && normTok21(l.status) !== 'cancelled' && normTok21(l.status) !== 'completed'
       && (checkOverlapIncludingSameGroup(dummy, l)
         || Boolean(targetGroupId && l.groupId === targetGroupId
           && (normalizeDateToISO(l.date) || l.date) === (normalizeDateToISO(date) || date)
@@ -322,7 +363,7 @@ export const ScheduleView: React.FC = () => {
 
   // Specific conflicts for the currently selected day only
   const selectedDayConflicts = useMemo(() => {
-    return dayLessons.filter((l) => l.status !== 'cancelled' && l.status !== 'completed' && allConflicts.includes(l.id));
+    return dayLessons.filter((l) => normTok21(l.status) !== 'cancelled' && normTok21(l.status) !== 'completed' && allConflicts.includes(l.id));
   }, [dayLessons, allConflicts]);
 
   // Exact conflicting pairs for the selected day
@@ -331,8 +372,8 @@ export const ScheduleView: React.FC = () => {
     for (let i = 0; i < dayLessons.length; i++) {
       for (let j = i + 1; j < dayLessons.length; j++) {
         if (
-          dayLessons[i].status !== 'cancelled' && dayLessons[i].status !== 'completed' &&
-          dayLessons[j].status !== 'cancelled' && dayLessons[j].status !== 'completed' &&
+          normTok21(dayLessons[i].status) !== 'cancelled' && normTok21(dayLessons[i].status) !== 'completed' &&
+          normTok21(dayLessons[j].status) !== 'cancelled' && normTok21(dayLessons[j].status) !== 'completed' &&
           checkOverlapIncludingSameGroup(dayLessons[i], dayLessons[j])
         ) {
           pairs.push({ lessonA: dayLessons[i], lessonB: dayLessons[j] });
@@ -453,7 +494,12 @@ export const ScheduleView: React.FC = () => {
     // inside Zoom itself — same meeting, same join link, never a new meeting.
     // The session is resolved from the lesson's ORIGINAL slot (before the move).
     let zoomWarning = '';
-    if (dateChanged || timeChanged) {
+    // Team10 2026-12-21: correcting the date of a cancelled/completed
+    // lesson is a record edit — never move the group's Zoom meeting
+    // for it (the executor already refuses rescheduling those).
+    if ((dateChanged || timeChanged)
+      && normTok21(lessonBefore.status) !== 'cancelled'
+      && normTok21(lessonBefore.status) !== 'completed') {
       const targetGroup = groups.find(g => g.id === lessonBefore.groupId)
         || (lessonBefore.groupName
           ? groups.find(g => g.name && g.name.trim().toLowerCase() === lessonBefore.groupName!.trim().toLowerCase())
@@ -473,7 +519,7 @@ export const ScheduleView: React.FC = () => {
             newDate,
             newTime,
             // X-P1-12: the lesson's real duration, never an assumed 60 minutes.
-            durationMinutes: lessonBefore.durationMinutes || targetGroup?.lessonDurationMinutes || 60,
+            durationMinutes: money21(lessonBefore.durationMinutes) || money21(targetGroup?.lessonDurationMinutes) || 60,
             timezone: session.timezone,
             originalDate: lessonBefore.date,
             originalTime: lessonBefore.time
@@ -508,11 +554,11 @@ export const ScheduleView: React.FC = () => {
       : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = targetGroup
-      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id)
+      ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id)
       : [];
 
     const targetStudent = students.find(s =>
-      !s.deleted && s.status !== 'archived' && (
+      !isGone21(s) && !isArchived21(s) && (
         (targetLesson.studentId && s.id === targetLesson.studentId) ||
         (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
       )
@@ -551,11 +597,11 @@ export const ScheduleView: React.FC = () => {
       : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = targetGroup
-      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id)
+      ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id)
       : [];
 
     const targetStudent = students.find(s =>
-      !s.deleted && s.status !== 'archived' && (
+      !isGone21(s) && !isArchived21(s) && (
         (targetLesson.studentId && s.id === targetLesson.studentId) ||
         (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
       )
@@ -1231,8 +1277,8 @@ export const ScheduleView: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5 sm:gap-2 items-start">
               {dayLessons.map((lesson) => {
-                const isCompleted = lesson.status === 'completed';
-                const isCancelled = lesson.status === 'cancelled';
+                const isCompleted = normTok21(lesson.status) === 'completed';
+                const isCancelled = normTok21(lesson.status) === 'cancelled';
                 const conflict = !isCompleted && !isCancelled && hasConflict(lesson.id);
 
                 return (
@@ -1322,7 +1368,7 @@ export const ScheduleView: React.FC = () => {
                               title={
                                 (() => {
                                   const targetGroup = lesson.groupId ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId.trim().toLowerCase())) : undefined;
-                                  const groupSts = targetGroup ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id) : [];
+                                  const groupSts = targetGroup ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id) : [];
                                   return groupSts.length > 1 ? _t('فتح مجموعة الواتساب / اختيار ولي الأمر', 'Open WhatsApp Group / Select Parent', 'WhatsApp-Gruppe / Elternteil auswählen') : _t('إرسال واتساب لولي الأمر', 'Send WhatsApp to Parent', 'WhatsApp an Eltern senden');
                                 })()
                               }
@@ -1334,7 +1380,7 @@ export const ScheduleView: React.FC = () => {
 
                             {(() => {
                               const targetGroup = lesson.groupId ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId.trim().toLowerCase())) : undefined;
-                              const groupSts = targetGroup ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id) : [];
+                              const groupSts = targetGroup ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id) : [];
                               if (groupSts.length > 1) {
                                 return (
                                   <button
@@ -1407,29 +1453,29 @@ export const ScheduleView: React.FC = () => {
                               groupWeeklySessions
                             });
                             const showSlotWarn =
-                              zoomStatus.status === 'needs_update' || zoomStatus.status === 'error';
+                              normTok21(zoomStatus.status) === 'needs_update' || normTok21(zoomStatus.status) === 'error';
                             return (
                               <span
                                 className={`text-[9.5px] sm:text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0 border ${
-                                  zoomStatus.status === 'error'
+                                  normTok21(zoomStatus.status) === 'error'
                                     ? 'text-rose-700 dark:text-rose-300 bg-rose-500/10 border-rose-500/30'
-                                    : zoomStatus.status === 'needs_update'
+                                    : normTok21(zoomStatus.status) === 'needs_update'
                                     ? 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/30'
                                     : 'text-primary bg-primary-soft dark:bg-primary-soft/80 border-primary-border/60'
                                 }`}
                                 title={
-                                  zoomStatus.status === 'error'
+                                  normTok21(zoomStatus.status) === 'error'
                                     ? _t('خطأ في مزامنة Zoom لهذه الحصة', 'Zoom sync error for this slot', 'Zoom-Synchronisierungsfehler für diesen Termin')
-                                    : zoomStatus.status === 'needs_update'
+                                    : normTok21(zoomStatus.status) === 'needs_update'
                                     ? _t('اجتماع Zoom لهذه الحصة يحتاج تحديث', 'Zoom meeting needs update for this slot', 'Zoom-Meeting für diesen Termin muss aktualisiert werden')
                                     : undefined
                                 }
                               >
                                 {showSlotWarn ? <AlertTriangle className="w-3 h-3" /> : <Video className="w-3 h-3" />}
                                 <span>
-                                  {zoomStatus.status === 'error'
+                                  {normTok21(zoomStatus.status) === 'error'
                                     ? _t('خطأ Zoom', 'Zoom Error', 'Zoom-Fehler')
-                                    : zoomStatus.status === 'needs_update'
+                                    : normTok21(zoomStatus.status) === 'needs_update'
                                     ? _t('تحديث Zoom', 'Update Zoom', 'Zoom aktualisieren')
                                     : t('next_action_online')}
                                 </span>
@@ -1451,11 +1497,11 @@ export const ScheduleView: React.FC = () => {
                           )}
 
                           {/* Session Progress */}
-                          {(lesson.totalSessionsInPackage && lesson.totalSessionsInPackage > 1) ? (
+                          {(money21(lesson.totalSessionsInPackage) > 1) ? (
                             <>
                               <span className="text-text-muted/40 text-[10px]">•</span>
                               <span className="text-[11px] font-bold text-primary">
-                                Session {lesson.sessionNumber}/{lesson.totalSessionsInPackage}
+                                Session {money21(lesson.sessionNumber) || 1}/{money21(lesson.totalSessionsInPackage)}
                               </span>
                             </>
                           ) : null}
