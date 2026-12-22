@@ -213,7 +213,9 @@ async function main() {
   __resetGrainServerVaultForTesting();
 
   // 11) Delta merge: whitespace/object ids do not collapse records;
-  // ack ids are strings only; duplicate slices are inconsistent.
+  // R46: numeric ids coerce to their string form consistently
+  // (records/tombstones/events/acks), object/blank ids drop;
+  // duplicate slices are inconsistent.
   const merged = mergeResponseDeltas([{
     records: {
       lessons: [
@@ -228,10 +230,10 @@ async function main() {
     syncEvents: [{ id: 7 }, { id: 'ev1' }],
   }] as any);
   assert.deepEqual((merged.records as any).lessons.map((r: any) => r.id), ['l1']);
-  assert.deepEqual(merged.appliedEventIds, ['e1']);
+  assert.deepEqual(merged.appliedEventIds, ['e1', '42']);
   assert.deepEqual(merged.deferredRecordIds, ['l9']);
   assert.equal(merged.purgedRecords?.length, 1);
-  assert.equal(merged.syncEvents?.length, 1);
+  assert.equal(merged.syncEvents?.length, 2); // numeric event id 7 -> '7' kept (R46)
   const dupSlices = assessChunkedResponseCompleteness([
     { chunk: { index: 0, total: 2 }, exchangeId: 'x' },
     { chunk: { index: 1, total: 2 }, exchangeId: 'x' },

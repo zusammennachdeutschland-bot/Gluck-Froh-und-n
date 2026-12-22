@@ -63,9 +63,12 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 // 2) Legacy archived:true honoured across students/portal surfaces.
 {
   const hook = read('../hooks/useParentPortalSnapshotPublisher.ts');
-  assert.ok(hook.includes("student.deleted || student.status === 'archived' || (student as any).archived === true"),
+  // Pin updated (R38): isPortalStudentGoneRecord covers deleted +
+  // status-archived + legacy archived flag in every spelling,
+  // stronger than the three raw comparisons it replaced.
+  assert.ok(hook.includes("if (isPortalStudentGoneRecord(student))"),
     'publisher sweep revokes legacy-archived students');
-  assert.ok(hook.includes("currentStudent.status === 'archived' || (currentStudent as any).archived === true"),
+  assert.ok(hook.includes("isPortalStudentGoneRecord(currentStudent)"),
     'mid-pass recheck honours legacy flag');
   const svc = read('../services/parentPortalSnapshotPublisher.ts');
   // Pin updated (Round34): archivedFlag34/goneFlag34 cover every

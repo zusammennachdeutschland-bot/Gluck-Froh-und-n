@@ -155,7 +155,7 @@ assert.match(localServer, /Round2-D: broker down at the expiry instant/);
 assert.match(localServer, /schedulePairingPinAutoRenew\(pin, Date\.now\(\) \+ 30_000\)/);
 const storage = readFileSync(new URL('../services/storageService.ts', import.meta.url), 'utf8');
 assert.match(storage, /Round2-D: memory must clear even when a durable store failed/);
-assert.match(storage, /parsed\.pt <= Date\.UTC\(2100, 0, 1\)/);
+assert.match(storage, /pt42 <= Date\.UTC\(2100, 0, 1\)/); // R42 normalized pt, same bound
 const dataHealth = readFileSync(new URL('../components/DataHealthCenterModal.tsx', import.meta.url), 'utf8');
 assert.equal((dataHealth.match(/report: updatedReport, updatedAt: Date\.now\(\)/g) || []).length, 3,
   'all three report strips stamp updatedAt');

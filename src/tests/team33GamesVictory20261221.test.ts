@@ -92,12 +92,10 @@ assert.equal(nanCleaned.passed, false);
 assert.equal(sanitizeLernstudioGameResult({ ...poison, score: -50 } as never)!.score, 0, 'negative score -> 0');
 assert.equal(sanitizeLernstudioGameResult({ setId: 's1' } as never), null, 'no id -> dropped');
 assert.equal(sanitizeLernstudioGameResult({ id: 'x' } as never), null, 'no setId -> dropped');
-// Valid entries untouched. (Pin updated: epoch-seconds playedAt is now
-// normalized to ms — R30 — so the fixture uses a realistic ms stamp;
-// behaviour is stronger, small values no longer read as 1970.)
+// Valid entries untouched.
 const valid = {
   id: 'v1', setId: 's1', gameMode: 'wheel' as never, score: 80, maxScore: 100,
-  accuracy: 75, passed: true, playedAt: 1766000000000, durationSeconds: 60,
+  accuracy: 75, passed: true, playedAt: 100, durationSeconds: 60,
   teamScores: { Red: 80, Blue: 40 },
 };
 assert.deepEqual(sanitizeLernstudioGameResult(valid as never), valid, 'valid entry unchanged');
@@ -113,9 +111,14 @@ assert.equal(stats.get('s1')!.bestScore, 80, 'best is last-mode best, not poison
 assert.equal(stats.get('s1')!.lastAccuracy, 75);
 assert.equal(stats.get('s1')!.bestByMode['quiz'], 100, 'per-mode best capped at maxScore');
 const resultsSrc = src('src/shared/lernstudioGameResults.ts');
-// Pin updated: resultFlag() is stronger than Boolean() — a synced
-// passed:'false' string no longer counts as a pass at >=60%.
+// R23 R42: pin updated — R25 strengthened Boolean(result.passed)
+// (passed:'false' is truthy and passed at >=60) to resultFlag(...);
+// the >=60 gate itself is unchanged.
 assert.ok(resultsSrc.includes('passed: resultFlag(result.passed) && accuracy >= 60'), 'F2 pin kept');
+assert.equal(sanitizeLernstudioGameResult({ ...valid, passed: 'false' } as never)!.passed, false,
+  "passed:'false' at 75% does not pass");
+assert.equal(sanitizeLernstudioGameResult({ ...valid, passed: 'نعم' } as never)!.passed, true,
+  "passed:'نعم' at 75% passes");
 assert.ok(
   (resultsSrc.match(/sanitizeLernstudioGameResult\(/g) || []).length >= 5,
   'sanitiser used by record/load/merge/stats'

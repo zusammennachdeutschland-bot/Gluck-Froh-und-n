@@ -27,13 +27,16 @@ eq(parseHumanNumber('500'), 500, 'plain unchanged');
 eq(parseHumanNumber('1,500'), 1500, 'comma thousands unchanged');
 
 // 2. Unknown frequency advances monthly, never same-date/daily.
-eq(advanceDueDateByFrequency('2026-01-15', 'biweekly'), '2026-02-15', 'unknown freq monthly');
+// R40 stale-pin fix: biweekly/quarterly are KNOWN frequencies since
+// R39 (+14d / +3mo) — the R2 pins read them as unknown-monthly.
+eq(advanceDueDateByFrequency('2026-01-15', 'biweekly'), '2026-01-29', 'biweekly +14d (R39)');
+eq(advanceDueDateByFrequency('2026-01-15', 'junk'), '2026-02-15', 'unknown freq monthly');
 eq(advanceDueDateByFrequency('2026-01-31', 'junk', 31), '2026-02-28', 'unknown freq clamp');
 eq(advanceDueDateByFrequency('2026-01-15', 'weekly'), '2026-01-22', 'weekly unchanged');
 {
   const r = computeRecurringCatchUp('2026-12-01', '2026-12-21', 'quarterly' as any, 100);
-  eq(r.skippedPeriods, [], 'unknown freq mints no daily skipped debt');
-  eq(r.nextDueDate, '2027-01-01', 'unknown freq catch-up monthly');
+  eq(r.skippedPeriods, [], 'quarterly mints no daily skipped debt');
+  eq(r.nextDueDate, '2027-03-01', 'quarterly catch-up +3mo (R39)');
   const bad = computeRecurringCatchUp('2026-10-01', '2026-12-21', 'monthly', NaN);
   ok(bad.skippedPeriods.every(s => s.amount === 0), 'NaN skipped amount sanitized');
   const neg = computeRecurringCatchUp('2026-10-01', '2026-12-21', 'monthly', -100);

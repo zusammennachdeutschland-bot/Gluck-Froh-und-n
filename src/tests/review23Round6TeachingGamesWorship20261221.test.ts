@@ -37,7 +37,8 @@ const check = (name: string, fn: () => void) => {
 check('homework deadline strict ISO + reopen junk', () => {
   assert.equal(getHomeworkCloseAtMs({ deadline: '2026-02-31T10:00:00Z' }), null);
   assert.equal(getHomeworkCloseAtMs({ deadline: '2026-01-01T25:00:00Z' }), null);
-  assert.equal(getHomeworkCloseAtMs({ deadline: 'March 3 2026' }), null);
+  // R45 supersedes: month-name dates parse as Cairo end-of-day, never server-local.
+  assert.equal(getHomeworkCloseAtMs({ deadline: 'March 3 2026' }), getHomeworkCloseAtMs({ deadline: '2026-03-03' }));
   assert.equal(homeworkDeadlineToCairoDateInput('2026-02-31T10:00:00Z'), '');
   const iso = getHomeworkCloseAtMs({ deadline: '2026-12-21T10:00:00Z' });
   assert.equal(iso, Date.parse('2026-12-21T10:00:00Z'));

@@ -60,7 +60,9 @@ eq(/dueCycles\.reduce\(\(sum, item\)/.test(widgetSrc), false,
 // collectable — DesktopSidebar/FinanceView filter amountDue > 0,
 // BottomNav badged it forever.
 const navSrc = readFileSync(new URL('../components/BottomNav.tsx', import.meta.url), 'utf8');
-eq(navSrc.includes("dueCycles.filter((c) => (Number(c.amountDue) || 0) > 0)"), true,
+// Pin updated (R37): parseHumanNumber reads string/Arabic amounts,
+// 0/boolean never counts; ids trimmed + deduped — stronger.
+eq(navSrc.includes("dueCycles.filter((c) => parseHumanNumber(c.amountDue) > 0)"), true,
   'dock due badge ignores 0-amount cycles');
 // Smart summary late-student count likewise.
 const smartSrc = readFileSync(new URL('../components/SmartDailySummaryWidget.tsx', import.meta.url), 'utf8');

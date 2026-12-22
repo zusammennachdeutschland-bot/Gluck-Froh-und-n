@@ -98,8 +98,10 @@ assert.equal(sanitizeIntegrationSyncState([1, 2]), undefined);
 
 // Grain card cache: non-array recordingIds must not throw.
 // Integrator: Team27 JSON-encoded the key ('::'/'+' joins collided
-// across lesson/id splits); non-array ids still degrade to [].
-assert.equal(buildGrainCardCacheKey('l1', 'rec1' as any), '["l1",[]]');
+// across lesson/id splits); R45: a single non-array id is treated as
+// [id] (same key as the array form), never a throw.
+assert.equal(buildGrainCardCacheKey('l1', 'rec1' as any), '["l1",["rec1"]]');
+assert.equal(buildGrainCardCacheKey('l1', 'rec1' as any), buildGrainCardCacheKey('l1', ['rec1']));
 assert.equal(getCachedGrainCard('l1', 'rec1' as any), null);
 assert.equal(getCachedGrainCard('l1', null as any), null);
 

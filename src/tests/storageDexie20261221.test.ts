@@ -158,7 +158,12 @@ async function main(): Promise<void> {
   const notifSrc = readFileSync('src/services/notificationService.ts', 'utf8');
   assert.match(notifSrc, /saveWebScheduledNotifications\(sortedWebBatch\)/);
   assert.match(notifSrc, /dexieCacheDeleteWithTombstone\(WEB_SCHEDULED_NOTIFS_KEY\)/);
-  assert.doesNotMatch(notifSrc, /localStorage\.getItem\(WEB_SCHEDULED_NOTIFS_KEY\)/);
+  // Load goes through Dexie migration; the only localStorage
+  // read is read-back verification of the no-IndexedDB
+  // fallback write (sole copy then, must verify).
+  assert.match(notifSrc, /migrateLocalStorageJsonToDexie\(WEB_SCHEDULED_NOTIFS_KEY\)/);
+  assert.equal((notifSrc.match(/localStorage\.getItem\(WEB_SCHEDULED_NOTIFS_KEY\)/g) || []).length, 1);
+  assert.match(notifSrc, /fallbackSaved = localStorage\.getItem\(WEB_SCHEDULED_NOTIFS_KEY\) === serialized/);
   const weatherSrc = readFileSync('src/services/worship/weather.ts', 'utf8');
   assert.doesNotMatch(weatherSrc, /localStorage\?\.setItem\(CACHE_PREFIX/);
   // Boody soul/memory/tasks stay localStorage until Team 1 adopts the

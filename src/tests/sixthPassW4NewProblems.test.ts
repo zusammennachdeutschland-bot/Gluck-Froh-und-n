@@ -354,7 +354,9 @@ async function main() {
   // ========================================================================
   await check('G6: all three report filenames append formatLocalTimeCompact()', () => {
     const src = readSrc('components/ArabicParentReportModal.tsx');
-    assert.ok(src.includes('formatLocalTimeCompact }'), 'helper must be imported');
+    // Pin updated: normalizeDateToISO joined the same import after
+    // formatLocalTimeCompact, so it is no longer the last specifier.
+    assert.ok(/import \{[^}]*\bformatLocalTimeCompact\b[^}]*\} from '\.\.\/utils\/timeUtils'/.test(src), 'helper must be imported');
     assert.ok(src.includes('Student_Report_${activeStudent?.name || \'Student\'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt'), 'student report filename has time');
     assert.ok(src.includes('Group_Report_${lesson.groupName || lesson.title || \'Group\'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt'), 'group report filename has time');
     assert.ok(src.includes('Parent_Report_${activeStudent?.name || \'Student\'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt'), 'parent report filename has time');
