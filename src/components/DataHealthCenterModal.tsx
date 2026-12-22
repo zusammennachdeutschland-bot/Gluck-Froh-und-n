@@ -11,6 +11,8 @@ import { addPrunedLessonIds } from '../services/lessonCleanupService';
 import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards'; // R33 variant tombstones
 const trimId33 = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
 const isScheduled33 = (v: unknown): boolean => ['scheduled', 'مجدولة', 'مجدول'].includes(typeof v === 'string' ? v.trim().toLowerCase() : '');
+// R36: أونلاين group without Zoom / حضوري without address unflagged.
+const groupType36 = (v: unknown): string => ({ 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline' } as Record<string,string>)[String(v || '').trim().toLowerCase()] || String(v || '').trim().toLowerCase();
 import { 
   X, CheckCircle2, AlertTriangle, AlertCircle, ChevronRight, Activity, 
   Video, MapPin, RefreshCw, Trash2, Eye, Database, ShieldCheck, 
@@ -415,10 +417,10 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       const hasStandardizedSessionLink = (groupWeeklySessions || []).some(
         (s) => !isDeletedRecord(s) && trimId33(s.groupId) === trimId33(g.id) && Boolean((s.zoomJoinUrl || '').trim())
       );
-      if (g.type === 'online' && !hasStandardizedSessionLink && (!g.zoomLink || g.zoomLink.trim() === '')) {
+      if (groupType36(g.type) === 'online' && !hasStandardizedSessionLink && (!g.zoomLink || g.zoomLink.trim() === '')) {
         groupsWithoutZoomLink.push(g);
       }
-      if (g.type === 'offline' && (!g.address || g.address.trim() === '')) {
+      if (groupType36(g.type) === 'offline' && (!g.address || g.address.trim() === '')) {
         groupsWithoutAddress.push(g);
       }
       

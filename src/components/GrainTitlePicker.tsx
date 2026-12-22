@@ -35,8 +35,24 @@ import {
 // raw start shapes broke trust + pairing while canonical rows worked.
 const trimId = (v: unknown): string =>
   typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
-const normTok = (v: unknown): string =>
-  typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+// R36: Arabic recorded match/slot tokens are the same state
+// (تمت المطابقة تلقائياً automatically_matched, مرتبط بالفعل
+// already_linked, مطابقة قوية strong_match, الجزء الثاني part2) —
+// normTok read them as unknown, so trusted recordings vanished
+// from the report picker while canonical spellings worked.
+const AR_TOK36: Record<string, string> = {
+  'تمت_المطابقة_تلقائياً': 'automatically_matched', 'تمت_المطابقة_تلقائيا': 'automatically_matched',
+  'مطابقة_تلقائية': 'automatically_matched', 'مطابق_تلقائياً': 'automatically_matched',
+  'مرتبط_بالفعل': 'already_linked', 'مرتبط': 'already_linked',
+  'مطابقة_قوية': 'strong_match', 'غير_مرتبط': 'unmatched',
+  'يحتاج_تأكيد': 'needs_confirmation', 'يحتاج_الى_تأكيد': 'needs_confirmation',
+  'غير_متاح': 'inaccessible', 'الجزء_الأول': 'part1', 'الجزء_الاول': 'part1',
+  'جزء_١': 'part1', 'جزء_1': 'part1', 'الجزء_الثاني': 'part2', 'جزء_٢': 'part2', 'جزء_2': 'part2'
+};
+const normTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return AR_TOK36[t] || t;
+};
 const normSlot = (v: unknown): string => normTok(v).replace(/_/g, '');
 const matchIs = (r: GrainDiscoveredRecording, ...want: string[]): boolean =>
   want.includes(normTok(r.matchStatus));
@@ -74,7 +90,7 @@ export function findTrustedGrainRecordingForLesson(
       recs.filter(
         (r) =>
           trimId(r.confirmedLessonId) === trimId(lesson.id) &&
-          !r.cancelledLessonId &&
+          !trimId(r.cancelledLessonId) &&
           matchIs(r, 'already_linked', 'automatically_matched', 'strong_match')
       )
     ) ||
@@ -82,7 +98,7 @@ export function findTrustedGrainRecordingForLesson(
       recs.filter(
         (r) =>
           trimId(r.suggestedLessonId) === trimId(lesson.id) &&
-          !r.cancelledLessonId &&
+          !trimId(r.cancelledLessonId) &&
           matchIs(r, 'automatically_matched', 'strong_match')
       )
     );
@@ -109,7 +125,7 @@ export function isStandardizedSessionRecordingForLesson(
   // split parse read 05:00 / NaN, so the trusted recording never matched.
   if (!/^\d/.test(normalizeDigits(lesson.time.trim()))) return false;
   if (!matchIs(r, 'automatically_matched')) return false;
-  if (r.suggestedLessonId || r.confirmedLessonId) return false;
+  if (trimId(r.suggestedLessonId) || trimId(r.confirmedLessonId)) return false;
   if (trimId(r.matchedGroupId) !== trimId(lesson.groupId) || !trimId(r.matchedSessionId)) return false;
   const startMs = parseRecordingStartMs(r.startDatetime);
   if (!startMs) return false;
@@ -156,12 +172,12 @@ export function findAllPairedGrainRecordings(
   // is now confirmed/suggested for a DIFFERENT lesson or tied to a
   // cancelled lesson — it must not leak into this lesson's report.
   const belongsElsewhere = (r: GrainDiscoveredRecording): boolean =>
-    Boolean(r.cancelledLessonId) ||
+    Boolean(trimId(r.cancelledLessonId)) ||
     Boolean(trimId(r.confirmedLessonId) && trimId(r.confirmedLessonId) !== trimId(lesson.id)) ||
     Boolean(
-      r.suggestedLessonId &&
-        r.suggestedLessonId !== lesson.id &&
-        (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
+      trimId(r.suggestedLessonId) &&
+        trimId(r.suggestedLessonId) !== trimId(lesson.id) &&
+        matchIs(r, 'automatically_matched', 'strong_match')
     );
   // FIX165-I P3-4: slots are only part1|part2, so part 3 shares the
   // 'part2' slot — slot inequality vs the matched recording dropped
@@ -251,8 +267,8 @@ export function resolveGrainPartLinkUrls(input: {
   const { matched, paired, patch } = input;
   const part1Url =
     clean(patch?.recordingLink) ||
-    (matched.detectedPartSlot !== 'part2' ? clean(matched.recordingUrl) : undefined) ||
-    (paired && paired.detectedPartSlot !== 'part2' ? clean(paired.recordingUrl) : undefined);
+    (normSlot(matched.detectedPartSlot) !== 'part2' ? clean(matched.recordingUrl) : undefined) ||
+    (paired && normSlot(paired.detectedPartSlot) !== 'part2' ? clean(paired.recordingUrl) : undefined);
   const part2Url =
     clean(patch?.recordingLink2) ||
     (normSlot(matched.detectedPartSlot) === 'part2' ? clean(matched.recordingUrl) : undefined) ||
@@ -260,7 +276,7 @@ export function resolveGrainPartLinkUrls(input: {
     // not already part 2 — else the same URL filled both slots.
     (paired &&
     (normSlot(paired.detectedPartSlot) === 'part2' ||
-      (!paired.detectedPartSlot && matched.detectedPartSlot !== 'part2'))
+      (!normSlot(paired.detectedPartSlot) && normSlot(matched.detectedPartSlot) !== 'part2'))
       ? clean(paired.recordingUrl)
       : undefined) ||
     clean(input.grainMetaPart2Url);
@@ -298,17 +314,34 @@ export function isGrainPart2PossiblyPending(input: {
   nowMs?: number;
 }): boolean {
   if (input.part2Known) return false;
-  const lessonDur = Number(input.lessonDurationMinutes || 0);
-  const recDur = Number(input.recordingDurationMinutes || 0);
+  // R43: raw Number() — bool durations (1/1) ruled part2 out,
+  // Arabic/negative/Infinity kept the card pending forever.
+  const dur43 = (v: unknown): number => {
+    if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : 0;
+    if (typeof v !== 'string') return 0;
+    const t = v.normalize('NFKC').trim()
+      .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+        (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+    const parsed = /^\d+(\.\d+)?$/.test(t) ? Number(t) : 0;
+    return parsed > 0 ? parsed : 0;
+  };
+  const stamp43 = (v: unknown): number | null => {
+    const parsed = dur43(v);
+    if (parsed > 0) return parsed < 1e11 ? parsed * 1000 : parsed;
+    if (typeof v === 'string' && v.trim()) {
+      const ms = Date.parse(v.normalize('NFKC').trim()
+        .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+          (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))));
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    }
+    return null;
+  };
+  const lessonDur = dur43(input.lessonDurationMinutes);
+  const recDur = dur43(input.recordingDurationMinutes);
   // Time cap: once the lesson (or recording) ended more than the
   // window ago, no part 2 is coming — the card may complete.
-  const nowMs = input.nowMs ?? Date.now();
-  const startMs =
-    input.lessonStartMs && Number.isFinite(input.lessonStartMs)
-      ? input.lessonStartMs
-      : input.recordingStartMs && Number.isFinite(input.recordingStartMs)
-        ? input.recordingStartMs
-        : null;
+  const nowMs = stamp43(input.nowMs) ?? Date.now(); // R43
+  const startMs = stamp43(input.lessonStartMs) ?? stamp43(input.recordingStartMs);
   if (startMs !== null) {
     const durMin = lessonDur || recDur || 60;
     const endedMs = startMs + durMin * 60 * 1000;

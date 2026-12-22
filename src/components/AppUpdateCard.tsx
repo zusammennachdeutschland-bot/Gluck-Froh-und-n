@@ -285,7 +285,13 @@ export default function AppUpdateCard() {
     );
   }
 
-  const currentBuildNumber = Number.parseInt(build, 10);
+  // R43: Arabic/fullwidth build digits parseInt NaN -> build 0.
+  const currentBuildNumber = (() => {
+    const t = String(build ?? '').normalize('NFKC').trim()
+      .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+        (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+    return /^\d+$/.test(t) ? Number(t) : NaN;
+  })();
   const downloadSizeLabel = formatDownloadSize(downloadSizeBytes);
 
   // X-P2-10 progress bar (2026-12-01, Abdo: "البار بتاع التحميل مش بيظهر
@@ -304,8 +310,8 @@ export default function AppUpdateCard() {
     : downloadSizeBytes;
   const effectiveTotalLabel = effectiveTotalBytes !== null ? formatDownloadSize(effectiveTotalBytes) : null;
   const downloadPercent = downloadProgress
-    ? (downloadProgress.percent >= 0
-        ? downloadProgress.percent
+    ? (computeDownloadPercent(downloadProgress.percent, 100) !== null // R43 shape/clamp
+        ? computeDownloadPercent(downloadProgress.percent, 100)
         : computeDownloadPercent(downloadProgress.bytes, effectiveTotalBytes))
     : null;
 

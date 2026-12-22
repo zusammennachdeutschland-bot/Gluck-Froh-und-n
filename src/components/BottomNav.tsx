@@ -7,6 +7,7 @@ import {
   Gamepad2, Video, ShieldCheck, MoonStar, Sparkles
 } from 'lucide-react';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { parseHumanNumber } from '../utils/timeUtils'; // R37 due money
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
@@ -237,7 +238,7 @@ export const BottomNav: React.FC = () => {
   // Review23 round9: a 0-amount cycle (unresolved price) is not
   // collectable — DesktopSidebar/FinanceView filter it, the dock
   // badged it forever.
-  const dueIdsKey = dueCycles.filter((c) => (Number(c.amountDue) || 0) > 0).map((c) => c.id).join('|');
+  const dueIdsKey = [...new Set(dueCycles.filter((c) => parseHumanNumber(c.amountDue) > 0).map((c) => String(c.id ?? '').trim()).filter(Boolean))].join('|'); // R37
 
   useEffect(() => {
     const ids = dueIdsKey ? dueIdsKey.split('|') : [];
@@ -259,7 +260,7 @@ export const BottomNav: React.FC = () => {
 
   const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
     ? 0
-    : dueCycles.filter((c) => (Number(c.amountDue) || 0) > 0 && !seenDueIds.has(c.id)).length;
+    : [...new Set(dueCycles.filter((c) => parseHumanNumber(c.amountDue) > 0).map((c) => String(c.id ?? '').trim()).filter(Boolean))].filter((id) => !seenDueIds.has(id)).length; // R37 dup ids
 
   // Tab definitions dictionary with clean dynamic translation according to active language
   const allTabDefs: Record<string, { label: string; icon: any; badge?: number | null }> = {

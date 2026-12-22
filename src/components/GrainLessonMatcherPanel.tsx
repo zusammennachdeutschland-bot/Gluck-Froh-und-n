@@ -36,6 +36,17 @@ import { normalizeModeToken } from '../services/zoomSessionStandardizer';
 import { useLocalToast } from '../shared/useLocalToast';
 import { parseRecordingStartMs } from '../shared/recordingStartTime';
 
+// R36: Arabic/variant matchStatus + slot spellings classify canonical.
+const normTok36 = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  const ar: Record<string,string> = { 'تمت_المطابقة_تلقائياً':'automatically_matched',
+    'تمت_المطابقة_تلقائيا':'automatically_matched', 'مطابقة_تلقائية':'automatically_matched',
+    'مرتبط_بالفعل':'already_linked', 'غير_مرتبط':'unmatched',
+    'الجزء_الثاني':'part2', 'جزء_٢':'part2', 'جزء_2':'part2' };
+  return ar[t] || t;
+};
+
+
 interface GrainLessonMatcherPanelProps {
   selectedLesson: Lesson;
   lessons: Lesson[];
@@ -317,9 +328,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
       const pairedPart2 = pairedList.find(
         (r) =>
           r.id !== rec.id &&
-          r.pairedRecordingId === rec.id &&
-          r.detectedPartSlot === 'part2' &&
-          r.matchStatus === 'automatically_matched'
+          String(r.pairedRecordingId||'').trim() === String(rec.id||'').trim() &&
+          normTok36(r.detectedPartSlot) === 'part2' &&
+          normTok36(r.matchStatus) === 'automatically_matched'
       );
 
       if (pairedPart2 && !(workingLesson.recordingLink2 || '').trim()) {
@@ -1258,7 +1269,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                           </span>
                         </button>
 
-                        {rec.matchStatus !== 'unmatched' && rec.matchStatus !== 'already_linked' && (
+                        {normTok36(rec.matchStatus) !== 'unmatched' && normTok36(rec.matchStatus) !== 'already_linked' && (
                           <button
                             type="button"
                             onClick={() => handleRejectMatch(rec)}

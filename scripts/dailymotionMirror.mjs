@@ -123,6 +123,7 @@ import {
   isStandardizedMirrorTitle,
   initFirestore,
   normStatusToken,
+  isRemovedFlag as boolishFlag38,
   normalizeRecordingStartDatetime,
   numShape,
   positivePartShape,
@@ -169,11 +170,11 @@ export function resolveMirrorProvider(settingsDoc, { dmEnvPresent = false } = {}
   // claimed by another account (or ownerless with a provider — the
   // runner only ever merges playerId/telegramEnabled, never provider)
   // is ignored and the missing-doc default applies.
-  const owned = settingsDoc && settingsDoc.ownerUid === OWNER_UID;
+  const owned = settingsDoc && String(settingsDoc.ownerUid ?? '').trim() === OWNER_UID;
   const raw = owned && typeof settingsDoc.provider === 'string'
-    ? settingsDoc.provider.trim().toLowerCase()
+    ? settingsDoc.provider.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() // R45
     : '';
-  if (!raw) return dmEnvPresent ? 'dailymotion' : 'youtube';
+  if (!raw) return (dmEnvPresent === true || dmEnvPresent === 1 || (typeof dmEnvPresent === 'string' && ['true','yes','on','1','نعم'].includes(dmEnvPresent.trim().toLowerCase()))) ? 'dailymotion' : 'youtube';
   if (raw === 'youtube' || raw === 'dailymotion' || raw === 'both') return raw;
   throw new Error(
     `Unknown mirror provider in mirror_settings/provider: "${settingsDoc.provider}" (expected "youtube", "dailymotion" or "both")`
@@ -519,7 +520,7 @@ export async function getDmToken({ clientId, clientSecret, fetchImpl = globalThi
     throw new Error('Dailymotion token request returned no access_token');
   }
   if (cache) {
-    const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 1800;
+    const expiresIn = (numShape(data.expires_in) ?? 0) > 0 ? numShape(data.expires_in) : 1800; // R43
     cache.token = token;
     cache.expiresAtMs = Date.now() + Math.min(expiresIn, DM_TOKEN_CACHE_MS / 1000) * 1000;
   }
@@ -682,8 +683,8 @@ export async function getDmProfileId(client) {
   if (envId && typeof envId === 'string' && envId.trim()) return envId.trim();
   const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/me?fields=id`, { method: 'GET' });
   const data = await res.json();
-  const id = data?.id;
-  if (!id || typeof id !== 'string') throw new Error('Dailymotion /v2/me returned no profile id');
+  const id = typeof data?.id === 'string' || typeof data?.id === 'number' ? String(data.id).trim() : '';
+  if (!id) throw new Error('Dailymotion /v2/me returned no profile id'); // R45 numeric id
   return id;
 }
 
@@ -744,8 +745,9 @@ export async function checkDmProcessingOnce(client, videoId) {
   }
   const data = await res.json();
   if (!data || typeof data !== 'object') return 'processing';
-  if (data.published === true || data.status === 'published') return 'processed';
-  if (typeof data.status === 'string' && DM_FAILED_PROCESSING_STATUSES.includes(data.status.toLowerCase())) return 'failed';
+  // R38: published 'true'/'نعم'/1, status ' Published '/fullwidth.
+  if (boolishFlag38(data.published) || normStatusToken(data.status) === 'published') return 'processed';
+  if (DM_FAILED_PROCESSING_STATUSES.includes(normStatusToken(data.status))) return 'failed';
   return 'processing';
 }
 
@@ -784,12 +786,10 @@ export async function resolveDmPlaylistId(client, profileId, title, cache = new 
     });
     const data = await res.json();
     const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
-    const hit = items.find((p) => p?.name === title);
-    if (hit?.id) {
-      cache.set(title, hit.id);
-      return hit.id;
-    }
-    const hasMore = data?.has_more === true || (Array.isArray(data?.list) && data.list.length === 100);
+    const hit = items.find((p) => typeof p?.name === 'string' && p.name.normalize('NFKC').trim() === String(title).normalize('NFKC').trim()); // R43 padded name
+    const hitId45 = typeof hit?.id === 'string' || typeof hit?.id === 'number' ? String(hit.id).trim() : '';
+    if (hitId45) { cache.set(title, hitId45); return hitId45; }
+    const hasMore = boolishFlag38(data?.has_more) || (Array.isArray(data?.list) && data.list.length === 100);
     if (!hasMore) return null;
   }
   return null;
@@ -804,8 +804,9 @@ export async function createDmPlaylist(client, profileId, title, cache = new Map
     body: JSON.stringify({ name: title, private: true })
   });
   const data = await res.json();
-  const id = data?.id || data?.playlist_id;
-  if (!id || typeof id !== 'string') throw new Error('Dailymotion playlist creation returned no id');
+  const rawId45 = data?.id || data?.playlist_id;
+  const id = typeof rawId45 === 'string' || typeof rawId45 === 'number' ? String(rawId45).trim() : '';
+  if (!id) throw new Error('Dailymotion playlist creation returned no id');
   cache.set(title, id);
   return id;
 }
@@ -819,7 +820,7 @@ export async function isDmVideoInPlaylist(client, playlistId, videoId) {
     const data = await res.json();
     const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
     if (items.some((v) => v?.id === videoId)) return true;
-    const hasMore = data?.has_more === true || (Array.isArray(data?.list) && data.list.length === 100);
+    const hasMore = boolishFlag38(data?.has_more) || (Array.isArray(data?.list) && data.list.length === 100);
     if (!hasMore) return false;
   }
   return false;
@@ -991,7 +992,7 @@ export function resolveDmVideoIdFromMirror(mirror) {
 // ---------------------------------------------------------------------------
 
 function requireDmEnv(names) {
-  const missing = names.filter((n) => !process.env[n]);
+  const missing = names.filter((n) => !String(process.env[n] ?? '').trim()); // R44 whitespace-only secret
   if (missing.length) {
     throw new Error(`Missing required env var(s): ${missing.join(', ')}`);
   }
@@ -1150,7 +1151,7 @@ export async function runDailymotionFlow({
 
       let dmVideo = null;
       const existing = mirror?.providers?.dailymotion;
-      if (normStatusToken(existing?.status) === 'uploaded' && typeof existing.videoId === 'string' && existing.videoId) {
+      if (normStatusToken(existing?.status) === 'uploaded' && (typeof existing.videoId === 'string' ? existing.videoId.trim() : existing.videoId)) {
         // Resume: video exists, no re-upload (protects the daily cap).
         dmStep = 'resume/processing-check';
         const state = await checkDmProcessingOnce(client, existing.videoId);

@@ -11,7 +11,13 @@ import zlib from 'zlib';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
-if (!process.env.VERCEL && !process.env.GITHUB_ACTIONS && !process.env.OTA_FORCE) {
+// R43: env 'false'/'0'/'لا' is truthy — publisher ran locally.
+const envFlag43 = (v) => {
+  const t = String(v ?? '').normalize('NFKC').trim().toLowerCase();
+  return t !== '' && !['false', '0', 'no', 'off', 'لا', '٠'].includes(t);
+};
+if (!envFlag43(process.env.VERCEL) && !envFlag43(process.env.GITHUB_ACTIONS)
+  && !envFlag43(process.env.OTA_FORCE)) {
   console.log('[ota] skipped (not a Vercel/GitHub build)');
   process.exit(0);
 }

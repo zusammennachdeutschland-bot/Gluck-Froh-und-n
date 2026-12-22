@@ -66,7 +66,7 @@ import {
 } from '../shared/recordingMirrorCore.js';
 import { parseMirrorSettings } from '../shared/mirrorSettingsCore.js';
 import { normalizeRecordingStartDatetime } from '../shared/recordingStartTime.js';
-import { isHomeworkClosedByDate } from '../shared/homeworkDeadline.js';
+import { isHomeworkClosedByDate, parseHomeworkDateMs } from '../shared/homeworkDeadline.js';
 import { isSafePublicImageUrl } from '../shared/shortLinkSanitizer.js';
 
 const app = express();
@@ -1143,24 +1143,32 @@ function normalizeServerAssignment(hw: any): any {
 // Round30: separator spellings ('needs-update', 'in progress') and US
 // 'canceled' canonicalize like backupEngine does for imported rows.
 const normStatusTok = (v: unknown): string => {
-  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  // R38: fullwidth/ZW spellings ('Ｃｌｏｓｅｄ') slipped the raw fold.
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
+    : '';
   return t === 'canceled' ? 'cancelled' : t;
 };
 
 // Round33: variant flags (deleted:'true', revoked:'yes',
 // isActive:'false') kept deleted/revoked homework open to parents.
+// R38: Arabic-digit/Arabic/fullwidth spellings parity with
+// firebaseAdmin srvFlag (R37) — deleted:'١'/'أيوه' stayed open here.
 const boolishServerFlag = (v: unknown): boolean =>
   v === true || v === 1 ||
-  (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+  ['true', 'yes', 'on', 'y', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(normStatusTok(v));
 const isFalseServerFlag = (v: unknown): boolean =>
   v === false || v === 0 ||
-  (typeof v === 'string' && ['false', 'no', 'off', 'n', '0', 'لا'].includes(v.trim().toLowerCase()));
+  ['false', 'no', 'off', 'n', '0', '٠', 'لا'].includes(normStatusTok(v));
 
 function isServerAssignmentOpen(hw: any): boolean {
   if (!hw || !hw.id) return false;
-  if (boolishServerFlag(hw.deleted) || boolishServerFlag(hw.isDeleted) || boolishServerFlag(hw.revoked)) return false;
+  if (boolishServerFlag(hw.deleted) || boolishServerFlag(hw.isDeleted) || boolishServerFlag(hw.revoked)
+    || boolishServerFlag(hw.archived) || boolishServerFlag(hw.isArchived)) return false;
   if (isFalseServerFlag(hw.isActive)) return false;
-  if (normStatusTok(hw.status) === 'closed' || normStatusTok(hw.status) === 'deleted' || normStatusTok(hw.status) === 'revoked') return false;
+  if (['closed', 'is_closed', 'deleted', 'is_deleted', 'revoked', 'archived', 'is_archived',
+    'مغلق', 'محذوف', 'مؤرشف', 'geschlossen', 'gelöscht', 'archiviert'].includes(normStatusTok(hw.status))) return false;
   // S7-34: shared rule — deadline is a hard close at Africa/Cairo
   // end-of-day; dueDate keeps its 14-day grace. Client uses the same helper.
   if (isHomeworkClosedByDate(hw)) return false;
@@ -1426,9 +1434,14 @@ export function toPublicAssignmentDto(hw: any): any {
     ...(normalized.flowMode ? { flowMode: String(normalized.flowMode) } : {}),
     ...(normalized.blooketMode ? { blooketMode: String(normalized.blooketMode) } : {}),
     maxAttempts: typeof normalized.maxAttempts === 'number' ? normalized.maxAttempts : undefined,
+    // R38: epoch/{seconds} deadline shapes were dropped from the DTO
+    // (player saw no close while the server closed it). Strings pass
+    // through; other shapes canonicalize to the same instant as ISO.
     ...(typeof normalized.deadline === 'string' && normalized.deadline.trim()
       ? { deadline: normalized.deadline.trim() }
-      : {}),
+      : Number.isFinite(parseHomeworkDateMs(normalized.deadline))
+        ? { deadline: new Date(parseHomeworkDateMs(normalized.deadline)).toISOString() }
+        : {}),
     // Review19 #13: the student player applies the SAME
     // isHomeworkClosedByDate rule to this DTO. Carrying `deadline`
     // without `dueDate`/`manualReopenedAt` made a manually reopened
@@ -1436,18 +1449,25 @@ export function toPublicAssignmentDto(hw: any): any {
     // open), and the player marked the link revoked locally.
     ...(typeof normalized.dueDate === 'string' && normalized.dueDate.trim()
       ? { dueDate: normalized.dueDate.trim() }
-      : {}),
-    ...(typeof normalized.manualReopenedAt === 'number' &&
-    Number.isFinite(normalized.manualReopenedAt) &&
-    normalized.manualReopenedAt > 0
-      ? { manualReopenedAt: normalized.manualReopenedAt }
+      : Number.isFinite(parseHomeworkDateMs(normalized.dueDate))
+        ? { dueDate: new Date(parseHomeworkDateMs(normalized.dueDate)).toISOString() }
+        : {}),
+    // R38: string/{seconds}/seconds-epoch reopen stamps canonicalize
+    // to epoch ms; junk drops instead of riding raw.
+    ...(Number.isFinite(parseHomeworkDateMs(normalized.manualReopenedAt)) &&
+    parseHomeworkDateMs(normalized.manualReopenedAt) > 0
+      ? { manualReopenedAt: parseHomeworkDateMs(normalized.manualReopenedAt) }
       : {}),
     ...(typeof normalized.timeLimitMinutes === 'number' &&
     Number.isFinite(normalized.timeLimitMinutes) &&
     normalized.timeLimitMinutes > 0
       ? { timeLimitMinutes: normalized.timeLimitMinutes }
       : {}),
-    allowReplay: typeof normalized.allowReplay === 'boolean' ? normalized.allowReplay : true,
+    // R38: allowReplay:'false'/'لا'/0 served true — replay reopened
+    // after the teacher turned it off. Variant-aware, default on.
+    allowReplay: boolishServerFlag(normalized.allowReplay)
+      ? true
+      : isFalseServerFlag(normalized.allowReplay) ? false : true,
     setSnapshot: sanitizePublicSetSnapshot(normalized.setSnapshot),
     ...(normalized.status ? { status: String(normalized.status) } : {})
   };

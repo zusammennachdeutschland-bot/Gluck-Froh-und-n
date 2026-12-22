@@ -215,7 +215,8 @@ import {
   UPLOADING_STALE_MS,
   markYoutubeUploadRequestTerminal,
   recordYoutubeUploadRequestAttempt,
-  normStatusToken
+  normStatusToken,
+  boolishFlag
 } from './grainMirrorCommon.mjs';
 
 // Dailymotion provider (plain fetch; no heavy deps at import time).
@@ -451,16 +452,14 @@ export function buildYoutubeUploadingMarker(recording, nowIso = new Date().toISO
  * in the nested providers.youtube shape OR the legacy flat shape (docs
  * written before the nested shape existed).
  */
+const artifactId45 = (v) => (typeof v === 'string' ? v.trim()
+  : typeof v === 'number' && Number.isFinite(v) && v !== 0 ? String(v) : ''); // R45 numeric id
 export function isCompleteMirror(doc) {
   if (!doc) return false;
   const nested = doc.providers?.youtube;
-  if (normStatusToken(nested?.status) === 'complete' && typeof nested.videoId === 'string' && nested.videoId.length > 0) return true;
-  if (normStatusToken(nested?.status) === 'complete' && typeof nested.url === 'string' && nested.url.length > 0) return true;
-  return (
-    normStatusToken(doc.status) === 'complete' &&
-    typeof doc.youtubeVideoId === 'string' &&
-    doc.youtubeVideoId.length > 0
-  );
+  if (normStatusToken(nested?.status) === 'complete'
+    && (artifactId45(nested.videoId) || artifactId45(nested.url))) return true;
+  return normStatusToken(doc.status) === 'complete' && Boolean(artifactId45(doc.youtubeVideoId));
 }
 
 export function isIgnoredMirrorProvider(entry) {
@@ -469,12 +468,11 @@ export function isIgnoredMirrorProvider(entry) {
 
 function mirrorProviderHasArtifact(provider, entry, doc) {
   if (!entry || typeof entry !== 'object') {
-    return provider === 'youtube' && typeof doc?.youtubeVideoId === 'string' && !!doc.youtubeVideoId;
+    return provider === 'youtube' && Boolean(artifactId45(doc?.youtubeVideoId));
   }
-  if (provider === 'telegram') return typeof entry.messageId === 'number';
-  return (typeof entry.videoId === 'string' && !!entry.videoId) ||
-    (typeof entry.url === 'string' && !!entry.url) ||
-    (provider === 'youtube' && typeof doc?.youtubeVideoId === 'string' && !!doc.youtubeVideoId);
+  if (provider === 'telegram') return (numShape(entry.messageId) ?? 0) > 0;
+  return Boolean(artifactId45(entry.videoId) || artifactId45(entry.url)
+    || (provider === 'youtube' && artifactId45(doc?.youtubeVideoId))); // R45 whitespace/numeric
 }
 
 /**
@@ -532,7 +530,7 @@ function nonstandardIgnoredAlreadyRecorded(existing) {
   for (const provider of ['youtube', 'dailymotion', 'telegram']) {
     const entry = existing.providers?.[provider];
     if (mirrorProviderHasArtifact(provider, entry, existing)) continue;
-    if (!isIgnoredMirrorProvider(entry) || entry.reason !== 'nonstandard-title') return false;
+    if (!isIgnoredMirrorProvider(entry) || normStatusToken(entry.reason) !== 'nonstandard_title') return false; // R45 reason variant
   }
   return mirrorProviderHasArtifact('youtube', existing.providers?.youtube, existing) ||
     normStatusToken(existing.status) === 'ignored';
@@ -589,7 +587,9 @@ export async function applyStandardizedTitleGate({ db, FieldValue, recordings })
  * floor", which would silently resurrect the whole backlog.
  */
 export function resolveMirrorStartDate(envValue) {
-  const v = String(envValue || '').trim();
+  // R40: Arabic/fullwidth date fell back to constant floor.
+  const v = String(envValue || '').trim().normalize('NFKC')
+    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06f0 ? 0x06f0 : 0x0660)));
   if (/^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))) {
     return v;
   }
@@ -619,7 +619,7 @@ export function applyMirrorStartFloor(recordings, { startDate = MIRROR_START_DAT
   const kept = [];
   const skipped = [];
   for (const rec of recordings || []) {
-    if (rec?.explicitYoutubeRequest || !isBeforeMirrorStart(rec, startDate)) {
+    if (boolishFlag(rec?.explicitYoutubeRequest) || !isBeforeMirrorStart(rec, startDate)) { // R40 'false' bypassed floor
       kept.push(rec);
     } else {
       skipped.push(rec);
@@ -718,7 +718,7 @@ export async function maybeLoadSeededRecordings(
   let lastSeedMs = NaN;
   try {
     const state = await readSeedState(db);
-    lastSeedMs = Date.parse(state.lastSeedAt || '');
+    lastSeedMs = timestampToMs(state.lastSeedAt); // R40 epoch/Arabic/{seconds}
   } catch (err) {
     log(`WARNING: could not read mirror seed state (${sanitizeLogText(err?.message || String(err))}) — seeding anyway`);
   }
@@ -1037,7 +1037,7 @@ export async function runRemovedMirrorRetractionPass({
  * invented into student names for group lessons.
  */
 export function resolvePlaylistMode(raw) {
-  const mode = String(raw ?? '').trim().toLowerCase() || 'group';
+  const mode = String(raw ?? '').normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() || 'group'; // R45 fullwidth
   if (mode === 'group') return 'group';
   if (mode === 'student' || mode === 'both') {
     throw new Error(
@@ -1084,7 +1084,7 @@ function collectErrorText(err) {
 
 function errorStatus(err) {
   const s = err?.code ?? err?.response?.status ?? err?.status;
-  return typeof s === 'string' ? Number.parseInt(s, 10) : s;
+  return numShape(s); // R41 Arabic/fullwidth status read NaN
 }
 
 /**
@@ -1156,8 +1156,10 @@ export function isPlaylistNotFoundError(err) {
 }
 
 /** Remaining uploads for today under the daily budget (never negative). */
-export function dailyBudgetRemaining({ usedToday, budget }) {
-  return Math.max(0, budget - usedToday);
+export function dailyBudgetRemaining({ usedToday, budget } = {}) {
+  const used45 = numShape(usedToday); const budget45 = numShape(budget); // R45 Arabic/string
+  if (budget45 === undefined) return 0;
+  return Math.max(0, Math.floor(budget45) - Math.max(0, Math.floor(used45 ?? 0)));
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,13 +1168,16 @@ export function dailyBudgetRemaining({ usedToday, budget }) {
 
 export function parseArgs(argv) {
   const out = { recordingId: null, dryRun: false, help: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+  for (let i = 0; i < (Array.isArray(argv) ? argv.length : 0); i++) {
+    const a = String(argv[i] ?? '').normalize('NFKC').trim(); // R45
     if (a === '--help' || a === '-h') {
       out.help = true;
-    } else if (a === '--dry-run') {
+    } else if (a === '--dry-run' || a === '--dry-run=true' || a === '--dry-run=1') {
       out.dryRun = true;
+    } else if (a === '--dry-run=false' || a === '--dry-run=0') {
+      out.dryRun = false;
     } else if (a === '--recording-id') {
+      if (out.recordingId !== null) throw new Error('duplicate --recording-id');
       const v = argv[++i];
       if (!v || v.startsWith('--')) throw new Error('--recording-id requires a value');
       // The workflow builds ARGS with the id in single quotes and expands it
@@ -1180,6 +1185,7 @@ export function parseArgs(argv) {
       // Strip surrounding quotes/whitespace — a Grain id never contains them.
       out.recordingId = v.replace(/^['"]+|['"]+$/g, '').trim();
     } else if (a.startsWith('--recording-id=')) {
+      if (out.recordingId !== null) throw new Error('duplicate --recording-id');
       const v = a.slice('--recording-id='.length);
       if (!v) throw new Error('--recording-id requires a value');
       out.recordingId = v.replace(/^['"]+|['"]+$/g, '').trim();
@@ -1236,7 +1242,7 @@ Notes:
 
 export function parseDailyBudget(raw) {
   if (raw === undefined || raw === '') return DEFAULT_DAILY_UPLOAD_BUDGET;
-  const n = Number.parseInt(String(raw), 10);
+  const n = Math.floor(numShape(raw) ?? NaN); // R41 Arabic/fullwidth env threw
   if (!Number.isFinite(n) || n < 1) {
     throw new Error(`Invalid YT_DAILY_UPLOAD_BUDGET: "${raw}" (expected a positive integer)`);
   }
@@ -1245,7 +1251,7 @@ export function parseDailyBudget(raw) {
 
 export function parseProcessTimeoutMs(raw) {
   if (raw === undefined || raw === '') return DEFAULT_PROCESS_TIMEOUT_MS;
-  const n = Number.parseFloat(String(raw));
+  const n = numShape(raw) ?? NaN; // R41
   if (!Number.isFinite(n) || n <= 0) {
     throw new Error(`Invalid YT_PROCESS_TIMEOUT_MINUTES: "${raw}" (expected a positive number)`);
   }
@@ -1445,7 +1451,7 @@ export async function ensureVideoInPlaylist(youtube, groupName, videoId, cache =
 // ---------------------------------------------------------------------------
 
 function requireEnv(names) {
-  const missing = names.filter((n) => !process.env[n]);
+  const missing = names.filter((n) => !String(process.env[n] ?? '').trim()); // R44 whitespace-only secret
   if (missing.length) {
     throw new Error(`Missing required env var(s): ${missing.join(', ')}`);
   }
@@ -1831,12 +1837,12 @@ async function main() {
   }
 
   // ---- Filter + order + parts -------------------------------------------
-  const nonVideo = recordings.filter((r) => r.mediaType !== '' && r.mediaType !== 'video');
+  const nonVideo = recordings.filter((r) => { const m45 = String(r.mediaType || '').normalize('NFKC').trim().toLowerCase(); return m45 !== '' && m45 !== 'video'; });
   for (const r of nonVideo) {
     log(`Skipping non-video recording ${r.id} (media_type=${r.mediaType || 'unknown'})`);
   }
   const eligible = sortOldestFirst(
-    recordings.filter((r) => r.mediaType === '' || r.mediaType === 'video')
+    recordings.filter((r) => { const m45 = String(r.mediaType || '').normalize('NFKC').trim().toLowerCase(); return m45 === '' || m45 === 'video'; })
   );
   // `let`: the live path extends this queue with the P6 mirror-doc seed
   // (recordings older than 48h) after Firestore is up.
@@ -1878,7 +1884,7 @@ async function main() {
   } catch (err) {
     throw new Error(`Could not read mirror_settings/provider: ${sanitizeLogText(err.message)}`);
   }
-  const dmEnvPresent = !!(process.env.DM_CLIENT_ID && process.env.DM_CLIENT_SECRET);
+  const dmEnvPresent = !!(String(process.env.DM_CLIENT_ID || '').trim() && String(process.env.DM_CLIENT_SECRET || '').trim()); // R45
   const provider = resolveMirrorProvider(settingsDoc, { dmEnvPresent });
   log(`Mirror provider: ${provider} (mirror_settings/provider${settingsDoc ? '' : ' — doc missing, using default'})`);
 
@@ -1998,7 +2004,7 @@ async function main() {
     }
   }
 
-  const ytCredsPresent = !!(process.env.YT_CLIENT_ID && process.env.YT_CLIENT_SECRET && process.env.YT_REFRESH_TOKEN);
+  const ytCredsPresent = !!(String(process.env.YT_CLIENT_ID || '').trim() && String(process.env.YT_CLIENT_SECRET || '').trim() && String(process.env.YT_REFRESH_TOKEN || '').trim());
   const dmCredsPresent = dmEnvPresent;
 
   const totals = { done: 0, skippedMirrored: 0, deferred: 0, failed: 0, retracted: 0 };
@@ -2063,7 +2069,7 @@ async function main() {
       const ytQueueAll =
         provider === 'youtube' || provider === 'both'
           ? withParts
-          : withParts.filter((r) => r.explicitYoutubeRequest);
+          : withParts.filter((r) => boolishFlag(r.explicitYoutubeRequest)); // R40
       // Start-date floor (Abdo, 2026-12-12): the automatic YouTube
       // queue starts from MIRROR_START_DATE; older backlog is skipped
       // so the daily budget goes to current lessons. Explicit teacher
