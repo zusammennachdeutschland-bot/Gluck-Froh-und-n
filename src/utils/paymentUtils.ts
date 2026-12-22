@@ -1,5 +1,5 @@
 import { Student, Group, Lesson, PaymentRecord, PaymentStatus, ScheduleRecurrence } from '../types';
-import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, normalizeTime, resolveLessonCycleNumber } from './lessonUtils';
+import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, normalizeName, normalizeTime, resolveLessonCycleNumber } from './lessonUtils';
 import type { LessonCycleResolution } from './lessonUtils';
 import { normalizeDigits, resolveStudentWhatsAppContact } from './phoneUtils';
 import { normalizeDateToISO, formatLocalDate, parseHumanNumber } from './timeUtils';
@@ -7777,10 +7777,23 @@ const AR_TOKEN33: Record<string, string> = { 'تم_استلام_الكاش': 'pa
   'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline',
   'حضور': 'present', 'غياب': 'absent', 'أسبوعي': 'weekly',
   'شهري': 'monthly', 'باقة': 'package', 'بالحصة': 'per_lesson', 'مدفوعه': 'paid', 'المدفوع': 'paid', 'paid_off': 'paid', 'معفاه': 'exempted', 'المعفي': 'exempted', 'waived': 'exempted', 'unpaid': 'not_paid', 'غير_مدفوعة': 'not_paid', 'غير_مدفوعه': 'not_paid', 'لم_يدفع': 'not_paid', 'جزئياً': 'partial', 'جزئيه': 'partial', 'ملغاه': 'cancelled', 'الملغاة': 'cancelled', 'اتلغت': 'cancelled', 'مكتمله': 'completed', 'انتهت': 'completed', 'منتهية': 'completed', 'خلصت': 'completed', 'finished': 'completed', 'غايب': 'absent', 'غايبة': 'absent', 'الغائب': 'absent', 'متاخر': 'late', 'متاخرة': 'late', 'حاضره': 'present', 'حضوريه': 'offline', 'وجها_لوجه': 'offline', 'in_person': 'offline', 'onsite': 'offline', 'face_to_face': 'offline', 'حضور_شخصي': 'offline', 'عن_بعد': 'online', 'remote': 'online', 'virtual': 'online', 'نعم': 'yes', 'لا': 'no', 'ايوه': 'yes', 'أيوه': 'yes', 'مجدوله': 'scheduled', 'جاريه': 'in_progress', 'نشطه': 'active', 'مؤرشفه': 'archived', 'محذوفه': 'deleted', 'جارية': 'in_progress', 'مسددة': 'paid', 'مسدد': 'paid', 'مسدده': 'paid', 'المسددة': 'paid', 'المسدد': 'paid', 'خالصة': 'paid', 'خالص': 'paid', 'خالصه': 'paid', 'سدد': 'paid', 'تم_السداد': 'paid', settled: 'paid', cleared: 'paid', paid_in_full: 'paid', 'غير_مسددة': 'not_paid', 'غير_مسدد': 'not_paid', 'غير_مسدده': 'not_paid', 'مش_مسدد': 'not_paid', unsettled: 'not_paid', 'مجاناً': 'exempted', 'مجانا': 'exempted', 'مجاني': 'exempted', 'مجانية': 'exempted', 'مجانيه': 'exempted', 'بدون_مقابل': 'exempted', 'بلا_مقابل': 'exempted', free: 'exempted', complimentary: 'exempted', 'معفاة': 'exempted', 'بعذر': 'absent', 'معذور': 'absent', 'معذورة': 'absent', 'معذوره': 'absent', 'غياب_بعذر': 'absent', 'غائب_بعذر': 'absent', 'غائبة_بعذر': 'absent', 'غايب_بعذر': 'absent', 'بدون_عذر': 'absent', 'غير_معذور': 'absent', excused: 'absent', unexcused: 'absent', 'اعتذر': 'absent', 'اعتذار': 'absent', 'مكالمة': 'online', 'مكالمه': 'online', 'فيديو': 'online', 'مكالمة_فيديو': 'online', 'زوم': 'online', zoom: 'online', video: 'online', video_call: 'online', 'حضورية': 'offline', 'جزئية': 'partial', 'مؤرشفة': 'archived', 'محذوفة': 'deleted', 'إلغاء': 'cancelled', 'الغاء': 'cancelled', 'ألغيت': 'cancelled', 'الغيت': 'cancelled', 'منجزة': 'completed', 'منجزه': 'completed', 'أنجزت': 'completed', 'انجزت': 'completed', 'دفعها': 'paid', 'دفعت': 'paid', 'مدفوعاً': 'paid', 'مدفوعا': 'paid', 'سددت': 'paid', 'سددها': 'paid', 'paid_up': 'paid', 'لم_يتم_الدفع': 'not_paid', 'بانتظار_الدفع': 'not_paid', 'مستحق': 'not_paid', 'مستحقة': 'not_paid', 'مستحقه': 'not_paid', 'آجل': 'not_paid', 'اجل': 'not_paid', 'بالآجل': 'not_paid', 'نصف_مدفوع': 'partial', 'مدفوع_جزئياً': 'partial', 'مدفوع_جزئيا': 'partial', 'دفع_جزئي': 'partial', 'half_paid': 'partial', 'partly_paid': 'partial', 'عربون': 'advance_payment', 'دفعة_مقدمة': 'advance_payment', 'دفعه_مقدمه': 'advance_payment', 'مقدماً': 'advance_payment', 'مقدما': 'advance_payment', 'deposit': 'advance_payment', 'حضر': 'present', 'حضرت': 'present', 'موجود': 'present', 'موجودة': 'present', 'موجوده': 'present', 'غاب': 'absent', 'غابت': 'absent', 'لم_يحضر': 'absent', 'لم_تحضر': 'absent', 'غير_حاضر': 'absent', 'مش_حاضر': 'absent', 'ما_حضرش': 'absent', 'محضرش': 'absent', 'no_show': 'absent', 'تأخر': 'late', 'تاخر': 'late', 'تأخرت': 'late', 'وصل_متأخر': 'late', 'حاضر_متأخر': 'late', 'اون_لاين': 'online', 'أون_لاين': 'online', 'إنترنت': 'online', 'انترنت': 'online', 'internet': 'online', 'بالزوم': 'online', 'google_meet': 'online', 'جوجل_ميت': 'online', 'وجهاً_لوجه': 'offline', 'بالحضور': 'offline', 'شخصياً': 'offline', 'شخصيا': 'offline', 'حضور_فعلي': 'offline', 'اكتملت': 'completed', 'اكتمل': 'completed', 'تمت_الحصة': 'completed', 'خلصت_الحصة': 'completed', 'done': 'completed', 'ended': 'completed', 'تم_الإلغاء': 'cancelled', 'تم_الالغاء': 'cancelled', 'ألغيت_الحصة': 'cancelled', 'الغيت_الحصة': 'cancelled', 'اتحذفت': 'deleted', 'انحذفت': 'deleted', 'حذفت': 'deleted', 'أرشفت': 'archived', 'ارشفت': 'archived', 'في_الأرشيف': 'archived', 'قادمة': 'scheduled', 'قادمه': 'scheduled', 'مقررة': 'scheduled', 'مقرره': 'scheduled', 'upcoming': 'scheduled', 'قيد_التحصيل': 'pending', 'بانتظار': 'pending', 'بدأت': 'in_progress', 'بدات': 'in_progress', 'شغالة': 'in_progress', 'شغاله': 'in_progress', 'started': 'in_progress', 'ongoing': 'in_progress', 'كل_حصة': 'per_lesson', 'بالجلسة': 'per_lesson', 'شهرياً': 'monthly', 'شهريا': 'monthly', 'أسبوعياً': 'weekly', 'اسبوعيا': 'weekly', 'سنوياً': 'yearly', 'يومياً': 'daily', 'تم_التحصيل': 'paid', 'محصلة': 'paid', 'محصل': 'paid', 'قبضت': 'paid', 'تم_القبض': 'paid', 'مدفوع_بالكامل': 'paid', 'دفع_بالكامل': 'paid', 'سدد_بالكامل': 'paid', 'تم_استلام_المبلغ': 'paid', 'المدفوعة': 'paid', 'fully_paid': 'paid', 'payment_received': 'paid', 'prepaid': 'paid', 'مدفوع_مقدماً': 'paid', 'مش_دافع': 'not_paid', 'ما_دفعش': 'not_paid', 'مادفعش': 'not_paid', 'لم_يسدد': 'not_paid', 'ما_سددش': 'not_paid', 'مديون': 'not_paid', 'مديونة': 'not_paid', 'عليه_فلوس': 'not_paid', 'مش_مدفوعة': 'not_paid', 'متأخر_في_الدفع': 'not_paid', 'outstanding': 'not_paid', 'overdue': 'not_paid', 'معفيه': 'exempted', 'إعفاء_كامل': 'exempted', 'اعفاء_كامل': 'exempted', 'خصم_كامل': 'exempted', 'free_of_charge': 'exempted', 'no_charge': 'exempted', 'بدون_فلوس': 'exempted', 'من_غير_فلوس': 'exempted', 'على_حسابي': 'exempted', 'دفع_جزء': 'partial', 'جزء_مدفوع': 'partial', 'دفعة_جزئية': 'partial', 'سدد_جزء': 'partial', 'نص_المبلغ': 'partial', 'part_paid': 'partial', 'partially': 'partial', 'دفعة_أولى': 'advance_payment', 'دفعة_اولى': 'advance_payment', 'قسط_مقدم': 'advance_payment', 'مقدم_الحجز': 'advance_payment', 'رصيد_مقدم': 'advance_payment', 'تحت_الحساب': 'advance_payment', 'advance': 'advance_payment', 'دخل_الحصة': 'present', 'دخلت': 'present', 'انضم': 'present', 'انضمت': 'present', 'حضر_الحصة': 'present', 'joined': 'present', 'attended': 'present', 'ماجاش': 'absent', 'ما_جاش': 'absent', 'مجاش': 'absent', 'ما_حضرتش': 'absent', 'تغيب': 'absent', 'تغيبت': 'absent', 'متغيب': 'absent', 'متغيبة': 'absent', 'فاتته_الحصة': 'absent', 'فاتتها_الحصة': 'absent', 'مريض': 'absent', 'مريضة': 'absent', 'عيان': 'absent', 'عيانة': 'absent', 'sick': 'absent', 'جه_متأخر': 'late', 'جت_متأخرة': 'late', 'دخل_متأخر': 'late', 'دخلت_متأخرة': 'late', 'arrived_late': 'late', 'على_الزوم': 'online', 'عن_طريق_الزوم': 'online', 'عبر_الإنترنت': 'online', 'teams': 'online', 'microsoft_teams': 'online', 'تيمز': 'online', 'skype': 'online', 'سكايب': 'online', 'مكالمة_صوتية': 'online', 'هاتفي': 'online', 'في_السنتر': 'offline', 'بالسنتر': 'offline', 'سنتر': 'offline', 'حضور_في_السنتر': 'offline', 'in_centre': 'offline', 'لغيت': 'cancelled', 'لغيتها': 'cancelled', 'ألغيتها': 'cancelled', 'اتكنسلت': 'cancelled', 'كنسلت': 'cancelled', 'ملغيه': 'cancelled', 'الملغية': 'cancelled', 'تم_إلغاؤها': 'cancelled', 'تم_الغاؤها': 'cancelled', 'اتلغت_الحصة': 'cancelled', 'خلصنا': 'completed', 'خلصنا_الحصة': 'completed', 'الحصة_خلصت': 'completed', 'منتهيه': 'completed', 'المنتهية': 'completed', 'taught': 'completed', 'محجوزة': 'scheduled', 'محددة': 'scheduled', 'مخططة': 'scheduled', 'booked': 'scheduled', 'planned': 'scheduled', 'بدأنا': 'in_progress', 'شغالين': 'in_progress', 'في_الحصة': 'in_progress', 'live': 'in_progress', 'جاري': 'in_progress', 'إيرادات': 'income', 'مدخول': 'income', 'مقبوضات': 'income', 'إيداع': 'income', 'ايداع': 'income', 'راتب': 'income', 'مرتب': 'income', 'نفقات': 'expense', 'سحب': 'expense', 'withdrawal': 'expense', 'حوالة': 'transfer', 'تحويل_بنكي': 'transfer', 'ربع_سنوي': 'quarterly', 'نصف_سنوي': 'semiannual', 'half_yearly': 'semiannual', 'كل_أسبوعين': 'biweekly', 'كل_اسبوعين': 'biweekly', 'كل_شهرين': 'every_2_months', 'مرتين_شهريا': 'semimonthly', 'مرتين_في_الشهر': 'semimonthly', 'twice_monthly': 'semimonthly', 'المسدده': 'paid', 'الملغاه': 'cancelled', 'غائبه': 'absent', 'متأخره': 'late', 'مكالمه_فيديو': 'online', 'غائبه_بعذر': 'absent', 'تمت_الحصه': 'completed', 'خلصت_الحصه': 'completed', 'ألغيت_الحصه': 'cancelled', 'الغيت_الحصه': 'cancelled', 'كل_حصه': 'per_lesson', 'بالجلسه': 'per_lesson', 'باقه': 'package', 'محفظه': 'wallet', 'تسويه': 'adjustment', 'أسبوعيا': 'weekly', 'سنويا': 'yearly', 'يوميا': 'daily', 'محصله': 'paid', 'المدفوعه': 'paid', 'مدفوع_مقدما': 'paid', 'مديونه': 'not_paid', 'مش_مدفوعه': 'not_paid', 'علي_حسابي': 'exempted', 'دفعه_جزئيه': 'partial', 'دفعه_أولي': 'advance_payment', 'دفعه_اولي': 'advance_payment', 'دخل_الحصه': 'present', 'حضر_الحصه': 'present', 'متغيبه': 'absent', 'فاتته_الحصه': 'absent', 'فاتتها_الحصه': 'absent', 'مريضه': 'absent', 'عيانه': 'absent', 'جت_متأخره': 'late', 'دخلت_متأخره': 'late', 'علي_الزوم': 'online', 'مكالمه_صوتيه': 'online', 'الملغيه': 'cancelled', 'اتلغت_الحصه': 'cancelled', 'خلصنا_الحصه': 'completed', 'الحصه_خلصت': 'completed', 'المنتهيه': 'completed', 'محجوزه': 'scheduled', 'محدده': 'scheduled', 'مخططه': 'scheduled', 'في_الحصه': 'in_progress', 'حواله': 'transfer', 'بالحصه': 'per_lesson', 'غايبه': 'absent', 'متاخره': 'late', 'bezahlt': 'paid', 'vorausbezahlt': 'paid', 'unbezahlt': 'not_paid', 'nicht_bezahlt': 'not_paid', 'offen': 'not_paid', 'fällig': 'not_paid', 'faellig': 'not_paid', 'befreit': 'exempted', 'kostenlos': 'exempted', 'gratis': 'exempted', 'teilzahlung': 'partial', 'teilweise_bezahlt': 'partial', 'anzahlung': 'advance_payment', 'abgesagt': 'cancelled', 'ausgefallen': 'cancelled', 'stattgefunden': 'completed', 'abgeschlossen': 'completed', 'geplant': 'scheduled', 'anwesend': 'present', 'abwesend': 'absent', 'krank': 'absent', 'entschuldigt': 'absent', 'verspätet': 'late', 'präsenz': 'offline', 'praesenz': 'offline', 'المكتمله': 'completed', 'الحاضر': 'present', 'الحاضره': 'present', 'الغائبه': 'absent', 'المتأخر': 'late', 'المعلق': 'pending', 'المؤرشف': 'archived', 'المحذوف': 'deleted', 'النشط': 'active', 'المجدوله': 'scheduled', 'الجاريه': 'in_progress', 'الجزئي': 'partial', 'مدفوعين': 'paid', 'مسددين': 'paid', 'حاضرين': 'present', 'غائبين': 'absent', 'مكتملين': 'completed', 'ملغيين': 'cancelled', 'معفيين': 'exempted', 'متأخرين': 'late', 'استلمت': 'paid', 'وصلني': 'paid', 'تم_الاستلام': 'paid', 'وصل_المبلغ': 'paid', 'دفع_كامل': 'paid', 'سداد_كامل': 'paid', 'تم_الدفع_بنجاح': 'paid', 'خدت_الفلوس': 'paid', 'لسه_ما_دفعش': 'not_paid', 'لسا_مدفعش': 'not_paid', 'باقي_عليه': 'not_paid', 'عليه_مبلغ': 'not_paid', 'دفع_النص': 'partial', 'دفعت_النص': 'partial', 'دفع_نصف_المبلغ': 'partial', 'مجامله': 'exempted', 'دخل': 'income', 'إيراد': 'income', 'ايراد': 'income', 'أرباح': 'income', 'ارباح': 'income', 'einnahmen': 'income', 'einnahme': 'income', 'مصروف': 'expense', 'مصروفات': 'expense', 'مصاريف': 'expense', 'خساره': 'expense', 'ausgaben': 'expense', 'ausgabe': 'expense', 'تحويل': 'transfer', 'überweisung': 'transfer', 'ueberweisung': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'bar': 'cash', 'بنك': 'bank', 'سنوي': 'yearly', 'يومي': 'daily', 'كل_شهر': 'monthly', 'كل_أسبوع': 'weekly', 'كل_اسبوع': 'weekly', 'كل_يوم': 'daily', 'كل_سنه': 'yearly', 'نصف_شهري': 'semimonthly', 'fortnightly': 'biweekly', 'every_two_weeks': 'biweekly', 'täglich': 'daily', 'wöchentlich': 'weekly', 'monatlich': 'monthly', 'jährlich': 'yearly', 'vierteljährlich': 'quarterly', 'halbjährlich': 'semiannual', 'مؤجله': 'scheduled', 'مؤجل': 'scheduled', 'المؤجله': 'scheduled', 'اتأجلت': 'scheduled', 'تأجيل': 'scheduled', postponed: 'scheduled', rescheduled: 'scheduled', deferred: 'scheduled', verschoben: 'scheduled', verlegt: 'scheduled', held: 'completed', conducted: 'completed', delivered: 'completed', gehalten: 'completed', 'durchgeführt': 'completed', paid_in_cash: 'paid', cash_paid: 'paid', received: 'paid', collected: 'paid', settled_up: 'paid', erhalten: 'paid', eingegangen: 'paid', partially_paid: 'partial', comped: 'exempted', in_arrears: 'not_paid', balance_due: 'not_paid', amount_due: 'not_paid', 'überfällig': 'not_paid', ueberfaellig: 'not_paid', ausstehend: 'not_paid', payment_pending: 'pending', tardy: 'late', on_time: 'present', 'pünktlich': 'present', puenktlich: 'present', absentee: 'absent', unentschuldigt: 'absent', fehlend: 'absent', distance_learning: 'online', e_learning: 'online', webinar: 'online', on_campus: 'offline', at_center: 'offline', at_centre: 'offline', classroom: 'offline', 'في_الفصل': 'offline', 'بالمدرسه': 'offline', salary: 'income', bonus: 'income', 'مكافأه': 'income', 'استرداد': 'income', rent: 'expense', 'إيجار': 'expense', 'ايجار': 'expense', 'فواتير': 'expense', 'مواصلات': 'expense', every_month: 'monthly', every_week: 'weekly', every_day: 'daily', every_year: 'yearly', alle_zwei_wochen: 'biweekly', zweimal_monatlich: 'semimonthly', '14_tägig': 'biweekly', 'كل_يومين': 'every_2_days', 'مرتين_في_الأسبوع': 'twice_weekly', 'مرتين_في_الاسبوع': 'twice_weekly', 'مرتين_أسبوعيا': 'twice_weekly', 'مرتين_اسبوعيا': 'twice_weekly', twice_a_week: 'twice_weekly', cancelled_by_student: 'cancelled', cancelled_by_teacher: 'cancelled', cancelled_by_parent: 'cancelled', canceled_by_student: 'cancelled', canceled_by_teacher: 'cancelled', canceled_by_parent: 'cancelled', in_session: 'in_progress', left_early: 'present', 'مشي_بدري': 'present', 'حضر_نص_الحصه': 'present', partial_attendance: 'present', refunded: 'not_paid', void: 'not_paid', voided: 'not_paid', 'تم_الاسترداد': 'not_paid', charged: 'not_paid', invoiced: 'not_paid', billed: 'not_paid', to_be_paid: 'not_paid', yet_to_pay: 'not_paid', pay_later: 'not_paid', 'لسه_هيدفع': 'not_paid', 'هيدفع_بعدين': 'not_paid', waived_fee: 'exempted', fee_waived: 'exempted', on_hold: 'pending', paused: 'pending', frozen: 'pending', 'معلقه': 'pending', 'موقوفه': 'pending', 'مجمده': 'pending', every_2_weeks: 'biweekly', every_other_week: 'biweekly', alle_2_wochen: 'biweekly', every_fortnight: 'biweekly', every_other_month: 'every_2_months', semi_annual: 'semiannual', 'كل_نصف_سنه': 'semiannual', 'كل_ربع_سنه': 'quarterly', jeden_monat: 'monthly', jede_woche: 'weekly', jeden_tag: 'daily', jedes_jahr: 'yearly', '3_times_a_week': 'thrice_weekly', three_times_a_week: 'thrice_weekly', 'ثلاث_مرات_أسبوعيا': 'thrice_weekly', 'ثلاث_مرات_اسبوعيا': 'thrice_weekly', 'كل_٣_أيام': 'every_3_days', 'كل_3_أيام': 'every_3_days', 'كل_٣_ايام': 'every_3_days', 'كل_3_ايام': 'every_3_days', 'كل_ثلاثه_أيام': 'every_3_days', 'كل_ثلاثه_ايام': 'every_3_days', gift: 'income', 'هديه': 'income', commission: 'income', 'عموله': 'income', taxes: 'expense', 'ضرائب': 'expense', insurance: 'expense', 'تأمين': 'expense', subscription: 'expense', 'اشتراك': 'expense', utilities: 'expense', 'مرافق': 'expense', 'كهرباء': 'expense', food: 'expense', 'طعام': 'expense', health: 'expense', 'علاج': 'expense', shopping: 'expense', 'تسوق': 'expense', travel: 'expense', 'سفر': 'expense', fees: 'expense', 'رسوم': 'expense', penalty: 'expense', 'غرامه': 'expense', donation: 'expense', 'تبرع': 'expense', fully_settled: 'paid', all_paid: 'paid', payment_complete: 'paid', payment_completed: 'paid', balance_cleared: 'paid', zero_balance: 'paid', no_balance_due: 'paid', nothing_due: 'paid', 'تمت_التسويه': 'paid', 'اتسددت': 'paid', 'اتسدد': 'paid', 'خلص_اللي_عليه': 'paid', 'خلصت_اللي_عليها': 'paid', 'مفيش_عليه_حاجه': 'paid', 'مفيش_عليها_حاجه': 'paid', overpaid: 'paid', 'دفع_زياده': 'paid', 'دفعت_زياده': 'paid', awaiting_payment: 'not_paid', pending_payment: 'not_paid', due_now: 'not_paid', will_pay: 'not_paid', promised_to_pay: 'not_paid', 'وعد_يدفع': 'not_paid', 'وعدت_تدفع': 'not_paid', 'لسه_عليه': 'not_paid', 'لسه_عليها': 'not_paid', 'متبقي_عليه': 'not_paid', 'متبقي_عليها': 'not_paid', refunded_to_parent: 'not_paid', partly_settled: 'partial', 'دفع_جزء_من_المبلغ': 'partial', 'دفعت_جزء_من_المبلغ': 'partial', 'سدد_نصها': 'partial', 'سددت_نصها': 'partial', partially_refunded: 'partial', scholarship: 'exempted', 'منحه': 'exempted', 'منحه_كامله': 'exempted', on_the_house: 'exempted', 'ضيافه': 'exempted', courtesy: 'exempted', called_off: 'cancelled', no_lesson: 'cancelled', 'مفيش_حصه': 'cancelled', 'ما_فيش_حصه': 'cancelled', lesson_done: 'completed', wrapped_up: 'completed', 'تمت_الحصه_بنجاح': 'completed', to_be_held: 'scheduled', 'لسه_هتتاخد': 'scheduled', 'لسه_هيتاخد': 'scheduled', came_late: 'late', 'وصلت_متأخره': 'late', 'وصلت_متاخره': 'late', excused_absence: 'absent', 'غياب_مبرر': 'absent', 'من_البيت': 'online', in_the_classroom: 'offline', cashback: 'income', groceries: 'expense', transportation: 'expense', medical: 'expense', education: 'expense', clothing: 'expense', entertainment: 'expense', charity: 'expense', loan_repayment: 'expense', 'زكاه': 'expense', 'صدقه': 'expense', 'بقاله': 'expense', 'أدويه': 'expense', 'ادويه': 'expense', 'ملابس': 'expense', 'ترفيه': 'expense', 'قسط': 'expense', 'مصاريف_مدرسه': 'expense', twice_a_month: 'semimonthly', once_a_week: 'weekly', once_a_month: 'monthly', 'مره_في_الأسبوع': 'weekly', 'مره_في_الاسبوع': 'weekly', 'مره_في_الشهر': 'monthly', einmal_pro_woche: 'weekly', einmal_im_monat: 'monthly', zweimal_im_monat: 'semimonthly', every_quarter: 'quarterly', twice_a_year: 'semiannual', 'مرتين_في_السنه': 'semiannual', 'تم_الدفع_بالكامل': 'paid', beglichen: 'paid', ausgeglichen: 'paid', unpaid_balance: 'not_paid', still_owes: 'not_paid', 'لسه_مدفعش': 'not_paid', noch_offen: 'not_paid', paid_half: 'partial', 'دفع_النصف': 'partial', 'fällt_aus': 'cancelled', faellt_aus: 'cancelled', fertig: 'completed', 'الجايه': 'scheduled', bevorstehend: 'scheduled', arrived_on_time: 'present', 'حضر_في_معاده': 'present', via_zoom: 'online', per_zoom: 'online', 'علي_زووم': 'online', vor_ort: 'offline', alle_zwei_monate: 'every_2_months', semi_monthly: 'semimonthly', once_a_year: 'yearly', einmal_pro_jahr: 'yearly', '4_times_a_month': 'four_times_monthly', four_times_a_month: 'four_times_monthly', 'أربع_مرات_في_الشهر': 'four_times_monthly', 'اربع_مرات_في_الشهر': 'four_times_monthly', interest: 'income', 'فوائد': 'income', dividend: 'income', pension: 'income', 'معاش': 'income', mortgage: 'expense', 'بنزين': 'expense', fuel: 'expense', parking: 'expense', 'صيانه': 'expense', maintenance: 'expense', 'حضانه': 'expense', childcare: 'expense', 'فاتوره': 'expense', bill: 'expense', 'كهربا': 'expense', 'مياه': 'expense', 'غاز': 'expense', 'تم_تحويل_المبلغ': 'paid', 'حول_المبلغ': 'paid', 'المبلغ_وصل': 'paid', 'استلمت_المبلغ': 'paid', cash_received: 'paid', money_received: 'paid', transfer_received: 'paid', 'لم_يتم_السداد': 'not_paid', payment_outstanding: 'not_paid', balance_outstanding: 'not_paid', still_to_pay: 'not_paid', offener_betrag: 'not_paid', noch_zu_zahlen: 'not_paid', 'غير_مسدد_بعد': 'not_paid', 'دفع_جزء_وباقي_جزء': 'partial', partial_payment_made: 'partial', paid_part: 'partial', 'معفي_من_الدفع': 'exempted', 'لا_يوجد_مبلغ_مستحق': 'exempted', no_fee: 'exempted', fee_exempt: 'exempted', 'gebührenfrei': 'exempted', 'الحصه_اتلغت': 'cancelled', lesson_cancelled: 'cancelled', session_cancelled: 'cancelled', wurde_abgesagt: 'cancelled', findet_nicht_statt: 'cancelled', lesson_finished: 'completed', session_completed: 'completed', 'انتهت_الحصه': 'completed', 'الحصه_انتهت': 'completed', lesson_scheduled: 'scheduled', 'الحصه_الجايه': 'scheduled', steht_an: 'scheduled', was_present: 'present', 'كان_حاضر': 'present', 'حضرت_الحصه': 'present', 'تأخرت_عن_الحصه': 'late', late_arrival: 'late', 'kam_zu_spät': 'late', 'كان_غائب': 'absent', 'لم_يحضر_الحصه': 'absent', was_absent: 'absent', nicht_erschienen: 'absent', online_via_zoom: 'online', zoom_lesson: 'online', 'حصه_أونلاين': 'online', per_video: 'online', 'über_zoom': 'online', via_meet: 'online', 'حصه_حضوريه': 'offline', in_person_lesson: 'offline', offline_lesson: 'offline', im_klassenzimmer: 'offline', 'في_المدرسه': 'offline', every_other_day: 'every_2_days', alle_zwei_tage: 'every_2_days', every_two_months: 'every_2_months', '3_times_a_month': 'three_times_monthly', three_times_a_month: 'three_times_monthly', every_half_year: 'semiannual', semi_annually: 'semiannual', alle_zwei_jahre: 'every_2_years', 'كل_سنتين': 'every_2_years', once_every_two_years: 'every_2_years', alle_drei_wochen: 'every_3_weeks', dreimal_pro_woche: 'thrice_weekly', every_six_months: 'every_6_months', 'عائد': 'income', rental_income: 'income', salary_payment: 'income', 'مرتب_شهري': 'income', supermarket: 'expense', 'سوبر_ماركت': 'expense', restaurant: 'expense', 'مطعم': 'expense', coffee: 'expense', 'قهوه': 'expense', taxi: 'expense', 'تاكسي': 'expense', pharmacy: 'expense', 'صيدليه': 'expense', doctor: 'expense', 'دكتور': 'expense', hospital: 'expense', 'مستشفي': 'expense', internet_bill: 'expense', 'اشتراك_إنترنت': 'expense', mobile_recharge: 'expense', 'شحن_موبايل': 'expense', books: 'expense', 'كتب': 'expense', printing: 'expense', 'طباعه': 'expense', car_repair: 'expense', 'تصليح_العربيه': 'expense', rent_payment: 'expense', 'دفع_الإيجار': 'expense', 'هدايا': 'expense', gifts: 'expense', 'تم_دفع_المبلغ': 'paid', 'دفع_المبلغ_كامل': 'paid', paid_the_amount: 'paid', payment_done: 'paid', 'تم_تحويل_الفلوس': 'paid', 'وصل_التحويل': 'paid', 'überwiesen': 'paid', zahlung_erhalten: 'paid', 'المبلغ_لم_يصل': 'not_paid', 'لسه_ما_وصلش': 'not_paid', not_received_yet: 'not_paid', zahlung_ausstehend: 'not_paid', rechnung_offen: 'not_paid', 'دفع_جزء_من_الفلوس': 'partial', 'جزء_اتدفع': 'partial', half_payment: 'partial', teilbetrag_bezahlt: 'partial', 'من_غير_ما_يدفع': 'exempted', kostenfrei: 'exempted', 'ohne_gebühr': 'exempted', fee_free: 'exempted', 'تم_إلغاء_الحصه': 'cancelled', lesson_was_cancelled: 'cancelled', 'stunde_fällt_aus': 'cancelled', 'الحصه_تمت': 'completed', lesson_over: 'completed', stunde_beendet: 'completed', 'الحصه_القادمه': 'scheduled', upcoming_lesson: 'scheduled', 'nächste_stunde': 'scheduled', 'حضر_في_الوقت': 'present', was_there: 'present', war_da: 'present', 'جاء_متأخر': 'late', 'verspätet_gekommen': 'late', 'ما_حضرش_الحصه': 'absent', did_not_attend: 'absent', nicht_da: 'absent', fehlte: 'absent', 'عن_طريق_الإنترنت': 'online', via_internet: 'online', online_lesson: 'online', im_online_unterricht: 'online', face_to_face_lesson: 'offline', 'حضور_في_المدرسه': 'offline', every_ten_days: 'every_10_days', alle_zehn_tage: 'every_10_days', 'كل_عشره_أيام': 'every_10_days', 'كل_عشره_ايام': 'every_10_days', 'alle_fünf_wochen': 'every_5_weeks', once_every_three_months: 'every_3_months', 'كل_ثلاثه_شهور': 'every_3_months', four_times_a_week: 'four_times_weekly', 'أربع_مرات_أسبوعيا': 'four_times_weekly', 'اربع_مرات_اسبوعيا': 'four_times_weekly', viermal_pro_woche: 'four_times_weekly', every_eighteen_months: 'every_18_months', alle_sechs_monate: 'every_6_months', freelance_income: 'income', 'دخل_إضافي': 'income', 'بيع': 'income', sales: 'income', bus_fare: 'expense', haircut: 'expense', 'حلاقه': 'expense', gym: 'expense', 'جيم': 'expense', petrol: 'expense', school_fees: 'expense', 'مصاريف_المدرسه': 'expense', water_bill: 'expense', 'فاتوره_المياه': 'expense', electricity: 'expense', 'سدد_المبلغ_بالكامل': 'paid', 'خلص_الحساب': 'paid', 'حسابه_خالص': 'paid', paid_the_full_amount: 'paid', fully_paid_up: 'paid', alles_bezahlt: 'paid', betrag_beglichen: 'paid', 'الفلوس_وصلت': 'paid', 'استلمت_الفلوس': 'paid', 'سدد_اللي_عليه': 'paid', 'دفع_اللي_عليه_كله': 'paid', 'ما_عليهوش_حاجه': 'paid', 'رصيده_صفر': 'paid', 'تمت_المحاسبه': 'paid', 'لسه_عليه_فلوس': 'not_paid', 'لسه_مديون': 'not_paid', 'في_ذمته': 'not_paid', outstanding_amount: 'not_paid', betrag_offen: 'not_paid', 'لم_يسدد_بعد': 'not_paid', 'ما_دفعش_لسه': 'not_paid', 'الفلوس_ما_وصلتش': 'not_paid', 'التحويل_ما_وصلش': 'not_paid', waiting_for_payment: 'not_paid', 'سدد_نصف_المبلغ': 'partial', paid_half_the_amount: 'partial', paid_partly: 'partial', 'جزء_من_المبلغ_اتدفع': 'partial', 'دفع_العربون': 'advance_payment', deposit_paid: 'advance_payment', anzahlung_geleistet: 'advance_payment', 'مجاني_تماما': 'exempted', completely_free: 'exempted', lesson_cancelled_today: 'cancelled', stunde_abgesagt: 'cancelled', 'اتأجلت_الحصه': 'scheduled', 'تأجيل_الحصه': 'scheduled', lesson_postponed: 'scheduled', 'الحصه_اتأجلت_لبكره': 'scheduled', stunde_vorbei: 'completed', 'حصه_مجدوله': 'scheduled', 'معاد_الحصه_الجايه': 'scheduled', lesson_booked: 'scheduled', terminiert: 'scheduled', gebucht: 'scheduled', 'حصه_محجوزه': 'scheduled', present_today: 'present', 'تأخر_عن_الحصه': 'late', 'zu_spät': 'late', 'غاب_عن_الحصه': 'absent', absent_today: 'absent', 'مش_موجود': 'absent', remote_lesson: 'online', virtuell: 'online', 'علي_زوم': 'online', semiannually: 'semiannual', twice_yearly: 'semiannual', annually: 'yearly', 'ثلاث_مرات_شهريا': 'three_times_monthly', 'ثلاث_مرات_في_الشهر': 'three_times_monthly', dreimal_im_monat: 'three_times_monthly', rent_income: 'income', 'إيجار_وارد': 'income', 'ايجار_وارد': 'income', refund_received: 'income', 'هديه_وارده': 'income', transport: 'expense', uber: 'expense', 'أوبر': 'expense', medicine: 'expense', 'دواء': 'expense', 'طبيب': 'expense', clothes: 'expense', shoes: 'expense', 'حذاء': 'expense', 'فاتوره_النت': 'expense', phone_bill: 'expense', 'فاتوره_الموبايل': 'expense', stationery: 'expense', 'أدوات_مكتبيه': 'expense', zakat: 'expense', 'سداد_قرض': 'expense', tuition: 'expense', 'مصروفات_دراسيه': 'expense', 'خلصت_حسابها': 'paid', 'حسابها_خلص': 'paid', 'خلص_حسابه': 'paid', paid_in_full_today: 'paid', rechnung_bezahlt: 'paid', 'تم_إرسال_المبلغ': 'paid', 'وصلني_التحويل': 'paid', 'سددت_حسابها': 'paid', 'لسه_ما_سددش': 'not_paid', 'لسه_ما_سددتش': 'not_paid', 'مبلغ_مستحق': 'not_paid', 'الدفع_لم_يصل': 'not_paid', 'دفع_نص': 'partial', 'سددت_نص': 'partial', paid_a_portion: 'partial', 'الحصه_فاتت': 'completed', 'حاضر_النهارده': 'present', 'حاضره_النهارده': 'present', nicht_anwesend: 'absent', online_class: 'online', 'وجه_لوجه': 'offline', 'أسبوع_وأسبوع_لا': 'biweekly', 'كل_أسبوعين_مره': 'biweekly', zweimal_wöchentlich: 'twice_weekly', '٣_مرات_أسبوعيا': 'thrice_weekly', dreimal_wöchentlich: 'thrice_weekly', 'كل_ست_شهور': 'semiannual', 'راتب_وارد': 'income', gehalt: 'income', 'prämie': 'income', 'فوايد_بنك': 'income', zinsen: 'income', lebensmittel: 'expense', electricity_bill: 'expense', 'فاتوره_الكهربا': 'expense', stromrechnung: 'expense', 'فاتوره_الميه': 'expense', wasserrechnung: 'expense', miete: 'expense', benzin: 'expense', doctor_visit: 'expense', arzt: 'expense', apotheke: 'expense', schulgeld: 'expense', tax: 'expense', 'ضرايب': 'expense', steuer: 'expense', versicherung: 'expense', spende: 'expense', repair: 'expense', 'تصليح': 'expense', reparatur: 'expense', friseur: 'expense', 'حولت_الفلوس': 'paid', 'دفعت_كله': 'paid', 'خلاص_دفعت': 'paid', bezahlt_worden: 'paid', geld_erhalten: 'paid', all_paid_up: 'paid', 'أنهت_الدفع': 'paid', 'انهت_الدفع': 'paid', 'لسه_مديونه': 'not_paid', 'عليها_فلوس': 'not_paid', 'المبلغ_لسه_ما_وصلش': 'not_paid', 'ما_وصلش_الدفع': 'not_paid', 'لسه_عليها_حساب': 'not_paid', 'لم_يتم_الدفع_بعد': 'not_paid', 'دفعت_شويه': 'partial', 'جزء_من_المبلغ': 'partial', paid_some: 'partial', 'كانت_موجوده_النهارده': 'present', anwesend_gewesen: 'present', 'ما_جاتش': 'absent', 'غابت_النهارده': 'absent', 'präsenzunterricht': 'offline', stunde_gehalten: 'completed', 'يوم_ويوم_لا': 'every_2_days', jeden_zweiten_tag: 'every_2_days', every_two_days: 'every_2_days', 'كل_تلات_أيام': 'every_3_days', 'كل_تلات_ايام': 'every_3_days', 'نص_سنوي': 'semiannual', provision: 'income', gewinn: 'income', mieteinnahme: 'income', verkauf: 'income', geschenk: 'income', fahrtkosten: 'expense', 'أكل': 'expense', essen: 'expense', kleidung: 'expense', 'موبايل': 'expense', handy: 'expense', 'bücher': 'expense', abo: 'expense', fitnessstudio: 'expense', 'zahlung_eingegangen': 'paid', 'betrag_erhalten': 'paid', 'paid_completely': 'paid', 'vollständig_bezahlt': 'paid', 'اتحصل_المبلغ': 'paid', 'حولت_المبلغ_كامل': 'paid', 'دفعت_الحساب_كله': 'paid', 'لسه_ما_دفعتش': 'not_paid', 'ما_سددتش': 'not_paid', 'لم_تسدد_بعد': 'not_paid', 'offene_rechnung': 'not_paid', 'owes_money': 'not_paid', 'الدفع_متأخر': 'not_paid', 'لسه_الحساب_مفتوح': 'not_paid', 'دفعت_جزء': 'partial', 'سددت_جزء': 'partial', 'partial_payment': 'partial', 'سداد_جزئي': 'partial', 'دفعت_شويه_من_الحساب': 'partial', 'جات_النهارده': 'present', 'كانت_حاضره': 'present', 'war_anwesend': 'present', 'attended_today': 'present', 'showed_up': 'present', 'غايبه_النهارده': 'absent', 'مش_موجوده_النهارده': 'absent', 'war_nicht_da': 'absent', 'failed_to_attend': 'absent', 'fernunterricht': 'online', 'online_unterricht': 'online', 'في_المركز': 'offline', 'stunde_stattgefunden': 'completed', 'unterricht_gehalten': 'completed', 'lesson_held': 'completed', 'الحصه_اتعملت': 'completed', 'تم_عقد_الحصه': 'completed', 'lesson_called_off': 'cancelled', 'كل_أربع_أيام': 'every_4_days', 'كل_اربع_ايام': 'every_4_days', 'alle_drei_tage': 'every_3_days', 'every_three_days': 'every_3_days', 'كل_خمس_أيام': 'every_5_days', 'كل_خمس_ايام': 'every_5_days', 'alle_fünf_tage': 'every_5_days', 'every_five_days': 'every_5_days', 'zweimal_pro_woche': 'twice_weekly', 'كل_تلات_شهور': 'quarterly', 'كل_نص_شهر': 'semimonthly', 'zuschuss': 'income', 'دعم': 'income', 'rückerstattung': 'income', 'dividende': 'income', 'أرباح_أسهم': 'income', 'nebeneinkommen': 'income', 'honorar': 'income', 'أتعاب': 'income', 'fahrkarte': 'expense', 'kaffee': 'expense', 'gasrechnung': 'expense', 'فاتوره_الغاز': 'expense', 'wartung': 'expense', 'büromaterial': 'expense', 'druckkosten': 'expense', 'werbung': 'expense', 'إعلانات': 'expense', 'تسويق': 'expense', 'marketing': 'expense', 'وقود': 'expense', 'reise': 'expense', 'فندق': 'expense', 'hotel': 'expense', 'betrag_überwiesen': 'paid', 'amount_received': 'paid', 'سددت_الحساب': 'paid', 'حسابها_اتسدد': 'paid', 'money_transferred': 'paid', 'الفلوس_اتحولت': 'paid', 'ausstehende_zahlung': 'not_paid', 'الفاتوره_مفتوحه': 'not_paid', 'لسه_الفاتوره_مفتوحه': 'not_paid', 'offener_posten': 'not_paid', 'balance_still_owed': 'not_paid', 'دفعت_نص_الحساب': 'partial', 'سددت_نصف_الحساب': 'partial', 'half_of_it_paid': 'partial', 'دفعت_ربع_المبلغ': 'partial', 'حضرت_النهارده': 'present', 'وصلت_الحصه': 'present', 'sie_war_da': 'present', 'she_attended': 'present', 'ما_جاتش_النهارده': 'absent', 'did_not_show_up': 'absent', 'هي_ما_جاتش': 'absent', 'zoom_unterricht': 'online', 'video_lesson': 'online', 'حصه_فيديو': 'online', 'عن_طريق_النت': 'online', 'الدرس_خلص': 'completed', 'stunde_ausgefallen': 'cancelled', 'free_lesson': 'exempted', 'حصه_مجانيه': 'exempted', 'معفيه_من_الدفع': 'exempted', 'كل_ست_أيام': 'every_6_days', 'كل_ست_ايام': 'every_6_days', 'alle_sechs_tage': 'every_6_days', 'every_six_days': 'every_6_days', 'كل_عشر_أيام': 'every_10_days', 'كل_عشر_ايام': 'every_10_days', 'كل_أربع_شهور': 'every_4_months', 'كل_اربع_شهور': 'every_4_months', 'alle_vier_monate': 'every_4_months', 'every_four_months': 'every_4_months', 'كل_خمس_شهور': 'every_5_months', 'alle_fünf_monate': 'every_5_months', 'every_five_months': 'every_5_months', 'راتب_شهري': 'income', 'gehaltseingang': 'income', 'دخل_شهري': 'income', 'schulmaterial': 'expense', 'أدوات_مدرسيه': 'expense', 'ضريبه': 'expense', 'رسوم_بنكيه': 'expense', 'bankgebühren': 'expense', 'medikamente': 'expense', 'إيجار_شقه': 'expense', 'geschenke': 'expense', 'مصاريف_بيت': 'expense', 'supermarkt': 'expense', 'versicherungsbeitrag': 'expense', 'اشتراك_شهري': 'expense' , payment_cleared: 'paid', 'تم_استلام_الدفع': 'paid', 'überweisung_erhalten': 'paid', cash_handed_over: 'paid', 'betrag_fällig': 'not_paid', 'المبلغ_مستحق': 'not_paid', 'لسه_عليهم_فلوس': 'not_paid', 'دفعت_تلت_المبلغ': 'partial', a_third_paid: 'partial', ein_drittel_bezahlt: 'partial', 'دفعت_معظم_المبلغ': 'partial', 'هي_موجوده': 'present', she_showed_up: 'present', 'حاضره_معانا': 'present', 'هي_غايبه': 'absent', she_was_away: 'absent', fehlte_heute: 'absent', 'حصه_جوجل_ميت': 'online', teams_unterricht: 'online', 'الدرس_اتعمل': 'completed', 'الدرس_اتلغي': 'cancelled', kostenlose_stunde: 'exempted', no_charge_lesson: 'exempted', 'كل_سبع_أيام': 'every_7_days', 'كل_سبع_ايام': 'every_7_days', every_seven_days: 'every_7_days', alle_sieben_tage: 'every_7_days', 'كل_تمن_أيام': 'every_8_days', 'كل_تمن_ايام': 'every_8_days', every_eight_days: 'every_8_days', alle_acht_tage: 'every_8_days', 'كل_سبع_شهور': 'every_7_months', every_seven_months: 'every_7_months', alle_sieben_monate: 'every_7_months', 'كل_تمن_شهور': 'every_8_months', every_eight_months: 'every_8_months', alle_acht_monate: 'every_8_months', bonus_payment: 'income', 'مكافأه_شهريه': 'income', 'كورسات': 'expense', weiterbildung: 'expense', 'أكل_وشرب': 'expense', geld_eingegangen: 'paid', rechnung_beglichen: 'paid', 'دفعت_كاش_النهارده': 'paid', paid_via_instapay: 'paid', 'حولت_انستاباي': 'paid', 'الرصيد_لسه_مفتوح': 'not_paid', 'في_ذمتها_مبلغ': 'not_paid', 'في_ذمته_مبلغ': 'not_paid', 'دفعت_جزء_بسيط': 'partial', small_part_paid: 'partial', einen_teil_bezahlt: 'partial', joined_the_lesson: 'present', 'ما_وصلتش': 'absent', did_not_show: 'absent', skype_lesson: 'online', 'حصه_فيس_تايم': 'online', 'مفيش_حصه_النهارده': 'cancelled', 'حصه_تجريبيه_مجانيه': 'exempted', trial_lesson_free: 'exempted', schnupperstunde_kostenlos: 'exempted', 'كل_تسع_أيام': 'every_9_days', 'كل_تسع_ايام': 'every_9_days', every_nine_days: 'every_9_days', alle_neun_tage: 'every_9_days', 'كل_تسع_شهور': 'every_9_months', every_nine_months: 'every_9_months', alle_neun_monate: 'every_9_months', 'كل_عشر_شهور': 'every_10_months', every_ten_months: 'every_10_months', alle_zehn_monate: 'every_10_months', 'فوايد': 'income', bank_interest: 'income', 'اشتراك_نت': 'expense', internet_subscription: 'expense', handyvertrag: 'expense', 'اشتراك_موبايل': 'expense' /* R53 paid/owing/att/platform/freq/finance-cat */ /* R52 paid/owing/att/platform/freq/finance-cat */ /* R51 paid/owing/att/platform/freq/finance-cat */ /* R50 paid/owing/att/platform/freq/finance-cat */ /* R49 paid/owing/att/platform/freq/finance-cat */ /* R48 paid/owing/att/platform/freq/finance-cat */ /* R47 settled/owing/postponed/att/platform/freq/finance-cat */ /* R46 paid-in-full/owing/att/platform/freq/finance-cat */ /* R45 transfer-received/owing/exempt/cancelled/att/platform/freq/finance-cat */ /* R44 beglichen/owes/fällt-aus/zoom/freq/finance-cat */ /* R43 settled/owing/scholarship/called-off/freq/finance-cat */ /* R42 cancelled-by/refund/on-hold/freq/finance-cat */ /* R41 postponed/held/en-de-pay/att/platform/finance/freq */ /* R40 german/definite/plural/received/finance/freq */ /* R39 folded keys */ /* R39 phrases/folding */ /* R38b verb forms */ }; // R38 settled/free/excused/online
-export const normalizeRecordedToken = (v: unknown): string => {
+const normalizeRecordedTokenRaw = (v: unknown): string => {
   if (typeof v !== 'string') return '';
   const t = v.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/^[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+/u, '').replace(/[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
   return [R164_TOK, R163_TOK, R162_TOK, R161_TOK, R160_TOK, R159_TOK, R158_TOK, R157_TOK, R156_TOK, R155_TOK, R154_TOK, R153_TOK, R152_TOK, R151_TOK, R150_TOK, R149_TOK, R148_TOK, R147_TOK, R146_TOK, R145_TOK, R144_TOK, R143_TOK, R142_TOK, R141_TOK, R140_TOK, R139_TOK, R138_TOK, R137_TOK, R136_TOK, R135_TOK, R134_TOK, R133_TOK, R132_TOK, R131_TOK, R130_TOK, R129_TOK, R128_TOK, R127_TOK, R126_TOK, R125_TOK, R124_TOK, R123_TOK, R122_TOK, R121_TOK, R120_TOK, R119_TOK, R118_TOK, R117_TOK, R116_TOK, R115_TOK, R114_TOK, R113_TOK, R112_TOK, R111_TOK, R110_TOK, R109_TOK, R108_TOK, R107_TOK, R106_TOK, R105_TOK, R104_TOK, R103_TOK, R102_TOK, R101_TOK, R100_TOK, R99_TOK, R98_TOK, R97_TOK, R96_TOK, R95_TOK, R94_TOK, R93_TOK, R92_TOK, R91_TOK, R90_TOK, R89_TOK, R88_TOK, R87_TOK, R86_TOK, R85_TOK, R84_TOK, R83_TOK, R82_TOK, R81_TOK, R80_TOK, R79_TOK, R78_TOK, R77_TOK, R76_TOK, R75_TOK, R74_TOK, R73_TOK, R72_TOK, R71_TOK, R70_TOK, R69_TOK, R68_TOK, R67_TOK, R66_TOK, R65_TOK, R64_TOK, R63_TOK, R62_TOK, R61_TOK, R60_TOK, R59_TOK, R58_TOK, AR_TOKEN33].find((m) => m[t])?.[t] || t;
+};
+// Perf 2026-12-22: the synonym-stack lookup above scans ~107 dictionaries
+// per call and this runs per lesson/payment row per render. Tokens repeat
+// heavily (status/type/...), so cache by raw string; bounded, cleared whole.
+const normalizeRecordedTokenCache = new Map<string, string>();
+export const normalizeRecordedToken = (v: unknown): string => {
+  if (typeof v !== 'string') return '';
+  const hit = normalizeRecordedTokenCache.get(v);
+  if (hit !== undefined) return hit;
+  const out = normalizeRecordedTokenRaw(v);
+  if (normalizeRecordedTokenCache.size >= 2048) normalizeRecordedTokenCache.clear();
+  normalizeRecordedTokenCache.set(v, out);
+  return out;
 };
 const normToken = normalizeRecordedToken;
 
@@ -8896,6 +8909,87 @@ export const cleanInvented200FeesForLesson = (
  * scope (same group / same 1-on-1 student), so a cycleIndex coincidence
  * in another group can never settle a foreign lesson.
  */
+
+// Perf 2026-12-22: due-cycle derivation calls expandPaidLessonIdsToCycles
+// once per student over the SAME lessons/payments arrays. Rebuilding the
+// lesson-id map, rescanning every payment for bundle records, and
+// rescanning every lesson for scope candidates per student made it
+// quadratic. Cache those indexes by array identity + length for large
+// collections only; small/test collections keep the direct path and the
+// original predicates still recheck every candidate.
+interface ExpandLessonIndex {
+  length: number;
+  byId: Map<string, Lesson>;
+  byGroupId: Map<string, Lesson[]>;
+  byGroupName: Map<string, Lesson[]>;
+  grouplessByGroupName: Map<string, Lesson[]>;
+  grouplessByStudentId: Map<string, Lesson[]>;
+  grouplessByNormalizedName: Map<string, Lesson[]>;
+  order: Map<Lesson, number>;
+}
+const expandLessonIndexes = new WeakMap<Lesson[], ExpandLessonIndex>();
+const pushBucket = <T,>(map: Map<string, T[]>, key: string, value: T): void => {
+  if (!key) return;
+  const bucket = map.get(key);
+  if (bucket) bucket.push(value); else map.set(key, [value]);
+};
+const getExpandLessonIndex = (lessons: Lesson[]): ExpandLessonIndex | null => {
+  if (!Array.isArray(lessons) || lessons.length < 256) return null;
+  const hit = expandLessonIndexes.get(lessons);
+  if (hit && hit.length === lessons.length) return hit;
+  const index: ExpandLessonIndex = {
+    length: lessons.length,
+    byId: new Map(), byGroupId: new Map(), byGroupName: new Map(),
+    grouplessByGroupName: new Map(), grouplessByStudentId: new Map(),
+    grouplessByNormalizedName: new Map(), order: new Map(),
+  };
+  lessons.forEach((candidate, idx) => {
+    if (!candidate) return;
+    if (!index.order.has(candidate)) index.order.set(candidate, idx);
+    // Original Map construction: a duplicate trimmed id's LAST row wins.
+    index.byId.set(trimId(candidate.id), candidate);
+    const groupId = trimId(candidate.groupId);
+    const groupName = String(candidate.groupName || '').trim().toLowerCase();
+    if (groupId) pushBucket(index.byGroupId, groupId, candidate);
+    if (groupName) {
+      pushBucket(index.byGroupName, groupName, candidate);
+      if (!groupId) pushBucket(index.grouplessByGroupName, groupName, candidate);
+    }
+    if (!groupId) {
+      pushBucket(index.grouplessByStudentId, trimId(candidate.studentId), candidate);
+      const cName = normalizeName(candidate.studentName || (candidate as any).quickStudentName);
+      if (cName) pushBucket(index.grouplessByNormalizedName, cName, candidate);
+    }
+  });
+  expandLessonIndexes.set(lessons, index);
+  return index;
+};
+const expandBundleCaches = new WeakMap<PaymentRecord[], {
+  length: number;
+  byStudentId: Map<string, PaymentRecord[]>;
+}>();
+const getExpandBundleRecords = (
+  payments: PaymentRecord[] | undefined,
+  studentId: string
+): PaymentRecord[] | null => {
+  if (!Array.isArray(payments) || payments.length < 256) return null;
+  let cache = expandBundleCaches.get(payments);
+  if (!cache || cache.length !== payments.length) {
+    const byStudentId = new Map<string, PaymentRecord[]>();
+    for (const p of payments) {
+      if (!p || isDeletedRecord(p)) continue;
+      if (normToken(p.status) !== 'paid'
+        || normToken(p.paymentType) === 'exemption'
+        || normToken(p.paymentType) === 'advance_payment'
+        || recordedCount(p.bundleSize) <= 1) continue;
+      pushBucket(byStudentId, trimId(p.studentId), p);
+    }
+    cache = { length: payments.length, byStudentId };
+    expandBundleCaches.set(payments, cache);
+  }
+  return cache.byStudentId.get(trimId(studentId)) || [];
+};
+
 export function expandPaidLessonIdsToCycles(args: {
   student: Student;
   group?: Group | null;
@@ -8905,7 +8999,9 @@ export function expandPaidLessonIdsToCycles(args: {
 }): Set<string> {
   const out = new Set<string>(args.paidLessonIds);
   const lessons = args.lessons || [];
-  const lessonsById = new Map(lessons.filter(Boolean).map((l) => [trimId(l.id), l]));
+  const lessonIndex = getExpandLessonIndex(lessons);
+  const lessonsById = lessonIndex?.byId
+    ?? new Map(lessons.filter(Boolean).map((l) => [trimId(l.id), l]));
   // Memoized: resolveLessonCycleNumber re-sorts its scope list on every call.
   const resolutionById = new Map<string, LessonCycleResolution>();
   const resolve = (lesson: Lesson): LessonCycleResolution => {
@@ -8930,16 +9026,17 @@ export function expandPaidLessonIdsToCycles(args: {
   // record's gross reaches the recorded full-cycle price (a whole
   // cycle paid early with only some lessons listed yet).
   const fullCyclePrice = getStudentCyclePricing(args.student, args.group ?? undefined).amountDue;
-  const bundleRecords = (args.payments || []).filter(
-    (p) =>
-      p && !isDeletedRecord(p) &&
-      trimId(p.studentId) === trimId(args.student.id) &&
-      // Round17: variant tokens (" Paid ") settle like canonical.
-      normToken(p.status) === 'paid' &&
-      normToken(p.paymentType) !== 'exemption' &&
-      normToken(p.paymentType) !== 'advance_payment' &&
-      recordedCount(p.bundleSize) > 1
-  );
+  const bundleRecords = getExpandBundleRecords(args.payments, args.student.id)
+    ?? (args.payments || []).filter(
+      (p) =>
+        p && !isDeletedRecord(p) &&
+        trimId(p.studentId) === trimId(args.student.id) &&
+        // Round17: variant tokens (" Paid ") settle like canonical.
+        normToken(p.status) === 'paid' &&
+        normToken(p.paymentType) !== 'exemption' &&
+        normToken(p.paymentType) !== 'advance_payment' &&
+        recordedCount(p.bundleSize) > 1
+    );
   for (const record of bundleRecords) {
     const recordLessonIds = realLessonIds([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]);
     // Review 2026-12-16 (#3): expansion is capped at bundleSize lessons
@@ -8973,7 +9070,43 @@ export function expandPaidLessonIdsToCycles(args: {
     for (const { lesson, cycleIndex } of anchors) {
       const settled = settledByCycle.get(cycleIndex)!;
       if (settledTotal >= cap) break;
-      const candidates = lessons
+      // Perf: start from the scope buckets instead of scanning every
+      // lesson per anchor; the original predicate below still decides.
+      let candidatePool: Lesson[] = lessons;
+      if (lessonIndex) {
+        const targetGroupId = trimId(lesson.groupId) || trimId(args.group?.id);
+        const targetGroupName = String(args.group?.name || lesson.groupName || '').trim().toLowerCase();
+        const buckets: Lesson[][] = [];
+        if (targetGroupId) {
+          buckets.push(lessonIndex.byGroupId.get(targetGroupId) || []);
+          if (targetGroupName) buckets.push(lessonIndex.grouplessByGroupName.get(targetGroupName) || []);
+        } else {
+          if (targetGroupName) buckets.push(lessonIndex.byGroupName.get(targetGroupName) || []);
+          const targetStudentId = trimId(lesson.studentId) || trimId(args.student.id);
+          if (targetStudentId) buckets.push(lessonIndex.grouplessByStudentId.get(targetStudentId) || []);
+          const rawTargetStudentName = lesson.studentName || (lesson as any).quickStudentName || args.student.name;
+          const targetStudentName = rawTargetStudentName ? normalizeName(rawTargetStudentName) : '';
+          if (targetStudentName) {
+            lessonIndex.grouplessByNormalizedName.forEach((bucket, cName) => {
+              if (cName === targetStudentName || cName.includes(targetStudentName) || targetStudentName.includes(cName)) {
+                buckets.push(bucket);
+              }
+            });
+          }
+        }
+        const seenCandidates = new Set<Lesson>();
+        candidatePool = [];
+        for (const bucket of buckets) {
+          for (const candidate of bucket) {
+            if (!seenCandidates.has(candidate)) {
+              seenCandidates.add(candidate);
+              candidatePool.push(candidate);
+            }
+          }
+        }
+        candidatePool.sort((a, b) => (lessonIndex.order.get(a) ?? 0) - (lessonIndex.order.get(b) ?? 0));
+      }
+      const candidates = candidatePool
         .filter(candidate => candidate && !isDeletedRecord(candidate) && normToken(candidate.status) !== 'cancelled' && !settled.has(trimId(candidate.id))
           && doesLessonMatchScope(candidate, lesson, { group: args.group ?? undefined, student: args.student }))
         .sort(compareLessonsChronologically); // Fix165-L: 12h/non-padded times must not decide settled cap
@@ -9054,7 +9187,7 @@ export const selectDueCycleForQuickPay = (
   return pool.find(c => String(c.status || '').trim().toLowerCase() === 'due') || pool[0];
 };
 
-export const calculateDuePaymentCycles = (
+const calculateDuePaymentCyclesRaw = (
   students: Student[],
   groups: Group[],
   lessons: Lesson[],
@@ -9221,6 +9354,67 @@ export const calculateDuePaymentCycles = (
       ? { advanceAmount: saneMoney((p as any).advanceAmount) } : {}),
   }));
 
+  // Perf 2026-12-22: the per-student derivation below used to filter
+  // ALL lessons/payments for every student (current-group lessons,
+  // old-group lessons, advance payments, covering records, paid check)
+  // and linear-find lessons/groups/students inside those loops. Build
+  // the indexes once; every original predicate still rechecks its
+  // candidate pool, and pools are restored to original lesson order so
+  // side-effect order (settled/non-billable slots) is unchanged.
+  const activeLessonById = new Map<string, Lesson>();
+  const lessonByIdAll = new Map<string, Lesson>();
+  const groupById = new Map<string, Group>();
+  const studentById = new Map<string, Student>();
+  for (const l of activeLessons) if (!activeLessonById.has(l.id)) activeLessonById.set(l.id, l);
+  for (const l of lessons) if (!lessonByIdAll.has(l.id)) lessonByIdAll.set(l.id, l);
+  for (const g of groups) if (!groupById.has(g.id)) groupById.set(g.id, g);
+  for (const st of students) if (!studentById.has(st.id)) studentById.set(st.id, st);
+  const activePaymentsByStudentId = new Map<string, typeof activePayments>();
+  for (const p of activePayments) pushBucket(activePaymentsByStudentId, p.studentId, p);
+  const activeLessonsByGroupId = new Map<string, Lesson[]>();
+  const activeLessonsByStudentId = new Map<string, Lesson[]>();
+  const activeLessonsByStudentKey = new Map<string, Lesson[]>();
+  const activeLessonsByStudentName = new Map<string, Lesson[]>();
+  const grouplessLessonsByStudentName = new Map<string, Lesson[]>();
+  const activeLessonOrder = new Map<Lesson, number>();
+  activeLessons.forEach((l, idx) => {
+    if (!activeLessonOrder.has(l)) activeLessonOrder.set(l, idx);
+    if (l.groupId) pushBucket(activeLessonsByGroupId, l.groupId, l);
+    if (l.studentId) pushBucket(activeLessonsByStudentId, l.studentId, l);
+    if (l.studentName) {
+      pushBucket(activeLessonsByStudentName, l.studentName, l);
+      if (!l.groupId) pushBucket(grouplessLessonsByStudentName, l.studentName, l);
+    }
+    // Keys doesLessonIncludeMovedStudent can match on: trimmed
+    // studentId plus every per-student map key (trimmed).
+    const keys = new Set<string>();
+    if (trimId(l.studentId)) keys.add(trimId(l.studentId));
+    const maps = [
+      l.studentPayments, l.report?.studentPayments, l.report?.studentAttendance,
+      l.report?.studentHomeworkDone, l.report?.studentDictationGrade,
+      l.report?.studentExamGrade, l.report?.studentNotes,
+      l.report?.studentPerformance, l.report?.studentScores, l.attendance,
+    ];
+    for (const map of maps) {
+      if (map && typeof map === 'object') {
+        for (const k of Object.keys(map)) if (k.trim()) keys.add(k.trim());
+      }
+    }
+    keys.forEach(k => pushBucket(activeLessonsByStudentKey, k, l));
+  });
+  const lessonPool = (buckets: (Lesson[] | undefined)[]): Lesson[] => {
+    const seen = new Set<Lesson>();
+    const pool: Lesson[] = [];
+    for (const bucket of buckets) {
+      if (!bucket) continue;
+      for (const l of bucket) {
+        if (!seen.has(l)) { seen.add(l); pool.push(l); }
+      }
+    }
+    pool.sort((a, b) => (activeLessonOrder.get(a) ?? 0) - (activeLessonOrder.get(b) ?? 0));
+    return pool;
+  };
+
   // Map studentId -> Set of paid or exempted lesson IDs for fast lookup
   const studentPaidLessons = new Map<string, Set<string>>();
   // N2 (third-pass 2026-12-07): lessons whose ONLY "paid" evidence is a
@@ -9232,6 +9426,13 @@ export const calculateDuePaymentCycles = (
   // Map studentId -> Set of lesson IDs already attached to an existing open/partial PaymentRecord
   const studentBilledPendingLessons = new Map<string, Set<string>>();
 
+  // Perf 2026-12-22: lessonDates fallback below filtered ALL lessons
+  // per payment date; index by normalized date once.
+  const lessonsByIsoDate = new Map<string, typeof activeLessons>();
+  for (const l of activeLessons) {
+    const iso = normalizeDateToISO(l.date || '');
+    if (iso) { const a = lessonsByIsoDate.get(iso); if (a) a.push(l); else lessonsByIsoDate.set(iso, [l]); }
+  }
   activePayments.forEach(p => {
     const ids: string[] = [];
     if (p.lessonIds && p.lessonIds.length > 0) {
@@ -9247,8 +9448,7 @@ export const calculateDuePaymentCycles = (
         if (!dStr || typeof dStr !== 'string') return;
         const dateNormalized = extractLessonLabelIsoDate(dStr);
         if (dateNormalized) {
-          const matchedLessons = activeLessons.filter(l =>
-            normalizeDateToISO(l.date || '') === dateNormalized && 
+          const matchedLessons = (lessonsByIsoDate.get(dateNormalized) || []).filter(l =>
             ((p.studentId && (l.studentId === p.studentId || l.studentName === p.studentName)) || (p.groupId && l.groupId === p.groupId))
           );
           matchedLessons.forEach(ml => {
@@ -9357,11 +9557,11 @@ export const calculateDuePaymentCycles = (
     if (net <= 0) return true;
     let paidEvidence = 0;
     for (const id of ids) {
-      const l = activeLessons.find(x => x.id === id);
+      const l = activeLessonById.get(id);
       if (!l || l.status !== 'completed') return false;
       const att = l.report?.studentAttendance?.[p.studentId] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
-      const grpForLesson = groups.find(g => g.id === (l.groupId || p.groupId));
+      const grpForLesson = groupById.get(l.groupId || p.groupId);
       // Paid-on-0: a groupless paid stamp with no money (even offline)
       // never settles the record — 0 is never paid.
       if (isGrouplessPaidOnZero(l, p.studentId)) return false;
@@ -9401,8 +9601,7 @@ export const calculateDuePaymentCycles = (
     const uniqueIds = [...new Set((rawIds || []).filter(id => id && !id.startsWith('virtual_')))];
     if (uniqueIds.length === 0) return false;
     return uniqueIds.every(id => {
-      const l = activeLessons.find(x => x.id === id)
-        || lessons.find(x => x.id === id);
+      const l = activeLessonById.get(id) || lessonByIdAll.get(id);
       return Boolean(l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled'));
     });
   };
@@ -9412,7 +9611,7 @@ export const calculateDuePaymentCycles = (
   // (all-cancelled already returned above). Unknown ids are not
   // cancelled evidence (pruned history keeps its share).
   const isRecordLessonCancelledOrDeleted = (id: string): boolean => {
-    const l = activeLessons.find(x => x.id === id) || lessons.find(x => x.id === id);
+    const l = activeLessonById.get(id) || lessonByIdAll.get(id);
     return Boolean(l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled'));
   };
 
@@ -9466,8 +9665,22 @@ export const calculateDuePaymentCycles = (
     // and the completed cycle re-billed the FULL price for the
     // unsettled half (and misaligned every later chunk).
     const settledCompletedLessons: Lesson[] = [];
+    // Real-scenario 2026-12-22: absent and pre-join lessons keep a
+    // NON-BILLABLE slot in the cycle (like settled slots, never
+    // listed/billed). Dropping them made the virtual fill pad the
+    // chunk with unsettled virtual slots, so at cycle completion a
+    // late joiner (sessions 3-4 of 4) or a student absent once was
+    // billed the FULL package (600) — then the same debt dropped to
+    // its prorated share (300/450) once the next cycle started. An
+    // absent LAST session likewise never completed the cycle.
+    const nonBillableSlotLessons: { l: Lesson; kind: 'absent' | 'prejoin' }[] = [];
     // Collect all completed attended lessons for this student in their CURRENT group (or 1-on-1) that have NOT been paid or exempted
-    const rawCompletedLessons = activeLessons.filter(l => {
+    const rawCompletedLessons = lessonPool([
+      grp ? activeLessonsByGroupId.get(grp.id) : undefined,
+      st.groupId ? activeLessonsByGroupId.get(st.groupId) : undefined,
+      activeLessonsByStudentId.get(st.id),
+      grouplessLessonsByStudentName.get(st.name),
+    ]).filter(l => {
       if (l.status !== 'completed') return false;
       if (isFutureDatedLesson(l)) return false;
       const matchesGroup = grp ? l.groupId === grp.id : (Boolean(st.groupId) && l.groupId === st.groupId);
@@ -9478,10 +9691,16 @@ export const calculateDuePaymentCycles = (
       // X-P1-5: a group lesson completed before the student joined the group
       // is not theirs — never billed, never counted as attended. (Old-group
       // lessons are bounded the same way via doesLessonIncludeMovedStudent.)
-      if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)) return false;
+      if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)) {
+        nonBillableSlotLessons.push({ l, kind: 'prejoin' });
+        return false;
+      }
 
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
-      if (att === 'absent') return false;
+      if (att === 'absent') {
+        nonBillableSlotLessons.push({ l, kind: 'absent' });
+        return false;
+      }
 
       if (l.paymentStatus === 'exempted'
         && isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) {
@@ -9513,7 +9732,15 @@ export const calculateDuePaymentCycles = (
     // P19: Collect completed attended unpaid lessons from OLD groups after a student move!
     const currentGroupId = grp?.id || st.groupId || '';
     const billedPendingSet = studentBilledPendingLessons.get(st.id) || new Set<string>();
-    const rawOldGroupCompletedLessons = activeLessons.filter(l => {
+    const rawOldGroupCompletedLessons = lessonPool([
+      activeLessonsByStudentKey.get(trimId(st.id)),
+      activeLessonsByStudentName.get(st.name),
+      ...((Array.isArray(st.groupHistory) ? st.groupHistory : [])
+        .map(h => h ? activeLessonsByGroupId.get(trimId(h.groupId)) : undefined)),
+      ...((Array.isArray(st.previousGroupIds) ? st.previousGroupIds : [])
+        .map(gid => activeLessonsByGroupId.get(trimId(gid)))),
+      st.archivedGroupId ? activeLessonsByGroupId.get(trimId(st.archivedGroupId)) : undefined,
+    ]).filter(l => {
       if (l.status !== 'completed') return false;
       if (isFutureDatedLesson(l)) return false; // #1: not happened yet
       // B2: no blanket exempted drop — the effective check below
@@ -9527,7 +9754,7 @@ export const calculateDuePaymentCycles = (
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
 
-      const oldGrpForLesson = groups.find(g => g.id === l.groupId);
+      const oldGrpForLesson = groupById.get(l.groupId);
       if (isLessonEffectivelyPaidForStudent(l, st.id, {
         group: oldGrpForLesson,
         hasPrice: recordedMoney(l.amountDue) > 0 || getStudentCyclePricing(st, oldGrpForLesson).amountDue > 0,
@@ -9622,8 +9849,8 @@ export const calculateDuePaymentCycles = (
     // not). Pooling by the earliest purchase let a later advance waive
     // lessons completed before it was bought, and an old-group advance
     // waive current-group lessons.
-    const advancePayments = activePayments.filter(p =>
-      p.studentId === st.id && isAdvanceCreditPaymentRecord(p)
+    const advancePayments = (activePaymentsByStudentId.get(st.id) || []).filter(p =>
+      isAdvanceCreditPaymentRecord(p)
     );
     interface AdvanceBucket { capacity: number; startIso: string; created: string; groupId: string }
     // B2: a linked lesson ID consumes ONE credit — duplicates within
@@ -9676,18 +9903,18 @@ export const calculateDuePaymentCycles = (
       advancePayments.forEach(p => (p.lessonIds || []).forEach(id => { if (id && !id.startsWith('virtual_')) advanceLinkedIds.add(id); }));
       const legacyLessons = [...paidByRecord]
         .filter(id => !advanceLinkedIds.has(id))
-        .map(id => activeLessons.find(l => l.id === id))
+        .map(id => activeLessonById.get(id))
         .filter((l): l is Lesson => !!l && l.status === 'completed' && l.paymentStatus !== 'exempted')
         .sort(compareLessonsChronologically);
       for (const lesson of legacyLessons) {
-        const covering = activePayments.find(p =>
-          p && !isDeletedRecord(p) && p.studentId === st.id && normToken(p.status) === 'paid' &&
+        const covering = (activePaymentsByStudentId.get(st.id) || []).find(p =>
+          p && !isDeletedRecord(p) && normToken(p.status) === 'paid' &&
           p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' &&
           ((p.lessonIds || []).includes(lesson.id) || p.lessonId === lesson.id)
         );
         if (!covering) {
-          const exemptCover = activePayments.find(p =>
-            p && !isDeletedRecord(p) && p.studentId === st.id &&
+          const exemptCover = (activePaymentsByStudentId.get(st.id) || []).find(p =>
+            p && !isDeletedRecord(p) &&
             (normToken(p.status) === 'exempted' || normToken(p.paymentType) === 'exemption') &&
             ((p.lessonIds || []).includes(lesson.id) || p.lessonId === lesson.id)
           );
@@ -9716,8 +9943,8 @@ export const calculateDuePaymentCycles = (
     // old-group payment must not zero the virtual offset and bill the
     // full package for a mid-package start.
     const prorateGroupId = grp?.id || st.groupId || '';
-    const hasPaidPayments = activePayments.some(p =>
-      p.studentId === st.id && p.status === 'paid' &&
+    const hasPaidPayments = (activePaymentsByStudentId.get(st.id) || []).some(p =>
+      p.status === 'paid' &&
       p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' &&
       recordedMoney(p.amountPaid) > 0 &&
       (prorateGroupId ? p.groupId === prorateGroupId : !p.groupId)
@@ -9740,6 +9967,12 @@ export const calculateDuePaymentCycles = (
       /** FIX165: a real settled lesson holding its cycle slot —
        * never billed, never listed in the due notice. */
       isSettled?: boolean;
+      /** Real-scenario 2026-12-22: absent / pre-join slot — holds its
+       * cycle position, never billed or listed. 'prejoin' also
+       * prorates an upfront package (never the student's lesson);
+       * 'absent' prorates on_completion only (upfront bought the
+       * slot), matching the established after-next-cycle amount. */
+      nonBillableKind?: 'absent' | 'prejoin';
       /** Normalized session number inside its cycle (1..cycleLength):
        * the explicit stored number, or one derived below for legacy
        * lessons that lack it. Used to segment history at real cycle
@@ -9806,24 +10039,52 @@ export const calculateDuePaymentCycles = (
       });
     }
 
+    // A non-billable lesson from before a mid-package start duplicates
+    // a virtual slot above (absent session 2 with a 3/4 start): keeping
+    // both pushed session 4 into its own chunk — two 300 dues for one
+    // 600 prorated cycle (reviewFixA). Drop up to virtualOffset such
+    // slots dated before the first billable lesson; absent/pre-join
+    // slots inside the student's own range, and all of them when there
+    // is no virtual offset, still hold their position (2026-12-22).
+    let virtualDuplicatesLeft = virtualOffset;
+    const earliestBillableIso = normalizeDateToISO(earliestBillableDate) || '';
+    const nonBillableSlots = nonBillableSlotLessons.filter(({ l }) => {
+      if (virtualDuplicatesLeft <= 0 || billableCompletedLessons.length === 0) return true;
+      const iso = normalizeDateToISO(l.date || '') || '';
+      const sess = l.sessionNumber && l.sessionNumber >= 1 && cycleLength > 0
+        ? ((l.sessionNumber - 1) % cycleLength) + 1
+        : undefined;
+      const beforeStart = Boolean(iso && earliestBillableIso
+        && (iso < earliestBillableIso || (iso === earliestBillableIso && sess !== undefined)));
+      if (beforeStart && (sess === undefined || sess <= virtualOffset)) {
+        virtualDuplicatesLeft -= 1;
+        return false;
+      }
+      return true;
+    });
+
     // Add actual completed lessons, billable and settled interleaved
     // chronologically so chunks align on cycle boundaries (FIX165).
     // Per-lesson pricing needs no slots — settled lessons stay out.
     const settledIdsForSlots = new Set<string>();
-    const slotLessons = cycleLength > 1
+    const slotLessons: { l: Lesson; settled: boolean; nonBillableKind?: 'absent' | 'prejoin' }[] = cycleLength > 1
       ? [
           ...billableCompletedLessons.map(l => ({ l, settled: false })),
           ...settledCompletedLessons
             .filter(l => l.id && !settledIdsForSlots.has(l.id) && settledIdsForSlots.add(l.id))
             .map(l => ({ l, settled: true })),
+          ...nonBillableSlots
+            .filter(({ l }) => l.id && !settledIdsForSlots.has(l.id) && settledIdsForSlots.add(l.id))
+            .map(({ l, kind }) => ({ l, settled: false, nonBillableKind: kind })),
         ].sort((a, b) => compareLessonsChronologically(a.l, b.l))
       : billableCompletedLessons.map(l => ({ l, settled: false }));
-    slotLessons.forEach(({ l, settled }) => {
+    slotLessons.forEach(({ l, settled, nonBillableKind }) => {
       processedLessons.push({
         id: l.id,
         dateLabel: `${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`,
-        isVirtual: settled,
+        isVirtual: settled || Boolean(nonBillableKind),
         isSettled: settled,
+        nonBillableKind,
         sessionNum: l.sessionNumber && l.sessionNumber >= 1 && cycleLength > 0
           ? ((l.sessionNumber - 1) % cycleLength) + 1
           : undefined
@@ -10053,7 +10314,7 @@ export const calculateDuePaymentCycles = (
 
       for (const { lessons: currentChunk, upfrontCurrent } of billableChunks) {
         // FIX165: settled slots are never listed in the due notice.
-        const lessonDates = currentChunk.filter(cl => !cl.isSettled).map(cl => cl.dateLabel);
+        const lessonDates = currentChunk.filter(cl => !cl.isSettled && !cl.nonBillableKind).map(cl => cl.dateLabel);
         const lessonIds = currentChunk.filter(cl => !cl.isVirtual).map(cl => cl.id);
 
         // Match an open PaymentRecord strictly by overlapping/matching lesson IDs first; fallback to unlinked record only on chunk 0
@@ -10130,7 +10391,11 @@ export const calculateDuePaymentCycles = (
           const settledCount = settledInChunk.length;
           const settledShare = cycleLength > 0
             ? Math.round((amountDue * settledCount / cycleLength) * 100) / 100 : 0;
-          const unsettledCount = currentChunk.filter(cl => !cl.isSettled).length;
+          const unsettledCount = currentChunk.filter(cl => !cl.isSettled && !cl.nonBillableKind).length;
+          // Pre-join slots prorate even an upfront package; absent
+          // slots keep the upfront full price (slot was bought).
+          const prejoinShare = cycleLength > 0
+            ? Math.round((amountDue * currentChunk.filter(cl => cl.nonBillableKind === 'prejoin').length / cycleLength) * 100) / 100 : 0;
           // B2: claimed lessons (billed by an earlier chunk's record)
           // leave this chunk's gross when no record here scopes them.
           const claimedShare = cycleLength > 0
@@ -10138,7 +10403,7 @@ export const calculateDuePaymentCycles = (
           const grossAmountDue = proratedGross !== null
             ? proratedGross
             : upfrontCurrent
-              ? Math.max(0, Math.round((amountDue - settledShare
+              ? Math.max(0, Math.round((amountDue - settledShare - prejoinShare
                   - (linkedRec ? 0 : claimedShare)) * 100) / 100)
               : Math.round((amountDue * Math.max(0, unsettledCount
                   - (linkedRec ? 0 : claimedInChunk.length)) / cycleLength) * 100) / 100;
@@ -10249,6 +10514,25 @@ export const calculateDuePaymentCycles = (
               netAmountDue = Math.max(0, Math.round(
                 (netAmountDue - settledNotInRecord * effectiveGross / shareDivisor) * 100) / 100);
             }
+          }
+          // Non-billable slots (absent/pre-join) inside a full-price
+          // record net deduct their share — a record minted at 600
+          // for a late joiner's 2 lessons must not re-inflate the
+          // prorated 300 gross. Only when the record actually spans
+          // the full cycle price (gross + their share); a fresh-share
+          // invoice for the taken lessons alone keeps its net.
+          // Absent keeps the upfront full price while current.
+          const nonBillableNotInRecord = currentChunk
+            .filter(cl => cl.nonBillableKind
+              && (cl.nonBillableKind === 'prejoin' || !upfrontCurrent)
+              && !linkedRecIds.includes(cl.id)).length;
+          const nonBillableShare = cycleLength > 0
+            ? Math.round((amountDue * nonBillableNotInRecord / cycleLength) * 100) / 100 : 0;
+          if (linkedRec && nonBillableNotInRecord > 0 && proratedGross === null
+            && linkedAmountDue >= grossAmountDue + nonBillableShare
+            && nonBillableShare > 0) {
+            netAmountDue = Math.max(0, Math.round(
+              (netAmountDue - nonBillableShare) * 100) / 100);
           }
           // P6 carry: apply a previous chunk's credit over-cover, then
           // bank this chunk's own over-cover for the next chunk.
@@ -10459,7 +10743,7 @@ export const calculateDuePaymentCycles = (
       if (uniqueLessonIds.length > 0 && freshLessonIds.length === 0) return;
       if (isOpenRecordSettledByLessons(p)) return;
 
-      const st = students.find(s => s.id === p.studentId);
+      const st = studentById.get(p.studentId);
       // Tenth review P2: an archived/deleted student's standalone
       // record is not due and must not generate payment reminders.
       if (st && !isLiveActiveRecord(st)) return;
@@ -10507,7 +10791,7 @@ export const calculateDuePaymentCycles = (
       // to an early record must not defeat the Taleen mid-cycle gate.
       const todayIsoForRecord = formatLocalDate();
       const completedRecordLessons = uniqueLessonIds
-        .map(id => activeLessons.find(l => l.id === id))
+        .map(id => activeLessonById.get(id))
         .filter((l): l is Lesson => {
           if (!l || l.status !== 'completed') return false;
           const iso = normalizeDateToISO(l.date || '');
@@ -10622,6 +10906,38 @@ export const calculateDuePaymentCycles = (
   });
 
   return uniqueList;
+};
+
+// Perf 2026-12-22: BottomNav (always mounted), PaymentAlertsCard,
+// SmartDailySummary, Boody and Finance each ran this full computation
+// over all students/lessons/payments on every data change. Share one
+// result per input-array identity (the app replaces arrays immutably;
+// lengths + calendar day are part of the key because the derivation is
+// date-sensitive and push/splice mutations must not read stale).
+type DueCyclesCacheEntry = { day: string; lens: string; result: DuePaymentCycle[] };
+const dueCyclesCache = new WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, DueCyclesCacheEntry>>>>();
+export const calculateDuePaymentCycles = (
+  students: Student[],
+  groups: Group[],
+  lessons: Lesson[],
+  payments: PaymentRecord[]
+): DuePaymentCycle[] => {
+  if (!Array.isArray(students) || !Array.isArray(groups) || !Array.isArray(lessons) || !Array.isArray(payments)) {
+    return calculateDuePaymentCyclesRaw(students, groups, lessons, payments);
+  }
+  const day = formatLocalDate();
+  const lens = `${students.length}/${groups.length}/${lessons.length}/${payments.length}`;
+  let byGroups = dueCyclesCache.get(students);
+  if (!byGroups) { byGroups = new WeakMap(); dueCyclesCache.set(students, byGroups); }
+  let byLessons = byGroups.get(groups);
+  if (!byLessons) { byLessons = new WeakMap(); byGroups.set(groups, byLessons); }
+  let byPayments = byLessons.get(lessons);
+  if (!byPayments) { byPayments = new WeakMap(); byLessons.set(lessons, byPayments); }
+  const hit = byPayments.get(payments);
+  if (hit && hit.day === day && hit.lens === lens) return hit.result;
+  const result = calculateDuePaymentCyclesRaw(students, groups, lessons, payments);
+  byPayments.set(payments, { day, lens, result });
+  return result;
 };
 
 /**
@@ -11549,6 +11865,10 @@ export const allocateAdvancePaymentFifo = (
       primaryPaymentRecordId: input.paymentId || ''
     };
   }
+  // Sandbox 2026-12-22: every record this one cash receipt touches
+  // or mints (FIFO-settled debts, advance credit, remainder) shares
+  // this collection id, so gains count ONE payment for it.
+  const collectionId = input.paymentId || `pay_adv_${input.studentId}_${Date.now()}`;
   const student = (students || []).find(s => s && trimId(s.id) === trimId(input.studentId));
   const group = (groups || []).find(g => g && trimId(g.id) === (trimId(input.groupId) || trimId(student?.groupId)));
   // H7 (2026-12-06): advance credit is bought with MONEY at the RECORDED
@@ -11752,7 +12072,11 @@ export const allocateAdvancePaymentFifo = (
       const entries = (Array.isArray((p as any).paymentHistory) ? (p as any).paymentHistory : [])
         .filter((e: any) => e && recordedMoney(e.amount) > 0
           && normalizeDateToISO(String(e.date || '')))
-        .map((e: any) => ({ date: normalizeDateToISO(String(e.date)), amount: round2(recordedMoney(e.amount)) }));
+        .map((e: any) => ({
+          date: normalizeDateToISO(String(e.date)), amount: round2(recordedMoney(e.amount)),
+          ...(typeof e.collectionId === 'string' && e.collectionId.trim()
+            ? { collectionId: e.collectionId.trim() } : {}),
+        }));
       let sum = round2(entries.reduce((s: number, e: any) => s + e.amount, 0));
       if (sum > prevTotal) {
         let excess = round2(sum - prevTotal);
@@ -11770,12 +12094,13 @@ export const allocateAdvancePaymentFifo = (
         if (idx >= 0) kept[idx] = { ...kept[idx], amount: round2(kept[idx].amount + prevTotal - sum) };
         else kept.unshift({ date: fallback, amount: round2(prevTotal - sum) });
       }
-      kept.push({ date: today, amount: round2(applyAmount) });
+      kept.push({ date: today, amount: round2(applyAmount), collectionId });
       return kept;
     })();
 
     workingPayments[item.idx] = wrapMutationFn({
       ...p,
+      collectionId,
       amountPaid: newPaid,
       paymentHistory: fifoHistory,
       remainingBalance: newRem,
@@ -11798,7 +12123,7 @@ export const allocateAdvancePaymentFifo = (
       ? 0
       : Math.max(0, Math.floor((excessAdvanceAmount + 0.0001) / effectiveAdvanceUnitPrice));
 
-  const finalPaymentId = input.paymentId || `pay_adv_${input.studentId}_${Date.now()}`;
+  const finalPaymentId = collectionId;
   let advancePaymentRecord: PaymentRecord | null = null;
 
   // Tenth review P2: the cash remainder below one lesson's price
@@ -11837,7 +12162,8 @@ export const allocateAdvancePaymentFifo = (
         // Review23 round7: stamp the collection day — when this
         // remainder later settles a cycle, gains must keep the cash
         // on the day it was received, not the settle day.
-        paymentHistory: [{ date: today, amount: remainderCash }],
+        paymentHistory: [{ date: today, amount: remainderCash, collectionId }],
+        collectionId,
         status: 'pending',
         paymentType: pricingForRemainder.cycleLength > 1 ? 'package_bundle' : 'lesson_fee',
         bundleSize: pricingForRemainder.cycleLength,
@@ -11868,7 +12194,8 @@ export const allocateAdvancePaymentFifo = (
       remainingBalance: 0,
       dueDate: today,
       paidDate: today,
-      paymentHistory: [{ date: today, amount: advanceCash }],
+      paymentHistory: [{ date: today, amount: advanceCash, collectionId }],
+      collectionId,
       status: 'paid',
       paymentType: 'advance_payment',
       bundleSize: excessAdvanceLessons,
