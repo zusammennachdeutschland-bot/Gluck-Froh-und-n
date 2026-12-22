@@ -360,6 +360,18 @@ export function detectGrainRuntime(): GrainRuntimeType {
  */
 export function redactGrainSecrets(input: unknown): string {
   const raw = typeof input === 'string' ? input : String((input as any)?.message || input || '');
+  // Perf (2026-12-22): this runs on EVERY string field of EVERY
+  // record in a sync delta/backup, and the chain below is ~9 regexes
+  // with ~90 KB of label alternations. Every pattern needs a label
+  // plus a separator ([:=]), Bearer/grain_pat_, a German
+  // passwort/kennwort label, or an Arabic secret label
+  // (كلمة/سر/مرور/باسورد/مفتاح/رمز) — a plain name/date/id contains
+  // none of those triggers and cannot match any pattern, so skip
+  // the chain. Anything with a trigger still runs it in full.
+  if (/^[0-9+().\-/ :]+$/.test(raw)) return raw; // pure date/time/number: no label possible
+  if (!/[:=]|bearer|basic|grain_pat|secret|passwort|kennwort|كلمة|باسورد|سر|مرور|مفتاح|رمز/i.test(raw)) {
+    return raw;
+  }
   return raw
     .replace(/grain_pat_[a-zA-Z0-9._~+/=-]+/gi, 'grain_pat_[REDACTED]')
     .replace(/Bearer\s+[a-zA-Z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
@@ -5187,6 +5199,7 @@ export function evaluateRecordingMatchAgainstLessons(
       durationMinutesLesson: lessonDuration,
       durationDiffMinutes: durationDiff,
       secondaryTitleMatched,
+      standardizedTopicMatched: standardizedTopicMatched || undefined,
       secondaryParticipantsMatchedCount: matchedStudentIds.length,
       matchedStudentIds: matchedStudentIds.length > 0 ? matchedStudentIds : undefined,
       matchedGroupId: lesson.groupId || undefined,
@@ -5287,7 +5300,19 @@ export function evaluateRecordingMatchAgainstLessons(
     });
   }
 
-  candidates.sort((a, b) => b.confidenceScore - a.confidenceScore);
+  // Real scenario 2026-12-22: regular Thu 17:30 + same-group makeup
+  // Thu 19:00 sharing the group's one Zoom link. Part 2 (18:17, title
+  // "Thursday - 17:30 - {Group}") scored a clamped 100 for BOTH lessons
+  // (Zoom link + participants + overlapping window), so the ambiguity
+  // gate blocked the auto-match and part 2 never linked. The exact
+  // standardized topic names the 17:30 slot — on a score tie it ranks
+  // first, and below it disambiguates against a candidate without it.
+  candidates.sort(
+    (a, b) =>
+      b.confidenceScore - a.confidenceScore ||
+      Number(Boolean(b.evidence.standardizedTopicMatched)) -
+        Number(Boolean(a.evidence.standardizedTopicMatched))
+  );
 
   if (alreadyLinkedLesson) {
     const linkedGroup = activeGroups.find((g) => g.id === alreadyLinkedLesson.groupId);
@@ -5549,7 +5574,18 @@ export function evaluateRecordingMatchAgainstLessons(
       candidates[1].matchTier === 'meet_code' ||
       candidates[1].matchTier === 'standardized_topic' ||
       candidates[1].matchTier === 'calendar_uid');
+  // Exact standardized topic on the top candidate only = the recording
+  // itself names that slot; a same-group neighbour sharing the Zoom
+  // link is not a genuine ambiguity (see sort note above). When BOTH
+  // candidates carry the exact topic (parallel identical lessons) the
+  // ambiguity stands.
+  const exactTopicDisambiguates =
+    candidates.length >= 2 &&
+    Boolean(candidates[0].evidence.standardizedTopicMatched) &&
+    !candidates[1].evidence.standardizedTopicMatched &&
+    candidates[0].canAutoAssign;
   if (
+    !exactTopicDisambiguates &&
     candidates.length >= 2 &&
     (candidates[1].confidenceScore >= 45 ||
       (secondIsIdentifierBacked && candidates[1].confidenceScore >= 30)) &&
@@ -5748,6 +5784,14 @@ export function detectGrainTwoPartRecordingPairs(options: {
     return candidates.some(
       (c) =>
         c.lessonId !== lessonId &&
+        // Exact standardized topic names THIS slot; a same-group
+        // neighbour sharing the Zoom link (regular + makeup) without
+        // it is not a rival (mirrors the evaluator gate, 2026-12-22).
+        !(
+          own.evidence?.standardizedTopicMatched &&
+          !c.evidence?.standardizedTopicMatched &&
+          own.canAutoAssign
+        ) &&
         (c.confidenceScore >= 45 ||
           (IDENTIFIER_TIERS.has(c.matchTier) && c.confidenceScore >= 30)) &&
         Math.abs(c.confidenceScore - own.confidenceScore) <= 14
@@ -9690,7 +9734,7 @@ const FORBIDDEN_GRAIN_KEYS = new Set([
   'constructor',
   'prototype'
 ]);
-function isForbiddenGrainKey(key: string): boolean {
+function isForbiddenGrainKeyUncached(key: string): boolean {
   // '__proto__' would normalize to 'proto'; check it raw — assigning
   // it on the clone sets the clone's prototype instead of a field.
   if (key === '__proto__') return true;
@@ -9900,6 +9944,22 @@ function isForbiddenGrainKey(key: string): boolean {
       || norm === 'audiotext' || norm === 'segmenttext')
     && !['hassegments', 'segmentcount'].includes(norm)) return true;
   return FORBIDDEN_GRAIN_KEYS.has(norm);
+}
+
+// Perf (2026-12-22): isForbiddenGrainKey runs dozens of regex rules
+// per object KEY, and sanitizeEntityForGrainPrivacy calls it for
+// every key of every record in every sync delta / backup. Field
+// names repeat endlessly (id, name, status, date...), so memoize by
+// key string. Bounded: a peer inventing endless distinct keys just
+// resets the cache, never grows it without limit.
+const forbiddenGrainKeyCache = new Map<string, boolean>();
+function isForbiddenGrainKey(key: string): boolean {
+  const hit = forbiddenGrainKeyCache.get(key);
+  if (hit !== undefined) return hit;
+  const result = isForbiddenGrainKeyUncached(key);
+  if (forbiddenGrainKeyCache.size >= 2048) forbiddenGrainKeyCache.clear();
+  forbiddenGrainKeyCache.set(key, result);
+  return result;
 }
 
 const VALID_SHARE_CLASSIFICATIONS = new Set<GrainShareAccessClassification>([

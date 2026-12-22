@@ -64,6 +64,30 @@ export function dexieCacheAvailable(): boolean {
 }
 
 /**
+ * Area 9 (2026-12-22): a blocked IndexedDB open never settles, so
+ * best-effort cache ops hung their callers forever (Grain library
+ * hydration, weather) instead of degrading to the fallback this
+ * module promises. Race every op; on timeout resolve the fallback.
+ * A late put may still land — these are disposable caches, and the
+ * verified-migration path treats timeout as failure and keeps the
+ * localStorage copy, so nothing is lost either way.
+ */
+export const DEXIE_CACHE_TIMEOUT_MS = 6000;
+export function withDexieTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+/**
  * Permanent IndexedDB failures (blocked version upgrade, invalid
  * state) will fail every retry the same way: mark the DB unavailable
  * so callers fall back to localStorage immediately instead of paying
@@ -97,7 +121,7 @@ export async function dexieCacheGet<T>(key: string): Promise<T | null> {
   const database = getDb();
   if (!database) return null;
   try {
-    const row = await database.cache.get(key);
+    const row = await withDexieTimeout(database.cache.get(key), DEXIE_CACHE_TIMEOUT_MS, undefined);
     return row ? (row.value as T) : null;
   } catch (error) {
     noteDexieError(error);
@@ -117,8 +141,7 @@ export async function dexieCachePut(key: string, value: unknown): Promise<boolea
   const database = getDb();
   if (!database) return false;
   try {
-    await database.cache.put({ key, value, updatedAtMs: Date.now() });
-    return true;
+    return await withDexieTimeout(database.cache.put({ key, value, updatedAtMs: Date.now() }).then(() => true), DEXIE_CACHE_TIMEOUT_MS, false);
   } catch (error) {
     noteDexieError(error);
     return false;
@@ -133,8 +156,7 @@ export async function dexieCacheDelete(key: string): Promise<boolean> {
   const database = getDb();
   if (!database) return false;
   try {
-    await database.cache.delete(key);
-    return true;
+    return await withDexieTimeout(database.cache.delete(key).then(() => true), DEXIE_CACHE_TIMEOUT_MS, false);
   } catch (error) {
     noteDexieError(error);
     return false;
@@ -164,8 +186,9 @@ export async function dexieCacheClearAll(): Promise<'cleared' | 'unavailable' | 
   // the wipe claim success over it. That is 'failed', loudly.
   if (!database) return typeof indexedDB === 'undefined' ? 'unavailable' : 'failed';
   try {
-    await database.cache.clear();
-    const remaining = await database.cache.count();
+    const cleared = await withDexieTimeout(database.cache.clear().then(() => true), DEXIE_CACHE_TIMEOUT_MS, false);
+    if (!cleared) return 'failed';
+    const remaining = await withDexieTimeout(database.cache.count(), DEXIE_CACHE_TIMEOUT_MS, -1);
     return remaining === 0 ? 'cleared' : 'failed';
   } catch (error) {
     noteDexieError(error);
@@ -402,13 +425,19 @@ function safeLocalStorage(): Storage | null {
   }
 }
 
-/** Guarded localStorage write: never throws on a full/blocked store. */
+/** Guarded localStorage write: never throws on a full/blocked store.
+ * Real-scenario 2026-12-22: a silently-dropping store (blocked/full
+ * WebView that does not throw — same failure backupLocalState
+ * Round8 guards) returned true, so the Grain learning fallback
+ * cleared its delete-tombstone believing the records persisted;
+ * on restart both records and tombstone were gone. Verify read-back. */
 export function safeLocalStorageWrite(key: string, value: string): boolean {
   try {
     const storage = safeLocalStorage();
     if (!storage || typeof key !== 'string' || !key) return false;
-    storage.setItem(key, typeof value === 'string' ? value : String(value ?? ''));
-    return true;
+    const text = typeof value === 'string' ? value : String(value ?? '');
+    storage.setItem(key, text);
+    return storage.getItem(key) === text;
   } catch {
     return false;
   }
@@ -419,7 +448,7 @@ export function safeLocalStorageRemove(key: string): boolean {
     const storage = safeLocalStorage();
     if (!storage) return false;
     storage.removeItem(key);
-    return true;
+    return storage.getItem(key) == null;
   } catch {
     return false;
   }

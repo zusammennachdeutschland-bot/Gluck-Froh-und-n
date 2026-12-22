@@ -7444,10 +7444,23 @@ const AR38: Record<string, string> = { 'تم_استلام_الكاش': 'paid', '
   'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'ائتمان': 'credit', 'كريديت': 'credit',
   'شهري': 'monthly', 'أسبوعي': 'weekly', 'اسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', annual: 'yearly',
 };
-const normToken = (v: unknown): string => {
+const normTokenRaw = (v: unknown): string => {
   if (typeof v !== 'string') return '';
   const t = v.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/^[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+/u, '').replace(/[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
   return [R164_TOK, R163_TOK, R162_TOK, R161_TOK, R160_TOK, R159_TOK, R158_TOK, R157_TOK, R156_TOK, R155_TOK, R154_TOK, R153_TOK, R152_TOK, R151_TOK, R150_TOK, R149_TOK, R148_TOK, R147_TOK, R146_TOK, R145_TOK, R144_TOK, R143_TOK, R142_TOK, R141_TOK, R140_TOK, R139_TOK, R138_TOK, R137_TOK, R136_TOK, R135_TOK, R134_TOK, R133_TOK, R132_TOK, R131_TOK, R130_TOK, R129_TOK, R128_TOK, R127_TOK, R126_TOK, R125_TOK, R124_TOK, R123_TOK, R122_TOK, R121_TOK, R120_TOK, R119_TOK, R118_TOK, R117_TOK, R116_TOK, R115_TOK, R114_TOK, R113_TOK, R112_TOK, R111_TOK, R110_TOK, R109_TOK, R108_TOK, R107_TOK, R106_TOK, R105_TOK, R104_TOK, R103_TOK, R102_TOK, R101_TOK, R100_TOK, R99_TOK, R98_TOK, R97_TOK, R96_TOK, R95_TOK, R94_TOK, R93_TOK, R92_TOK, R91_TOK, R90_TOK, R89_TOK, R88_TOK, R87_TOK, R86_TOK, R85_TOK, R84_TOK, R83_TOK, R82_TOK, R81_TOK, R80_TOK, R79_TOK, R78_TOK, R77_TOK, R76_TOK, R75_TOK, R74_TOK, R73_TOK, R72_TOK, R71_TOK, R70_TOK, R69_TOK, R68_TOK, R67_TOK, R66_TOK, R65_TOK, R64_TOK, R63_TOK, R62_TOK, R61_TOK, R60_TOK, R59_TOK, R58_TOK, AR38].find((m) => m[t])?.[t] || t;
+};
+// Perf 2026-12-22: the synonym-stack lookup above scans ~107 dictionaries
+// per call and this runs per lesson/payment row per render. Tokens repeat
+// heavily (status/type/...), so cache by raw string; bounded, cleared whole.
+const normTokenCache = new Map<string, string>();
+const normToken = (v: unknown): string => {
+  if (typeof v !== 'string') return '';
+  const hit = normTokenCache.get(v);
+  if (hit !== undefined) return hit;
+  const out = normTokenRaw(v);
+  if (normTokenCache.size >= 2048) normTokenCache.clear();
+  normTokenCache.set(v, out);
+  return out;
 };
 
 // Review23 round21: a boolean is not 1 EGP / one installment / a 1%
@@ -8821,7 +8834,15 @@ export const dedupeInvestmentPeriodTransactions = (transactions: FinanceTransact
  * partial then top-up used to bucket the WHOLE amountPaid on the
  * first paidDate. History entries {date, amount} record each actual
  * collection; legacy records seed from their prior paid amount/date. */
-export interface PaymentHistoryEntry { date: string; amount: number }
+export interface PaymentHistoryEntry {
+  date: string;
+  amount: number;
+  /** Sandbox 2026-12-22: one cash receipt can land on several
+   * records (FIFO debt settlement + advance credit + sub-lesson
+   * remainder). Entries minted by that single collection share this
+   * id so gains count ONE payment, not one per split record. */
+  collectionId?: string;
+}
 const roundMoney2 = (v: number): number => Math.round(moneyNum(v) * 100) / 100;
 /** R20P2-2: reconcile a collection history to the record's actual
  * collected total. History drifted from amountPaid after refunds /
@@ -8839,7 +8860,12 @@ export const reconcilePaymentHistoryEntries = (
   if (total <= 0) return [];
   const clean: PaymentHistoryEntry[] = (Array.isArray(entries) ? entries : [])
     .filter((h: any) => h && typeof h.date === 'string' && h.date && moneyNum(h.amount) > 0)
-    .map((h: any) => ({ date: normalizeDateToISO(String(h.date)) || String(h.date).substring(0, 10), amount: roundMoney2(h.amount) })) // Review23r2: zoned/DD.MM history dates
+    .map((h: any) => ({
+      date: normalizeDateToISO(String(h.date)) || String(h.date).substring(0, 10),
+      amount: roundMoney2(h.amount),
+      ...(typeof h.collectionId === 'string' && h.collectionId.trim()
+        ? { collectionId: h.collectionId.trim() } : {}),
+    })) // Review23r2: zoned/DD.MM history dates
     .filter(h => h.amount > 0);
   let sum = roundMoney2(clean.reduce((acc, e) => acc + e.amount, 0));
   if (sum > total) {
@@ -8870,7 +8896,8 @@ export const appendPaymentHistory = (
   record: PaymentRecord,
   prevPaid: number,
   delta: number,
-  date: string
+  date: string,
+  collectionId?: string
 ): PaymentHistoryEntry[] => {
   const fallbackRaw = String((record as any)?.paidDate || (record as any)?.dueDate || (record as any)?.createdAt || date || '');
   const fallback = normalizeDateToISO(fallbackRaw) || fallbackRaw.substring(0, 10);
@@ -8887,7 +8914,10 @@ export const appendPaymentHistory = (
   // gains under-counted the collection. Seed it on the fallback date.
   if (delta > 0) {
     const seed = (date && (normalizeDateToISO(date) || date.substring(0, 10))) || fallback;
-    if (seed) history.push({ date: seed, amount: roundMoney2(delta) });
+    if (seed) history.push({
+      date: seed, amount: roundMoney2(delta),
+      ...(collectionId ? { collectionId } : {}),
+    });
     else return reconcilePaymentHistoryEntries(history, Math.max(0, roundMoney2(prevPaid + delta)), fallback);
   }
   if (delta < 0) return reconcilePaymentHistoryEntries(history, Math.max(0, roundMoney2(prevPaid + delta)), fallback);
@@ -9134,10 +9164,32 @@ export const installmentBookAmount = (
 // standalone unpaid record was invisible in the banner total.
 const OPEN_BANNER_STATUSES = new Set(['not_paid', 'unpaid', 'partial', 'due', 'overdue', 'pending', 'not_yet']);
 
-export const calculateStudentDueBannerTotals = (
-  dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
+export interface StudentDueCycleShare<T = { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }> {
+  cycle: T;
+  /** Fresh-lesson share of the cycle amount (P2-18 prorate). */
+  amountDue: number;
+  studentId?: string;
+}
+export interface StudentDueStandaloneShare {
+  payment: PaymentRecord;
+  /** Fresh-lesson share of the record's net remainder (P2-18). */
+  amountDue: number;
+}
+
+/**
+ * Sandbox 2026-12-22: ONE due computation for every surface. The
+ * Finance overview totalled due cycles PLUS standalone open records
+ * (this function), while the student-payments page totalled and
+ * listed due cycles only — the overview showed 100 EGP due and the
+ * student page showed no package due for the same student. Both
+ * surfaces now consume these shares: the overview sums them, the
+ * student page lists the standalone records as due rows at exactly
+ * their share and sums the same shares.
+ */
+export const computeStudentDueShares = <T extends { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }>(
+  dueCycles: T[],
   payments: PaymentRecord[]
-): { totalStudentsNeedingPayment: number; totalAmountDueFromStudents: number } => {
+): { cycleShares: StudentDueCycleShare<T>[]; standaloneShares: StudentDueStandaloneShare[] } => {
   // Review23 round8: duplicate rows (same id, sync echo) counted
   // twice in the banner when they carried no lesson ids to prorate
   // by — gains (round5), the ledger (round6) and unpaid singles
@@ -9201,12 +9253,7 @@ export const calculateStudentDueBannerTotals = (
   for (const p of safePayments) {
     if (p?.id && p.studentId) studentIdByRecordIdEarly.set(p.id, p.studentId);
   }
-  let cycleTotal = 0;
-  // Review19 #37: a cycle contributing 0 (unresolved historical price,
-  // fully covered share) is a pricing problem, not a student to
-  // collect from — it must not inflate the banner's student count
-  // ("1 student to collect — 0 EGP").
-  const positiveCycleStudentIds: (string | undefined)[] = [];
+  const cycleShares: StudentDueCycleShare<T>[] = [];
   for (const cycle of safeCycles) {
     const sid = cycle.studentId
       || (cycle.existingPaymentRecordId ? studentIdByRecordIdEarly.get(cycle.existingPaymentRecordId) : undefined)
@@ -9216,8 +9263,7 @@ export const calculateStudentDueBannerTotals = (
       (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')),
       Math.max(0, moneyNum(cycle.amountDue))
     );
-    cycleTotal += share;
-    if (share > 0) positiveCycleStudentIds.push(sid || `cycle:${cycle.id}`);
+    cycleShares.push({ cycle, amountDue: share, studentId: sid });
   }
 
   // B1 2026-12-21: negative/non-finite paid or discount (corrupt or
@@ -9242,7 +9288,13 @@ export const calculateStudentDueBannerTotals = (
     if (normToken(p.paymentType) === 'advance_payment' || normToken(p.paymentType) === 'exemption') return false; // round16
     const realIds = realIdsOf(p);
     // Advance-remainder credit for a future cycle is not a debt yet.
-    if ((st === 'not_yet' || st === 'pending') && realIds.length === 0 && (p.lessonDates || []).length === 0 && moneyNum(p.amountPaid) > 0) return false;
+    // Sandbox 2026-12-22: the orphan-remainder shape is advanceAmount
+    // cash with NO lessons (the same shape FIFO and gains use) — a
+    // remainder that later gains lessonDates labels must not flip
+    // into overview debt while no due cycle lists it.
+    if ((st === 'not_yet' || st === 'pending') && realIds.length === 0
+      && (moneyNum((p as any).advanceAmount) > 0
+        || ((p.lessonDates || []).length === 0 && moneyNum(p.amountPaid) > 0))) return false;
     const covered = p.studentId ? coveredLessonsByStudent.get(p.studentId) : undefined;
     if (realIds.length > 0 && covered && realIds.every(id => covered.has(id))) return false;
     return bannerNet(p) > 0;
@@ -9251,33 +9303,44 @@ export const calculateStudentDueBannerTotals = (
   // Duplicate/partially-overlapping pending records: each contributes
   // only its fresh-lesson share (P2-18); a share rounding to 0 does
   // not count the student either.
-  const dedupedStandalonePendingList: PaymentRecord[] = [];
-  let pendingTotal = 0;
+  const standaloneShares: StudentDueStandaloneShare[] = [];
   for (const p of standalonePendingList) {
     const computed = bannerNet(p);
     const share = proratedShare(p.studentId, realIdsOf(p), computed);
     if (share <= 0) continue;
-    dedupedStandalonePendingList.push(p);
-    pendingTotal += share;
+    standaloneShares.push({ payment: p, amountDue: share });
   }
 
+  return { cycleShares, standaloneShares };
+};
+
+export const calculateStudentDueBannerTotals = (
+  dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
+  payments: PaymentRecord[]
+): { totalStudentsNeedingPayment: number; totalAmountDueFromStudents: number } => {
+  const { cycleShares, standaloneShares } = computeStudentDueShares(dueCycles, payments);
   // Review 2026-12-14 (#28): the banner counts STUDENTS, not cycles.
   // One student with two due cycles (or a cycle plus a standalone
   // record) is one student needing payment. A cycle without a
   // studentId resolves through its backing payment record; only a
   // cycle/record with no student identity at all counts on its own.
-  // (Identity resolution happens in the cycle loop above, #37.)
+  // Review19 #37: a cycle contributing 0 (unresolved historical
+  // price, fully covered share) is a pricing problem, not a student
+  // to collect from — it must not inflate the banner's student count
+  // ("1 student to collect — 0 EGP").
   const studentKeys = new Set<string>();
-  for (const sid of positiveCycleStudentIds) {
-    studentKeys.add(sid && !sid.startsWith('cycle:') ? `student:${sid}` : sid || 'cycle:unknown');
+  for (const { cycle, amountDue, studentId } of cycleShares) {
+    if (amountDue <= 0) continue;
+    studentKeys.add(studentId ? `student:${studentId}` : `cycle:${cycle.id}`);
   }
-  for (const p of dedupedStandalonePendingList) {
+  for (const { payment: p } of standaloneShares) {
     studentKeys.add(p.studentId ? `student:${p.studentId}` : `payment:${p.id}`);
   }
-
+  const total = cycleShares.reduce((sum, s) => sum + s.amountDue, 0)
+    + standaloneShares.reduce((sum, s) => sum + s.amountDue, 0);
   return {
     totalStudentsNeedingPayment: studentKeys.size,
-    totalAmountDueFromStudents: Math.round((cycleTotal + pendingTotal) * 100) / 100,
+    totalAmountDueFromStudents: Math.round(total * 100) / 100,
   };
 };
 
@@ -9390,19 +9453,80 @@ export const computeStudentPaymentGains = (
     const h = (p as any).paymentHistory;
     const normalized = (Array.isArray(h) ? h : [])
       .filter((e: any) => e && moneyNum(e.amount) > 0 && normalizeDateToISO(String(e.date || '')))
-      .map((e: any) => ({ date: normalizeDateToISO(String(e.date)), amount: moneyNum(e.amount) }));
+      .map((e: any) => ({
+        date: normalizeDateToISO(String(e.date)) as string,
+        amount: moneyNum(e.amount),
+        ...(typeof e.collectionId === 'string' && e.collectionId.trim()
+          ? { collectionId: e.collectionId.trim() } : {}),
+      }));
     const reconciled = reconcilePaymentHistoryEntries(normalized, moneyNum(p.amountPaid), dateOf(p));
-    return reconciled.length > 0 ? reconciled : [{ date: dateOf(p), amount: moneyNum(p.amountPaid) }];
+    return reconciled.length > 0 ? reconciled : [{
+      date: dateOf(p), amount: moneyNum(p.amountPaid),
+      ...((p as any).collectionId ? { collectionId: String((p as any).collectionId) } : {}),
+    }];
   };
-  const inDaily = (p: PaymentRecord) => entriesOf(p).some(e => e.date === todayStr);
-  const inWeekly = (p: PaymentRecord) => entriesOf(p).some(e => {
+  // Sandbox 2026-12-22: the counter read "2 payments" after ONE
+  // advance payment, because that single cash receipt is split
+  // across records (advance credit + sub-lesson remainder, and any
+  // FIFO-settled debt). The list behind the counter is therefore
+  // grouped by COLLECTION, not by record: history entries sharing a
+  // collectionId are one payment; legacy splits (advance record
+  // `pay_adv_…` + remainder `pay_adv_…_rem`, minted before the stamp
+  // existed) group by that id pair. Totals below still sum every
+  // entry, so grouping changes the count/list only, never the money.
+  // A representative row carries the collection's window amount, so
+  // the period list sums to the period total.
+  const windowList = (pred: (e: PaymentHistoryEntry) => boolean): PaymentRecord[] => {
+    const inWindow = collected
+      .map(p => ({ p, entries: entriesOf(p).filter(pred) }))
+      .filter(x => x.entries.length > 0);
+    const windowIds = new Set(inWindow.map(x => String(x.p.id || '').trim()).filter(Boolean));
+    const legacyBaseOf = (p: PaymentRecord): string | null => {
+      const id = String(p.id || '').trim();
+      if (!id) return null;
+      const base = id.endsWith('_rem') ? id.slice(0, -4) : id;
+      // Only an advance/remainder pair groups — a lone `_rem` record
+      // (its advance sibling collected in another window) stays its
+      // own payment in this window.
+      return windowIds.has(base) && windowIds.has(`${base}_rem`) ? base : null;
+    };
+    const groups = new Map<string, { record: PaymentRecord; amount: number }>();
+    for (const { p, entries } of inWindow) {
+      const partitions = new Map<string, number>();
+      for (const e of entries) {
+        const legacyBase = e.collectionId ? null : legacyBaseOf(p);
+        const key = e.collectionId
+          ? `collection:${e.collectionId}`
+          : legacyBase
+            ? `collection:${legacyBase}`
+            : `record:${String(p.id || '').trim() || p.studentId || 'unknown'}`;
+        partitions.set(key, (partitions.get(key) || 0) + e.amount);
+      }
+      for (const [key, amount] of partitions) {
+        const existing = groups.get(key);
+        if (!existing) {
+          groups.set(key, { record: p, amount });
+        } else {
+          existing.amount += amount;
+          // The advance record names the collection best in the list.
+          if (normToken(existing.record.paymentType) !== 'advance_payment'
+            && normToken(p.paymentType) === 'advance_payment') {
+            existing.record = p;
+          }
+        }
+      }
+    }
+    return [...groups.values()].map(({ record, amount }) => ({
+      ...record,
+      amountPaid: Math.round(amount * 100) / 100,
+    }));
+  };
+  const daily = windowList(e => e.date === todayStr);
+  const weekly = windowList(e => {
     const diff = calendarDayDiff(e.date, todayStr);
     return diff !== null && diff <= 0 && diff >= -6;
   });
-  const inMonthly = (p: PaymentRecord) => entriesOf(p).some(e => e.date.startsWith(todayStr.substring(0, 7)));
-  const daily = collected.filter(inDaily);
-  const weekly = collected.filter(inWeekly);
-  const monthly = collected.filter(inMonthly);
+  const monthly = windowList(e => e.date.startsWith(todayStr.substring(0, 7)));
   const sumWindow = (pred: (e: PaymentHistoryEntry) => boolean): number =>
     Math.round(collected.reduce((sum, p) => sum + entriesOf(p).filter(pred).reduce((s, e) => s + e.amount, 0), 0) * 100) / 100;
   return {

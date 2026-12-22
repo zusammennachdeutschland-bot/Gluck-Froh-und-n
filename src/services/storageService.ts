@@ -849,6 +849,38 @@ const hasLocalStorageRuntime = (): boolean => {
   }
 };
 
+/**
+ * Area 9 (2026-12-22): a blocked IndexedDB open (another tab holding
+ * an old DB version, a wedged WebView store) makes localforage
+ * promises never settle — the boot loader awaited ~45 of them and
+ * the skeleton spun forever with no error screen and no recovery.
+ * Primary reads are therefore raced against a generous timeout;
+ * on timeout the caller falls through to the localStorage mirror.
+ * The late promise is ignored (race subscribes, so a late rejection
+ * is not unhandled) and no state is mutated by it. 8s is far above
+ * a healthy read on his phone and inside the OTA 30s ready window.
+ */
+export const STORAGE_PRIMARY_READ_TIMEOUT_MS = 8000;
+/** Same hang class on writes: a wedged primary DB left every save
+ * (and the emergency backup gating repair/wipe) pending forever.
+ * On timeout the write counts as failed: the mirror + divergence
+ * marker path below keeps the newest value recoverable, and a late
+ * landing writes the same value the marker already points at. */
+export const STORAGE_PRIMARY_WRITE_TIMEOUT_MS = 8000;
+export function withStorageTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 export const safeLocalStorageSetItem = (
   key: string,
   valStr: string,
@@ -856,10 +888,27 @@ export const safeLocalStorageSetItem = (
 ): boolean => {
   savedInPrimaryDb = boolishStorage45(savedInPrimaryDb); // R45 'false' deleted sole copy
   if (typeof key !== 'string' || !key.trim()) return false;
+  if (!hasLocalStorageRuntime()) return false;
+  // Perf (2026-12-22): heavy keys whose primary copy saved (or that
+  // never mirror) drop/refuse the mirror WITHOUT serializing the
+  // value first — performWrite used to JSON.stringify whole
+  // collections (sets/lessons/backups, hundreds of KB) on every
+  // flush only for this function to throw the string away.
+  if (isHeavyStorageKey(key) && savedInPrimaryDb) {
+    try {
+      localStorage.removeItem(key);
+      localStorage.removeItem(normStorageKey45(key)); // R46 padded variant left sole copy
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+  if (isHeavyStorageKey(key) && !savedInPrimaryDb && isNeverMirrorHeavyKey(key)) {
+    return false;
+  }
   // R46: object values stored as '[object Object]'.
   valStr = typeof valStr === 'string' ? valStr
     : valStr && typeof valStr === 'object' ? JSON.stringify(valStr) : String(valStr ?? '');
-  if (!hasLocalStorageRuntime()) return false;
 
   // Heavy keys are not mirrored while the primary DB holds them
   // (P1-4/R46: redundant mirrors refilled the ~5 MB quota). Full-
@@ -886,8 +935,11 @@ export const safeLocalStorageSetItem = (
     // Evictable-heavy + primary did not save: write the sole copy.
   }
   // R46: UTF-16 length under-counted Arabic mirror bytes.
-  const mirrorBytes46 = typeof TextEncoder !== 'undefined'
-    ? new TextEncoder().encode(valStr).length : valStr.length * 2;
+  // Perf (2026-12-22): only encode when the byte count is actually
+  // consulted (primary saved); the sole-copy path writes regardless.
+  const mirrorBytes46 = !savedInPrimaryDb ? 0
+    : typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(valStr).length : valStr.length * 2;
   if (savedInPrimaryDb && mirrorBytes46 > MAX_LOCALSTORAGE_MIRROR_BYTES) {
     try {
       localStorage.removeItem(key);
@@ -1049,7 +1101,15 @@ async function performWrite(key: string, value: unknown): Promise<void> {
       simulatedPrimaryDbStore.set(key, value);
       savedInForage = true;
     } else if (isLocalforageSupported) {
-      await localforage.setItem(key, value);
+      const PRIMARY_WRITE_TIMEOUT = Symbol('primary-write-timeout');
+      const written = await withStorageTimeout(
+        localforage.setItem(key, value).then(() => true),
+        STORAGE_PRIMARY_WRITE_TIMEOUT_MS,
+        PRIMARY_WRITE_TIMEOUT as unknown as boolean
+      );
+      if ((written as unknown) === PRIMARY_WRITE_TIMEOUT) {
+        throw new Error(`Primary storage write timed out for key: ${key}`);
+      }
       savedInForage = true;
     }
     if (savedInForage) confirmedInPrimaryDb.add(key);
@@ -1065,8 +1125,12 @@ async function performWrite(key: string, value: unknown): Promise<void> {
   let savedInLocalStorage = false;
   if (hasLocalStorageRuntime()) {
     try {
-      const valStr = typeof value === 'string' ? value : JSON.stringify(value);
-      savedInLocalStorage = safeLocalStorageSetItem(key, valStr, savedInForage);
+      // Perf (2026-12-22): hand the value over unserialized —
+      // safeLocalStorageSetItem stringifies only when a mirror is
+      // actually written (heavy/never-mirror keys skip it entirely).
+      // null keeps its JSON spelling ('null', not '').
+      savedInLocalStorage = safeLocalStorageSetItem(
+        key, (value === null ? 'null' : value) as string, savedInForage);
     } catch (e) {
       console.warn('Error serializing for localStorage:', key, e);
     }
@@ -1421,8 +1485,17 @@ export const storage = {
           return val;
         }
       } else if (isLocalforageSupported) {
-        const val = await localforage.getItem<T>(key);
-        if (val !== null && val !== undefined) {
+        // Area 9: hung primary read -> mirror fallback below, never a
+        // forever-skeleton. Sentinel distinguishes timeout from absent.
+        const PRIMARY_READ_TIMEOUT = Symbol('primary-read-timeout');
+        const val = await withStorageTimeout(
+          localforage.getItem<T>(key),
+          STORAGE_PRIMARY_READ_TIMEOUT_MS,
+          PRIMARY_READ_TIMEOUT as unknown as T
+        );
+        if ((val as unknown) === PRIMARY_READ_TIMEOUT) {
+          console.warn('Primary DB read timed out, serving localStorage mirror:', key);
+        } else if (val !== null && val !== undefined) {
           confirmedInPrimaryDb.add(key);
           if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
           memoryStore[key] = val;

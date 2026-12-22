@@ -323,6 +323,16 @@ export function computePrayerTimes(
       ? 'hanafi'
       : 'shafi';
 
+  // Perf 2026-12-22: the home prayer card + worship countdown call
+  // getNextPrayer every second, and each call re-ran the adhan-js
+  // solar calculation for today (and tomorrow after Isha). A day's
+  // times are a pure function of (date, coords, asr) — cache them.
+  // Bounded: a handful of entries (today/tomorrow × settings), the
+  // map is cleared wholesale if it ever grows past 16.
+  const cacheKey = `${safeDateStr}|${city.id}|${latitude}|${longitude}|${asrMethod}`;
+  const cached = prayerDayCache.get(cacheKey);
+  if (cached) return cached;
+
   const [year, month, day] = safeDateStr.split('-').map(Number);
   const params = CalculationMethod.Egyptian();
   params.madhab = asrMethod === 'hanafi' ? Madhab.Hanafi : Madhab.Shafi;
@@ -346,7 +356,7 @@ export function computePrayerTimes(
   const times = {} as Record<PrayerName, Date>;
   for (const name of PRAYER_NAMES) times[name] = computed[name];
 
-  return {
+  const result: PrayerDay = {
     dateStr: safeDateStr,
     city,
     latitude,
@@ -357,7 +367,12 @@ export function computePrayerTimes(
       name, labelAr: PRAYER_LABELS_AR[name], time: times[name],
     })),
   };
+  if (prayerDayCache.size >= 16) prayerDayCache.clear();
+  prayerDayCache.set(cacheKey, result);
+  return result;
 }
+
+const prayerDayCache = new Map<string, PrayerDay>();
 
 /** Prayer times for the Cairo civil date containing `date`. */
 export function getPrayerTimesForDate(

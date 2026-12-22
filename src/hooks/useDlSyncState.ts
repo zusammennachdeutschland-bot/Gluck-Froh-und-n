@@ -27,7 +27,18 @@ export function useDlSyncState() {
     try {
       const state = await storage.getItem<SyncStateMetadata>('dl_sync_state');
       if (seq !== reloadSeqRef.current) return;
-      setSyncState(state || null);
+      // Perf 2026-12-22: this polls every 3s while visible and used
+      // to set a fresh object each time, re-rendering the header sync
+      // button forever. Keep the old identity only when the metadata
+      // is wholly unchanged — consumers also read peer details,
+      // localDeviceName and last-sync times and spread syncState into
+      // updates, so a status/count-only compare went stale. A missing
+      // state (next=null) still clears the stale one (S8-107).
+      setSyncState((prev) => {
+        const next = state || null;
+        if (!prev || !next) return prev === next ? prev : next;
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+      });
     } catch (e) {
       console.warn('Failed to load dl_sync_state from storage:', e);
     }

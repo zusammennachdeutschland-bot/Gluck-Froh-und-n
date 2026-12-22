@@ -180,10 +180,16 @@ class ConnectivityEngine {
       this.lastErrorMessage = null;
     }
 
+    // Perf 2026-12-22: notify only on a real transition. This used to
+    // fire on every presence pulse (setPeersReady -> evaluateState ->
+    // setState, every 12s) with the SAME state string, waking the
+    // AppProvider render for nothing. Listeners receive only the
+    // state string and get the current value on subscribe, so a
+    // same-state notify carried no information.
     if (this.currentState !== newState) {
       this.currentState = newState;
+      this.notify();
     }
-    this.notify();
   }
 
   public setBrokerStatus(connected: boolean, errorCode?: P2pSyncErrorCode | null, errorMessage?: string | null) {

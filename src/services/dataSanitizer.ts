@@ -92,15 +92,33 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     return val;
   };
 
+  // Area 9 (2026-12-22): an array row ([...] where a record belongs)
+  // passed the typeof-object filter and became a phantom
+  // student/group ("طالب بدون اسم") at startup; duplicate IDs
+  // survived and double-counted lessons/money in period stats.
+  // Rows must be plain objects; IDs are unique by design, so a
+  // duplicate is corruption — keep the first, like the trash buckets.
+  const isRow = (v: any): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
+  const dedupeById = <T extends { id?: any }>(rows: T[]): T[] => {
+    const seen = new Set<string>();
+    return rows.filter((r) => {
+      if (r.id === null || r.id === undefined || String(r.id) === '') return true;
+      const id = String(r.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  };
+
   // 1. Groups
   const rawGroups = ensureArray<Group>('dl_groups', []);
-  sanitized['dl_groups'] = rawGroups
-    .filter(g => g && typeof g === 'object')
+  sanitized['dl_groups'] = dedupeById(rawGroups
+    .filter(isRow)
     .map((g, idx) => ({
       ...g,
       id: String(g.id || `grp_${Date.now()}_${idx}`),
       name: String(g.name || 'مجموعة بدون اسم')
-    }));
+    })));
 
   // 2. Students
   const rawStudents = ensureArray<Student>('dl_students', []);
@@ -147,7 +165,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   }
 
   sanitized['dl_students'] = rawStudents
-    .filter(s => s && typeof s === 'object')
+    .filter(isRow)
     .map((s, idx) => {
       const st = { ...s };
       if ('studentCode' in st) {
@@ -174,7 +192,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   const todayStr = formatLocalDate(new Date());
 
   sanitized['dl_lessons'] = rawLessons
-    .filter(l => l && typeof l === 'object')
+    .filter(isRow)
     .map((l, idx) => {
       const grp = groupsMap.get(l.groupId || '');
       // Round27: variant spellings propagated onto every lesson.
@@ -198,7 +216,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // 4. Payments
   const rawPayments = ensureArray<PaymentRecord>('dl_payments', []);
   sanitized['dl_payments'] = rawPayments
-    .filter(p => p && typeof p === 'object')
+    .filter(isRow)
     .map((p, idx) => ({
       ...p,
       id: String(p.id || `pay_${Date.now()}_${idx}`),
@@ -215,7 +233,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // 5. Notifications
   const rawNotifs = ensureArray<NotificationItem>('dl_notifications', []);
   sanitized['dl_notifications'] = rawNotifs
-    .filter(n => n && typeof n === 'object')
+    .filter(isRow)
     .map((n, idx) => ({
       ...n,
       id: String(n.id || `notif_${Date.now()}_${idx}`)
@@ -224,7 +242,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // 6. Quick Todos
   const rawTodos = ensureArray<TodoItem>('dl_quick_todos', INITIAL_TODOS);
   sanitized['dl_quick_todos'] = rawTodos
-    .filter(t => t && typeof t === 'object')
+    .filter(isRow)
     .map((t, idx) => ({
       ...t,
       id: String(t.id || `todo_${Date.now()}_${idx}`),
@@ -233,7 +251,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
 
   // 7. Certificates
   const rawCerts = ensureArray<CertificateRecord>('dl_certificates', []);
-  sanitized['dl_certificates'] = rawCerts.filter(c => c && typeof c === 'object');
+  sanitized['dl_certificates'] = rawCerts.filter(isRow);
 
   // 8. Recently Deleted
   const rawRecentlyDeleted = ensureObject<RecentlyDeletedData>('dl_recently_deleted', { students: [], groups: [], lessons: [] });
@@ -246,9 +264,9 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     const seen = new Set<string>();
     const out: any[] = [];
     for (const entry of bucket) {
-      if (!entry || typeof entry !== 'object') continue;
+      if (!isRow(entry)) continue;
       const item = (entry as any).item;
-      if (!item || typeof item !== 'object') continue;
+      if (!isRow(item)) continue;
       if (item.id === null || item.id === undefined || String(item.id) === '') continue;
       const id = String(item.id);
       if (seen.has(id)) continue;
@@ -281,9 +299,24 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   };
 
   // 8b. Lernstudio Sets
+  // Live-browser 2026-12-22: ensureArray turned a MISSING key (fresh
+  // profile) into [], and AppContext reads a present-but-empty/non-array
+  // value as corrupt — every first load toasted "sets corrupted,
+  // defaults restored". Preserve the distinction AppContext's C3 path
+  // was built for: missing -> null (first run, no toast, no persist),
+  // present-but-unusable -> raw bytes untouched (quarantine + warn),
+  // array -> sanitized below.
+  const rawSetsValue = sanitized['dl_lernstudio_sets'];
+  if (rawSetsValue === null || rawSetsValue === undefined) {
+    sanitized['dl_lernstudio_sets'] = null;
+  } else if (!Array.isArray(rawSetsValue)
+      && !(typeof rawSetsValue === 'string' && (() => { try { return Array.isArray(JSON.parse(rawSetsValue)); } catch { return false; } })())) {
+    corruptSanitizeKeys.add('dl_lernstudio_sets');
+    sanitized['dl_lernstudio_sets'] = rawSetsValue;
+  } else {
   const rawLernstudioSets = ensureArray<any>('dl_lernstudio_sets', []);
   sanitized['dl_lernstudio_sets'] = rawLernstudioSets
-    .filter(s => s && typeof s === 'object')
+    .filter(isRow)
     .map((s, idx) => ({
       ...s,
       id: String(s.id || `set_${Date.now()}_${idx}`),
@@ -294,6 +327,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
       ...(s.setKind ? { setKind: s.setKind } : {}),
       ...(s.contentOrigin ? { contentOrigin: s.contentOrigin } : {})
     }));
+  }
 
   // 9. Profile
   const rawProfile = ensureObject<TeacherProfile>('dl_profile', INITIAL_TEACHER_PROFILE);
@@ -302,12 +336,13 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     ...rawProfile,
     workingHours: {
       // R20-data12: fall back to the seed hours, not Mon-Fri 08-16.
-      workingDays: Array.isArray(rawProfile.workingHours?.workingDays) ? rawProfile.workingHours.workingDays : INITIAL_TEACHER_PROFILE.workingHours.workingDays,
+      workingDays: Array.isArray(rawProfile.workingHours?.workingDays) ? rawProfile.workingHours.workingDays.filter((d: any) => typeof d === 'string') : INITIAL_TEACHER_PROFILE.workingHours.workingDays,
       startTime: rawProfile.workingHours?.startTime || INITIAL_TEACHER_PROFILE.workingHours.startTime,
       endTime: rawProfile.workingHours?.endTime || INITIAL_TEACHER_PROFILE.workingHours.endTime
     },
-    weeklyWorkingHours: (rawProfile.weeklyWorkingHours && typeof rawProfile.weeklyWorkingHours === 'object') 
-      ? rawProfile.weeklyWorkingHours 
+    // Area 9: an array weeklyWorkingHours passed the typeof check.
+    weeklyWorkingHours: isRow(rawProfile.weeklyWorkingHours)
+      ? rawProfile.weeklyWorkingHours
       : {}
   };
 
@@ -321,7 +356,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     ...rawNotifSettings,
     ...Object.fromEntries(
       (['lessonReminder','lessonStart','paymentDue','dailySummary','attendanceReminder','schoolLessonReminder'] as const)
-        .map((k) => [k, { ...(DEFAULT_NOTIFICATION_SETTINGS as any)[k], ...((rawNotifSettings as any)?.[k] || {}) }])
+        .map((k) => [k, { ...(DEFAULT_NOTIFICATION_SETTINGS as any)[k], ...(isRow((rawNotifSettings as any)?.[k]) ? (rawNotifSettings as any)[k] : {}) }])
     )
   };
 
@@ -333,7 +368,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   };
 
   const rawInspMsgs = ensureArray<InspirationMessage>('dl_inspiration_messages', INITIAL_INSPIRATION_MESSAGES);
-  sanitized['dl_inspiration_messages'] = rawInspMsgs.filter(m => m && typeof m === 'object');
+  sanitized['dl_inspiration_messages'] = rawInspMsgs.filter(isRow);
 
   // 12. Dismissed Dashboard Lessons
   // Review23 round12: numeric dismissed ids were dropped (the
@@ -351,25 +386,37 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   sanitized['dl_notified_lesson_alerts'] = (rawAlerts && typeof rawAlerts === 'object' && !Array.isArray(rawAlerts)) ? rawAlerts : {};
 
   // 14. Finance Collections
-  sanitized['dl_finance_accounts'] = ensureArray('dl_finance_accounts', []).filter(a => a && typeof a === 'object');
-  sanitized['dl_finance_categories'] = ensureArray('dl_finance_categories', DEFAULT_FINANCE_CATEGORIES).filter(c => c && typeof c === 'object');
-  sanitized['dl_finance_transactions'] = ensureArray('dl_finance_transactions', []).filter(tx => tx && typeof tx === 'object');
-  sanitized['dl_finance_recurring'] = ensureArray('dl_finance_recurring', []).filter(r => r && typeof r === 'object');
-  sanitized['dl_finance_installments'] = ensureArray('dl_finance_installments', []).filter(i => i && typeof i === 'object');
-  sanitized['dl_finance_notifications'] = ensureArray('dl_finance_notifications', []).filter(n => n && typeof n === 'object');
+  sanitized['dl_finance_accounts'] = ensureArray('dl_finance_accounts', []).filter(isRow);
+  sanitized['dl_finance_categories'] = ensureArray('dl_finance_categories', DEFAULT_FINANCE_CATEGORIES).filter(isRow);
+  sanitized['dl_finance_transactions'] = ensureArray('dl_finance_transactions', []).filter(isRow);
+  sanitized['dl_finance_recurring'] = ensureArray('dl_finance_recurring', []).filter(isRow);
+  sanitized['dl_finance_installments'] = ensureArray('dl_finance_installments', []).filter(isRow);
+  sanitized['dl_finance_notifications'] = ensureArray('dl_finance_notifications', []).filter(isRow);
 
   // 15. HOD & School Notes
-  sanitized['hod_german_students'] = ensureArray('hod_german_students', []).filter(s => s && typeof s === 'object');
-  sanitized['hod_complaints'] = ensureArray('hod_complaints', []).filter(c => c && typeof c === 'object');
-  sanitized['hod_student_action_plans'] = ensureArray('hod_student_action_plans', []).filter(p => p && typeof p === 'object');
-  sanitized['hod_visit_records'] = ensureArray('hod_visit_records', []).filter(v => v && typeof v === 'object');
-  sanitized['dl_school_notes'] = ensureArray('dl_school_notes', []).filter(n => n && typeof n === 'object');
+  sanitized['hod_german_students'] = ensureArray('hod_german_students', []).filter(isRow);
+  sanitized['hod_complaints'] = ensureArray('hod_complaints', []).filter(isRow);
+  sanitized['hod_student_action_plans'] = ensureArray('hod_student_action_plans', []).filter(isRow);
+  sanitized['hod_visit_records'] = ensureArray('hod_visit_records', []).filter(isRow);
+  sanitized['dl_school_notes'] = ensureArray('dl_school_notes', []).filter(isRow);
 
   // 16. Zoom Weekly Sessions, Meeting Records, History, and Grain Recording Matches (never store secrets)
-  sanitized['glueck_group_weekly_sessions_v1'] = ensureArray('glueck_group_weekly_sessions_v1', []).filter((s: any) => s && typeof s === 'object');
-  sanitized['glueck_zoom_meeting_records_v1'] = ensureArray('glueck_zoom_meeting_records_v1', []).filter((r: any) => r && typeof r === 'object');
-  sanitized['glueck_zoom_meeting_history_v1'] = ensureArray('glueck_zoom_meeting_history_v1', []).filter((h: any) => h && typeof h === 'object');
-  sanitized['glueck_grain_recording_matches_v1'] = ensureArray('glueck_grain_recording_matches_v1', []).filter((m: any) => m && typeof m === 'object');
+  sanitized['glueck_group_weekly_sessions_v1'] = ensureArray('glueck_group_weekly_sessions_v1', []).filter(isRow);
+  sanitized['glueck_zoom_meeting_records_v1'] = ensureArray('glueck_zoom_meeting_records_v1', []).filter(isRow);
+  sanitized['glueck_zoom_meeting_history_v1'] = ensureArray('glueck_zoom_meeting_history_v1', []).filter(isRow);
+  sanitized['glueck_grain_recording_matches_v1'] = ensureArray('glueck_grain_recording_matches_v1', []).filter(isRow);
+
+  // Area 9: duplicate IDs (corrupt import / double-applied sync)
+  // double-counted lessons and money and rendered duplicate React
+  // keys. IDs are unique by design; keep the first row per ID.
+  for (const key of [
+    'dl_students', 'dl_lessons', 'dl_payments', 'dl_notifications',
+    'dl_quick_todos', 'dl_certificates', 'dl_lernstudio_sets',
+    'dl_finance_accounts', 'dl_finance_transactions',
+    'dl_finance_recurring', 'dl_finance_installments'
+  ]) {
+    if (Array.isArray(sanitized[key])) sanitized[key] = dedupeById(sanitized[key]);
+  }
 
   // Asynchronously write back cleaned data if corruption or non-standard format was detected
   if (needsPersistCleaned) {

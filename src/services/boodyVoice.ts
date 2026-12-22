@@ -28,6 +28,20 @@ export const BOODY_AUDIO_MAX_BYTES = 1_100_000;
 
 type FetchLike = typeof fetch;
 
+/** Whisper on silence/noise hallucinates YouTube outros («شكراً لكم
+ *  على المشاهدة», «اشتركوا في القناة») — that text must never enter
+ *  ask() as if Abdo said it. Whole-transcript match only: a real
+ *  command that merely contains «شكرا» passes untouched. */
+export function isBoodySilenceHallucination(text: string): boolean {
+  const t = String(text || '').toLowerCase()
+    .replace(/[ً-ٰٟـ]/g, '').replace(/[إأآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/[.!؟?،,؛:«»"']/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return true;
+  return /^(شكرا (لكم |لك )?علي المشاهده|شكرا علي المتابعه|اشتركوا في القناه( وفعلوا زر الجرس)?|لا تنسوا الاشتراك( في القناه)?|فعلوا زر الجرس|الي اللقاء|مع السلامه|thank you for watching|thanks for watching|please subscribe|subscribe to (the|my) channel|music|موسيقي)$/.test(t)
+    || /^(\[.*\]|\*.*\*)$/.test(t);
+}
+
 async function firebaseIdToken(): Promise<string> {
   try {
     const user: any = (auth as any)?.currentUser;
@@ -86,6 +100,7 @@ export async function transcribeBoodyAudio(
     const data: any = await readBoundedProxyJson(res, 64 * 1024);
     const text = String(data?.text || '').trim();
     if (!text) throw new GroqError(res.status, 'transcribe-empty');
+    if (isBoodySilenceHallucination(text)) throw new GroqError(0, 'transcribe-silence');
     return text;
   } finally {
     if (timer) clearTimeout(timer);

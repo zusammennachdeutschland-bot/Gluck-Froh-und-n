@@ -264,6 +264,10 @@ export function useParentPortalSnapshotPublisher(): void {
           if (!earliestRetryAt || at < earliestRetryAt) earliestRetryAt = at;
         };
         for (const student of s || []) {
+          // Perf 2026-12-22: building+hashing a snapshot per tokened
+          // student is synchronous CPU; yield between students so a
+          // save/cancel pass never freezes the UI in one long task.
+          await new Promise((resolve) => setTimeout(resolve, 0));
           // Team30 #13: one student's build/mirror/publish error must
           // not abort the whole pass for every later student.
           try {

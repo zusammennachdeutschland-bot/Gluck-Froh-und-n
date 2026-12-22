@@ -20,6 +20,11 @@ import { parseTimestampMs, foldSyncedDigits, isDeletedSyncRecord } from './merge
 // Round30: separator spellings ('needs-update', 'in progress') and US
 // 'canceled' canonicalize like backupEngine does for imported rows.
 const normStatusTok = (v: unknown): string => {
+  // Perf (2026-12-22): already-canonical token fast path (see
+  // syncStatusKey in mergeEngine); full normalization otherwise.
+  if (typeof v === 'string' && /^[a-z0-9]+(_[a-z0-9]+)*$/.test(v)) {
+    return v === 'canceled' ? 'cancelled' : v;
+  }
   const t = typeof v === 'string'
     ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
     : '';
@@ -99,6 +104,36 @@ export interface RecordSendabilityInput {
   peerLastSynced?: number;
   forceFull?: boolean;
   forceIncludeIds?: Set<string>;
+  /**
+   * Perf (2026-12-22): peer-invariant parts resolved ONCE per scan by
+   * prepareSendabilityPeerContext. Without this every record re-ran
+   * the watermark-bucket Object.entries fallback search, the
+   * last-synced stamp parse and Date.now() — thousands of times per
+   * outbox-badge render / delta build. Semantics identical.
+   */
+  preparedPeer?: PreparedSendabilityPeer;
+  /** Perf: caller already parsed the record timestamp; reuse it. */
+  recordTimeMs?: number;
+}
+
+export interface PreparedSendabilityPeer {
+  peerLastSynced: number;
+  peerBucket: Record<string, number> | undefined;
+  /** originId -> seen revision, resolved lazily once per origin. */
+  seenRevisionByOrigin: Map<string, number>;
+}
+
+export function prepareSendabilityPeerContext(
+  watermarkTable: PeerWatermarkTable,
+  targetPeerId: string,
+  peerLastSyncedInput?: number
+): PreparedSendabilityPeer {
+  const rawPeerLastSynced = Math.max(0, stamp46(peerLastSyncedInput));
+  const peerLastSynced = rawPeerLastSynced > Date.now() + 5 * 60 * 1000 ? 0 : rawPeerLastSynced;
+  const targetPeer46 = id46(targetPeerId);
+  const peerBucket = watermarkTable?.[targetPeer46]
+    || Object.entries(watermarkTable || {}).find(([k]) => id46(k) === targetPeer46)?.[1];
+  return { peerLastSynced, peerBucket, seenRevisionByOrigin: new Map() };
 }
 
 /**
@@ -134,7 +169,7 @@ export function isRecordSendableToPeer(
   if (boolish39(input.forceFull)) return true; // R46 'false' forced full
 
   const originId = id46(record.originDeviceId) || id46(input.localDeviceId) || 'unknown';
-  const recordTimeMs = parseRecordTimestampMs(record);
+  const recordTimeMs = input.recordTimeMs ?? parseRecordTimestampMs(record);
   // R21-sync: an Infinity/NaN originRevision (corrupt import) read as
   // forever-newer (permanent pending) and an Infinity watermark made
   // revHigher permanently false. Only finite revisions count.
@@ -144,13 +179,15 @@ export function isRecordSendableToPeer(
   // far ahead) made timeNewer permanently false, so records whose
   // revision the watermark had passed never re-sent. Treat it like
   // no sync yet: one full transfer, then the stamp is rewritten.
-  const rawPeerLastSynced = Math.max(0, stamp46(input.peerLastSynced)); // R46 string/Arabic stamp
-  const peerLastSynced = rawPeerLastSynced > Date.now() + 5 * 60 * 1000 ? 0 : rawPeerLastSynced;
-  const targetPeer46 = id46(input.targetPeerId);
-  const peerBucket46 = input.watermarkTable?.[targetPeer46]
-    || Object.entries(input.watermarkTable || {}).find(([k]) => id46(k) === targetPeer46)?.[1];
-  const seenRevision = safeRevision(peerBucket46?.[originId]
-    ?? Object.entries(peerBucket46 || {}).find(([k]) => id46(k) === originId)?.[1]);
+  const prepared = input.preparedPeer
+    ?? prepareSendabilityPeerContext(input.watermarkTable, input.targetPeerId, input.peerLastSynced);
+  const peerLastSynced = prepared.peerLastSynced;
+  let seenRevision = prepared.seenRevisionByOrigin.get(originId);
+  if (seenRevision === undefined) {
+    seenRevision = safeRevision(prepared.peerBucket?.[originId]
+      ?? Object.entries(prepared.peerBucket || {}).find(([k]) => id46(k) === originId)?.[1]);
+    prepared.seenRevisionByOrigin.set(originId, seenRevision);
+  }
 
   // Multi-layer change detection to prevent missed sync:
   // 1. Revision is higher than last seen watermark for origin
@@ -160,12 +197,13 @@ export function isRecordSendableToPeer(
   // 3. Or peer has never synced yet — first contact sends everything,
   //    including legacy records that lost all stamps (N9-S9).
   const initialPeerTransfer = peerLastSynced === 0;
+  // Perf (2026-12-22): short-circuit BEFORE the tombstone check —
+  // isDeletedSyncRecord + status normalization ran for every record
+  // even when rev/time/first-contact already decided sendable.
+  if (revHigher || timeNewer || initialPeerTransfer) return true;
   // 4. Or tombstone / cancellation modified recently
-  const isRecentTombstone =
-    (isDeletedSyncRecord(record) || normStatusTok((record as any).status) === 'cancelled') &&
+  return (isDeletedSyncRecord(record) || normStatusTok((record as any).status) === 'cancelled') &&
     (peerLastSynced === 0 || recordTimeMs > (peerLastSynced - 60000));
-
-  return revHigher || timeNewer || initialPeerTransfer || isRecentTombstone;
 }
 
 export function buildOutboundDelta(
@@ -192,6 +230,7 @@ export function buildOutboundDelta(
   let totalCount = 0;
   const isForceFull = boolish39(options?.forceFull); // R46
   const peerLastSynced = stamp46(options?.peerLastSynced);
+  const preparedPeer = prepareSendabilityPeerContext(watermarkTable, targetPeerId, peerLastSynced);
 
   for (const [key, items] of Object.entries(localData || {})) {
     // Round8: a '__proto__' entity key assigned onto records set
@@ -209,7 +248,8 @@ export function buildOutboundDelta(
         localDeviceId: localDevice.id,
         peerLastSynced,
         forceFull: isForceFull,
-        forceIncludeIds: options?.forceIncludeIds
+        forceIncludeIds: options?.forceIncludeIds,
+        preparedPeer
       });
     });
 
@@ -703,6 +743,13 @@ export function calculatePendingOutbox(
   let oldestPendingTimestamp: number | null = null;
 
   const activePeers = Array.isArray(pairedPeers) ? pairedPeers : [];
+  // Perf (2026-12-22): resolve each peer's watermark bucket /
+  // last-synced once for the whole scan, not once per record.
+  const preparedPeers = activePeers.map((peer) => ({
+    peer,
+    prepared: prepareSendabilityPeerContext(
+      watermarkTable, id46(peer?.deviceId), stamp46(peer?.lastSyncedTimestamp))
+  }));
 
   for (const [entityType, items] of Object.entries(localData || {})) {
     if (!Array.isArray(items)) continue;
@@ -713,7 +760,8 @@ export function calculatePendingOutbox(
       if (isUnmodifiedBuiltinCurriculumSet(entityType, record)) continue;
 
       const originRev = safeRevision(record.originRevision);
-      const updatedAt = parseRecordTimestampMs(record) || Date.now();
+      const recordTimeMs = parseRecordTimestampMs(record);
+      const updatedAt = recordTimeMs || Date.now();
 
       // Check if ANY paired peer has not seen this revision.
       // N9-S9: use the SAME sendability predicate as buildOutboundDelta —
@@ -725,13 +773,15 @@ export function calculatePendingOutbox(
         // If no paired peers yet, any local change with revision > 0 is pending
         isUnsynced = originRev > 0;
       } else {
-        isUnsynced = activePeers.some((peer) =>
+        isUnsynced = preparedPeers.some(({ peer, prepared }) =>
           isRecordSendableToPeer(record, {
             entityKey: entityType,
             watermarkTable,
             targetPeerId: id46(peer?.deviceId),
             localDeviceId: localDeviceId || 'unknown',
-            peerLastSynced: stamp46(peer?.lastSyncedTimestamp)
+            peerLastSynced: stamp46(peer?.lastSyncedTimestamp),
+            preparedPeer: prepared,
+            recordTimeMs
           })
         );
       }

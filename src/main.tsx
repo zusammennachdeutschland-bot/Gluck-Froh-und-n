@@ -78,6 +78,27 @@ installSheetDragDismiss();
 // Vercel OTA live updates (native only; no-op on web).
 import('./shared/otaUpdate').then((m) => m.initOtaUpdates()).catch(() => {});
 
+// Area 9 (2026-12-22): bundle mismatch — a new deploy/OTA bundle
+// replaced the hashed chunks while this page still references the
+// old ones, so a lazy chunk (Boody, notifications, a tab) 404s.
+// Vite surfaces that as vite:preloadError; one reload fetches the
+// matching index+bundle. Guarded to once per session so a chunk
+// genuinely missing from the bundle cannot reload-loop (the mount
+// boundary then just hides that piece, and OTA rollback stays armed
+// via otaReady). sessionStorage may itself throw when full/blocked.
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    try {
+      if (sessionStorage.getItem('dl_chunk_reload_once') === '1') return;
+      sessionStorage.setItem('dl_chunk_reload_once', '1');
+    } catch {
+      return; // cannot guard against a loop: do not reload
+    }
+    event.preventDefault();
+    window.location.reload();
+  });
+}
+
 // Global error catcher to prevent Android WebView unexpected termination
 if (typeof window !== 'undefined') {
   window.addEventListener('error', (event) => {
