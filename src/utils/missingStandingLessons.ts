@@ -10,6 +10,10 @@ const normTime = (t?: string) => normalizeTime(t) || String(t || '').trim();
 const trimId = (v: unknown): string => typeof v === 'string' ? v.trim()
   : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
 const trimSet = (set?: Set<string>) => new Set([...(set || [])].map(trimId).filter(Boolean));
+// R36: a deleted ملغاة/canceled row is a handled slot — raw compare
+// restored the cancelled lesson on pull-to-refresh.
+// R38: ملغاه/إلغاء forms were resurrecting the cancelled slot too.
+const isCancelled36 = (l: any): boolean => ['cancelled', 'canceled', 'ملغاة', 'ملغاه', 'الملغاة', 'ملغية', 'ملغي', 'اتلغت', 'إلغاء', 'الغاء', 'ألغيت', 'الغيت'].includes(String(l?.status || '').trim().toLowerCase());
 
 export interface MissingStandingLesson {
   group: any; date: string; time: string;
@@ -118,10 +122,10 @@ export function findMissingStandingLessons(
         // Team40: a deleted CANCELLED row at the slot means the slot
         // was handled — a deleted-scheduled duplicate beside it must
         // not restore around the cancellation.
-        if (rows.some(l => isGoneLessonRow(l) && String(l.status || '').trim().toLowerCase() === 'cancelled')) continue; // R31
+        if (rows.some(l => isGoneLessonRow(l) && isCancelled36(l))) continue; // R31
         // Review21: a deleted CANCELLED row is a handled slot, not a
         // missing scheduled lesson. Tombstone rows never qualify.
-        const deletedRow = rows.find(l => isGoneLessonRow(l) && String(l.status || '').trim().toLowerCase() !== 'cancelled'
+        const deletedRow = rows.find(l => isGoneLessonRow(l) && !isCancelled36(l)
           && !trimId(l.id).endsWith('__slot_tombstone')
           && !purged.has(trimId(l.id))
           && !teacherDeleted.has(trimId(l.id))); // R31

@@ -31,7 +31,7 @@ export function normalizeReviewWordKey(germanWord: string): string {
   // Review23 R8: a non-string word from a corrupt submission/storage
   // row crashed .trim() and took the whole review list down.
   return typeof germanWord === 'string'
-    ? germanWord.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ') // R23 R24: NFD twin keyed separately
+    ? germanWord.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/\s+/g, ' ') // R23 R24 NFD, R36 fullwidth/ZW twins
     : '';
 }
 
@@ -58,7 +58,10 @@ const asCount = (v: unknown): number => {
 };
 const ideaFlag = (v: unknown): boolean =>
   v === true || v === 1 ||
-  (typeof v === 'string' && ['true', 'yes'].includes(v.trim().toLowerCase()));
+  // R23 R36: Arabic/fullwidth true spellings flipped isCorrect/pending.
+  (typeof v === 'string' &&
+    ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(
+      v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
 
 function submissionTimeMs(sub: HomeworkSubmission): number {
   if (!sub || typeof sub !== 'object') return 0;
@@ -67,8 +70,17 @@ function submissionTimeMs(sub: HomeworkSubmission): number {
   const candidates = [sub.updatedAt, sub.completedAt, sub.startedAt];
   let best = 0;
   for (const raw of candidates) {
+    // R23 R36: epoch-seconds read as ms (1970) and Firestore
+    // {seconds} stamps read as NaN — a later correct answer lost
+    // ordering to an older wrong one and the word never cleared.
     const ms =
-      typeof raw === 'number' ? raw : raw ? Date.parse(String(raw)) : NaN;
+      typeof raw === 'number'
+        ? (raw > 0 && raw < 1e11 ? raw * 1000 : raw)
+        : raw && typeof raw === 'object' && Number.isFinite((raw as any).seconds)
+          ? (raw as any).seconds * 1000 + Math.floor(((raw as any).nanoseconds || 0) / 1e6)
+          : raw
+            ? Date.parse(String(raw).replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660)))
+            : NaN;
     // Review23 R6: an out-of-range timestamp (1e16) made
     // new Date(atMs).toISOString() throw and crash the review list;
     // a far-future one pinned 'most recent' forever. Clamp to now.
@@ -112,7 +124,7 @@ export function collectWrongWordsFromSubmissions(
 ): HomeworkReviewWord[] {
   // R8: a bare-string studentIds became a Set of characters and
   // matched single-letter student ids from other students.
-  const wantedIds = asStringArray(options?.studentIds);
+  const wantedIds = asStringArray(options?.studentIds).map(cleanStudentId).filter(Boolean);
   const wantedStudents = wantedIds.length ? new Set(wantedIds) : null;
   const byKey = new Map<
     string,
@@ -128,7 +140,7 @@ export function collectWrongWordsFromSubmissions(
   );
   for (const sub of ordered) {
     if (!sub || typeof sub !== 'object') continue;
-    const studentId = asString(sub.studentId).trim() || undefined;
+    const studentId = cleanStudentId(sub.studentId) || undefined;
     if (wantedStudents && studentId && !wantedStudents.has(studentId)) continue;
     // Open-mode submissions have no studentId; they only count when no
     // student filter was requested.
@@ -263,7 +275,7 @@ export function pruneLearnedReviewWords(
   const freshKeys = new Set(
     collectWrongWordsFromSubmissions(submissions, options).map((w) => w.key)
   );
-  const wantedIds = asStringArray(options?.studentIds);
+  const wantedIds = asStringArray(options?.studentIds).map(cleanStudentId).filter(Boolean);
   const wanted = wantedIds.length ? new Set(wantedIds) : null;
   const seen = new Set<string>();
   for (const sub of Array.isArray(submissions) ? submissions : []) {
@@ -297,8 +309,14 @@ export function pruneLearnedReviewWords(
 // R23 R19: a padded student id split the review list across two
 // storage keys; whitespace-only/dup rows and another student's id in
 // studentIds survived load/save.
+// R23 R38b: '٤٢'/'４２'/ZW twins split one student's review list
+// across storage keys and filtered their wrong words out.
 const cleanStudentId = (studentId: unknown): string =>
-  typeof studentId === 'string' ? studentId.trim() : '';
+  typeof studentId === 'string' || typeof studentId === 'number'
+    ? String(studentId).normalize('NFKC')
+        .replace(/[\u200b-\u200f\ufeff]/g, '').trim()
+        .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+    : '';
 
 export function reviewListStorageKey(studentId: string): string {
   return `gluck_homework_review_${cleanStudentId(studentId)}`;

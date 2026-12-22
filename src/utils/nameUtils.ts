@@ -511,7 +511,15 @@ export function englishizeGroupNames<T extends { id: string; name: string; delet
 ): { groups: T[]; changes: Array<{ id: string; from: string; to: string }> } {
   const list = groups || [];
   const mappings = buildGroupPhraseMappings(students);
-  const isInactive = (g: T) => g.deleted === true || g.status === 'archived' || g.status === 'deleted' || (g as any).archived === true; // R23 R11
+  // R37: deleted:'نعم'/مؤرشف reserved a live name; deleted:'false' freed it.
+  const flag37 = (v: unknown): boolean => v === true || v === 1
+    || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+  const stamp37 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+    || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+  const gone37 = (x: any): boolean => !!x && (flag37(x.deleted) || flag37(x.isDeleted)
+    || flag37(x.archived) || flag37(x.isArchived) || stamp37(x.deletedAt) || stamp37(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'محذوفه', 'مؤرشف', 'مؤرشفه'].includes(typeof x.status === 'string' ? x.status.trim().toLowerCase() : ''));
+  const isInactive = (g: T) => gone37(g); // R37
   const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
 
   const taken = new Set<string>();
@@ -613,9 +621,15 @@ export function findDuplicateStudentByName<T extends { id: string; name?: string
   return (students || []).find(
     s =>
       s &&
-      !s.deleted &&
-      s.status !== 'archived' &&
-      (s as any).archived !== true && // R23 R11 legacy flag
+      // R37: live deleted:'false' hid a duplicate; مؤرشف/archived:'نعم' blocked a new student.
+      !((s as any).deleted === true || (s as any).deleted === 1
+        || (typeof (s as any).deleted === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes((s as any).deleted.trim().toLowerCase()))
+        || (s as any).isDeleted === true || (s as any).archived === true || (s as any).isArchived === true
+        || (typeof (s as any).archived === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes((s as any).archived.trim().toLowerCase()))
+        || (typeof (s as any).isDeleted === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes((s as any).isDeleted.trim().toLowerCase()))
+        || (typeof (s as any).deletedAt === 'string' && (s as any).deletedAt.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes((s as any).deletedAt.trim().toLowerCase()))
+        || (typeof (s as any).archivedAt === 'string' && (s as any).archivedAt.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes((s as any).archivedAt.trim().toLowerCase()))
+        || ['archived', 'deleted', 'مؤرشف', 'مؤرشفه', 'محذوف', 'محذوفه'].includes(typeof s.status === 'string' ? s.status.trim().toLowerCase() : '')) &&
       s.id !== excludeStudentId &&
       normalizeStudentNameForUniqueness(s.name) === normalizedTarget
   );

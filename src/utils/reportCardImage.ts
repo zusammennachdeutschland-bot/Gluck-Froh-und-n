@@ -53,7 +53,10 @@ export function buildReportCardData(input: {
   const total = count(input.totalCount);
   const hwTotal = count(input.homeworkTotalCount);
   const present = Math.min(total, count(input.presentCount));
-  const hwDone = Math.min(hwTotal, count(input.homeworkDoneCount));
+  // R42: a half-done homework counts 0.5 — flooring it showed 0%.
+  const hwDoneRaw = typeof input.homeworkDoneCount === 'number' && Number.isFinite(input.homeworkDoneCount)
+    ? Math.max(0, input.homeworkDoneCount) : 0;
+  const hwDone = Math.min(hwTotal, hwDoneRaw);
   const score = typeof input.averageScore10 === 'number' && Number.isFinite(input.averageScore10)
     ? Math.max(0, Math.min(10, input.averageScore10))
     : null;
