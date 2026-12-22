@@ -30,20 +30,21 @@ export function trashPaymentMoneyDisplay(item: any): { paid: number; due: number
   return {
     paid: money(item?.amountPaid),
     due: money(item?.amountDue),
-    status: typeof item?.status === 'string' ? item.status.trim().toLowerCase() : '',
+    status: ({ 'مدفوعة': 'paid', 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفية': 'exempted' } as Record<string,string>)[String(item?.status || '').trim().toLowerCase().replace(/[\s-]+/g, '_')] || (typeof item?.status === 'string' ? item.status.trim().toLowerCase() : ''), // R36
   };
 }
 
 export function formatTrashDeletedAt(deletedAt: unknown, unknownLabel: string): string {
   let d: Date | null = null;
   if (typeof deletedAt === 'number' && Number.isFinite(deletedAt) && deletedAt > 0) {
-    d = new Date(deletedAt);
+    // R36: seconds-epoch read as Jan 1970; future stamp is poison.
+    d = new Date(deletedAt >= 1e9 && deletedAt < 1e11 ? deletedAt * 1000 : deletedAt);
   } else if (typeof deletedAt === 'string' && deletedAt.trim()
     && !['0', 'false', 'null', 'undefined'].includes(deletedAt.trim().toLowerCase())) {
     const iso = normalizeDateToISO(deletedAt.trim());
     d = iso ? new Date(`${iso}T12:00:00`) : new Date(deletedAt);
   }
-  return !d || Number.isNaN(d.getTime()) ? unknownLabel : d.toLocaleDateString();
+  return !d || Number.isNaN(d.getTime()) || d.getTime() > Date.now() + 86400000 ? unknownLabel : d.toLocaleDateString(); // R36 future poison
 }
 
 export const RecentlyDeletedModal: React.FC = () => {

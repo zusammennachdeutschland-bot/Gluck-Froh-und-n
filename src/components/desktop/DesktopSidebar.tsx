@@ -11,8 +11,8 @@ import { AvatarImage } from '../AvatarImage';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { pairWithPeer } from '../../services/sync/syncClient';
-import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
-import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
+import { calculateDuePaymentCycles, normalizeRecordedToken } from '../../utils/paymentUtils';
+import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
 import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
 
@@ -28,7 +28,7 @@ const stamp32 = (v: unknown): boolean => (typeof v === 'number' && Number.isFini
   || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
 const isGone32 = (x: any): boolean => !!x && (flag32(x.deleted) || flag32(x.isDeleted)
   || stamp32(x.deletedAt) || stamp32(x.archivedAt)
-  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(typeof x.status === 'string' ? x.status.trim().toLowerCase() : '')
+  || ['deleted', 'archived'].includes(normalizeRecordedToken(x.status)) // R39 لغيتها/ملغاة. raw list
   || flag32(x.archived) || flag32(x.isArchived));
 const countLive32 = (rows: any[]): number => {
   const seen = new Set<string>(); let count = 0;
@@ -48,8 +48,7 @@ export function countScheduleBadgeLessons(lessons: any[], todayStr: string): num
   const seen = new Set<string>(); let count = 0;
   for (const l of lessons || []) {
     if (!l || isGone32(l)) continue;
-    const status = typeof l.status === 'string' ? l.status.trim().toLowerCase() : '';
-    if (status === 'cancelled' || status === 'canceled' || status === 'ملغاة' || status === 'ملغية') continue;
+    if (normalizeRecordedToken(l.status) === 'cancelled') continue; // R37+R38+R39 لغيتها/ملغاة.
     if ((normalizeDateToISO(typeof l.date === 'string' ? l.date : '') || '') !== today) continue;
     const id = typeof l.id === 'string' ? l.id.trim() : l.id == null ? '' : String(l.id).trim();
     if (id) { if (seen.has(id)) continue; seen.add(id); }
@@ -205,7 +204,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     [students, groups, lessons, payments]
   );
 
-  const dueIdsKey = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0).map(c => c.id).join('|');
+  const dueIdsKey = [...new Set(dueCycles.filter(c => parseHumanNumber(c.amountDue) > 0).map(c => String(c.id ?? '').trim()).filter(Boolean))].join('|'); // R37
   useEffect(() => {
     const ids = dueIdsKey ? dueIdsKey.split('|') : [];
     if (activeTab === 'payments' || activeTab === 'finance') {
@@ -223,7 +222,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
     ? 0
-    : dueCycles.filter(c => (Number(c.amountDue) || 0) > 0 && !seenDueIds.has(c.id)).length;
+    : [...new Set(dueCycles.filter(c => parseHumanNumber(c.amountDue) > 0).map(c => String(c.id ?? '').trim()).filter(Boolean))].filter(id => !seenDueIds.has(id)).length; // R37 dup ids
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings entry so he sees it without opening About & Version.
