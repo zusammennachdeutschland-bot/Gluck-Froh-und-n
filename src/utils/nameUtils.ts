@@ -555,9 +555,14 @@ export function englishizeGroupNames<T extends { id: string; name: string; delet
  * schon, ß -> ss; review 14 #63), converts Eastern Arabic digits (٠-٩)
  * and Persian digits (۰-۹) to standard ASCII (0-9), and lowercases.
  */
+// Perf 2026-12-22: search filters re-normalize every name/word per
+// keystroke; cache by raw string (bounded, cleared whole).
+const normalizeSearchTextCache = new Map<string, string>();
 export function normalizeSearchText(text?: string | null): string {
   if (!text) return '';
-  return text
+  const hit = normalizeSearchTextCache.get(text);
+  if (hit !== undefined) return hit;
+  const out = text
     .toString()
     .trim()
     .toLowerCase()
@@ -580,6 +585,9 @@ export function normalizeSearchText(text?: string | null): string {
     .replace(/[ؤ]/g, 'و')
     .replace(/[ئ]/g, 'ي')
     .replace(/[\u064B-\u065F\u0670]/g, '');
+  if (normalizeSearchTextCache.size >= 4096) normalizeSearchTextCache.clear();
+  normalizeSearchTextCache.set(text, out);
+  return out;
 }
 
 /** Fix165-L: digit-only phone key with EG prefix equivalence

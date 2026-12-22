@@ -78,6 +78,7 @@ export const LESSON_DELETION_REASON_LABELS: Record<string, { ar: string; en: str
   'group-schedule-change-sweep': { ar: 'تغيير ميعاد المجموعة: حذف مواعيد الميعاد القديم', en: 'Group schedule change: old-slot lessons removed', de: 'Terminänderung der Gruppe: alte Termine entfernt' },
   'group-archived-sweep': { ar: 'أرشفة المجموعة: حذف حصصها القادمة', en: 'Group archived: its upcoming lessons removed', de: 'Gruppe archiviert: kommende Lektionen entfernt' },
   'group-deleted-sweep': { ar: 'حذف المجموعة: حذف حصصها القادمة', en: 'Group deleted: its upcoming lessons removed', de: 'Gruppe gelöscht: kommende Lektionen entfernt' },
+  'refresh-deleted-group': { ar: 'تنظيف التحديث: حصة قادمة لمجموعة محذوفة (رجعت بالغلط قبل كدة)', en: 'Refresh cleanup: upcoming lesson of a deleted group (previously resurrected)', de: 'Aktualisierung: kommende Lektion einer gelöschten Gruppe' },
   'biweekly-parity-sweep': { ar: 'تنظيف تلقائي: حصة في أسبوع مخالف لنظام كل أسبوعين', en: 'Automatic cleanup: lesson in the wrong biweekly week', de: 'Automatische Bereinigung: falsche Zweiwochen-Woche' },
   'biweekly-cleanup': { ar: 'تنظيف يدوي من صحة البيانات: حصص أسبوع مخالف', en: 'Manual Data Health cleanup: wrong-week lessons', de: 'Manuelle Bereinigung: falsche Woche' },
   'teacher-delete-lesson': { ar: 'حذف يدوي: حذفت الحصة بنفسك', en: 'Manual: you deleted this lesson', de: 'Manuell: Lektion selbst gelöscht' },
@@ -87,6 +88,61 @@ export const LESSON_DELETION_REASON_LABELS: Record<string, { ar: string; en: str
   'teacher-data-health-cleanup': { ar: 'تنظيف يدوي من صحة البيانات: حصة بدون مجموعة', en: 'Manual Data Health cleanup: orphan lesson', de: 'Manuelle Bereinigung: verwaiste Lektion' },
   'pull-refresh-restored': { ar: 'رجعت بالتحديث بالسحب (كانت مجدولة ومش ظاهرة)', en: 'Restored by pull-to-refresh (scheduled but missing)', de: 'Durch Aktualisieren wiederhergestellt' },
 };
+
+/**
+ * Deliberate vs automatic (2026-12-22 resurrection bug): deleting a
+ * test group audited its swept lessons as 'group-deleted-sweep',
+ * which the pull-refresh heal classified as AUTOMATIC-deletion
+ * evidence — and refresh ran with the pre-delete groups closure, so
+ * the heal restored the deleted group's lessons and toasted, over
+ * and over. A removal the teacher initiated (deleting/archiving a
+ * group or student, changing the group schedule, manual cleanup)
+ * is deliberate: its lessons must stay deleted and never count as
+ * evidence that a standing lesson vanished by accident. Only true
+ * automatic sweeps (stale/orphan/parity cleanup) are heal evidence.
+ */
+const DELIBERATE_LESSON_DELETION_REASONS = new Set([
+  'group-deleted-sweep',
+  'group-archived-sweep',
+  'group-schedule-change-sweep',
+  'student-deleted-cleanup',
+  'biweekly-cleanup',
+  'refresh-deleted-group',
+]);
+
+export function isDeliberateLessonDeletionReason(reason: unknown): boolean {
+  const key = String(reason || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return key.startsWith('teacher-') || DELIBERATE_LESSON_DELETION_REASONS.has(key);
+}
+
+/**
+ * Classify the audit for the pull-refresh heal: the LATEST entry
+ * per lesson id decides (entries are newest-first — a lesson
+ * auto-deleted, restored, then teacher-deleted is deliberate; the
+ * reverse is automatic). 'pull-refresh-restored' is not a deletion
+ * and never decides.
+ */
+export function classifyLessonDeletionAudit(entries: unknown): {
+  automaticDeletedIds: Set<string>;
+  teacherDeletedIds: Set<string>;
+  latestReasonById: Map<string, string>;
+} {
+  const latestReasonById = new Map<string, string>();
+  for (const e of (Array.isArray(entries) ? entries : [])) {
+    const lessonId = typeof e?.lessonId === 'string' ? e.lessonId.trim()
+      : (typeof e?.lessonId === 'number' && Number.isFinite(e.lessonId) ? String(e.lessonId) : '');
+    const reason = typeof e?.reason === 'string' ? e.reason.trim() : '';
+    if (!lessonId || !reason || reason === 'pull-refresh-restored') continue;
+    if (!latestReasonById.has(lessonId)) latestReasonById.set(lessonId, reason);
+  }
+  const automaticDeletedIds = new Set<string>();
+  const teacherDeletedIds = new Set<string>();
+  for (const [lessonId, reason] of latestReasonById) {
+    if (isDeliberateLessonDeletionReason(reason)) teacherDeletedIds.add(lessonId);
+    else automaticDeletedIds.add(lessonId);
+  }
+  return { automaticDeletedIds, teacherDeletedIds, latestReasonById };
+}
 
 export function lessonDeletionReasonLabel(reason: string, language: string = 'ar'): string {
   // R29: reason/language variants ('Teacher_Delete_Lesson', 'EN')

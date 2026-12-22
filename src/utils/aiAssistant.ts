@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { studentBelongsToGroup, getStudentGroupIds, normalizeExtraGroupIds } from './studentGroups';
 import { getCityById, getNextPrayer, getPrayerTimesForDate, formatPrayerTime24, PRAYER_LABELS_AR, type PrayerName } from '../services/worship/prayerTimes';
 import { getWorshipSettings } from '../services/worship/worshipSettings';
 import { fetchWeather, readCachedWeather, weatherIsStale, WEATHER_LABELS } from '../services/worship/weather';
@@ -25,7 +26,7 @@ export type AssistantAction =
   | { type: 'change_group_time'; groupId: string; weekday: number; time: string; moveFromWeekday?: number; addSlot?: boolean; label: string }
   | { type: 'add_student'; name: string; groupId?: string; grade?: string; notes?: string; parentPhone?: string; label: string }
   | { type: 'add_group'; name: string; grade?: string; groupType?: 'online' | 'offline'; days: number[]; time: string; sessionCount?: number; price?: number; label: string }
-  | { type: 'update_student'; studentId: string; name?: string; grade?: string; notes?: string; level?: string; certificateName?: string; parentPhone?: string; scheduleRecurrence?: 'weekly'|'biweekly_a'|'biweekly_b'; label: string }
+  | { type: 'update_student'; studentId: string; name?: string; grade?: string; notes?: string; level?: string; certificateName?: string; parentPhone?: string; scheduleRecurrence?: 'weekly'|'biweekly_a'|'biweekly_b'; extraGroupIds?: string[]; label: string }
   | { type: 'move_student'; studentId: string; groupId: string; label: string }
   | { type: 'archive_student'; studentId: string; label: string }
   | { type: 'delete_student'; studentId: string; label: string }
@@ -94,28 +95,10 @@ const TABS = ['home', 'schedule', 'students', 'parentPortal', 'payments', 'repor
 export const TAB_LABELS_AR: Record<string,string> = {home:'الرئيسية',schedule:'الجدول',students:'الطلاب',parentPortal:'بوابة أولياء الأمور',payments:'المالية',reports:'التقارير',settings:'الإعدادات',worship:'العبادة',freeTime:'الأوقات الفاضية',certificates:'الشهادات',schoolSchedule:'جدول المدرسة',hod:'الإشراف',lernstudio:'مجموعات التعلم',grainRecordings:'التسجيلات',history:'السجل'};
 const TAB_ALIASES: Record<string,string> = {finance:'payments',dashboard:'home',portal:'parentPortal',parent_portal:'parentPortal',recordings:'grainRecordings',grain:'grainRecordings',school:'schoolSchedule',free_time:'freeTime',freetime:'freeTime',sessions:'history',assistant:'home'};
 export const normalizeTab = (tab:any) => { const raw=String(tab||'').trim(); const hit=TABS.find(t=>t.toLowerCase()===raw.toLowerCase()); return hit || TAB_ALIASES[raw.toLowerCase()] || null; };
-/** Shared tab->sub map: prompt, validator, local aliases and the views'
- * usePendingSub valid lists all read THIS, so they can never drift. */
-export const TAB_SUBS: Record<string, string[]> = {
-  payments: ['dashboard', 'accounts', 'investments', 'transactions', 'student-payments', 'recurring', 'installments'],
-  students: ['summary', 'students', 'groups', 'archive'],
-  hod: ['overview', 'timetables', 'stage_managers', 'plans', 'term_visit_planner', 'action_plans', 'staff', 'students', 'complaints'],
-  settings: ['sync', 'zoom', 'repair', 'profile', 'school', 'payment', 'grain', 'cloud', 'messages', 'contacts', 'language', 'notifications', 'inspiration', 'downloaded_files', 'backup', 'about', 'danger'],
-  worship: ['tracker', 'race', 'prayer', 'hisn', 'quran', 'tasbih', 'settings'],
-};
-export const SUB_LABELS_AR: Record<string, string> = {
-  dashboard: 'لوحة المالية', accounts: 'الحسابات', investments: 'الاستثمارات', transactions: 'المعاملات',
-  'student-payments': 'دفع الطلاب', recurring: 'المتكرر', installments: 'الأقساط',
-  summary: 'ملخص الطلاب', students: 'الطلاب', groups: 'المجموعات', archive: 'الأرشيف',
-  overview: 'نظرة عامة', timetables: 'جداول الإشراف', stage_managers: 'مسؤولي المراحل', plans: 'الخطط',
-  term_visit_planner: 'زيارات الترم', action_plans: 'خطط العمل', staff: 'الطاقم', complaints: 'الشكاوى',
-  sync: 'المزامنة', zoom: 'زوم', repair: 'الإصلاح', profile: 'الملف الشخصي', school: 'المدرسة',
-  payment: 'الدفع', grain: 'Grain', cloud: 'السحابة', messages: 'الرسائل', contacts: 'جهات الاتصال',
-  language: 'اللغة', notifications: 'الإشعارات', inspiration: 'الإلهام', downloaded_files: 'الملفات المحملة',
-  backup: 'النسخ الاحتياطي', about: 'حول والتحديث', danger: 'منطقة الخطر',
-  tracker: 'المتابعة', race: 'السباق', prayer: 'مواقيت الصلاة', hisn: 'حصن المسلم', quran: 'القرآن',
-  tasbih: 'التسبيح', settings: 'إعدادات العبادة',
-};
+// TAB_SUBS/SUB_LABELS_AR moved to ./tabSubs (see there); re-exported so
+// existing aiAssistant importers keep working unchanged.
+import { TAB_SUBS, SUB_LABELS_AR } from './tabSubs';
+export { TAB_SUBS, SUB_LABELS_AR };
 const SUB_ALIASES_NORM: Record<string, string> = {
   student_payments: 'student-payments', studentpayments: 'student-payments', payments_students: 'student-payments',
   actionplans: 'action_plans', downloaded: 'downloaded_files', files: 'downloaded_files',
@@ -524,7 +507,7 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('change_group_time'), ...zGroupRef, weekday: zWeekday, time: zTime, moveFromWeekday: zWeekday.optional(), addSlot: z.boolean().optional(), label: zLabel }),
   z.object({ type: z.literal('add_student'), name: zName, ...zGroupRef, grade: zGrade.optional(), notes: zText.optional(), parentPhone: z.string().max(30).optional(), label: zLabel }),
   z.object({ type: z.literal('add_group'), name: zName, grade: zGrade.optional(), groupType: z.enum(['online', 'offline']).optional(), days: z.array(zWeekday).min(1).max(7), time: zTime, sessionCount: zSessionCount.optional(), price: zPrice.optional(), label: zLabel }),
-  z.object({ type: z.literal('update_student'), studentId: zId, name: z.string().max(200).optional(), grade: zGrade.optional(), notes: zText.optional(), level: z.string().max(10).optional(), certificateName: z.string().max(200).optional(), parentPhone: z.string().max(30).optional(), scheduleRecurrence: z.enum(['weekly','biweekly_a','biweekly_b']).optional(), label: zLabel }),
+  z.object({ type: z.literal('update_student'), studentId: zId, name: z.string().max(200).optional(), grade: zGrade.optional(), notes: zText.optional(), level: z.string().max(10).optional(), certificateName: z.string().max(200).optional(), parentPhone: z.string().max(30).optional(), scheduleRecurrence: z.enum(['weekly','biweekly_a','biweekly_b']).optional(), extraGroupIds: z.array(zId).max(10).optional(), label: zLabel }),
   z.object({ type: z.literal('move_student'), studentId: zId, ...zGroupRef, label: zLabel }),
   z.object({ type: z.literal('archive_student'), studentId: zId, label: zLabel }),
   z.object({ type: z.literal('delete_student'), studentId: zId, label: zLabel }),
@@ -1390,28 +1373,73 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   }
   const today = localDate(now);
   const tomorrow = addDays(today, 1);
-  const lessons = (d.lessons || []).filter(live);
+  // Live sandbox 2026-12-22: home/calendar show PROJECTED standing
+  // lessons (getLessonsForDate/getProjectedLessonsForRange) that may
+  // have no stored row yet; the snapshot read only stored rows, so
+  // «حصص النهاردة إيه؟» answered 0 with 2 lessons on screen and
+  // delete/cancel found nothing to card. The view passes the same
+  // projection as d.projectedLessons; merge it under explicit rows
+  // (explicit wins by id and by group slot; a deleted/cancelled
+  // explicit slot suppresses its projection). Dates/times normalize
+  // first — a stored ISO datetime or DD/MM/YYYY never equalled
+  // s.today, so today silently counted 0.
+  const normLessonDT = (l: any) => {
+    let date = String(l?.date || '');
+    const dm = date.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (/^\d{4}-\d{2}-\d{2}/.test(date)) date = date.slice(0, 10);
+    else if (dm) date = `${dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}`;
+    const tm = String(l?.time || '').match(/^(\d{1,2}):(\d{2})/);
+    const time = tm ? `${tm[1].padStart(2, '0')}:${tm[2]}` : l?.time;
+    return date === l?.date && time === l?.time ? l : { ...l, date, time };
+  };
+  const explicitLessons = (d.lessons || []).map(normLessonDT);
+  const slotOf = (l: any) => l?.groupId ? `${l.groupId}|${l.date}|${l.time}` : '';
+  const suppressedSlots = new Set(explicitLessons
+    .filter((l: any) => !live(l) || l.status === 'cancelled').map(slotOf).filter(Boolean));
+  const explicitIds = new Set(explicitLessons.map((l: any) => l.id).filter(Boolean));
+  const explicitSlots = new Set(explicitLessons.filter(live).map(slotOf).filter(Boolean));
+  const projectedLessons = recs(d.projectedLessons).map(normLessonDT)
+    .filter((l: any) => live(l) && l.status !== 'cancelled' && l.date >= today
+      && !(l.id && explicitIds.has(l.id))
+      && !(slotOf(l) && (explicitSlots.has(slotOf(l)) || suppressedSlots.has(slotOf(l)))))
+    .map((l: any) => ({ ...l, projected: true }));
+  const lessons = [...explicitLessons.filter(live), ...projectedLessons];
+  const explicitLessonCount = explicitLessons.filter(live).length;
   const byWhen = (a: any, b: any) => (a.date + a.time).localeCompare(b.date + b.time);
   const archivedGroupIds = new Set((d.groups || []).filter(isArchivedRec).map((g: any) => g.id));
   const archivedStudentIds = new Set((d.students || []).filter(isArchivedRec).map((s: any) => s.id));
   // R38: a 1:1 group whose only student(s) are archived/deleted
   // (any spelling) — its group lessons resurrected her for Boody
   // («اعفي جودي» carded) although she no longer exists.
+  // Perf 2026-12-22: index students/lessons once — the snapshot used to
+  // re-filter all students per group/lesson and all lessons per student
+  // profile (60 x full history) on every data change.
+  const studentsByGroupId = new Map<string, any[]>();
+  const studentByIdIdx = new Map<string, any>();
+  const studentOrder = new WeakMap<object, number>();
+  const deadStudentIds = new Set<string>();
+  (d.students || []).forEach((s: any, sIdx: number) => { studentOrder.set(s, sIdx);
+    for (const gid of getStudentGroupIds(s)) { // two-groups membership
+      const arr = studentsByGroupId.get(gid);
+      if (arr) arr.push(s); else studentsByGroupId.set(gid, [s]);
+    }
+    if (s.id && !studentByIdIdx.has(s.id)) studentByIdIdx.set(s.id, s);
+    if (s.id && !live(s)) deadStudentIds.add(s.id);
+  });
   const deadGroupIds38 = new Set<string>();
   for (const g of (d.groups || [])) {
-    const roster = (d.students || []).filter((s: any) => s.groupId === g.id);
+    const roster = studentsByGroupId.get(g.id) || [];
     if (roster.length && !roster.some((s: any) => live(s) && !isArchivedRec(s))) deadGroupIds38.add(g.id);
   }
   const deadLesson38 = (l: any) => archivedGroupIds.has(l.groupId) || deadGroupIds38.has(l.groupId)
-    || (l.studentId && (archivedStudentIds.has(l.studentId)
-      || (d.students || []).some((s: any) => s.id === l.studentId && !live(s))));
+    || (l.studentId && (archivedStudentIds.has(l.studentId) || deadStudentIds.has(l.studentId)));
   // Archived = doesn't exist: its future lessons are not upcoming/next.
   const upcoming = lessons.filter((l: any) => l.date >= today && l.status !== 'cancelled'
     && !deadLesson38(l)).sort(byWhen).slice(0, 60);
   const recent = lessons.filter((l: any) => l.date < today
     && !deadLesson38(l)).sort((a: any, b: any) => byWhen(b, a)).slice(0, 40);
   const due = (d.payments || []).filter((p: any) => live(p) && p.status !== 'paid' && (p.amountDue || 0) > (p.amountPaid || 0)
-    && !(p.studentId && (archivedStudentIds.has(p.studentId) || (d.students||[]).some((x:any)=>x.id===p.studentId&&!live(x))))); // R38 deleted student's due resurrects
+    && !(p.studentId && (archivedStudentIds.has(p.studentId) || deadStudentIds.has(p.studentId)))); // R38 deleted student's due resurrects
   const students = (d.students || []).filter(live);
   const groups = (d.groups || []).filter(live);
   const groupName = new Map(groups.map((g: any) => [g.id, g.name]));
@@ -1419,7 +1447,13 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   const rosterFor = (l: any) => {
     const marked = l.report?.studentAttendance || l.attendance || {};
     const grp = groupById.get(l.groupId);
-    return students.filter((st: any) => live(st) && !isArchivedRec(st)
+    const rosterPool = l.groupId
+      ? [...(studentsByGroupId.get(l.groupId) || []),
+         ...(l.studentId && studentByIdIdx.has(l.studentId) && studentByIdIdx.get(l.studentId).groupId !== l.groupId
+           ? [studentByIdIdx.get(l.studentId)] : [])]
+          .sort((a: any, b: any) => (studentOrder.get(a) ?? 0) - (studentOrder.get(b) ?? 0))
+      : students;
+    return rosterPool.filter((st: any) => live(st) && !isArchivedRec(st)
       && ((l.groupId && st.groupId === l.groupId) || (l.studentId && st.id === l.studentId))
       && (marked[st.id] !== undefined || !l.date || (typeof d.matchingWeek === 'function' ? d.matchingWeek(st.scheduleRecurrence, l.date) : isMatchingWeek(st.scheduleRecurrence, l.date))))
       .slice(0, 30).map((st: any) => {
@@ -1438,7 +1472,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   const stampFor = (l: any) => {
     const grp = groupById.get(l.groupId);
     const pool = l.groupId
-      ? students.filter((st: any) => live(st) && !isArchivedRec(st) && st.groupId === l.groupId)
+      ? (studentsByGroupId.get(l.groupId) || []).filter((st: any) => live(st) && !isArchivedRec(st) && studentBelongsToGroup(st, l.groupId))
       : students.filter((st: any) => live(st) && !isArchivedRec(st) && l.studentId && st.id === l.studentId);
     return pool.filter((st: any) => {
       if (!l.groupId || l.studentId) return true;
@@ -1455,6 +1489,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   };
   const lessonView = (l: any) => ({
     id: l.id, group: l.groupName || groupName.get(l.groupId) || '', groupId: l.groupId, studentId: l.studentId,
+    ...(l.projected ? { projected: true } : {}),
     date: l.date, weekday: weekdayAr(l.date),
     time: l.time, duration: l.durationMinutes, type: l.type, status: l.status,
     // Parity with isEffectivelyOfflineLesson: type offline, or an
@@ -1526,13 +1561,14 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     counts: {
       students: students.filter((s: any) => !isArchivedRec(s)).length,
       groups: groups.filter((g: any) => !isArchivedRec(g)).length,
-      lessons: lessons.length, sets: (d.lernstudioSets || []).length, certificates: (d.certificates || []).length,
+      lessons: explicitLessonCount, sets: (d.lernstudioSets || []).length, certificates: (d.certificates || []).length,
     },
     // No phone numbers ever leave the device in an assistant prompt.
     students: students.slice(0, 100).map((s: any) => isArchivedRec(s)
       ? { id: s.id, name: s.nameAr || s.name, archived: true }
       : {
         id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, group: groupName.get(s.groupId) || '',
+        extraGroups: normalizeExtraGroupIds(s.extraGroupIds, s.groupId).map((gid: string) => groupName.get(gid) || gid),
         grade: s.schoolGrade || s.grade, archived: false, level: s.level,
         // R48: «مدرستها ايه؟/ساكنة فين؟» NULL — recorded only.
         school: s.school || s.schoolName || undefined,
@@ -1564,7 +1600,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
       // ايه / هل كل أسبوعين؟» could not answer and no action could
       // change it. Normalized (dirty ' Biweekly_A ' included).
       scheduleRecurrence: normRecurrence(g.scheduleRecurrence),
-      students: students.filter((s: any) => s.groupId === g.id && !isArchivedRec(s)).map((s: any) => s.nameAr || s.name),
+      students: (studentsByGroupId.get(g.id) || []).filter((s: any) => live(s) && studentBelongsToGroup(s, g.id) && !isArchivedRec(s)).map((s: any) => s.nameAr || s.name),
       slots: (Array.isArray(g.schedules) && g.schedules.length ? g.schedules.filter((x: any) => x && typeof x === 'object') : (Array.isArray(g.scheduleDays) ? g.scheduleDays : []).map((day: string) => ({ day,
           time: g.scheduleDayTimes?.[day]
             || Object.entries(g.scheduleDayTimes || {}).find(([k]) => slotWeekday(k) === slotWeekday(day))?.[1]
@@ -1630,8 +1666,19 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
       && (h.dueDate || h.deadline) && (h.dueDate || h.deadline) < today
       && !(Number(h.assignedStudents?.length) > 0
         && Number(h.submissions ? Object.keys(h.submissions).length : (h.submittedStudentIds?.length ?? h.completedBy?.length)) >= Number(h.assignedStudents.length))).length;
+  const lessonsByGroupId = new Map<string, any[]>();
+  const lessonsByStudentId = new Map<string, any[]>();
+  lessons.forEach((l: any, idx: number) => {
+    const tagged = { l, idx };
+    if (l.groupId) { const a = lessonsByGroupId.get(l.groupId); if (a) a.push(tagged); else lessonsByGroupId.set(l.groupId, [tagged]); }
+    if (l.studentId) { const a = lessonsByStudentId.get(l.studentId); if (a) a.push(tagged); else lessonsByStudentId.set(l.studentId, [tagged]); }
+  });
   snapshot.studentProfiles = students.filter((st: any) => !isArchivedRec(st)).slice(0, 60).map((st: any) => {
-    const mine = lessons.filter((l: any) => l.groupId === st.groupId || l.studentId === st.id);
+    const mineTagged = [...(st.groupId ? lessonsByGroupId.get(st.groupId) || [] : []), ...(lessonsByStudentId.get(st.id) || [])]
+      .sort((a: any, b: any) => a.idx - b.idx);
+    const mine: any[] = [];
+    let lastIdx = -1;
+    for (const t of mineTagged) { if (t.idx !== lastIdx) { mine.push(t.l); lastIdx = t.idx; } }
     const att = { present: 0, absent: 0, late: 0 };
     mine.forEach((l: any) => {
       const v = l.report?.studentAttendance?.[st.id] ?? l.attendance?.[st.id];
@@ -2633,7 +2680,7 @@ ${actionSchema}رد JSON فقط: {"reply":"...","draft":null أو {"kind":"lesso
 actions لحد 3 خطوات مترابطة بالترتيب، أو فاضية لو مفيش تنفيذ.
 حقول الإجراء: navigate{tab,sub اختياري} من ${TABS.map(t=>t+'='+TAB_LABELS_AR[t]).join(',')} والـsub بس من: ${Object.entries(TAB_SUBS).map(([t,subs])=>t+':'+subs.join('/')).join('، ')} — navigate للفتح بس لما يطلب فتح صفحة صراحة، وممنوع تستخدمها بديل عن تنفيذ طلب تعديل/إضافة أبدًا، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، reschedule_lesson{lessonId,date,time} لتغيير حصة واحدة بس، change_group_time{groupId من البيانات,weekday رقم اليوم 0=الأحد لحد 6=السبت,time,moveFromWeekday لو بينقل اليوم نفسه,addSlot:true لو قال زود/ضيف يوم جديد فالأيام القديمة تفضل} لتغيير ميعاد المجموعة الثابت فيتغير في كل حتة (الجدول والحصص الجاية وزوم والتقويم)، add_lesson{groupId من البيانات,date,time}، add_student{name,groupId من البيانات,grade} مثال: ضيف عبدالرحمن مدحت تاسع لمجموعة مالك فوزان => add_student بالاسم والصف والمجموعة، مش navigate، add_group{name,grade,groupType online|offline,days أرقام أيام الأسبوع,time,sessionCount 1 أو 4 أو 8 أو 12,price لو قال السعر بس}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}، forget{text}.
 عندك صلاحية كاملة على البرنامج: إضافة وتعديل ونقل وأرشفة وحذف طلاب ومجموعات، إلغاء وحذف وإكمال وتأجيل حصص وتغيير مواعيد، دفع وفلوس ومهام — كل تنفيذ لازم يعدي على تأكيد المعلم، والحذف بالذات وضّح في وصفه إنه حذف.
-حقول زيادة: update_student{studentId,name,grade,notes,scheduleRecurrence weekly|biweekly_a|biweekly_b لو قال الطالب لوحده كل أسبوع/كل أسبوعين}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,pricePerSession,sessionCount,scheduleRecurrence weekly|biweekly_a|biweekly_b لو قال كل أسبوع/كل أسبوعين,removeWeekday لو قال شيل يوم من المواعيد}، open_student{studentId}، open_group{groupId}، open_modal{modal من add_student,add_group,add_lesson,add_quick_lesson,start_lesson,backup,search,trash,notifications,sync,reorder_nav}، unarchive_student{studentId}، unarchive_group{groupId}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
+حقول زيادة: update_student{studentId,name,grade,notes,scheduleRecurrence weekly|biweekly_a|biweekly_b لو قال الطالب لوحده كل أسبوع/كل أسبوعين,extraGroupIds:[groupIds] لو الطالب في مجموعتين/بيحضر مجموعة تانية كمان — دي المجموعات الإضافية بس والمجموعة الأساسية زي ما هي، و[] لو شاله من المجموعات الإضافية}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,pricePerSession,sessionCount,scheduleRecurrence weekly|biweekly_a|biweekly_b لو قال كل أسبوع/كل أسبوعين,removeWeekday لو قال شيل يوم من المواعيد}، open_student{studentId}، open_group{groupId}، open_modal{modal من add_student,add_group,add_lesson,add_quick_lesson,start_lesson,backup,search,trash,notifications,sync,reorder_nav}، unarchive_student{studentId}، unarchive_group{groupId}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
 إجراءات إضافية: set_appearance{theme light|dark|amoled|tinted,language ar|en|de,accent}، refresh_data لفحص واسترجاع الحصص الناقصة، sync_now للمزامنة، backup_now/export_backup للنسخة الاحتياطية، restore_item{itemType student|group|lesson|payment|set,itemId من trash}، delete_set{setId من sets}، duplicate_group{groupId}، add_certificate{studentId,title}، add_school_note{text}، advance_payment{studentId,amount,lessons}، exempt_lesson{lessonId}، update_payment_plan{studentId,plan per_lesson|4_lessons|8_lessons|12_lessons|custom_bundle,bundleSize,price}، open_lesson{lessonId}، add_finance_account{name}، mark_notifications_read.
 إجراءات جديدة: save_lesson_report{lessonId من البيانات,attendance{studentId من roster الحصة: present|absent|late},taught اللي اتشرح,homework الواجب,performance{studentId:{level}}} لحفظ تقرير وحضور حصة بدأت أو خلصت بس — ممنوع تحط فيه دفع أو درجات أو لينك تسجيل، واللي مش مذكور في الحضور بيبقى حاضر. portal_link{op status|copy|whatsapp|open|create|regenerate|revoke|merge_family,studentId} لرابط بوابة ولي الأمر — ممنوع تمامًا تكتب الرابط أو أي كود، البرنامج بيجيبه بنفسه. add_set_words{setId من sets,words[{german,arabic,article der|die|das,sentence,emoji}] لحد 20}، update_set_word{setId,wordId من items,german,arabic,article,sentence,emoji}، delete_set_word{setId,wordId}، update_set{setId,name,lesson} بس — متغيرش الصف/المستوى من هنا. fetch_grain_recordings{lessonId اختياري من recordings.missingLessons} لجلب تسجيلات Grain وربطها.
 أفعال أكتر: update_todo{todoId,text,dueDate} لتعديل مهمة، add_finance_category{name,kind income|expense}، add_finance_recurring{name,kind,amount,frequency daily|weekly|monthly|yearly,dueDayOfMonth,categoryId من financeCategories,accountId من financeAccounts} لمعاملة متكررة، delete_finance_recurring{recurringId}، add_finance_installment{name,originalAmount,installmentAmount,totalInstallments,firstDueDate,downPayment,categoryId,accountId} لقسط جديد، delete_finance_installment{installmentId}، delete_finance_transaction{transactionId من financeTransactions}، update_finance_account{accountId,name} لإعادة تسمية حساب، delete_certificate{certificateId}، update_school_note{noteId,text}، delete_school_note{noteId}، mark_notification_read{notificationId}، clear_notifications لمسح كل الإشعارات، rebuild_notifications لإعادة جدولة تنبيهات الحصص، verify_backup للتحقق من سلامة البيانات والنسخة، start_lesson_timer{lessonId من حصص النهاردة} لبدء مؤقت الحصة، lesson_timer{op pause|resume|end|cancel} للمؤقت الشغال في activeTimer، add_inspiration{text} لرسالة إلهام، set_auto_sync{enabled} للمزامنة التلقائية، add_task{text,kind follow|remind|watch|think,dueDate} لمهمة خلفية تتابعها، cancel_task/complete_task{taskId من tasks}، duplicate_set{setId} لنسخ مجموعة تعليمية، archive_set{setId} لأرشفتها، create_homework{setId من sets,groupId من البيانات أو studentIds من students لنفس المجموعة,title لو قال عنوان,dueDate لو قال ميعاد تسليم بصيغة YYYY-MM-DD} لإنشاء واجب أونلاين كامل من مجموعة تعليمية (كلمات أو قواعد أو أفعال أو مختلط) — لازم مجموعة تعليمية ومستلمين حقيقيين من البيانات، ولو ناقص واحد فيهم اسأله ومتخترعش، وممنوع تكتب رابط الواجب بنفسك البرنامج بيجيبه بعد الإنشاء. open_dictation_practice{setId من sets} لفتح تدريب النطق والإملاء الألماني لمجموعة تعليمية بالاسم، speak_briefing لنطق ملخص النهاردة بصوت الجهاز لما يطلب يسمع الملخص. set_appearance يقدر كمان يغير reportLanguage ar|en|de وshowAbsentNames true|false (إظهار أسماء الغايبين في تقرير الجروب). أي مبلغ أو عدد أقساط لازم يكون المعلم قاله بنفسه، ومتخترعش حساب أو تصنيف — سيبهم فاضيين لو مقالش.
@@ -3634,7 +3681,16 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         if (!alone30 || !stR || groundedStudentRecurrence(effQ30 || '', snapshot, stR) !== action.scheduleRecurrence)
           delete action.scheduleRecurrence;
       }
-      if (action && action.type === 'update_student' && !(action.name || action.grade || action.notes !== undefined || action.level || action.certificateName || action.parentPhone !== undefined || action.scheduleRecurrence)) action = null; // round-25 '' clears
+      if (action && action.type === 'update_student' && action.extraGroupIds !== undefined) {
+        // Two-groups: only real live groups, never the primary.
+        const stX = snapshot.students.find((x: any) => x.id === action.studentId);
+        const liveGroupIds = new Set((snapshot.groups || []).filter((g: any) => !g.archived).map((g: any) => g.id));
+        // (primary dropped at the updateStudent choke point)
+        action.extraGroupIds = normalizeExtraGroupIds(action.extraGroupIds)
+          .filter((gid: string) => liveGroupIds.has(gid));
+        if (!stX) delete action.extraGroupIds;
+      }
+      if (action && action.type === 'update_student' && !(action.name || action.grade || action.notes !== undefined || action.level || action.certificateName || action.parentPhone !== undefined || action.scheduleRecurrence || action.extraGroupIds !== undefined)) action = null; // round-25 '' clears
       // Completed/paid lessons refuse deletion in AppContext — never
       // put them on a card that would claim «نفذت: حذف حصة» falsely.
       if (action && action.type === 'delete_lesson' && (!lessonOf(action.lessonId)
@@ -4607,6 +4663,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           action.grade&&`الصف: ${st.grade||'مش مسجل'} ← ${normalizeGrade(action.grade)||action.grade}`,
           action.parentPhone&&`رقم ولي الأمر بينتهي بـ ${String(action.parentPhone).replace(/\D/g,'').slice(-2)}`,
           action.scheduleRecurrence&&`تكراره لوحده: ${recurrenceLabelAr(st.scheduleRecurrence||(snapshot.groups||[]).find((g:any)=>g.name===st.group)?.scheduleRecurrence)} ← ${recurrenceLabelAr(action.scheduleRecurrence)}${action.scheduleRecurrence!=='weekly'&&studentAnchorLesson(snapshot,st)?` (الحصة الجاية ${studentAnchorLesson(snapshot,st).date} زي ما هي)`:''} — المجموعة زي ما هي`,
+          action.extraGroupIds!==undefined&&`مجموعات إضافية: ${action.extraGroupIds.map((gid:string)=>(snapshot.groups||[]).find((g:any)=>g.id===gid)?.name||gid).join('، ')||'مفيش'} (الأساسية زي ما هي)`,
           action.notes!==undefined&&`الملاحظات: ${scrubPortalUrls(scrubPhones(String(st.notes||'—'))).slice(0,60)} ← ${scrubPortalUrls(scrubPhones(String(action.notes||'—'))).slice(0,60)}`].filter(Boolean);
           if(bits.length)label+=` — ${bits.join('، ')}`;}
         if(action.type==='update_payment_plan'&&action.price!==undefined)label+=` — السعر ${action.price} جنيه`;
@@ -5135,6 +5192,17 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
   const pending = pendingIn && pendingIn.at && (Date.now() - pendingIn.at > 10 * 60 * 1000 || pendingIn.at > Date.now() + 5 * 60 * 1000)
     ? null : pendingIn;
   let q=String(question||'').trim();
+  // Live sandbox 2026-12-22: the view saves the current user message
+  // BEFORE parsing, so history ends with a copy of the question
+  // itself. Short follow-up reconstruction then saw the answer as
+  // the "last command" and returned null -> model re-asked / Gemini
+  // unreachable, while unit tests (history without the current
+  // message) passed. Drop that trailing copy once, here.
+  if(history?.length){
+    const lastH=history[history.length-1] as any;
+    if(lastH?.role==='user'&&norm(String(lastH.text||'').trim())===norm(q))
+      history=history.slice(0,-1);
+  }
   // Polite command («ممكن تلغي…؟»): strip the wrapper and map the
   // second-person verb to imperative so every branch below sees the
   // same command as «الغي…».
@@ -5148,6 +5216,86 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
   // payment. Same meaning as «وصلني من…», which the base handles.
   q=q.replace(/^(?:استلمت|استلم)\s+من\s+/,'وصلني من ');
   let t=norm(q);
+  // Real-use 2026-12-22: short follow-up completing/correcting the
+  // last lesson command fell to the model, which re-asked what Abdo
+  // just said. «اعمل حصة لجودي محمود بكرة» -> asks time -> «9 ونص
+  // بليل»; «…الساعة 9» -> «لا قصدي الساعة 10»; «اعمل حصة بكرة 9» ->
+  // asks who -> «جودي محمود». Rebuild the original command with the
+  // answered slot appended (last clock/name wins) and re-parse once.
+  if(!pending&&history?.length){
+    const lastUser=[...history].reverse().find((h:any)=>h?.role==='user')?.text||'';
+    const lu=norm(arabicDigits(String(lastUser)));
+    const lessonAdd=/(حصه|حصة)/.test(lu)&&/(اعمل|ضيف|سجل|زود|سريعه)/.test(lu);
+    if(lastUser&&lessonAdd&&norm(q)!==lu){
+      const clockTail=t.replace(/^(لا\s+)?(قصدي\s+)?(خليها\s+)?(الساعه\s+)?/,'')
+        .replace(/\s+(مش|بدل)\s+.*$/,'').trim();
+      if(/^\d{1,2}(:\d{2})?\s*(ونص|وربع|الا ربع|الا تلت|وتلت)?\s*(الصبح|بليل|بالليل|الضهر|العصر|المغرب|مساء|صباحا)?$/.test(clockTail)
+        &&parseWeekdayClock(clockTail).time){
+        const rebuilt=parseLocalCommand(`${lastUser} الساعة ${clockTail}`,snapshot,null,history);
+        if(rebuilt)return rebuilt;
+      }
+      // Bare name answer to «حصة مين؟» — full name completes the
+      // command, bare ambiguous first name re-asks «تقصد مين» (the
+      // rebuilt parse asks, never guesses).
+      const words=t.split(/\s+/).filter(Boolean);
+      if(words.length>=1&&words.length<=4&&!/اعمل|ضيف|الغي|امسح|سجل/.test(t)){
+        const sts=(snapshot.students||[]).filter((x:any)=>!x.archived);
+        // Pronoun-only answer («حصة مين؟» -> «ليها») and ل-prefixed
+        // name («لجودي محمود») completed nothing live and fell to
+        // the model. Pronoun resolves from the student named before
+        // the original command, gender-checked, never guessed.
+        const pron=t.match(/^(ليها|لها|هي|بتاعتها)$/)?'f' as const
+          :t.match(/^(ليه|له|هو|بتاعته)$/)?'m' as const:null;
+        const alreadyNamed0=sts.some((x:any)=>[x.name,x.nameEn]
+          .some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&lu.includes(norm(String(n)))));
+        if(pron&&!alreadyNamed0){
+          const stP=deriveConversationState(history,snapshot,q,pron).student;
+          if(stP){
+            const rebuilt=parseLocalCommand(`${lastUser} ل${stP.name}`,snapshot,null,history);
+            if(rebuilt)return rebuilt;
+          }
+          return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب اسم الطالب أو الجروب الكامل وأنا أجهز كارت التأكيد.'} as LocalCommandResult;
+        }
+        const tName=t.replace(/^ل(?=\S)/,'');
+        const full=sts.find((x:any)=>[x.name,x.nameEn].some((n:any)=>n&&(norm(String(n))===t||norm(String(n))===tName)));
+        const bare=!full&&words.length===1&&sts.some((x:any)=>[x.name,x.nameEn]
+          .some((n:any)=>n&&[t,tName].includes(norm(String(n)).split(/\s+/)[0])));
+        const alreadyNamed=sts.some((x:any)=>[x.name,x.nameEn]
+          .some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&lu.includes(norm(String(n)))));
+        if((full||bare)&&!alreadyNamed){
+          const rebuilt=parseLocalCommand(`${lastUser} ل${full?full.name:tName}`,snapshot,null,history);
+          if(rebuilt)return rebuilt;
+        }
+      }
+    }
+  }
+  // Demonstrative delete/cancel («امسح الحصة دي») returned null and
+  // fell to the model (live: Gemini unreachable, no card). Resolve
+  // locally: the history student's today/next lesson, else the only
+  // lesson today, else ask which — never guess, never model.
+  {
+    const demo=t.match(/^(امسح|احذف|شيل|الغي|الغ)\s+(?:الحصه|حصة|الحصة)\s+(دي|ده|دى)(?:\s+(النهارده|بكره))?\s*[؟?.!]?$/);
+    if(demo){
+      const verb=demo[1]; const type=(verb==='الغي'||verb==='الغ')?'cancel_lesson':'delete_lesson';
+      const pool=[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>!['completed','cancelled'].includes(l.status)
+          &&(!demo[3]||l.date===(demo[3]==='بكره'?snapshot.tomorrow:snapshot.today)))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time));
+      const histSt=deriveConversationState(history,snapshot,q).student;
+      const mine=histSt?pool.filter((l:any)=>l.group===histSt.group||l.studentId===histSt.id):[];
+      const todayPool=pool.filter((l:any)=>l.date===snapshot.today);
+      const target=mine.find((l:any)=>l.date===snapshot.today)||mine[0]
+        ||(todayPool.length===1?todayPool[0]:null);
+      if(target)return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+        actions:[{type,lessonId:target.id,
+          label:`${type==='cancel_lesson'?'إلغاء':'حذف'} حصة ${target.group} ${target.date} ${target.time}`} as any]} as LocalCommandResult;
+      const opts=(todayPool.length?todayPool:pool.slice(0,4))
+        .map((l:any)=>`${l.group} ${l.date} ${l.time}`).join('، ');
+      return {kind:'actions',actions:[],reply:opts
+        ?`تقصد أنهي حصة بالظبط؟ اللي باين عندي: ${opts}. قولي اسم الجروب وأنا أجهز كارت التأكيد.`
+        :'مفيش حصة جاية متسجلة عندي أمسحها — قولي اسم الجروب واليوم وأنا أراجع.'} as LocalCommandResult;
+    }
+  }
   // ===== Round-36: question+command, declarative past, payment
   // halves, double correction, exclusion, group-qualified bare
   // name, multi-ordinal/4-clause/خلصت halves. Runs BEFORE the
@@ -17995,6 +18143,14 @@ export function resolveFollowUpQuestion(question: string, history: { role: strin
 /** Common questions answered locally from verified insights — zero quota. */
 export function localInstantAnswer(question: string, s: any, history: { role: string; text: string }[] = [], pendingActions: any[] = []): string | null {
   const t = norm(question); const i = s.insights || {};
+  // Same live-history copy as parseLocalCommand: the view saves the
+  // current message before asking, so pronoun resolution must not
+  // treat the question itself as its own antecedent.
+  if(history?.length){
+    const lastH=history[history.length-1] as any;
+    if(lastH?.role==='user'&&norm(String(lastH.text||'').trim())===t)
+      history=history.slice(0,-1);
+  }
   // ---- Named-student answers from data, never navigation ----
   // Screenshot 2026-12-20: «مظهرتش ليه في الكالندر» / «في جودي محمود
   // عارفها» / «ميعادها إمتى» all opened pages. Pronouns (ها/هي) resolve
@@ -18402,7 +18558,10 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
         ? `اللي لسه عليهم مستحق ليك: ${dues52.slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ')}.`
         : 'مفيش مستحق باين على حد دلوقتي — الكل خالص حسب التسجيلات.';
     }
-    if (/^مين\s+(اللي\s+)?(دفع|سدد|حول)/.test(t) && !/مدفعش/.test(t) && !/ومين (لسه|لسا|لا)/.test(t)) return null; // round-26/R45 مين دفع ومين لسه is roster, not SMS scan
+    // Bare «مين دفع؟» answers from data below (live sandbox
+    // 2026-12-22: SMS-scan routing was the misread); سدد/حول and
+    // longer دفع forms keep the scan/null routing.
+    if (/^مين\s+(اللي\s+)?(دفع|سدد|حول)/.test(t) && !/^مين\s+(اللي\s+)?دفع\s*[؟?]?$/.test(t) && !/مدفعش/.test(t) && !/ومين (لسه|لسا|لا)/.test(t)) return null; // round-26/R45 مين دفع ومين لسه is roster, not SMS scan
     // R45: «مين لسه ما دفعش؟ / مين دفع ومين لا؟ / الكل دفع؟» NULL.
     if (/^مين\s+(?:لسه\s+)?(?:ما\s+)?(?:دفعش|مدفعش)(?:\s+لسه)?\s*[؟?]?\s*$/.test(t)
       || /^مين\s+دفع\s+ومين\s+(?:لا|لسه|لسا)/.test(t)
@@ -19012,6 +19171,24 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
   }
   if (/الحصه الجايه|اول حصه|امتى الحصه|ميعاد الحصه الجايه|اقرب حصه/.test(t))
     return i.nextLesson ? `الحصة الجاية: ${i.nextLesson}.` : 'مفيش حصص جاية باينة عندي.';
+  // Bare «مين دفع؟» = who paid, from recorded payments — never an
+  // SMS scan (live sandbox 2026-12-22). Recent paid rows first,
+  // summed per student; still-owing named from the same due truth.
+  if (/^(مين|من)\s+(اللي\s+)?دفع\s*[؟?]?$/.test(t) || /^حد\s+دفع\s*[؟?]?$/.test(t)) {
+    const sums = new Map<string, number>();
+    for (const p of (s.paymentRecords || []))
+      if (p.student && Number(p.paid) > 0)
+        sums.set(p.student, (sums.get(p.student) || 0) + Number(p.paid));
+    const paidList = [...sums.entries()].sort((a, b) => b[1] - a[1])
+      .slice(0, 6).map(([name, total]) => `${name} ${total} جنيه`).join('، ');
+    const owing = (s.dueCyclesDetail || []).length
+      ? [...s.dueCyclesDetail].sort((a: any, b: any) => (b.amountDue || 0) - (a.amountDue || 0))
+        .slice(0, 6).map((x: any) => `${x.student} ${x.amountDue} جنيه`).join('، ')
+      : [...(s.duePayments || [])].sort((a: any, b: any) => (b.remaining || 0) - (a.remaining || 0))
+        .slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ');
+    if (!paidList && !owing) return 'مفيش دفع ولا مستحق مسجل باين عندي دلوقتي.';
+    return `${paidList ? `اللي دفعوا حسب التسجيل: ${paidList}.` : 'مفيش دفع مسجل باين عندي دلوقتي.'}${owing ? ` ولسه عليهم مستحق: ${owing}.` : ' ومفيش مستحق باين على حد.'}`;
+  }
   if (/مين عليه فلوس|مين (?:اللي )?لسه مدفعش|مين (?:اللي )?مدفعش|مين دفع ومين|المستحق كام|اجمالي المستحق|كام ليا بره|ليا فلوس عند مين|مين لسه عليه/.test(t) && !/بكره|غدا/.test(t)) {
     if (!i.dueCount) return 'مفيش فلوس مستحقة ليك باينة عندي.';
     // Names from the SAME canonical due cycles as the count/total —
@@ -19127,7 +19304,11 @@ export function isPaymentMessagesQuestion(q: string): boolean {
   const t = norm(q);
   // «مين دفع ومين مدفعش» asks the due list from data, not an SMS scan.
   if (/مدفعش|عليه فلوس|المستحق/.test(t)) return false;
-  return /مين اللي دفع|مين اللي سدد|مين اللي حول|مين سدد|مين حول|مين دفع|من دفع|حد دفع|اقرا الرسائل|اقرأ الرسائل|شوف الرسائل|راجع الرسائل|رسائل الدفع|رسايل الدفع|فحص الرسائل|افحص الرسائل|تحويلات جديده|تحويلات جديدة|وصلني تحويل|وصل تحويل|دفعات جديده|مين حول فلوس|حد حول فلوس/.test(t);
+  // Live sandbox 2026-12-22: bare «مين دفع؟» was misread as a
+  // payment-detection/SMS-scan request. It asks who paid — answer
+  // from recorded payments (localInstantAnswer). Only explicit
+  // message/transfer wording scans: «اقرأ الرسائل وقولي مين دفع».
+  return /مين اللي سدد|مين اللي حول|مين سدد|مين حول|اقرا الرسائل|اقرأ الرسائل|شوف الرسائل|راجع الرسائل|رسائل الدفع|رسايل الدفع|فحص الرسائل|افحص الرسائل|تحويلات جديده|تحويلات جديدة|وصلني تحويل|وصل تحويل|دفعات جديده|مين حول فلوس|حد حول فلوس/.test(t);
 }
 /** A pasted transfer SMS (web fallback): long text carrying transfer
  *  markers — parsed by the existing detection parser, not the model. */

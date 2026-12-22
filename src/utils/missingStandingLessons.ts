@@ -15,6 +15,21 @@ const trimSet = (set?: Set<string>) => new Set([...(set || [])].map(trimId).filt
 // R38: ملغاه/إلغاء forms were resurrecting the cancelled slot too.
 const isCancelled36 = (l: any): boolean => ['cancelled', 'canceled', 'ملغاة', 'ملغاه', 'الملغاة', 'ملغية', 'ملغي', 'اتلغت', 'إلغاء', 'الغاء', 'ألغيت', 'الغيت'].includes(String(l?.status || '').trim().toLowerCase());
 
+/**
+ * Toast dedupe (2026-12-22): pull-to-refresh runs the heal twice
+ * and a sync echo can re-delete a healed lesson between pulls, so
+ * the same restored lessons toasted again and again. Each healed
+ * lesson id toasts at most once per session; the heal itself still
+ * runs — only the announcement is deduped.
+ */
+export function takeUntoastedHealedLessons<T extends { id: string }>(
+  healed: T[], shownIds: Set<string>
+): T[] {
+  const fresh = (healed || []).filter(l => l && l.id && !shownIds.has(String(l.id)));
+  for (const l of healed || []) if (l && l.id) shownIds.add(String(l.id));
+  return fresh;
+}
+
 export interface MissingStandingLesson {
   group: any; date: string; time: string;
   action: 'restore' | 'regenerate';
