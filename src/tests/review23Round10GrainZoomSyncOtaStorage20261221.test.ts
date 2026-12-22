@@ -118,10 +118,13 @@ async function main() {
       "!params.includePausedOrArchived && !isLiveActiveRecord(g)",
       "isLiveActiveRecord(g) && normalizeModeToken(g.type) === 'online' && !isMeetGroup(g)",
     ]],
+    // TEST-FIX2 stale pin: R36 replaced the raw pairs here with
+    // isGoneEntityRow (archived flag/status variants + deleted
+    // stamps; deleted:'false' stays live) — verified in lessonUtils.
     ['../services/aiMeetingExportService.ts', [
-      "normStatusTok(g.status) !== 'archived' && (g as any).archived !== true",
-      "normStatusTok(s.status) !== 'archived' && (s as any).archived !== true",
-      "(s.deleted || normStatusTok(s.status) === 'archived' || (s as any).archived === true)",
+      "allGroups.filter((g) => g && !isGoneEntityRow(g))",
+      "params.students.filter((s) => s && !isGoneEntityRow(s))",
+      ".filter((s) => s && isGoneEntityRow(s))",
     ]],
     ['../components/ZoomIntegrationsManager.tsx', [
       "isLiveActiveRecord(g) && normalizeModeToken(g.type) === 'online'",

@@ -135,7 +135,9 @@ const S = (id: string, name: string, extra: any = {}) =>
 const view = src('../components/StudentsView.tsx');
   assert.ok(view.includes('normalizeStudentNameForGuard(s.name)'),
     'group restore collision check uses guard normalization');
-  assert.ok(view.includes("(l: any) => l && !isDeletedRecord(l) && normTok24(l.status) === 'completed' && l.report"),
+  // Pin updated: sort stats extracted pure (R23R24); same rule as
+  // an early-return guard — deleted / non-completed / report-less out.
+  assert.ok(view.includes("if (!l || isDeletedRecord(l) || normTok24(l.status) !== 'completed' || !l.report) return false;"),
     'sort stats exclude deleted lessons');
 
   const selector = src('../components/StudentSessionPerformanceSelector.tsx');

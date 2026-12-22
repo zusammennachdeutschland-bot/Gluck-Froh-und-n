@@ -125,7 +125,9 @@ check('cascade portal + calendar sync + revoke retry wiring', () => {
   // (singular or bulk) instead of one exact shape.
   assert.ok((app.match(/void revokePortalAccessForArchivedStudents?\(/g) || []).length >= 8, 'revoke sites (singular + Team30 bulk)');
   const publisher = src('hooks/useParentPortalSnapshotPublisher.ts');
-  assert.ok(publisher.includes('student.deleted || student.status ==='), 'publisher sweeps deleted like archived');
+  // Pin updated (R38): isPortalStudentGoneRecord sweeps deleted +
+  // archived (status or legacy flag, any spelling) alike.
+  assert.ok(publisher.includes('if (isPortalStudentGoneRecord(student))'), 'publisher sweeps deleted like archived');
   assert.ok(publisher.includes('clean = await deleteParentPortalSnapshot(student.id)'), '!live branch deletes snapshot before clean');
   assert.ok(publisher.includes('noteRetryAt(Date.now() + 60 * 1000)'), 'failed revoke arms retry');
   const service = src('shared/parentPortalService.ts');

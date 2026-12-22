@@ -267,7 +267,7 @@ async function run() {
   let rb = ota.nextOtaRollbackState(null, 'vBad', 'vOld');
   assert.equal(rb.failedVersion, null, '46: first rollback tolerated (transient)');
   rb = ota.nextOtaRollbackState(rb.attempts, 'vBad', 'vOld');
-  assert.equal(rb.failedVersion, 'vBad', '46: second rollback marks version failed');
+  assert.equal(rb.failedVersion, 'vbad', '46: second rollback marks version failed (canonical lowercase SHA key, R38)');
   assert.equal(ota.shouldApplyOta(
     { version: 'vBad', checksum: 'a'.repeat(64), url: 'x' } as any, 'vOld', rb.failedVersion), false,
     '46: failed version not re-offered');

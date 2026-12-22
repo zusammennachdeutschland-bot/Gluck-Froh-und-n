@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { englishizeGroupNames, findDuplicateStudentByName } from '../utils/nameUtils';
 import { validateParityAction, parityLabel } from '../utils/boodyParity';
+import { normalizeRecordedToken } from '../utils/paymentUtils';
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 const app = read('../context/AppContext.tsx');
@@ -29,7 +30,9 @@ const app = read('../context/AppContext.tsx');
 {
   const m = app.match(/const isArchivedRecord = \([^)]*\)[^=]*=>[^;]+;/);
   assert.ok(m, 'AppContext isArchivedRecord helper exists');
-  const isArchivedRecord = new Function(`${m![0].replace('const isArchivedRecord =', 'return').replace(/: any/g, '').replace(/: boolean/g, '')}`)() as (x: any) => boolean;
+  // R38: helper reads status via imported normalizeRecordedToken
+  // (variant/Arabic spellings) — inject the real function.
+  const isArchivedRecord = new Function('normalizeRecordedToken', `${m![0].replace('const isArchivedRecord =', 'return').replace(/: any/g, '').replace(/: boolean/g, '')}`)(normalizeRecordedToken) as (x: any) => boolean;
   assert.equal(isArchivedRecord({ status: 'active', archived: true }), true, 'legacy flag archived');
   assert.equal(isArchivedRecord({ archived: true }), true, 'flag only, status unset');
   assert.equal(isArchivedRecord({ status: 'archived' }), true, 'status only');

@@ -132,6 +132,8 @@ ok(library.includes('dmStatus.willRetry'), 'DM will-retry label');
 
 // --- 30 P3: Telegram parser (Part N) parity (source; python test runs separately) ---
 const telegram = read('scripts/telegram-mirror.py');
-ok(telegram.includes('\\(Part \\d+\\)\\s*$'), 'telegram parser rejects (Part N) group');
+// TEST-FIX2 stale pin: pattern gained [\s-] ((Part-2) also terminal);
+// verified parse_standardized_title('Monday - 16:00 - Julia Ali (Part 2)') === null.
+ok(telegram.includes('\\(Part[\\s-]\\d+\\)\\s*$'), 'telegram parser rejects (Part N) group');
 
 console.log(`review20Fix165GPortalHomeworkMirror: ${checks} checks passed`);

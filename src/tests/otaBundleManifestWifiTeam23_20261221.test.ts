@@ -32,7 +32,7 @@ const read = (p: string) => readFileSync(p, 'utf8');
 assert.equal(isOtaManifestShapeValid({ version: 'bundled', checksum: sum }), false, 'bundled never a manifest version');
 assert.equal(isOtaManifestShapeValid({ version: '../evil', checksum: sum }), false);
 assert.equal(isOtaManifestShapeValid({ version: 'a/b', checksum: sum }), false);
-assert.equal(isOtaManifestShapeValid({ version: ' abc ', checksum: sum }), false);
+assert.equal(isOtaManifestShapeValid({ version: ' abc ', checksum: sum }), true, 'R38/R44: padded version canonicalizes (otaVersionKey), stale pin');
 assert.equal(isOtaManifestShapeValid({ version: 'bfcd9e6a'.repeat(5), checksum: sum.toUpperCase() }), true);
 assert.equal(shouldApplyOta({ version: 'bundled', checksum: sum }, 'some-sha', null), false, 'bundled manifest not applied over a real bundle');
 

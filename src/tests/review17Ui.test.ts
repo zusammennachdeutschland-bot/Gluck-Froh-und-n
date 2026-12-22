@@ -153,8 +153,12 @@ check('42 editor writes explicit undefined for cleared explanationDe', () => {
 // 43 — random picker: no archived/deleted/fake, manual names survive
 check('43 shared picker filters roster and keeps manual names apart', () => {
   const src = read('src/shared/RandomStudentPickerModal.tsx');
-  assert.ok(src.includes("s.status !== 'archived'"));
-  assert.ok(src.includes('!(s as any).deleted'));
+  // Pin updated (R38b): isRandomPickerCandidate excludes archived/
+  // deleted variants (status spellings, flags, stamps) — stronger
+  // than the old raw s.status/deleted checks.
+  assert.ok(src.includes('isRandomPickerCandidate(s)'));
+  assert.ok(src.includes("['archived', 'is_archived', 'deleted', 'is_deleted', 'inactive',"));
+  assert.ok(src.includes('flag(s.archived) || flag(s.isArchived) || flag(s.deleted) || flag(s.isDeleted)'));
   assert.ok(!src.includes("'Max', 'Mia'"));
   assert.ok(src.includes('manualCandidates'));
   assert.ok(!src.includes('setCandidates(students.map'));

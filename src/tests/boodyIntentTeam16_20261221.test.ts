@@ -127,7 +127,7 @@ for (const q of ['كام عليها؟', 'عليها كام؟', 'باقي علي�
 assert.ok(/مفيش مستحق/.test(localInstantAnswer('كام عليه؟', snap, histM) || ''), 'كام عليه male');
 assert.equal(localInstantAnswer('مين دفع؟', snap, histF), null,
   'مين دفع is the payment scan, never who-owes');
-assert.ok(/مستحق 200/.test(localInstantAnswer('مين مدفعش؟', snap, histF) || ''), 'مين مدفعش lists due');
+assert.ok(/جودي محمود 200/.test(localInstantAnswer('مين مدفعش؟', snap, histF) || ''), 'مين مدفعش lists due'); // format now «مستحق: جودي محمود 200 جنيه»
 
 // --- Plural pronouns never collapse onto one student ---
 assert.ok(/اللي لسه عليهم/.test(localInstantAnswer('هما دفعوا؟', snap, histF) || ''), 'هما دفعوا due list');

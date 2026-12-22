@@ -153,7 +153,9 @@ check('team names rebuild on roster change; assigned group preselected/guarded',
   assert.equal(mergeClassroomTeamScores(prev, rebuilt, false)[0].score, 30);
   assert.equal(mergeClassroomTeamScores(prev, rebuilt, true)[0].name, 'Old, Names');
   assert.ok(src('shared/components/LernstudioGameSetupScreen.tsx').includes('set.assignedGroupId'));
-  assert.ok(src('shared/components/LernstudioClassroomBoard.tsx').includes("g.status !== 'archived'"));
+  // Pin updated (R36): isLiveActiveRecord excludes deleted +
+  // status-archived + legacy-flag groups, stronger than status alone.
+  assert.ok(src('shared/components/LernstudioClassroomBoard.tsx').includes('g.id === selectedGroupId && isLiveActiveRecord(g)'));
 });
 
 // Army23: category filter matches its own option list (عام fallback).

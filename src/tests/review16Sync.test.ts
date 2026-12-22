@@ -200,7 +200,7 @@ async function run() {
   assert.equal(deltaBuilder.assessChunkedResponseCompleteness([{ records: {} } as any]).complete, true,
     '28: plain unchunked response stays valid');
   const syncClientSrc = read('src/services/sync/syncClient.ts');
-  assert.ok(syncClientSrc.includes('r.delta.chunk.index === idx'),
+  assert.ok(syncClientSrc.includes('chunkNum42(r.delta.chunk.index) === idx'),
     '28: fetched slice must be the slice asked for');
   assert.ok(!syncClientSrc.includes('Math.min(200, Math.max(0, ...responses'),
     '28: silent 200-truncation removed');

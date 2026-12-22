@@ -65,7 +65,7 @@ async function run() {
   await check('conflict hlcClock/migrationService: retry + validation, skip + wipe-guard', () => {
     const hlc = read('src/services/sync/hlcClock.ts');
     assert.ok(hlc.includes('One retry: persisting after a failed read'));
-    assert.ok(hlc.includes('if (isValidHlcStamp(saved))'));
+    assert.ok(hlc.includes('const saved43 = normalizeHlcStamp43(saved)') && hlc.includes('if (saved43)'), 'saved seed validated/normalized before setState (R43)');
     const mig = read('src/services/migrationService.ts');
     assert.ok(mig.includes('R16-32: dynamic sent markers were re-copied'));
     assert.ok(mig.includes('if (!unchanged) written = await writeIfNoWipe(key, parsed);'));
