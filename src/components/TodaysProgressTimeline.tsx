@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveGroupInviteLink, resolveStudentWhatsAppContact, cleanPhoneNumberForTel, formatWhatsAppPhone } from '../utils/phoneUtils';
 import { motion, AnimatePresence } from 'motion/react';
-import { GroupProfileModal } from './GroupProfileModal';
+const GroupProfileModal = React.lazy(() => import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal }))); // perf: conditional modal, keep jspdf chain out of entry
 import { SelectParentCallModal } from './SelectParentCallModal';
 import { LessonReminderModal } from './LessonReminderModal';
 import { MorningConfirmButton } from './MorningConfirmButton';
@@ -515,8 +515,20 @@ export const TodaysProgressTimeline: React.FC = () => {
   };
 
   useEffect(() => {
+    // Perf 2026-12-22: display is minute-granularity — only
+    // re-render on a minute flip, skip while hidden.
     const timer = setInterval(() => {
-      setNow(new Date());
+      if (document.hidden) return;
+      setNow((prev) => {
+        const next = new Date();
+        return prev.getFullYear() === next.getFullYear()
+          && prev.getMonth() === next.getMonth()
+          && prev.getDate() === next.getDate()
+          && prev.getHours() === next.getHours()
+          && prev.getMinutes() === next.getMinutes()
+          ? prev
+          : next;
+      });
     }, 30000);
     return () => clearInterval(timer);
   }, []);
@@ -1455,10 +1467,12 @@ export const TodaysProgressTimeline: React.FC = () => {
         </div>
       )}
       {selectedGroupForModal && (
-        <GroupProfileModal
-          group={selectedGroupForModal}
-          onClose={() => setSelectedGroupForModal(null)}
-        />
+        <React.Suspense fallback={null}>
+          <GroupProfileModal
+            group={selectedGroupForModal}
+            onClose={() => setSelectedGroupForModal(null)}
+          />
+        </React.Suspense>
       )}
       {reminderModalLesson && (
         <LessonReminderModal

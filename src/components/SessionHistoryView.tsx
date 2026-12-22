@@ -397,7 +397,7 @@ export const SessionHistoryView: React.FC = () => {
       <div className="space-y-2">
         <div className="flex items-center justify-between text-[11px] font-bold px-1 text-text-muted">
           <span>
-            {t('history_results_count').replace('{count}', filteredLessons.length.toString())}
+            {t('history_results_count', { count: filteredLessons.length })}
             {totalPages > 1 && (
               <span className="text-text-muted font-normal mx-1">
                 • {_t('صفحة', 'Page', 'Seite')} {safePage} {_t('من', 'of', 'von')} {totalPages}

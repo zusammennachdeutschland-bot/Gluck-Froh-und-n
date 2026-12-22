@@ -2,9 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, extractLessonLabelIsoDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates, isGrouplessPaidOnZeroLesson } from '../../utils/paymentUtils';
-import { computeStudentPaymentGains, resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../../services/financeService';
-import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
-import { getAdvanceBadgeInfo, isDueCycleOverdue, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
+import { computeStudentPaymentGains, computeStudentDueShares, resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../../services/financeService';
+import { isLessonEffectivelyPaidForStudent, cleanSelectLabelName } from '../../utils/lessonUtils';
+import { getAdvanceBadgeInfo, isDueCycleOverdue, selectUnpaidSingleLessons } from '../../utils/moneyUi20261215';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, openWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
@@ -307,9 +307,72 @@ export const FinanceStudentPayments: React.FC = () => {
     return calculateDuePaymentCycles(students, groups, lessons, payments);
   }, [students, groups, lessons, payments]);
 
+  // Sandbox 2026-12-22: the Finance overview totals due cycles PLUS
+  // standalone open records (computeStudentDueShares, the banner
+  // computation), while this page listed/totalled due cycles only —
+  // overview showed 100 EGP due, this page showed no package due.
+  // Standalone records now list here as due rows at exactly their
+  // overview share, and every total below sums the same shares, so
+  // the two surfaces cannot disagree again.
+  const dueShares = useMemo(
+    () => computeStudentDueShares(dueCycles, payments),
+    [dueCycles, payments]
+  );
+  const standaloneDueCycles = useMemo<DuePaymentCycle[]>(() => dueShares.standaloneShares.map(({ payment: rec, amountDue }) => {
+    const student = students.find(st => st.id === rec.studentId);
+    const grp = groups.find(g => g.id === rec.groupId);
+    const lessonIds = [...new Set([...(rec.lessonIds || []), ...(rec.lessonId ? [rec.lessonId] : [])]
+      .filter(id => id && !id.startsWith('virtual_')))];
+    return {
+      id: rec.id,
+      studentId: rec.studentId || student?.id || '',
+      studentName: rec.studentName || student?.name || '',
+      groupId: rec.groupId || student?.groupId || '',
+      groupName: rec.groupName || grp?.name || '',
+      cycleLength: Math.max(1, money21(rec.bundleSize) || lessonIds.length || 1),
+      amountDue,
+      originalAmountDue: money21(rec.amountDue),
+      amountPaid: money21(rec.amountPaid),
+      discountAmount: money21(rec.discountAmount),
+      lessonDates: (rec.lessonDates && rec.lessonDates.length > 0)
+        ? rec.lessonDates
+        : (rec.dueDate ? [formatDateDisplay(rec.dueDate)] : []),
+      completedLessonDates: rec.lessonDates || [],
+      lessonIds,
+      status: 'due' as const,
+      parentPhone: student?.parentPhone || student?.studentPhone || '',
+      existingPaymentRecordId: rec.id,
+    };
+  }), [dueShares, students, groups]);
+  // Listed-row share lookup: cycles carry their prorated share here
+  // (their amountDue is the pre-prorate net); standalone rows already
+  // carry their share as amountDue.
+  const cycleShareById = useMemo(
+    () => new Map(dueShares.cycleShares.map(share => [share.cycle.id, share.amountDue])),
+    [dueShares]
+  );
+  const standaloneDueIds = useMemo(
+    () => new Set(standaloneDueCycles.map(item => item.id)),
+    [standaloneDueCycles]
+  );
+  const sumListedDueShares = (items: DuePaymentCycle[]): number => {
+    const seen = new Set<string>();
+    let total = 0;
+    for (const item of items) {
+      if (item.id) {
+        if (seen.has(item.id)) continue; // duplicate sync-echo row: banner counts it once
+        seen.add(item.id);
+      }
+      total += standaloneDueIds.has(item.id)
+        ? money21(item.amountDue)
+        : (cycleShareById.get(item.id) ?? money21(item.amountDue));
+    }
+    return Math.round(total * 100) / 100;
+  };
+
   // Filtered Due Cycles based on search & group filter
   const filteredDueCycles = useMemo(() => {
-    return dueCycles.filter(item => {
+    return [...dueCycles, ...standaloneDueCycles].filter(item => {
       const sTerm = normalizeSearchText(searchTerm); // Fix165-L
       const matchesSearch = !sTerm ||
                             normalizeSearchText(item.studentName).includes(sTerm) ||
@@ -317,7 +380,7 @@ export const FinanceStudentPayments: React.FC = () => {
       const matchesGroup = selectedGroupId === 'all' || item.groupId === selectedGroupId;
       return matchesSearch && matchesGroup;
     });
-  }, [dueCycles, searchTerm, selectedGroupId]);
+  }, [dueCycles, standaloneDueCycles, searchTerm, selectedGroupId]);
 
   // CALCULATE IN PROGRESS CYCLES FOR FLEXIBLE & PRORATED BILLING
   const inProgressCycles = useMemo(() => {
@@ -341,6 +404,24 @@ export const FinanceStudentPayments: React.FC = () => {
     const activeLessons = dedupeById21(lessons.filter(l => l && !isGone21(l)));
     const activePayments = dedupeById21(payments.filter(p => p && !isGone21(p)));
 
+    // Perf 2026-12-22: index lessons by normalized date + by group/
+    // student — the billed-lesson matching below filtered ALL lessons
+    // for every payment date, and the per-student pass filtered all
+    // lessons for every student.
+    const lessonsByIsoDate = new Map<string, typeof activeLessons>();
+    const lessonsByGroupId = new Map<string, typeof activeLessons>();
+    const lessonsByStudentId = new Map<string, typeof activeLessons>();
+    const grouplessLessonsByName = new Map<string, typeof activeLessons>();
+    const lessonOrder = new Map<any, number>();
+    activeLessons.forEach((l, idx) => {
+      lessonOrder.set(l, idx);
+      const iso = normalizeDateToISO(l.date || '');
+      if (iso) { const a = lessonsByIsoDate.get(iso); if (a) a.push(l); else lessonsByIsoDate.set(iso, [l]); }
+      if (l.groupId) { const a = lessonsByGroupId.get(l.groupId); if (a) a.push(l); else lessonsByGroupId.set(l.groupId, [l]); }
+      else if (l.studentName) { const a = grouplessLessonsByName.get(l.studentName); if (a) a.push(l); else grouplessLessonsByName.set(l.studentName, [l]); }
+      if (l.studentId) { const a = lessonsByStudentId.get(l.studentId); if (a) a.push(l); else lessonsByStudentId.set(l.studentId, [l]); }
+    });
+
     // Map studentId -> Set of billed lesson IDs for fast lookup
     const studentBilledLessons = new Map<string, Set<string>>();
     activePayments.forEach(p => {
@@ -357,8 +438,7 @@ export const FinanceStudentPayments: React.FC = () => {
           // in-progress cycle here while due cycles excluded them.
           const dateNormalized = extractLessonLabelIsoDate(dStr);
           if (dateNormalized) {
-            const matchedLessons = activeLessons.filter(l =>
-              normalizeDateToISO(l.date || '') === dateNormalized && 
+            const matchedLessons = (lessonsByIsoDate.get(dateNormalized) || []).filter(l =>
               ((p.studentId && (l.studentId === p.studentId || l.studentName === p.studentName)) || (p.groupId && l.groupId === p.groupId))
             );
             matchedLessons.forEach(ml => {
@@ -390,7 +470,14 @@ export const FinanceStudentPayments: React.FC = () => {
       const billedIds = studentBilledLessons.get(st.id) || new Set<string>();
 
       // Collect all completed attended lessons for this student that have NOT been billed yet (neither paid nor unpaid)
-      const stCompletedLessons = activeLessons.filter(l => {
+      const candidatePool = [
+        ...(grp?.id ? lessonsByGroupId.get(grp.id) || [] : []),
+        ...(st.groupId && st.groupId !== grp?.id ? lessonsByGroupId.get(st.groupId) || [] : []),
+        ...(lessonsByStudentId.get(st.id) || []),
+        ...(grouplessLessonsByName.get(st.name) || []),
+      ].sort((a, b) => (lessonOrder.get(a) ?? 0) - (lessonOrder.get(b) ?? 0))
+        .filter((l, i, arr) => i === 0 || arr[i - 1] !== l);
+      const stCompletedLessons = candidatePool.filter(l => {
         if (normTok21(l.status) !== 'completed') return false;
         // Review19 #4: a future-dated "completed" lesson has not
         // happened — same exclusion as calculateDuePaymentCycles.
@@ -606,14 +693,14 @@ export const FinanceStudentPayments: React.FC = () => {
       .sort((a, b) => (normalizeDateToISO(String(b.paidDate || b.dueDate || '')) || '').localeCompare(normalizeDateToISO(String(a.paidDate || a.dueDate || '')) || ''));
   }, [payments, searchTerm, selectedGroupId]);
 
-  // Total Due Calculation (item.amountDue from calculateDuePaymentCycles already reflects net remaining due after paid & discount).
-  // P2-18: prorate per-student lesson-ID overlap instead of a plain
-  // sum, so partially-overlapping pending records never double-count
-  // (core already emits fresh-lesson shares; this guards any overlap
-  // left between listed cycles).
+  // Total Due Calculation: the SAME shares the Finance overview
+  // sums (computeStudentDueShares — due cycles prorated per P2-18
+  // plus standalone open records), scoped to the current filter.
+  // Unfiltered, this equals the overview total exactly.
   const totalAmountDue = useMemo(
-    () => summarizeDueCyclesForBanner(filteredDueCycles).total,
-    [filteredDueCycles]
+    () => sumListedDueShares(filteredDueCycles),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filteredDueCycles, cycleShareById, standaloneDueIds]
   );
   // Review20 money P1: bulk-pay label counts only what bulk-pay will
   // actually settle (pricing-review cycles excluded).
@@ -622,15 +709,17 @@ export const FinanceStudentPayments: React.FC = () => {
     [filteredDueCycles]
   );
   const bulkPayableTotal = useMemo(
-    () => summarizeDueCyclesForBanner(bulkPayableCycles).total,
-    [bulkPayableCycles]
+    () => sumListedDueShares(bulkPayableCycles),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bulkPayableCycles, cycleShareById, standaloneDueIds]
   );
 
   // Review20 money P3: overdue = latest lesson date before today
   // (the old 'not_yet' status filter matched nothing, always 0).
   const overdueTotal = useMemo(
-    () => summarizeDueCyclesForBanner(filteredDueCycles.filter(item => isDueCycleOverdue(item, formatLocalDate()))).total,
-    [filteredDueCycles]
+    () => sumListedDueShares(filteredDueCycles.filter(item => isDueCycleOverdue(item, formatLocalDate()))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filteredDueCycles, cycleShareById, standaloneDueIds]
   );
 
   // Unpaid Individual Lessons calculation (P2-12: one advance credit
@@ -2362,7 +2451,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     const grp = groups.find(g => g.id === st.groupId);
                     return (
                       <option key={st.id} value={st.id}>
-                        {st.name} {grp ? `(${grp.name})` : ''}
+                        {cleanSelectLabelName(st.name) || _t('طالب بدون اسم', 'Unnamed student', 'Schüler ohne Namen')} {cleanSelectLabelName(grp?.name) ? `(${cleanSelectLabelName(grp?.name)})` : ''}
                       </option>
                     );
                   })}

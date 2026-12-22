@@ -465,16 +465,22 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             );
           })}
 
+        </nav>
+
+        {/* Footer Controls */}
+        <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 shrink-0 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
+          {/* Quick actions: always visible (live-browser 2026-12-22:
+              buried at the end of the scrolling nav, cut at 959px). */}
           {!isMinimized && (
             <>
-              <div className="pt-3 text-[10px] uppercase font-bold tracking-wider text-text-muted px-3 py-1">
+              <div className="text-[10px] uppercase font-bold tracking-wider text-text-muted px-1">
                 {_t('إجراءات سريعة', 'Quick Actions', 'Schnellaktionen')}
               </div>
 
-              <div className="space-y-1">
+              <div className="grid grid-cols-2 gap-1">
                 <button
                   onClick={() => setIsStartLessonNowModalOpen(true)}
-                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold bg-primary-soft text-primary border border-primary-border/60 hover:bg-primary-soft/80 transition-all cursor-pointer"
+                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold bg-primary-soft text-primary border border-primary-border/60 hover:bg-primary-soft/80 transition-all cursor-pointer text-start"
                 >
                   <Zap className="w-3.5 h-3.5 text-primary shrink-0" />
                   <span className="truncate">{t('start_lesson_now') || _t('ابدأ حصة الآن', 'Start lesson now', 'Blitz-Start')}</span>
@@ -482,7 +488,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
                 <button
                   onClick={() => setIsAddQuickLessonModalOpen(true)}
-                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
+                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer text-start"
                 >
                   <Plus className="w-3.5 h-3.5 text-primary shrink-0" />
                   <span className="truncate">{t('add_quick_lesson') || _t('حصة سريعة', 'Quick lesson', 'Schnell-Lektion')}</span>
@@ -490,7 +496,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
                 <button
                   onClick={() => setIsAddStudentModalOpen(true)}
-                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
+                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer text-start"
                 >
                   <UserPlus className="w-3.5 h-3.5 text-primary shrink-0" />
                   <span className="truncate">{t('students_add_student') || _t('إضافة طالب', 'Add student', 'Schüler anlegen')}</span>
@@ -498,7 +504,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
                 <button
                   onClick={() => setIsAddGroupModalOpen(true)}
-                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
+                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer text-start"
                 >
                   <Layers className="w-3.5 h-3.5 text-primary shrink-0" />
                   <span className="truncate">{t('students_add_group') || _t('إضافة مجموعة', 'Add group', 'Gruppe anlegen')}</span>
@@ -506,10 +512,6 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               </div>
             </>
           )}
-        </nav>
-
-        {/* Footer Controls */}
-        <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 shrink-0 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
           {/* Search button with Ctrl+K shortcut badge */}
           {!isRedundantScreenHidden('global_search') && (
           <button

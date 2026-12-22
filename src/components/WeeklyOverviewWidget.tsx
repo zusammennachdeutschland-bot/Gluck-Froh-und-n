@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { parseLocalDate } from '../utils/timeUtils';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
@@ -53,7 +53,9 @@ export const WeeklyOverviewWidget: React.FC = () => {
     };
   };
 
-  const stats = getWeekStats();
+  // Perf 2026-12-22: was recomputed on EVERY render (full-history range
+  // projection + payment totals); memoize on the data it reads.
+  const stats = useMemo(getWeekStats, [todayStr, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, students, language]);
   const targetGoal = resolveIncomeGoal(profile.weeklyIncomeGoal);
   const goalPercent = targetGoal > 0 ? Math.min(100, Math.round((stats.revenue / targetGoal) * 100)) : 0;
 

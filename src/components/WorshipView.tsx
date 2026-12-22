@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
-import { TAB_SUBS } from '../utils/aiAssistant';
+import { TAB_SUBS } from '../utils/tabSubs';
 import {
   MoonStar, Sunrise, Sunset, BookOpen, Play, Pause, Check, RotateCcw,
   Volume2, Bell, BellOff, ChevronLeft, ChevronRight, Trophy, RefreshCw,
@@ -335,7 +335,7 @@ export const WorshipView: React.FC = () => {
       </button>
 
       {/* Section grid (screenshot): selected card filled with theme primary */}
-      <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="العبادة">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2" role="tablist" aria-label="العبادة">
         {sections.map((s) => {
           const active = section === s.id;
           return (
@@ -346,7 +346,7 @@ export const WorshipView: React.FC = () => {
               aria-selected={active}
               aria-label={s.label}
               onClick={() => setSection(s.id)}
-              className={`min-h-[44px] rounded-xl border p-3 text-start cursor-pointer shadow-2xs ${active ? selectedFill : 'bg-surface border-surface-border text-text-main'}`}
+              className={`min-h-[44px] rounded-xl border p-2.5 text-start cursor-pointer shadow-2xs ${active ? selectedFill : 'bg-surface border-surface-border text-text-main'}`}
             >
               <span className={`inline-flex p-2 rounded-lg mb-1.5 ${active ? 'bg-primary-fg/15' : 'bg-primary-soft text-primary'}`}>
                 {s.icon}

@@ -218,6 +218,8 @@ export const SetupWizard: React.FC = () => {
         setGoogleSignInError(
           'يلزم تفعيل بصمة شهادة التطبيق (SHA-1) في إعدادات Firebase، أو يمكنك تسجيل الدخول فوراً بالبريد وكلمة المرور السحابية بالأسفل.'
         );
+      } else if (!isNative && (code === 'auth/popup-blocked' || msg.includes('popup-blocked'))) {
+        setGoogleSignInError('المتصفح منع نافذة تسجيل الدخول من Google. اسمح بالنوافذ المنبثقة للموقع ده وحاول تاني، أو سجّل بالبريد وكلمة المرور السحابية بالأسفل.');
       } else if (code === 'auth/network-request-failed' || msg.toLowerCase().includes('network')) {
         setGoogleSignInError('تعذر الاتصال بالإنترنت لإتمام تسجيل الدخول. يرجى التحقق من الشبكة.');
       } else {

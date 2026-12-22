@@ -20,6 +20,7 @@ import {
 } from '../../utils/certificateExportUtils';
 import { resolveCertificateRecipientName, validateCertificateForm, resolveInitialCertificateRecipientName, decideCertificateAttendance, isCertificateRecordGone } from '../../utils/certificateUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
+import { cleanSelectLabelName } from '../../utils/lessonUtils';
 import { getTeacherEnglishName, resolveCertificateTeacherName, TEACHER_BRAND_NAME } from '../../utils/teacherUtils';
 import { getSavedAIBackgrounds } from '../../utils/aiBackgroundUtils';
 import { getDayNumber } from '../../utils/scheduleUtils';
@@ -821,7 +822,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                 >
                   {selectedStudent && !filteredStudents.some(s => s.id === selectedStudent.id) && (
                     <option value={selectedStudent.id}>
-                      {selectedStudent.name}{isCertificateRecordGone(selectedStudent) ? ` (${_t('مؤرشف', 'Archived', 'Archiviert')})` : ''}
+                      {cleanSelectLabelName(selectedStudent.name) || _t('طالب بدون اسم', 'Unnamed student', 'Schüler ohne Namen')}{isCertificateRecordGone(selectedStudent) ? ` (${_t('مؤرشف', 'Archived', 'Archiviert')})` : ''}
                     </option>
                   )}
                   {filteredStudents.length === 0 && !selectedStudent ? (
@@ -833,7 +834,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                       const grp = groups.find(g => g.id === s.groupId);
                       return (
                         <option key={s.id} value={s.id}>
-                          {s.name} {grp ? `(${grp.name})` : ''}
+                          {cleanSelectLabelName(s.name) || _t('طالب بدون اسم', 'Unnamed student', 'Schüler ohne Namen')} {cleanSelectLabelName(grp?.name) ? `(${cleanSelectLabelName(grp?.name)})` : ''}
                         </option>
                       );
                     })

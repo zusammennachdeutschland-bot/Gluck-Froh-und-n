@@ -41,10 +41,19 @@ export const SchoolTodayCard: React.FC = () => {
     dateStr: string;
   } | null>(null);
 
-  // 2. Real-time timer: Updates every 15 seconds to ensure seamless transition of periods
+  // 2. Real-time timer: period transitions are minute-granularity.
+  // Perf 2026-12-22: check every 15s but only re-render when the
+  // Cairo minute actually flips (was a fresh object = re-render
+  // every 15s), and skip while hidden.
   useEffect(() => {
     const timer = setInterval(() => {
-      setCairoNow(getCairoNow());
+      if (document.hidden) return;
+      setCairoNow((prev) => {
+        const next = getCairoNow();
+        return prev.dateStr === next.dateStr && prev.currentMinutes === next.currentMinutes
+          ? prev
+          : next;
+      });
     }, 15000);
     return () => clearInterval(timer);
   }, []);

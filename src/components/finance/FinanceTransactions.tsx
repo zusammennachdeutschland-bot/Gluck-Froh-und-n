@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { fmtDate } from '../../utils/timeUtils';
 import { useApp } from '../../context/AppContext';
 import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Filter, Pencil, Trash2 } from 'lucide-react';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { FinanceTransaction } from '../../types';
 import { inAppConfirm } from '../../shared/inAppDialog';
+import { Pagination } from '../common/Pagination';
 import { transactionCurrency, resolveTransactionDisplayAmount, investmentCapitalEventAffectsMintedReturns, sortTransactionsByDateDesc } from '../../services/financeService';
 
 // Review23 round21: variant stored tokens / flag spellings / boolean
@@ -68,21 +69,28 @@ export const FinanceTransactions: React.FC = () => {
   // isManualFinanceTransaction; see below.)
   const isManualTx = isManualFinanceTransaction;
 
+  // Perf 2026-12-22: account/category lookups were linear finds per row
+  // (and per search keystroke); index once.
+  const accountNameById = useMemo(() => new Map((financeAccounts || []).map(a => [a.id, a.name])), [financeAccounts]);
+  const categoryNameById = useMemo(() => new Map((financeCategories || []).map(c => [c.id, c.name])), [financeCategories]);
   const getAccountName = (id: string) => {
-    return financeAccounts.find(a => a.id === id)?.name || _t('حساب محذوف', 'Deleted Account', 'Gelöschtes Konto');
+    return accountNameById.get(id) || _t('حساب محذوف', 'Deleted Account', 'Gelöschtes Konto');
   };
 
   // Team14: shared date sort (legacy rows without createdAt crashed
   // the inline comparator) and search covers category, destination
   // account and amount, not only note/source account.
-  const filteredTxs = sortTransactionsByDateDesc(financeTransactions
+  // Perf 2026-12-22: filter+sort over the whole finance history was
+  // recomputed on every render; memoize, and paginate the rendered
+  // rows below (the full history used to mount as DOM rows).
+  const filteredTxs = useMemo(() => sortTransactionsByDateDesc(financeTransactions
     .filter(tx => !isGone21(tx))
     .filter(tx => {
       if (filterType !== 'all' && normTok21(tx.type) !== normTok21(filterType)) return false;
       if (filterAccountId !== 'all' && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) return false;
       if (searchTerm.trim()) {
         const query = searchTerm.trim().toLowerCase();
-        const categoryName = financeCategories.find(c => c.id === tx.categoryId)?.name || '';
+        const categoryName = categoryNameById.get(tx.categoryId) || '';
         return (tx.note || '').toLowerCase().includes(query)
           || getAccountName(tx.accountId).toLowerCase().includes(query)
           || (tx.toAccountId ? getAccountName(tx.toAccountId).toLowerCase().includes(query) : false)
@@ -90,7 +98,13 @@ export const FinanceTransactions: React.FC = () => {
           || String(Math.abs(money21(tx.amount))).includes(query);
       }
       return true;
-    }));
+    })), [financeTransactions, filterType, filterAccountId, searchTerm, accountNameById, categoryNameById, _t]);
+  const [txPage, setTxPage] = useState(1);
+  const [txPageSize, setTxPageSize] = useState(25);
+  useEffect(() => { setTxPage(1); }, [searchTerm, filterType, filterAccountId]);
+  const txTotalPages = Math.max(1, Math.ceil(filteredTxs.length / txPageSize));
+  const txSafePage = Math.min(Math.max(1, txPage), txTotalPages);
+  const paginatedTxs = filteredTxs.slice((txSafePage - 1) * txPageSize, txSafePage * txPageSize);
 
   return (
     <div className="space-y-3 pb-8 animate-in fade-in">
@@ -167,7 +181,7 @@ export const FinanceTransactions: React.FC = () => {
         
         {filteredTxs.length > 0 ? (
           <div className="divide-y divide-surface-border">
-            {filteredTxs.map(tx => {
+            {paginatedTxs.map(tx => {
               // Review17 #21: an adjustment keeps its own sign/color.
               const displayAmount = resolveTransactionDisplayAmount(tx);
               const isPositive = normTok21(tx.type) !== 'transfer' && displayAmount > 0;
@@ -255,6 +269,15 @@ export const FinanceTransactions: React.FC = () => {
           </div>
         )}
       </div>
+      <Pagination
+        currentPage={txSafePage}
+        totalPages={txTotalPages}
+        totalItems={filteredTxs.length}
+        pageSize={txPageSize}
+        onPageChange={setTxPage}
+        onPageSizeChange={setTxPageSize}
+        pageSizeOptions={[25, 50, 100]}
+      />
 
       {modalType && (
         <AddFinanceTransactionModal 

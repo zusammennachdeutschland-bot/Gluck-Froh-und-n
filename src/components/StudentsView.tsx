@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react';
+import { getStudentGroupIds } from '../utils/studentGroups';
 import { usePendingSub } from '../utils/pendingSub';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
-import { TAB_SUBS } from '../utils/aiAssistant';
+import { TAB_SUBS } from '../utils/tabSubs';
 import { useApp } from '../context/AppContext';
 import { Student, Group } from '../types';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
@@ -86,10 +87,11 @@ export function computeStudentListStats(
   };
   const groupStudentsMap = new Map<string, any[]>();
   (activeStudents || []).forEach((s: any) => {
-    if (s.groupId) {
-      const arr = groupStudentsMap.get(s.groupId) || [];
+    // Two-groups: member of primary + extra groups.
+    for (const gid of getStudentGroupIds(s)) {
+      const arr = groupStudentsMap.get(gid) || [];
       arr.push(s);
-      groupStudentsMap.set(s.groupId, arr);
+      groupStudentsMap.set(gid, arr);
     }
   });
   const studentLessonsMap = new Map<string, any[]>();
@@ -392,8 +394,8 @@ export const StudentsView: React.FC = () => {
   const groupStudentCountMap = useMemo(() => {
     const map = new Map<string, number>();
     activeStudents.forEach(s => {
-      if (s.groupId) {
-        map.set(s.groupId, (map.get(s.groupId) || 0) + 1);
+      for (const gid of getStudentGroupIds(s)) {
+        map.set(gid, (map.get(gid) || 0) + 1);
       }
     });
     return map;

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
-import { TAB_SUBS } from '../utils/aiAssistant';
+import { TAB_SUBS } from '../utils/tabSubs';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { copyText } from '../shared/clipboard';
@@ -853,7 +853,7 @@ export const SettingsView: React.FC = () => {
           LEFT / MAIN SIDEBAR LIST VIEW
       ========================================== */}
       <div
-        className={`w-full lg:w-[360px] xl:w-[390px] shrink-0 lg:sticky lg:top-16 space-y-4 ${
+        className={`w-full lg:w-[360px] xl:w-[390px] shrink-0 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pe-1 space-y-4 ${
           activeCategory !== null ? 'hidden lg:block' : 'block'
         }`}
       >
@@ -944,6 +944,9 @@ export const SettingsView: React.FC = () => {
                             </span>
                           )}
                         </div>
+                        {item.description && (
+                          <span className="block text-[11px] text-text-muted truncate mt-0.5">{item.description}</span>
+                        )}
                       </div>
 
                       <ForwardChevron
@@ -968,7 +971,7 @@ export const SettingsView: React.FC = () => {
       <div className={`w-full flex-1 min-w-0 ${activeCategory === null ? 'hidden lg:block' : 'block'}`}>
         {activeCategory === null ? (
           /* Desktop Smart Overview Dashboard */
-          <div className="hidden lg:flex flex-col gap-4 animate-fade-in min-h-[55vh]">
+          <div className="hidden lg:flex flex-col gap-4 animate-fade-in">
             {/* Quick Settings Overview Grid */}
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
               <button
@@ -1042,7 +1045,7 @@ export const SettingsView: React.FC = () => {
 
           </div>
         ) : (
-          <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5 lg:min-h-[55vh]">
+          <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5">
             {/* ==========================================
                 SUBPAGE: INTEGRATIONS (ZOOM + CALENDAR + GRAIN)
             ========================================== */}

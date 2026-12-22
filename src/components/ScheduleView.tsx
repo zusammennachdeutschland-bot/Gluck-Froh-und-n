@@ -1,4 +1,5 @@
 import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson, normalizeTime } from "../utils/lessonUtils";
+import { studentBelongsToGroup } from '../utils/studentGroups';
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
@@ -6,7 +7,7 @@ import { useLocalToast } from '../shared/useLocalToast';
 import { Lesson, Group, Student } from '../types';
 import { parseLocalDate, formatLocalDate, normalizeDateToISO, parseTimeForSort, parseTime, formatTime, icsDateTimeRange } from '../utils/timeUtils';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
-import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getRecurrenceLabel, addMonthsClamped, isPhantomLesson } from '../utils/scheduleUtils';
+import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getLessonRecurrenceLabel, addMonthsClamped, isPhantomLesson } from '../utils/scheduleUtils';
 import { 
   Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, ChevronDown,
   Video, MapPin, CheckCircle2, AlertTriangle, Trash2, ArrowLeftRight, 
@@ -238,6 +239,7 @@ export const ScheduleView: React.FC = () => {
   const [newTime, setNewTime] = useState<string>('');
   const [rescheduleSuccess, setRescheduleSuccess] = useState<string>('');
   const [rescheduleZoomWarning, setRescheduleZoomWarning] = useState<string>('');
+  const [isSavingReschedule, setIsSavingReschedule] = useState(false);
 
   // Working hours from profile
   const workingStart = profile.workingHours?.startTime || '09:00';
@@ -304,10 +306,26 @@ export const ScheduleView: React.FC = () => {
     return conflicts;
   }, [activeLessons]);
 
+  // Perf 2026-12-22: hasConflict ran a linear find over activeLessons
+  // (+ linear includes) for every rendered month/week/day lesson.
+  const conflictIdSet = useMemo(() => new Set(allConflicts), [allConflicts]);
+  const activeLessonById = useMemo(() => {
+    const map = new Map<string, Lesson>();
+    for (const l of activeLessons) if (l.id && !map.has(l.id)) map.set(l.id, l);
+    return map;
+  }, [activeLessons]);
+  const activeLessonsByDate = useMemo(() => {
+    const map = new Map<string, Lesson[]>();
+    for (const l of activeLessons) {
+      const arr = map.get(l.date);
+      if (arr) arr.push(l); else map.set(l.date, [l]);
+    }
+    return map;
+  }, [activeLessons]);
   const hasConflict = (lessonId: string) => {
-    const target = activeLessons.find(l => l.id === lessonId);
+    const target = activeLessonById.get(lessonId);
     if (!target || normTok21(target.status) === 'completed' || normTok21(target.status) === 'cancelled') return false;
-    return allConflicts.includes(lessonId);
+    return conflictIdSet.has(lessonId);
   };
 
   const getConflictingLessonsForLesson = (lesson: Lesson) => {
@@ -356,14 +374,13 @@ export const ScheduleView: React.FC = () => {
 
   // DAY VIEW CALCULATIONS
   const dayLessons = useMemo(() => {
-    return activeLessons
-      .filter((l) => l.date === selectedDate)
+    return [...(activeLessonsByDate.get(selectedDate) || [])]
       .sort((a, b) => parseTimeForSort(a.time) - parseTimeForSort(b.time));
   }, [activeLessons, selectedDate]);
 
   // Specific conflicts for the currently selected day only
   const selectedDayConflicts = useMemo(() => {
-    return dayLessons.filter((l) => normTok21(l.status) !== 'cancelled' && normTok21(l.status) !== 'completed' && allConflicts.includes(l.id));
+    return dayLessons.filter((l) => normTok21(l.status) !== 'cancelled' && normTok21(l.status) !== 'completed' && conflictIdSet.has(l.id));
   }, [dayLessons, allConflicts]);
 
   // Exact conflicting pairs for the selected day
@@ -399,7 +416,7 @@ export const ScheduleView: React.FC = () => {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
       const dateStr = formatLocalDate(d);
-      const lessonsOnDay = activeLessons.filter((l) => l.date === dateStr).sort((a, b) => parseTimeForSort(a.time) - parseTimeForSort(b.time));
+      const lessonsOnDay = [...(activeLessonsByDate.get(dateStr) || [])].sort((a, b) => parseTimeForSort(a.time) - parseTimeForSort(b.time));
 
       days.push({
         dateStr,
@@ -435,7 +452,7 @@ export const ScheduleView: React.FC = () => {
 
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      const lessonsOnDay = activeLessons.filter((l) => l.date === dateStr);
+      const lessonsOnDay = activeLessonsByDate.get(dateStr) || [];
 
       gridDays.push({
         dayNumber: day,
@@ -457,14 +474,17 @@ export const ScheduleView: React.FC = () => {
     setNewTime(lesson.time);
     setRescheduleSuccess('');
     setRescheduleZoomWarning('');
+    setIsSavingReschedule(false);
   };
 
   const handleSaveReschedule = async () => {
-    if (!rescheduleLesson || !newDate || !newTime) return;
+    if (!rescheduleLesson || !newDate || !newTime || isSavingReschedule) return;
+    setIsSavingReschedule(true);
     // Review19 #32: never save into a known conflict, even if the
     // disabled button state was somehow bypassed.
     if (rescheduleConflict) {
       setRescheduleZoomWarning(t('schedule_conflict_alert'));
+      setIsSavingReschedule(false);
       return;
     }
 
@@ -487,6 +507,7 @@ export const ScheduleView: React.FC = () => {
         'Could not save the new time — the lesson did not move. Please try again.',
         'Die neue Zeit konnte nicht gespeichert werden – die Lektion wurde nicht verschoben. Bitte erneut versuchen.'
       ));
+      setIsSavingReschedule(false);
       return;
     }
 
@@ -538,13 +559,23 @@ export const ScheduleView: React.FC = () => {
       }
     }
 
-    setRescheduleZoomWarning(zoomWarning);
-    setRescheduleSuccess(t('schedule_reschedule_success'));
-    setTimeout(() => {
-      setRescheduleLesson(null);
-      setRescheduleSuccess('');
-      setRescheduleZoomWarning('');
-    }, 1200);
+    setIsSavingReschedule(false);
+    if (zoomWarning) {
+      // The lesson moved but Zoom did not — keep the dialog open so
+      // the warning is actually read (it used to vanish with the
+      // auto-close below); the teacher closes it manually.
+      setRescheduleZoomWarning(zoomWarning);
+      setRescheduleSuccess(t('schedule_reschedule_success'));
+      return;
+    }
+    // Sandbox 2026-12-22: close IMMEDIATELY on success — the dialog
+    // used to linger 1200ms showing the success line (and Save
+    // stayed tappable, inviting a second reschedule). Success is
+    // confirmed by toast instead.
+    setRescheduleLesson(null);
+    setRescheduleSuccess('');
+    setRescheduleZoomWarning('');
+    showRefreshToast(t('schedule_reschedule_success'));
   };
 
   const handleOpenCall = (e: React.MouseEvent, targetLesson: Lesson) => {
@@ -554,7 +585,7 @@ export const ScheduleView: React.FC = () => {
       : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = targetGroup
-      ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id)
+      ? students.filter(s => !isGone21(s) && !isArchived21(s) && studentBelongsToGroup(s, targetGroup.id))
       : [];
 
     const targetStudent = students.find(s =>
@@ -597,7 +628,7 @@ export const ScheduleView: React.FC = () => {
       : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = targetGroup
-      ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id)
+      ? students.filter(s => !isGone21(s) && !isArchived21(s) && studentBelongsToGroup(s, targetGroup.id))
       : [];
 
     const targetStudent = students.find(s =>
@@ -1368,7 +1399,7 @@ export const ScheduleView: React.FC = () => {
                               title={
                                 (() => {
                                   const targetGroup = lesson.groupId ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId.trim().toLowerCase())) : undefined;
-                                  const groupSts = targetGroup ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id) : [];
+                                  const groupSts = targetGroup ? students.filter(s => !isGone21(s) && !isArchived21(s) && studentBelongsToGroup(s, targetGroup.id)) : [];
                                   return groupSts.length > 1 ? _t('فتح مجموعة الواتساب / اختيار ولي الأمر', 'Open WhatsApp Group / Select Parent', 'WhatsApp-Gruppe / Elternteil auswählen') : _t('إرسال واتساب لولي الأمر', 'Send WhatsApp to Parent', 'WhatsApp an Eltern senden');
                                 })()
                               }
@@ -1380,7 +1411,7 @@ export const ScheduleView: React.FC = () => {
 
                             {(() => {
                               const targetGroup = lesson.groupId ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId.trim().toLowerCase())) : undefined;
-                              const groupSts = targetGroup ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === targetGroup.id) : [];
+                              const groupSts = targetGroup ? students.filter(s => !isGone21(s) && !isArchived21(s) && studentBelongsToGroup(s, targetGroup.id)) : [];
                               if (groupSts.length > 1) {
                                 return (
                                   <button
@@ -1506,26 +1537,31 @@ export const ScheduleView: React.FC = () => {
                             </>
                           ) : null}
 
-                          {/* Recurrence Badge */}
-                          <span className="text-text-muted/40 text-[10px]">•</span>
+                          {/* Recurrence Badge — sandbox 2026-12-22: only a
+                              standing-schedule occurrence is weekly/biweekly.
+                              Single/quick one-offs used to default to
+                              'weekly' here and were labelled weekly. */}
                           {(() => {
                             const grp = groups.find(g => g.id === lesson.groupId);
+                            const recLabel = getLessonRecurrenceLabel(lesson, grp, language);
+                            if (!recLabel) return null;
                             const rec = lesson.scheduleRecurrence || grp?.scheduleRecurrence || 'weekly';
                             const isBiweeklyA = rec === 'biweekly_a';
                             const isBiweeklyB = rec === 'biweekly_b';
                             return (
-                              <span className={`text-[11px] font-semibold flex items-center gap-1 ${
-                                isBiweeklyA 
-                                  ? 'text-primary font-bold' 
-                                  : isBiweeklyB 
-                                    ? 'text-primary font-bold' 
+                              <>
+                                <span className="text-text-muted/40 text-[10px]">•</span>
+                                <span className={`text-[11px] font-semibold flex items-center gap-1 ${
+                                  isBiweeklyA || isBiweeklyB
+                                    ? 'text-primary font-bold'
                                     : 'text-text-muted'
-                              }`}>
-                                {isBiweeklyA && <span className="text-[10px]">🅰️</span>}
-                                {isBiweeklyB && <span className="text-[10px]">🅱️</span>}
-                                {!isBiweeklyA && !isBiweeklyB && <Repeat className="w-2.5 h-2.5 opacity-60" />}
-                                <span>{getRecurrenceLabel(rec, language)}</span>
-                              </span>
+                                }`}>
+                                  {isBiweeklyA && <span className="text-[10px]">🅰️</span>}
+                                  {isBiweeklyB && <span className="text-[10px]">🅱️</span>}
+                                  {!isBiweeklyA && !isBiweeklyB && <Repeat className="w-2.5 h-2.5 opacity-60" />}
+                                  <span>{recLabel}</span>
+                                </span>
+                              </>
                             );
                           })()}
 
@@ -1896,8 +1932,8 @@ export const ScheduleView: React.FC = () => {
               </button>
               <button
                 onClick={handleSaveReschedule}
-                disabled={!!rescheduleConflict}
-                className={`px-4 py-2 h-9 flex-1 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${rescheduleConflict ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
+                disabled={!!rescheduleConflict || isSavingReschedule}
+                className={`px-4 py-2 h-9 flex-1 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${rescheduleConflict || isSavingReschedule ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
               >
                 {t('save')}
               </button>

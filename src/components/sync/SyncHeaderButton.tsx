@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Cloud, CloudOff, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
@@ -7,6 +7,7 @@ import {
   getPendingHomeworkSyncCount,
   isFirestoreReadQuotaExhausted
 } from '../../shared/homeworkStorageSync';
+import { subscribeTeacherAuth } from '../../shared/firebaseCloudSync';
 
 export interface SyncHeaderButtonProps {
   status?: 'offline' | 'online' | 'connected' | 'syncing' | 'error';
@@ -29,6 +30,11 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
     typeof navigator !== 'undefined' ? navigator.onLine && !isFirestoreReadQuotaExhausted() : !isFirestoreReadQuotaExhausted()
   );
   const [pendingHwCount, setPendingHwCount] = useState<number>(() => getPendingHomeworkSyncCount());
+  // Live-browser 2026-12-22: tooltip said "homework cloud connected"
+  // while signed out (it only checked navigator.onLine) and the panel
+  // said disconnected. Same auth source as GoogleCloudSyncCard now.
+  const [hwSignedIn, setHwSignedIn] = useState<boolean>(false);
+  useEffect(() => subscribeTeacherAuth((u) => setHwSignedIn(!!u)), []);
 
   useEffect(() => {
     const refreshStatus = () => {
@@ -50,7 +56,19 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
   const effectiveStatus = propStatus || storageStatus || 'online';
   const isSyncing = effectiveStatus === 'syncing';
   const isP2PConnected = connectedCount > 0 || effectiveStatus === 'connected';
-  const pendingP2PChanges = getPendingOutbox ? getPendingOutbox().totalCount : 0;
+  // Perf (2026-12-22): getPendingOutbox() scans EVERY local record
+  // (getLocalData + sendability per record per peer) — it ran on
+  // every render, including the 3 s dl_sync_state poll in
+  // useDlSyncState, so the header re-scanned thousands of records
+  // forever while idle. Memoize on the inputs that can change the
+  // count: getPendingOutbox identity (new syncState / new local
+  // data via syncDataSource), the homework pending count (homework
+  // records ride the same outbox), and opening the panel.
+  const pendingP2PChanges = useMemo(
+    () => (getPendingOutbox ? getPendingOutbox().totalCount : 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [getPendingOutbox, pendingHwCount, isOpen]
+  );
 
   const p2pLabel = isSyncing
     ? _t('جاري المزامنة...', 'Synchronizing...', 'Synchronisation läuft')
@@ -62,7 +80,9 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
     ? _t(`P2P (${pendingP2PChanges} معلق)`, `Pending local changes (${pendingP2PChanges})`, `Ausstehende Änderungen (${pendingP2PChanges})`)
     : _t('P2P غير متصل', 'P2P not connected', 'P2P nicht verbunden');
 
-  const hwCloudLabel = hwCloudOnline
+  const hwCloudLabel = !hwSignedIn
+    ? _t('سحابة الواجبات غير متصلة (سجّل الدخول)', 'Homework cloud unavailable (Sign in)', 'Hausaufgaben-Cloud getrennt')
+    : hwCloudOnline
     ? pendingHwCount > 0
       ? _t(`سحابة الواجبات (${pendingHwCount} معلق)`, `Pending homework uploads (${pendingHwCount})`, `Hausaufgaben-Uploads (${pendingHwCount})`)
       : _t('سحابة الواجبات متصلة', 'Homework cloud connected', 'Hausaufgaben-Cloud verbunden')

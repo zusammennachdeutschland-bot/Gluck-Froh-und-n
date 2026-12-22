@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { usePendingSub } from '../../utils/pendingSub';
-import { TAB_SUBS } from '../../utils/aiAssistant';
+import { TAB_SUBS } from '../../utils/tabSubs';
 import { useApp } from '../../context/AppContext';
 import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLeft, FileText, Wallet, Users, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -110,7 +110,13 @@ export const FinanceView: React.FC = () => {
 
   const pendingPayments = payments.filter(p => normTok21(p.status) === 'not_paid' || normTok21(p.status) === 'partial');
   
-  const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+  // Perf 2026-12-22: was unmemoized — the full due-cycle computation
+  // re-ran on EVERY render of the finance tab (any context change),
+  // unlike BottomNav/PaymentAlertsCard/FinanceDashboard which memo it.
+  const dueCycles = useMemo(
+    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    [students, groups, lessons, payments],
+  );
   // Review20 money P1: a 0-amount cycle (unresolved historical price)
   // is a pricing problem, not a collectable due — it must not inflate
   // the badge count.
