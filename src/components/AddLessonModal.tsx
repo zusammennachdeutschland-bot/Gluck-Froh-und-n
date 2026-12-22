@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { studentBelongsToGroup } from '../utils/studentGroups';
 import { getFreePeriodsForDate, getBookableSlots, formatTimeDisplay, formatLocalDate, parseLocalDate } from '../utils/timeUtils';
-import { checkOverlapIncludingSameGroup, filterSelectableGroups, isSelectableGroup } from '../utils/lessonUtils';
+import { checkOverlapIncludingSameGroup, filterSelectableGroups, isSelectableGroup, cleanSelectLabelName, resolveWholeGroupOptionLabels, resolveGroupOptionLabel } from '../utils/lessonUtils';
 import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
@@ -72,12 +73,35 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
   const [showRecordingLink2, setShowRecordingLink2] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   
-  // Weekly Recurring States (Default: True)
-  const [isWeeklyRecurring, setIsWeeklyRecurring] = useState(true);
+  // Weekly Recurring States (Default: False — sandbox 2026-12-22:
+  // defaulting to weekly x4 turned adding ONE lesson into four
+  // weekly lessons ending at Session 4/4. A manual add is a single
+  // lesson unless the teacher explicitly ticks Repeat Weekly;
+  // the group's standing schedule already projects its weekly
+  // occurrences. A restored draft still honours its saved choice.)
+  const [isWeeklyRecurring, setIsWeeklyRecurring] = useState(false);
   const [repeatWeeks, setRepeatWeeks] = useState(4);
 
   const selectedGroup = selectableGroups.find(g => g.id === groupId);
-  const groupStudents = students.filter(s => s.groupId === groupId && !isGone22(s));
+  const groupStudents = students.filter(s => studentBelongsToGroup(s, groupId) && !isGone22(s)); // two-groups
+
+  // Live finding 2026-12-22: if the modal opened before groups loaded,
+  // or the selected group was archived/removed by sync while it is
+  // open, groupId pointed at nothing — the group <select> visually
+  // showed the first group while the student dropdown read
+  // «المجموعة كلها (undefined)» and submit claimed there were no
+  // groups. Re-anchor the selection on the first selectable group.
+  useEffect(() => {
+    if (selectedGroup || selectableGroups.length === 0) return;
+    const first = selectableGroups[0];
+    setGroupId(first.id);
+    setStudentId((prev) => (
+      students.some(s => s.id === prev && s.groupId === first.id && !isGone22(s)) ? prev : ''
+    ));
+    setType(first.type);
+    setGrade(first.grade);
+    if (first.lessonDurationMinutes) setDurationMinutes(first.lessonDurationMinutes);
+  }, [selectedGroup, selectableGroups, students]);
 
   // CONFLICT DETECTION ALGORITHM:
   // Check if chosen date + time overlaps with any existing lesson.
@@ -303,7 +327,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
             >
               {selectableGroups.map(g => (
                 <option key={g.id} value={g.id}>
-                  {g.name} ({g.grade} • {(g.type || '').toUpperCase()})
+                  {resolveGroupOptionLabel(g, _t('مجموعة بدون اسم', 'Unnamed group', 'Gruppe ohne Namen'), { includeType: true })}
                 </option>
               ))}
             </select>
@@ -319,9 +343,9 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
               onChange={(e) => setStudentId(e.target.value)}
               className="w-full px-3 min-h-11 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-semibold focus:outline-none truncate"
             >
-              <option value="">{_t(`-- المجموعة كلها (${selectedGroup?.name}) --`, `-- Whole group (${selectedGroup?.name}) --`, `-- Gesamte Gruppe (${selectedGroup?.name}) --`)}</option>
+              <option value="">{_t(...resolveWholeGroupOptionLabels(selectedGroup, groupStudents.length))}</option>
               {groupStudents.map(s => (
-                <option key={s.id} value={s.id}>{s.name}</option>
+                <option key={s.id} value={s.id}>{cleanSelectLabelName(s.name) || _t('طالب بدون اسم', 'Unnamed student', 'Schüler ohne Namen')}</option>
               ))}
             </select>
           </div>

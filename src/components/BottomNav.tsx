@@ -28,11 +28,41 @@ export class UiMountBoundary extends React.Component<
   { failed: boolean }
 > {
   state = { failed: false };
+  // Area 9 (2026-12-22): a transient mount failure (data not yet
+  // synced in, a chunk that loads on the second try) used to kill
+  // the dock/Boody/prayer card for the WHOLE session — only a full
+  // reload brought it back. Retry a bounded number of times with
+  // backoff; a deterministically crashing child just stays hidden
+  // after the last attempt, exactly as before.
+  private retryAttempts = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
   }
   componentDidCatch(error: Error): void {
     console.error(`[UiMountBoundary:${this.props.label}]`, error);
+    if (this.retryAttempts >= 3) return;
+    this.retryAttempts += 1;
+    const delayMs = this.retryAttempts * 10000;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.setState({ failed: false });
+    }, delayMs);
+  }
+  componentDidUpdate(): void {
+    // A child that recovered and stayed up earns its retry budget
+    // back, so three transient failures spread over a long session
+    // do not permanently disable recovery.
+    if (!this.state.failed && this.retryAttempts > 0 && this.retryTimer === null) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        this.retryAttempts = 0;
+      }, 60000);
+    }
+  }
+  componentWillUnmount(): void {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
   render(): React.ReactNode {
     return this.state.failed ? null : this.props.children;
@@ -64,10 +94,12 @@ export const BottomNav: React.FC = () => {
   // Cached once (+ live updates) instead of matchMedia on every render.
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(
     () => typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
   const reducedMotionRef = useRef(prefersReducedMotion);
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onChange = () => {
       reducedMotionRef.current = mq.matches;

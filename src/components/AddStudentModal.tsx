@@ -4,7 +4,7 @@ import { storage } from '../services/storageService';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { GradeLevel, ScheduleRecurrence, PaymentDueTiming } from '../types';
 import { DEFAULT_PAYMENT_DUE_TIMING } from '../shared/paymentDueTiming';
-import { filterSelectableGroups, isSelectableGroup, resolveDefaultGrade } from '../utils/lessonUtils';
+import { filterSelectableGroups, isSelectableGroup, resolveDefaultGrade, resolveGroupOptionLabel } from '../utils/lessonUtils';
 import { X, UserPlus, Info, Phone, AtSign, Sparkles, Repeat, RotateCcw } from 'lucide-react';
 import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
@@ -572,13 +572,13 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
             >
               {selectableGroups.map(g => {
                 const recBadge = g.scheduleRecurrence === 'biweekly_a'
-                  ? ' • 🅰️ أسبوع وآسبوع (أ)'
+                  ? '🅰️ أسبوع وآسبوع (أ)'
                   : g.scheduleRecurrence === 'biweekly_b'
-                    ? ' • 🅱️ أسبوع وآسبوع (ب)'
+                    ? '🅱️ أسبوع وآسبوع (ب)'
                     : '';
                 return (
                   <option key={g.id} value={g.id}>
-                    {g.name} ({g.grade} • {(g.type || '').toUpperCase()}{recBadge})
+                    {resolveGroupOptionLabel(g, _t('مجموعة بدون اسم', 'Unnamed group', 'Gruppe ohne Namen'), { includeType: true, extra: recBadge })}
                   </option>
                 );
               })}

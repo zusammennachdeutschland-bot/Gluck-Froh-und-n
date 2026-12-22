@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
-import { TAB_SUBS } from '../utils/aiAssistant';
+import { TAB_SUBS } from '../utils/tabSubs';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { Users, Calendar, BookOpen, FileText, CheckCircle2, AlertTriangle, Clock, Plus, Trash2, Edit3, Send, Sparkles, Printer, Check, X, Shield, FileCheck, Layers, ChevronRight, RefreshCw, RotateCcw, Upload, Phone, MessageCircle, Copy, MapPin, Eye, Target, ClipboardList, Award, BarChart3, Download, Loader2, GraduationCap, Tag, CheckSquare, Square, Pin, Search, MessageSquare, AlertCircle, Bookmark, Coffee, Save } from 'lucide-react';
@@ -2715,7 +2715,7 @@ export const HodHubView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-primary" />
                 <h3 className="text-[11px] font-black text-text-main">
-                  {_t('جدول حصص المعلمين اليومي (P1 - P8)', 'Full Teachers Daily Timetable (P1 - P8)', 'Tägliche Stundenpläne')}
+                  {_t(`جدول حصص المعلمين اليومي (P1 - P${timings.length})`, `Full Teachers Daily Timetable (P1 - P${timings.length})`, 'Tägliche Stundenpläne')}
                 </h3>
               </div>
               <button
@@ -2726,13 +2726,13 @@ export const HodHubView: React.FC = () => {
               </button>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto pb-1 [scrollbar-width:thin]">
               <table className="w-full text-[11px] border-collapse">
                 <thead>
                   <tr className="bg-surface-hover text-text-muted font-bold">
                     <th scope="col" className="p-2 border border-surface-border text-right">{_t('المعلم', 'Teacher', 'Lehrer')}</th>
                     {timings.map(p => (
-                      <th scope="col" key={p.periodNumber} className="p-1.5 border border-surface-border text-center min-w-[65px]">
+                      <th scope="col" key={p.periodNumber} className="p-1 border border-surface-border text-center min-w-[52px]">
                         <div className="flex flex-col items-center justify-center">
                           <span className="font-black text-text-main text-[11px]">P{p.periodNumber}</span>
                           <span className="text-[8px] font-mono font-bold text-text-muted tracking-tighter whitespace-nowrap">{p.startTime}-{p.endTime}</span>

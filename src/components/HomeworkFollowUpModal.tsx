@@ -644,7 +644,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           setLinkActionMessage(null);
         }}
         backLabel={_t('عودة للقائمة', 'Back to list', 'Zurück zur Liste')}
-        width="narrow"
+        width="wide"
       >
         <div 
           onClick={(e) => e.stopPropagation()}

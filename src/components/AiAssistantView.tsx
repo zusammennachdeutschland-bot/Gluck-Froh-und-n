@@ -17,7 +17,7 @@ import {toEnglishGroupName} from '../utils/nameUtils';
 import {selectGroupArchiveRestoreBatch,normalizeStudentNameForGuard,isDeletedRecord,isArchivedRecord} from '../utils/studentGroupGuards'; // round-34 variant spellings
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
-import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
+import {isStudentMatchingLessonWeek,getProjectedLessonsForRange} from '../utils/scheduleUtils';
 import {goToTabWhenPagesClosed} from '../shared/deferredTabSwitch';
 import {auth,getVercelPublicDomain} from '../shared/firebaseCloudSync';
 import {listParentPortalTokens,createParentPortalToken,regenerateParentPortalToken,revokeParentPortalToken,revokePortalAccessForArchivedStudent,mergeParentPortalTokensIntoFamily,isParentPortalPartialError} from '../shared/parentPortalService';
@@ -238,7 +238,26 @@ export const AiAssistantView:React.FC=()=>{
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
- const snapshot=useMemo(()=>{try{return buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});}catch(e){console.error('[boody snapshot]',e);try{return buildAssistantSnapshot({});}catch{return {today:localDate(new Date())};}}},[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
+ // Live sandbox 2026-12-22: Boody read only stored lesson rows
+ // while home/calendar project standing group schedules — today
+ // counted 0 and delete found no lesson. Every snapshot build now
+ // carries the SAME projection (today..+21d, full-history basis),
+ // and a build failure retries with core collections instead of
+ // silently answering from an empty snapshot.
+ const projectedRef=useRef<any[]>([]);
+ const buildSnap=(extra:any={})=>{
+  const todayStr=localDate(new Date());
+  const endD=new Date();endD.setDate(endD.getDate()+21);
+  let projectedLessons:any[]=[];
+  try{const full=app.getFullLessonsSnapshot?app.getFullLessonsSnapshot():(app.lessons||[]);
+   projectedLessons=getProjectedLessonsForRange(todayStr,localDate(endD),app.groups||[],full,app.profile?.defaultZoomLink,app.groupWeeklySessions,full)||[];
+   projectedRef.current=projectedLessons;}catch(e){console.error('[boody projected lessons]',e);}
+  const base={...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession,projectedLessons,...extra};
+  try{return buildAssistantSnapshot(base);}catch(e){console.error('[boody snapshot]',e);
+   try{return buildAssistantSnapshot({students:app.students,groups:app.groups,lessons:app.lessons,payments:app.payments,todos:app.todos,dueCycles,projectedLessons,...extra});}
+   catch{try{return buildAssistantSnapshot({});}catch{return {today:todayStr};}}}};
+ const buildSnapRef=useRef(buildSnap);buildSnapRef.current=buildSnap;
+ const snapshot=useMemo(()=>buildSnapRef.current(),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,app.groupWeeklySessions,dayTick]);
  // Background tasks + proactive thinking (2026-12-20): persistent task
  // queue in localStorage, periodic LOCAL check (zero Gemini quota)
  // while the app is open and on return/visibility. Fresh alerts join
@@ -440,7 +459,7 @@ export const AiAssistantView:React.FC=()=>{
    if(blob.size<1000){save([...msgsRef.current,{role:'assistant',text:'الصوت كان قصير أوي، دوس المايك واتكلم على طول.'}]);return;}
    setTranscribing(true);
    try{const text=await transcribeBoodyAudio(blob);setTranscribing(false);if(recGen!==recGenRef.current)return;if(busyRef.current){setInput(text);save([...msgsRef.current,{role:'assistant',text:'سمعتك وكتبتها في خانة الكتابة — ابعتها لما أخلص اللي في إيدي.'}]);}else await ask(text,true);}
-   catch(e:any){setTranscribing(false);if(recGen!==recGenRef.current)return;save([...msgsRef.current,{role:'assistant',text:e?.status===503?'لسه مفتاح Groq ما اتحطش في Vercel، فالصوت مش شغال دلوقتي — اكتبلي لحد ما يتحط.':e?.status===429?'حصة الصوت المجانية خلصت دلوقتي، جرب بعد شوية أو اكتبلي.':'معرفتش أفهم الصوت، اتأكد من النت وجرب تاني أو اكتبلي.'}]);}
+   catch(e:any){setTranscribing(false);if(recGen!==recGenRef.current)return;save([...msgsRef.current,{role:'assistant',text:e?.message==='transcribe-silence'?'سمعت صمت أو ضوضاء بس، ما نفذتش حاجة — دوس المايك واتكلم على طول.':e?.status===503?'لسه مفتاح Groq ما اتحطش في Vercel، فالصوت مش شغال دلوقتي — اكتبلي لحد ما يتحط.':e?.status===429?'حصة الصوت المجانية خلصت دلوقتي، جرب بعد شوية أو اكتبلي.':'معرفتش أفهم الصوت، اتأكد من النت وجرب تاني أو اكتبلي.'}]);}
   };
   recRef.current=rec;
   try{rec.start();}catch{stream.getTracks().forEach(t=>t.stop());micStreamRef.current=null;recRef.current=null;recStartingRef.current=false;
@@ -569,7 +588,7 @@ export const AiAssistantView:React.FC=()=>{
   }catch{setCamError('تعذرت قراءة الصورة، جرب تاني.');}};
  const ask=async(q:string,voice=false)=>{if((!q.trim()&&!images.length)||busyRef.current)return; if(voice||voiceReply)speakNextRef.current=true;
   // Chat left open across midnight: today/tomorrow must recompute.
-  const snap={...(snapshot.today===localDate(new Date())?snapshot:buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession,boodyTasks:bgTasksRef.current})),tasks:bgTasksRef.current};
+  const snap={...(snapshot.today===localDate(new Date())?snapshot:buildSnap({boodyTasks:bgTasksRef.current})),tasks:bgTasksRef.current};
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
@@ -786,7 +805,7 @@ export const AiAssistantView:React.FC=()=>{
    const expired=!!cardAt&&Date.now()-cardAt>10*60*1000;
    let re:any;
    try{
-    const fresh={...buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession,boodyTasks:bgTasksRef.current}),tasks:bgTasksRef.current};
+    const fresh={...buildSnap({boodyTasks:bgTasksRef.current}),tasks:bgTasksRef.current};
     re=parseAssistantReply(JSON.stringify({reply:'x',actions:todo}),fresh,lastQuestionRef.current,{local:true,history:msgsRef.current});
    }catch{
     save([...(baseMsgs||msgsRef.current),{role:'assistant',text:'معرفتش أراجع كارت التأكيد على البيانات الحالية، فمش هنفذ حاجة قديمة. اطلب الطلب تاني.'}]);
@@ -863,11 +882,14 @@ export const AiAssistantView:React.FC=()=>{
      if(collides)continue;if(key)batchNames.add(key);
      if(app.updateStudent(s.id,{status:'active',archived:false,groupId:g.id,archivedGroupId:''}))void revokePortalAccessForArchivedStudent(s.id).then(()=>requestPortalRepublish());}}
    if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(!t?.id)throw new Error('المهمة ما اتسجلتش');undo={kind:'delete_todo',id:t.id};}
-   if(a.type==='cancel_lesson'){const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId);
+   if(a.type==='cancel_lesson'){const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId)
+     ||projectedRef.current.find((l:any)=>l.id===a.lessonId);
     if(!les||isDeletedRecord(les))throw new Error('الحصة دي مش موجودة دلوقتي — ما اتلغتش');
     if(les.status==='cancelled')throw new Error('الحصة دي ملغية أصلًا — ما اتلغتش تاني');
     if(les.status==='completed')throw new Error('الحصة دي مكتملة فما اتلغتش — إلغاؤها كان هيمسح تقريرها ويعكس دفعها');
-    mustOk(app.cancelLesson(a.lessonId));}
+    // Projected standing lesson: pass its snapshot so cancel
+    // materializes the cancelled slot instead of no-opping.
+    mustOk(app.cancelLesson(a.lessonId,undefined,les));}
    if(a.type==='reschedule_lesson'){const before=(app.lessons||[]).find((l:any)=>l.id===a.lessonId&&!isDeletedRecord(l));if(!before)throw new Error('الحصة دي مش موجودة دلوقتي — ما اتنقلتش');if(['completed','cancelled'].includes(before.status))throw new Error('الحصة دي مكتملة/ملغية — ما اتنقلتش');mustOk(await app.updateLesson(a.lessonId,{date:a.date,time:a.time,...(a.durationMinutes?{durationMinutes:a.durationMinutes}:{})},before)); // round-17: duration change writes through
     const g=before&&app.groups.find((x:any)=>x.id===before.groupId);
     if(before&&g&&isEffectivelyOnlineLesson(before,g)&&!isMeetGroup(g)){
@@ -890,7 +912,7 @@ export const AiAssistantView:React.FC=()=>{
     if(beforeIds.has(id))notes.push(`حصة ${g.name} ${a.date} ${a.time} موجودة أصلًا في الكالندر، فما سجلتهاش تاني`);
     else{undo={kind:'delete_lesson',id};app.refreshCalendarAndDashboard?.();notes.push(`بانت في الكالندر${a.date===localDate(new Date())?' وفي حصص النهاردة في الهومسكرين':''}: ${g.name} ${a.date} الساعة ${a.time}`);}}
    if(a.type==='record_payment'){const pay=(app.payments||[]).find((x:any)=>x&&x.id===a.paymentId&&!isDeletedRecord(x)&&!isDeletedRecord(x));if(!pay)throw new Error('الدفعة دي مش موجودة دلوقتي — ما اتسجلش دفع');const rem=Math.max(0,(pay.amountDue||0)-(pay.amountPaid||0)-(batchPaid.get(a.paymentId)||0));if(!(a.amount>0)||a.amount>rem)throw new Error(`المبلغ ${a.amount} أكبر من الباقي على الدفعة دي وهو ${rem} جنيه — ما اتسجلش دفع`);mustOk(app.recordPayment(a.paymentId,a.amount,a.method||'cash'));}
-   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{}) ,...(a.parentPhone!==undefined?{parentPhone:a.parentPhone}:{}),...(a.scheduleRecurrence?{scheduleRecurrence:a.scheduleRecurrence}:{})})); // round-24/25 '' clears; round-30 student recurrence
+   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{}) ,...(a.parentPhone!==undefined?{parentPhone:a.parentPhone}:{}),...(a.scheduleRecurrence?{scheduleRecurrence:a.scheduleRecurrence}:{}),...(a.extraGroupIds!==undefined?{extraGroupIds:a.extraGroupIds}:{})})); // round-24/25 '' clears; round-30 recurrence; two-groups extras
    if(a.type==='move_student')mustOk(app.moveStudent(a.studentId,a.groupId));
    if(a.type==='archive_student'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId);
     if(!st||isDeletedRecord(st))throw new Error('الطالب ده مش موجود دلوقتي — ما اتأرشفش');
@@ -922,9 +944,11 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='delete_group'){const blocker=boodyDeleteBlocker('group',(app.groups||[]).find((x:any)=>x.id===a.groupId));
     if(blocker)throw new Error(blocker);
     mustOk(await app.deleteGroup(a.groupId));undo={kind:'restore_group',id:a.groupId};}
-   if(a.type==='delete_lesson'){const blocker=boodyDeleteBlocker('lesson',(app.lessons||[]).find((l:any)=>l.id===a.lessonId));
+   if(a.type==='delete_lesson'){const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId)
+     ||projectedRef.current.find((l:any)=>l.id===a.lessonId);
+    const blocker=boodyDeleteBlocker('lesson',les);
     if(blocker)throw new Error(blocker);
-    const dl=await app.deleteLesson(a.lessonId);if(dl===false)throw new Error('الحصة دي ما اتمسحتش');undo={kind:'restore_lesson',id:a.lessonId};}
+    const dl=await app.deleteLesson(a.lessonId,les);if(dl===false)throw new Error('الحصة دي ما اتمسحتش');undo={kind:'restore_lesson',id:a.lessonId};}
    if(a.type==='complete_lesson'||a.type==='save_lesson_report'){
     const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId);
     const lesGroup=les&&(app.groups||[]).find((g:any)=>g.id===les.groupId);
@@ -1187,8 +1211,8 @@ export const AiAssistantView:React.FC=()=>{
       count in its centre (device screenshot 2026-12-20). Character
       already carries w-full h-full itself. */}
   <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setOpen(true);},260);}} aria-label={badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي'} title="بودي"
-    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] md:bottom-24 md:w-16 md:h-16 bg-transparent border-0 shadow-none flex items-center justify-center"
-    style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
+    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] md:bottom-6 md:w-16 md:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [inset-inline-end:max(calc(4%_+_26px),calc(50%_-_218px))] md:[inset-inline-end:1.5rem]"
+    style={{transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood} nonce={moodNonce}/>
     <Character busy={busy} float mood={mood} nonce={moodNonce}/>
     {wakeOn&&<span aria-hidden="true" className="absolute top-3 -end-1 md:-top-0.5 w-3.5 h-3.5 rounded-full bg-red-500 border-2 border-surface animate-pulse"/>}

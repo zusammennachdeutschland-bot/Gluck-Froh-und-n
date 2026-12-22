@@ -3,6 +3,10 @@ import { useApp } from '../context/AppContext';
 import { X, Bell, CheckCheck, Trash2, ArrowRight } from 'lucide-react';
 import { Virtuoso } from 'react-virtuoso';
 
+const NOTIFICATIONS_VIRTUOSO_COMPONENTS = {
+  Footer: () => <div className="h-4" />,
+};
+
 interface NotificationsModalProps {
   onClose: () => void;
 }
@@ -12,8 +16,15 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose 
   const { openLessonControl, markNotificationRead, markAllNotificationsRead, clearAllNotifications, language, t } = appCtx;
   // Mount-crash hardening: a corrupt notifications/lessons shape
   // renders the empty state instead of throwing the app down.
-  const notifications = (Array.isArray(appCtx.notifications) ? appCtx.notifications : [])
-    .filter((n: any) => n && typeof n === 'object');
+  // Perf 2026-12-22: stable data identity for Virtuoso — a fresh
+  // filtered array + inline components object on every render made
+  // Virtuoso re-render/re-measure visible rows on any context change
+  // while the sheet was open.
+  const notifications = React.useMemo(
+    () => (Array.isArray(appCtx.notifications) ? appCtx.notifications : [])
+      .filter((n: any) => n && typeof n === 'object'),
+    [appCtx.notifications],
+  );
   const lessons = Array.isArray(appCtx.lessons) ? appCtx.lessons : [];
   // Virtuoso auto-height: grow with content, cap so the sheet stays a sheet.
   const [listHeight, setListHeight] = React.useState(160);
@@ -75,7 +86,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose 
             // inside the 85dvh sheet instead of overflowing it.
             className="min-h-0"
             style={{ height: listHeight, maxHeight: '100%' }}
-            components={{ Footer: () => <div className="h-4" /> }}
+            components={NOTIFICATIONS_VIRTUOSO_COMPONENTS}
             itemContent={(_index, n) => {
               const linkedLesson = n.lessonId ? lessons.find(l => l.id === n.lessonId) : null;
               return (

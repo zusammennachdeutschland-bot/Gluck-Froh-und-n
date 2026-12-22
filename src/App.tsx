@@ -16,8 +16,8 @@ import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
 import { PrayerHomeCard } from './components/PrayerHomeCard';
 import { initWorshipSync, isWorshipMasterEnabled, setWorshipMasterEnabled } from './services/worship/worshipSync';
-import { ScheduleView } from './components/ScheduleView';
-import { StudentsView } from './components/StudentsView';
+const ScheduleView = React.lazy(() => import('./components/ScheduleView').then(m => ({ default: m.ScheduleView })));
+const StudentsView = React.lazy(() => import('./components/StudentsView').then(m => ({ default: m.StudentsView })));
 import { DesktopSidebar } from './components/desktop/DesktopSidebar';
 import { DesktopTopBar } from './components/desktop/DesktopTopBar';
 import { DesktopDashboard } from './components/desktop/DesktopDashboard';
@@ -26,9 +26,9 @@ import { useParentPortalSnapshotPublisher } from './hooks/useParentPortalSnapsho
 import { useTeacherCommands } from './services/teacherCommandListener';
 import { TeacherCommandConfirmModal } from './components/TeacherCommandConfirmModal';
 import type { TeacherCommandContext } from './shared/teacherCommands';
-import { ParentPortalManagementPage } from './pages/ParentPortalManagementPage';
+const ParentPortalManagementPage = React.lazy(() => import('./pages/ParentPortalManagementPage').then(m => ({ default: m.ParentPortalManagementPage })));
 
-import { FinanceView } from './components/finance/FinanceView';
+const FinanceView = React.lazy(() => import('./components/finance/FinanceView').then(m => ({ default: m.FinanceView })));
 // Code-split heavy screens out of the first bundle: they load on demand
 // behind the existing <React.Suspense> boundaries below.
 const ReportsView = React.lazy(() => import('./components/ReportsView').then(m => ({ default: m.ReportsView })));
@@ -38,27 +38,27 @@ const GrainRecordingsLibraryView = React.lazy(() => import('./components/GrainRe
 const WorshipView = React.lazy(() => import('./components/WorshipView').then(m => ({ default: m.WorshipView })));
 const AiAssistantView = React.lazy(() => import('./components/AiAssistantView').then(m => ({ default: m.AiAssistantView })));
 const NotificationsModal = React.lazy(() => import('./components/NotificationsModal').then(m => ({ default: m.NotificationsModal })));
-import { SessionHistoryView } from './components/SessionHistoryView';
-import { SettingsView } from './components/SettingsView';
-import { FreeTimeSlotsView } from './components/FreeTimeSlotsView';
-import { CertificateCenter } from './components/certificates/CertificateCenter';
-import { SchoolScheduleView } from './components/SchoolScheduleView';
-import { BackupModal } from './components/BackupModal';
-import { AddFinanceTransactionModal } from './components/finance/modals/AddFinanceTransactionModal';
+const SessionHistoryView = React.lazy(() => import('./components/SessionHistoryView').then(m => ({ default: m.SessionHistoryView })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const FreeTimeSlotsView = React.lazy(() => import('./components/FreeTimeSlotsView').then(m => ({ default: m.FreeTimeSlotsView })));
+const CertificateCenter = React.lazy(() => import('./components/certificates/CertificateCenter').then(m => ({ default: m.CertificateCenter })));
+const SchoolScheduleView = React.lazy(() => import('./components/SchoolScheduleView').then(m => ({ default: m.SchoolScheduleView })));
+const BackupModal = React.lazy(() => import('./components/BackupModal').then(m => ({ default: m.BackupModal })));
+const AddFinanceTransactionModal = React.lazy(() => import('./components/finance/modals/AddFinanceTransactionModal').then(m => ({ default: m.AddFinanceTransactionModal })));
 
 import { motion, MotionConfig } from 'motion/react';
 import { fadeRise } from './utils/motionPresets';
 import { BottomNav, UiMountBoundary } from './components/BottomNav';
-import { LessonControlModal } from './components/LessonControlModal';
-import { AddLessonModal } from './components/AddLessonModal';
-import { AddQuickLessonModal } from './components/AddQuickLessonModal';
-import { AddStudentModal } from './components/AddStudentModal';
-import { AddGroupModal } from './components/AddGroupModal';
-import { StartLessonNowModal } from './components/StartLessonNowModal';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { RecentlyDeletedModal } from './components/RecentlyDeletedModal';
-import { SetupWizard } from './components/SetupWizard';
-import { FloatingNetworkMonitor } from './components/FloatingNetworkMonitor';
+const LessonControlModal = React.lazy(() => import('./components/LessonControlModal').then(m => ({ default: m.LessonControlModal })));
+const AddLessonModal = React.lazy(() => import('./components/AddLessonModal').then(m => ({ default: m.AddLessonModal })));
+const AddQuickLessonModal = React.lazy(() => import('./components/AddQuickLessonModal').then(m => ({ default: m.AddQuickLessonModal })));
+const AddStudentModal = React.lazy(() => import('./components/AddStudentModal').then(m => ({ default: m.AddStudentModal })));
+const AddGroupModal = React.lazy(() => import('./components/AddGroupModal').then(m => ({ default: m.AddGroupModal })));
+const StartLessonNowModal = React.lazy(() => import('./components/StartLessonNowModal').then(m => ({ default: m.StartLessonNowModal })));
+const GlobalSearchModal = React.lazy(() => import('./components/GlobalSearchModal').then(m => ({ default: m.GlobalSearchModal })));
+const RecentlyDeletedModal = React.lazy(() => import('./components/RecentlyDeletedModal').then(m => ({ default: m.RecentlyDeletedModal })));
+const SetupWizard = React.lazy(() => import('./components/SetupWizard').then(m => ({ default: m.SetupWizard })));
+const FloatingNetworkMonitor = React.lazy(() => import('./components/FloatingNetworkMonitor').then(m => ({ default: m.FloatingNetworkMonitor })));
 import { LoadingScreen } from './components/LoadingScreen';
 
 import { useLessonReminders } from './hooks/useLessonReminders';
@@ -115,8 +115,8 @@ function MainApp() {
     const mq = window.matchMedia('(min-width: 768px)');
     const onChange = (e: MediaQueryListEvent) => setIsDesktopLayout(e.matches);
     setIsDesktopLayout(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
   }, []);
   useLessonReminders();
   useAutomatedDailyBackup();
@@ -1126,8 +1126,8 @@ import { migrateFromLocalStorageToIndexedDB } from './services/migrationService'
 import { storage } from './services/storageService';
 import { sanitizeInitialData, clearAllLocalDataAndReset, saveEmergencyBackup, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
 import { mergeHodVisitMigration } from './utils/hodVisitMigration';
-import { HomeworkPlayerPage } from './pages/HomeworkPlayerPage';
-import { ParentPortalPage } from './pages/ParentPortalPage';
+const HomeworkPlayerPage = React.lazy(() => import('./pages/HomeworkPlayerPage').then(m => ({ default: m.HomeworkPlayerPage })));
+const ParentPortalPage = React.lazy(() => import('./pages/ParentPortalPage').then(m => ({ default: m.ParentPortalPage })));
 
 function isHomeworkLocation(): boolean {
   if (typeof window === 'undefined') return false;
@@ -1238,6 +1238,24 @@ export default function App() {
 
   const runDataLoader = useCallback(async (isMounted: boolean) => {
     try {
+      // Area 9 (2026-12-22): ErrorBoundary repair hand-off. The
+      // boundary already took an emergency backup; mount clean data
+      // ONCE (same as the load-error screen's repair) instead of
+      // re-loading the data that just crashed rendering. The flag
+      // is consumed before mounting so it can never become a
+      // permanent empty-data mode.
+      let repairOnce = false;
+      try {
+        repairOnce = sessionStorage.getItem('dl_repair_empty_once_v1') === '1';
+        if (repairOnce) sessionStorage.removeItem('dl_repair_empty_once_v1');
+      } catch { repairOnce = false; }
+      if (repairOnce) {
+        if (isMounted) {
+          setInitialData(sanitizeInitialData({}));
+          setLoadError(false);
+        }
+        return;
+      }
       // Boot-speed (2026-12-16): never hold the skeleton on migration.
       // storage.getItem falls back to the localStorage mirror, so the
       // data load below is correct before the copy finishes; migration
@@ -1357,11 +1375,11 @@ export default function App() {
   }, [runDataLoader, isHwRoute, isPortalRoute]);
 
   if (isHwRoute) {
-    return <HomeworkPlayerPage />;
+    return <React.Suspense fallback={<LoadingScreen />}><HomeworkPlayerPage /></React.Suspense>;
   }
 
   if (isPortalRoute) {
-    return <ParentPortalPage />;
+    return <React.Suspense fallback={<LoadingScreen />}><ParentPortalPage /></React.Suspense>;
   }
 
   if (loadError) {

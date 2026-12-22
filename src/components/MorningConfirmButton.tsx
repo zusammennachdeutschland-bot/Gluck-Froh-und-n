@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Send } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
+const WhatsAppDispatchQueueModal = React.lazy(() => import('./WhatsAppDispatchQueueModal').then(m => ({ default: m.WhatsAppDispatchQueueModal }))); // perf: conditional modal
 import { getLocalDateStr } from '../utils/timeUtils';
 import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import {
@@ -124,6 +124,7 @@ export const MorningConfirmButton: React.FC = () => {
       </button>
 
       {isOpen && (
+        <React.Suspense fallback={null}>
         <WhatsAppDispatchQueueModal
           isOpen={isOpen}
           onClose={() => setIsOpen(false)}
@@ -132,6 +133,7 @@ export const MorningConfirmButton: React.FC = () => {
           initialDate={getLocalDateStr()}
           title={_t('تأكيد مواعيد اليوم', 'Today\'s Lessons', 'Heutige Termine')}
         />
+        </React.Suspense>
       )}
     </>
   );

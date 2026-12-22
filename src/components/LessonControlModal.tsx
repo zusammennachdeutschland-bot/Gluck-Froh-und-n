@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { studentBelongsToGroup } from '../utils/studentGroups';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useLocalToast } from '../shared/useLocalToast';
@@ -28,7 +29,7 @@ import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson, normalizeTime } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson, normalizeTime, cleanSelectLabelName } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { buildPaymentMethodLines } from '../utils/paymentMethodsUtils';
@@ -571,7 +572,7 @@ export const LessonControlModal: React.FC = () => {
 
   // Group students for bulk/individual attendance
   const groupStudents = selectedLesson?.groupId 
-    ? students.filter(s => s.groupId === selectedLesson.groupId && !isGone22(s))
+    ? students.filter(s => studentBelongsToGroup(s, selectedLesson.groupId) && !isGone22(s))
     : [];
 
   const lastInitializedLessonIdRef = useRef<string | null>(null);
@@ -715,7 +716,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentAttendance(selectedLesson.report.studentAttendance);
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
-        const groupSts = students.filter(s => !isGone22(s) && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
+        const groupSts = students.filter(s => !isGone22(s) && studentBelongsToGroup(s, selectedLesson.groupId) && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
         groupSts.forEach(st => {
           initialAtt[st.id] = selectedLesson.report?.attendanceStatus || 'present';
         });
@@ -817,7 +818,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentHomeworkGrade({});
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
-        const groupSts = students.filter(s => !isGone22(s) && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
+        const groupSts = students.filter(s => !isGone22(s) && studentBelongsToGroup(s, selectedLesson.groupId) && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
         groupSts.forEach(st => {
           initialAtt[st.id] = 'present';
         });
@@ -1052,7 +1053,7 @@ export const LessonControlModal: React.FC = () => {
   const activeLessonStudents = isQuick
     ? [targetStudent || quickStudentSynthetic]
     : (selectedLesson.groupId 
-        ? students.filter(s => !isGone22(s) && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date) || selectedLesson.report?.studentAttendance?.[s.id] !== undefined))
+        ? students.filter(s => !isGone22(s) && studentBelongsToGroup(s, selectedLesson.groupId) && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date) || selectedLesson.report?.studentAttendance?.[s.id] !== undefined))
         : (targetStudent && !isGone22(targetStudent) ? [targetStudent] : []));
   
   const safeLessonTitle = typeof selectedLesson.title === 'string' ? selectedLesson.title : '';
@@ -1228,10 +1229,11 @@ export const LessonControlModal: React.FC = () => {
       if (selectedLesson) {
         updateLessonPaymentStatus(selectedLesson.id, effectiveMarkPaid ? 'paid' : 'pending', effectiveMarkPaid ? fee : 0, targetAcc, stId, selectedLesson);
       }
+      const targetStName = cleanSelectLabelName(targetSt?.name);
       showPaymentToast(_t(
-        effectiveMarkPaid ? `تم تسجيل سداد الطالب (${targetSt?.name}) بنجاح! ✓` : `تم تحويل حالة الطالب (${targetSt?.name}) إلى معلقة`,
-        effectiveMarkPaid ? `Recorded payment for ${targetSt?.name}! ✓` : `Payment marked pending for ${targetSt?.name}`,
-        effectiveMarkPaid ? `Zahlung für ${targetSt?.name} erfasst! ✓` : `Zahlung für ${targetSt?.name} ausstehend`
+        effectiveMarkPaid ? `تم تسجيل سداد الطالب (${targetStName || 'الطالب'}) بنجاح! ✓` : `تم تحويل حالة الطالب (${targetStName || 'الطالب'}) إلى معلقة`,
+        effectiveMarkPaid ? `Recorded payment for ${targetStName || 'the student'}! ✓` : `Payment marked pending for ${targetStName || 'the student'}`,
+        effectiveMarkPaid ? `Zahlung für ${targetStName || 'den Schüler'} erfasst! ✓` : `Zahlung für ${targetStName || 'den Schüler'} ausstehend`
       ), 3000);
       return;
     }

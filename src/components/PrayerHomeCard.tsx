@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  getCityById, getNextPrayer, getHijriDate, getPrayerTimesForDate,
+  cairoDateStr, computePrayerTimes, getCityById, getNextPrayer,
+  getHijriDate, getPrayerTimesForDate,
   formatCountdown, formatCountdownMinutes, formatPrayerTimeAr,
 } from '../services/worship/prayerTimes';
 import { getWorshipSettings, subscribeWorshipSettings } from '../services/worship/worshipSettings';
@@ -82,13 +83,21 @@ const cairoHour = (now: Date): number => {
 export const WEATHER_SCENE_MAX_AGE_MS = 60 * 60 * 1000;
 
 export const weatherSceneFor = (
-  weather: WeatherNow | null, now: Date,
+  weather: WeatherNow | null, now: Date, cityId?: string,
 ): { scene: WeatherSceneKind; kind: WeatherKind | null } => {
   const hour = cairoHour(now);
   // Day/night comes from the CURRENT Cairo clock, never from the cached
   // reading's isDay/kind — a clear-day cache from the afternoon must not
   // keep a sunny sky (or a clear-night cache a night sky) hours later.
-  const isDayNow = hour >= 6 && hour < 18;
+  // Real scenario 2026-12-22: a fixed 06:00–18:00 window called 17:30
+  // in December "day" (Maghrib ≈16:59, already dark — no crescent on a
+  // cloudy night) and 19:00 in June "night" (Maghrib ≈19:59, still
+  // daylight). Use today's actual sunrise/Maghrib for the city.
+  const today = computePrayerTimes(cairoDateStr(now), {
+    cityId: cityId ?? weather?.cityId,
+  });
+  const isDayNow = now.getTime() >= today.times.sunrise.getTime()
+    && now.getTime() < today.times.maghrib.getTime();
   if (!weather || now.getTime() - weather.fetchedAt > WEATHER_SCENE_MAX_AGE_MS) {
     return { scene: isDayNow ? 'day' : 'night', kind: null };
   }
@@ -208,6 +217,39 @@ const WeatherScene: React.FC<{
  * here is instantly the tracker/race state and vice versa. Sunrise and
  * tomorrow's Fajr rows stay static (not tracked prayers for today).
  */
+/**
+ * Perf 2026-12-22: the ONLY per-second ticker on the home card.
+ * The whole card (weather scene, expanded list, race-store read,
+ * getNextPrayer) used to re-render every second for this one text
+ * node. This child ticks alone; the parent refreshes every 30s
+ * (scene/day rollover) and immediately when the countdown target
+ * passes (onRollover), so the prayer name never lags the countdown.
+ */
+const PrayerCountdownText: React.FC<{
+  targetMs: number;
+  inLabel: string;
+  onRollover: () => void;
+}> = ({ targetMs, inLabel, onRollover }) => {
+  const [, setTick] = useState(0);
+  const rolledForRef = useRef<number | null>(null);
+  const onRolloverRef = useRef(onRollover);
+  onRolloverRef.current = onRollover;
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      if (Date.now() >= targetMs && rolledForRef.current !== targetMs) {
+        rolledForRef.current = targetMs;
+        onRolloverRef.current();
+      }
+      setTick((v) => v + 1);
+    }, 1000);
+    const onVis = () => { if (!document.hidden) setTick((v) => v + 1); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
+  }, [targetMs]);
+  return <>{inLabel} {formatCountdown(Math.max(0, targetMs - Date.now()))}</>;
+};
+
 export const PrayerHomeCard: React.FC = () => {
   const { setActiveTab, _t } = useApp() as any;
   const [, setTick] = useState(0);
@@ -294,12 +336,14 @@ export const PrayerHomeCard: React.FC = () => {
     if (expanded && retryPersistRaceStore()) setRaceSaveFailedDay('');
   }, [expanded]);
   useEffect(() => {
-    // Review20 P3-14: countdown shows seconds; tick every second.
-    // Army-ui P3-7: pause while hidden (no re-render/race-store read
-    // for a card nobody sees); resume with an immediate tick.
+    // Perf 2026-12-22: countdown seconds tick inside
+    // PrayerCountdownText alone; the card itself only needs a 30s
+    // refresh (scene/day/isPast rollover) plus the child's immediate
+    // onRollover at the prayer moment. Pause while hidden; resume
+    // with an immediate tick.
     const id = window.setInterval(() => {
       if (!document.hidden) setTick((v) => v + 1);
-    }, 1000);
+    }, 30000);
     const onVis = () => { if (!document.hidden) setTick((v) => v + 1); };
     document.addEventListener('visibilitychange', onVis);
     return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
@@ -403,7 +447,7 @@ export const PrayerHomeCard: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [next.name, next.time.getTime(), settings.cityId, settings.asrMethod]);
 
-  const { scene, kind: sceneKind } = weatherSceneFor(weather, now);
+  const { scene, kind: sceneKind } = weatherSceneFor(weather, now, settings.cityId);
 
   return (
     <div className="relative w-full text-white rounded-[22px] shadow-[0_14px_34px_-12px_rgba(30,20,40,.45)] overflow-hidden transition-all">
@@ -440,7 +484,7 @@ export const PrayerHomeCard: React.FC = () => {
           }
         }}
         dir="rtl"
-        className="relative w-full min-h-[44px] text-start px-4 pt-1.5 pb-1 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
+        className="relative z-10 w-full min-h-[44px] text-start px-4 pt-1.5 pb-1 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
         aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${_t('صلوات اليوم', 'Prayers today', 'Gebete heute')} ${prayedCount}/5 · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
@@ -450,11 +494,15 @@ export const PrayerHomeCard: React.FC = () => {
             <span className="block text-[18px] font-black leading-tight truncate">
               {next.labelAr}
             </span>
-            <span className="block text-[14px] font-semibold leading-tight tabular-nums">
+            <span className="block text-[14px] font-semibold leading-normal tabular-nums whitespace-nowrap">
               {formatPrayerTimeAr(next.time)}
             </span>
             <span className="mt-0.5 inline-flex items-center gap-1 text-[12.5px] font-bold tabular-nums opacity-95">
-              {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)}
+              <PrayerCountdownText
+                targetMs={next.time.getTime()}
+                inLabel={_t('بعد', 'in', 'in')}
+                onRollover={() => setTick((v) => v + 1)}
+              />
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
             </span>
           </span>
@@ -478,7 +526,7 @@ export const PrayerHomeCard: React.FC = () => {
         </span>
       </button>
       {expanded && (
-        <ul dir="rtl" className="relative mx-3 mb-3 space-y-1 rounded-2xl border border-white/30 bg-black/25 p-2">
+        <ul dir="rtl" className="relative z-10 mx-3 mb-3 space-y-1 rounded-2xl border border-white/30 bg-black/25 p-2">
           <li className="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs tabular-nums border-b border-white/20">
             <span className="font-black">{weatherText}</span>
             {weather && (
@@ -522,7 +570,7 @@ export const PrayerHomeCard: React.FC = () => {
                 >
                   <span className="w-6 shrink-0" aria-hidden="true" />
                   <span className="flex-1 min-w-0 truncate">{p.labelAr}</span>
-                  <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(p.time)}</span>
+                  <span className="shrink-0 tabular-nums whitespace-nowrap">{formatPrayerTimeAr(p.time)}</span>
                 </li>
               );
             }
@@ -579,7 +627,7 @@ export const PrayerHomeCard: React.FC = () => {
                       {prayedState === 2 ? ` · ${_t('متأخرة', 'late', 'verspätet')}` : ''}
                     </span>
                   )}
-                  <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(p.time)}</span>
+                  <span className="shrink-0 tabular-nums whitespace-nowrap">{formatPrayerTimeAr(p.time)}</span>
                 </button>
               </li>
             );
@@ -590,7 +638,7 @@ export const PrayerHomeCard: React.FC = () => {
             <li className="flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-xl text-sm bg-white/25 font-black">
               <span className="w-6 shrink-0" aria-hidden="true" />
               <span className="flex-1 min-w-0 truncate">{next.labelAr} ({_t('بكرة', 'tomorrow', 'morgen')})</span>
-              <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(next.time)}</span>
+              <span className="shrink-0 tabular-nums whitespace-nowrap">{formatPrayerTimeAr(next.time)}</span>
             </li>
           )}
           {raceSaveFailedDay === raceDayKey && !raceStorageHealthy() && (

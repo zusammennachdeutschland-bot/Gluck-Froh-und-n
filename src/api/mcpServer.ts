@@ -3025,6 +3025,13 @@ function redactLiveLinksFromText(value: string): string {
     // as did URL userinfo credentials (postgres://user:pass@host) and
     // Discord/Slack webhook URLs, whose path IS the credential.
     [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[token-redacted]'],
+    // Real-scenario 2026-12-22: a bare/spaced IBAN in a note leaked —
+    // the IBAN label pattern ate only the first group (EG38) and left
+    // the rest reconstructable, and "حسابي EG38…" leaked whole. An
+    // InstaPay handle (name@instapay) is a payment destination too.
+    [/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b/g,
+      (m) => { const s = m.replace(/ /g, ''); return s.length >= 15 && s.length <= 34 ? '[token-redacted]' : m; }],
+    [/\b[A-Za-z0-9._%+-]+@instapay\b/gi, '[token-redacted]'],
     // R23R15: empty-user userinfo (redis://:pass@host) — the
     // username group demanded a character, so the password leaked.
     [/\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@\"']*:[^\s/@\"']+@/gi, '[token-redacted]@'],

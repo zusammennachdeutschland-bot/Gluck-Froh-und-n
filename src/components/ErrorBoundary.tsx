@@ -26,15 +26,17 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+  repairFailed: string | null;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
   state: State = {
     hasError: false,
-    error: null
+    error: null,
+    repairFailed: null
   };
 
-  static getDerivedStateFromError(error: Error): State {
+  static getDerivedStateFromError(error: Error): Partial<State> {
     return { hasError: true, error };
   }
 
@@ -53,6 +55,30 @@ export class ErrorBoundary extends React.Component<Props, State> {
   // initial (home) view, because the app does not restore the view from
   // storage. (Reload does the same by definition; Home just says so.)
   handleGoHome = (): void => {
+    window.location.reload();
+  };
+
+  // Area 9 (2026-12-22): this screen's only escapes were Reload/Home
+  // (the same reload — a deterministic render crash loops straight
+  // back here) and erase-all-data. The App load-error screen already
+  // had a repair path; the render-crash screen (the 2026-12-20
+  // class) did not, despite its text promising one. Repair mirrors
+  // it: emergency backup FIRST (refused without one, so stored data
+  // is never overwritten unrecoverably), then a one-shot session
+  // flag tells the loader to mount clean data once. Stored data is
+  // not deleted; the backup restores from the Backup Center.
+  handleRepair = async (): Promise<void> => {
+    const backup = await saveEmergencyBackup();
+    if (!backup.saved) {
+      this.setState({ repairFailed: eb('تعذّر حفظ نسخة الطوارئ الاحتياطية — تم إيقاف الإصلاح حتى لا تضيع البيانات. حرّر مساحة ثم حاول مرة أخرى.', 'The emergency backup could not be saved — repair stopped so no data is lost. Free some space and try again.', 'Notfall-Backup konnte nicht gespeichert werden — Reparatur gestoppt, damit keine Daten verloren gehen. Speicher freigeben und erneut versuchen.') });
+      return;
+    }
+    try {
+      sessionStorage.setItem('dl_repair_empty_once_v1', '1');
+    } catch {
+      this.setState({ repairFailed: eb('تعذّر بدء الإصلاح على هذا الجهاز. جرّب إعادة التحميل.', 'Repair could not start on this device. Try reloading.', 'Reparatur konnte auf diesem Gerät nicht starten. Bitte neu laden.') });
+      return;
+    }
     window.location.reload();
   };
 
@@ -125,6 +151,18 @@ export class ErrorBoundary extends React.Component<Props, State> {
                 <span>{eb('إعادة التحميل', 'Reload', 'Neu laden')}</span>
               </button>
             </div>
+
+            <button
+              onClick={this.handleRepair}
+              className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 shadow-md"
+            >
+              <Wrench className="w-4 h-4" />
+              <span>{eb('إصلاح وترميم البيانات والمتابعة', 'Repair data & continue', 'Daten reparieren & weiter')}</span>
+            </button>
+
+            {this.state.repairFailed && (
+              <p className="text-xs text-rose-300 leading-relaxed">{this.state.repairFailed}</p>
+            )}
 
             <button
               onClick={this.handleClearData}

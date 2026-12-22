@@ -654,6 +654,15 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             'Bitte registrieren Sie den SHA-1-Fingerabdruck in Firebase oder melden Sie sich unten per E-Mail an.'
           )
         });
+      } else if (!isNative && (code === 'auth/popup-blocked' || msg.includes('popup-blocked'))) {
+        setFeedbackMsg({
+          type: 'error',
+          text: _t(
+            'المتصفح منع نافذة تسجيل الدخول من Google. اسمح بالنوافذ المنبثقة للموقع ده وحاول تاني، أو سجّل بالبريد وكلمة المرور السحابية بالأسفل.',
+            'The browser blocked the Google sign-in popup. Allow popups for this site and try again, or sign in below with your Cloud Email & Password.',
+            'Der Browser hat das Google-Anmeldefenster blockiert. Popups für diese Seite erlauben oder unten per E-Mail anmelden.'
+          )
+        });
       } else if (code === 'auth/network-request-failed' || msg.toLowerCase().includes('network')) {
         setFeedbackMsg({
           type: 'error',

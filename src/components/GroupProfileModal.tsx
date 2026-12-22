@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { studentBelongsToGroup, normalizeExtraGroupIds } from '../utils/studentGroups';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useApp } from '../context/AppContext';
@@ -64,13 +65,14 @@ const chrono26 = (a: any, b: any): number => {
 };
 
 export function selectGroupProfileMembers(students: any[], groupId: unknown): any[] {
+  // Two-groups: extra membership counts as membership.
   return dedupe26((students || []).filter(s =>
-    isLive26(s) && trimId26(s.groupId) === trimId26(groupId)));
+    isLive26(s) && studentBelongsToGroup(s, groupId)));
 }
 
 export function selectAvailableExistingStudents(students: any[], groupId: unknown): any[] {
   return dedupe26((students || []).filter(s =>
-    isLive26(s) && trimId26(s.groupId) !== trimId26(groupId)));
+    isLive26(s) && !studentBelongsToGroup(s, groupId)));
 }
 
 export function groupHasLiveStudentNamed(students: any[], groupId: unknown, name: unknown): boolean {
@@ -378,9 +380,17 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     const student = students.find(s => trimId26(s.id) === trimId26(studentId) && isLive26(s));
     if (!student) return;
 
-    // P2-3: moveStudent refuses a duplicate name in this group —
-    // only toast success when it actually moved.
-    if (!moveStudent(studentId, group.id)) return; // S8-77
+    // Two-groups (2026-12-22): a student whose primary group is
+    // elsewhere is ADDED here as an extra group — adding must not
+    // steal them from their first group. Ungrouped students move
+    // (this becomes their primary). P2-3 duplicate guard runs inside
+    // updateStudent/moveStudent; only toast on real success.
+    if (trimId26(student.groupId) && trimId26(student.groupId) !== trimId26(group.id)) {
+      const ok = updateStudent(studentId, {
+        extraGroupIds: normalizeExtraGroupIds([...(student.extraGroupIds || []), group.id], student.groupId),
+      });
+      if (!ok) return;
+    } else if (!moveStudent(studentId, group.id)) return; // S8-77
     showStudentActionSuccess(_t(`تم ضم الطالب ${student.name} إلى المجموعة!`, `Student ${student.name} assigned to group!`, `Schüler ${student.name} zugewiesen!`), 3000);
     /* confetti removed */
   };
@@ -388,11 +398,21 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   const handleRemoveStudentFromGroup = async (studentId: string, studentName: string) => {
     if (refuseArchivedGroup()) return;
     if (await inAppConfirm(_t(
-      `هل أنت متأكد من إزالة ${studentName} من هذه المجموعة؟\n(سيبقى الطالب محفوظاً في بيانات البرنامج كطالب بدون مجموعة)`,
+      `هل أنت متأكد من إزالة ${studentName} من هذه المجموعة؟\n(سيبقى الطالب محفوظاً في بيانات البرنامج، ولو عنده مجموعة تانية هيفضل فيها)`,
       `Are you sure you want to remove ${studentName} from this group? (Student will remain in the app as unassigned)`,
       `Möchten Sie ${studentName} aus dieser Gruppe entfernen?`
     ))) {
-      if (!moveStudent(studentId, '')) return; // S8-77/S8-78; refusal toasted by context
+      // Two-groups: removing from an EXTRA group only drops that
+      // membership; removing the PRIMARY promotes the first extra
+      // group to primary so the student keeps their other group.
+      const member = students.find(s => trimId26(s.id) === trimId26(studentId));
+      const extras = normalizeExtraGroupIds(member?.extraGroupIds, member?.groupId);
+      if (member && trimId26(member.groupId) !== trimId26(group.id)) {
+        if (!updateStudent(studentId, { extraGroupIds: extras.filter(id => trimId26(id) !== trimId26(group.id)) })) return;
+      } else if (member && extras.length) {
+        if (!moveStudent(studentId, extras[0])) return;
+        updateStudent(studentId, { extraGroupIds: extras.slice(1) });
+      } else if (!moveStudent(studentId, '')) return; // S8-77/S8-78; refusal toasted by context
       showStudentActionSuccess(_t(`تمت إزالة ${studentName} من المجموعة.`, `${studentName} removed from group.`, `${studentName} entfernt.`), 2500);
     }
   };
