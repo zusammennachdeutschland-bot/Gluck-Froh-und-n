@@ -913,6 +913,7 @@ export function validateAndParseLernstudioJson(
     let droppedDuplicateItems = 0;
     let droppedCustomExercises = 0;
     let swappedFieldItems = 0;
+    let articleContradictionItems = 0;
     // S7-57: duplicate pasted ids are reminted — shared ids break React
     // keys, distractor filtering and answered-question tracking.
     const seenItemIds = new Set<string>();
@@ -979,6 +980,13 @@ export function validateAndParseLernstudioJson(
         // carry no article.
         const prefixMatch = german.match(/^(der|die|das)\s+/i);
         if (prefixMatch) {
+          // Real 2026-12-22: model wrote "die Hund" with article:'der'
+          // — printed article won silently, so a wrong article taught
+          // with no flag in the editable draft. Count it for a warning.
+          if (['der', 'die', 'das'].includes(rawArticle)
+            && rawArticle !== prefixMatch[1].toLowerCase()) {
+            articleContradictionItems++;
+          }
           article = prefixMatch[1].toLowerCase() as 'der' | 'die' | 'das';
           if (wordType === 'verb' || wordType === 'adjective') wordType = 'noun';
         } else if (wordType && wordType !== 'noun') {
@@ -1200,6 +1208,25 @@ export function validateAndParseLernstudioJson(
     const level: LernstudioLevel = clampLernstudioLevel(parsed.level);
     const difficulty: LernstudioDifficulty = canonDifficulty(parsed.difficulty);
     const { series, edition } = sanitizeSeriesEdition(parsed.series, parsed.edition);
+    // Real 2026-12-22: an unknown series ('menschen' from an old
+    // export) or a non-stage edition ('Band 2' for Dabei) was dropped
+    // silently — the set landed in the general folder / no stage with
+    // no flag. Warn so the teacher picks the folder before saving.
+    if (typeof parsed.series === 'string' && parsed.series.trim()
+      && series === 'general'
+      && parsed.series.trim().toLowerCase().replace(/[\s-]+/g, '_') !== 'general') {
+      warnings.push(
+        `الكتاب المذكور في الكود («${capStr(parsed.series, 50)}») مش من كتب البرنامج — المجموعة هتتحط في المنهج العام، اختار الكتاب الصح قبل الحفظ.`
+      );
+    }
+    if ((typeof parsed.edition === 'string' && parsed.edition.trim())
+      || (typeof parsed.edition === 'number' && Number.isFinite(parsed.edition))) {
+      if (!edition) {
+        warnings.push(
+          `المرحلة المذكورة في الكود («${capStr(parsed.edition, 50)}») مش مرحلة في الكتاب ده — تم تجاهلها، اختار المرحلة الصح قبل الحفظ.`
+        );
+      }
+    }
 
     const grammarContentRaw = parsed.grammarContent
       ? normalizeGrammarContent(parsed.grammarContent, title, topic, 'teacher_created')
@@ -1222,6 +1249,8 @@ export function validateAndParseLernstudioJson(
       warnings.push(`تم تخطي ${droppedDuplicateItems} كلمة مكررة بالضبط ولم تُستورد مرة تانية.`);
     if (swappedFieldItems > 0)
       warnings.push(`فيه ${swappedFieldItems} كلمة كانت الألماني والعربي فيها متبدلين — تم تبديلهم، راجعهم قبل الحفظ.`);
+    if (articleContradictionItems > 0)
+      warnings.push(`فيه ${articleContradictionItems} كلمة الأرتيكل المكتوب قدامها مختلف عن حقل الأرتيكل — اتاخد المكتوب قدام الكلمة، راجعهم قبل الحفظ.`);
     if (droppedCustomExercises > 0)
       warnings.push(`تم تخطي ${droppedCustomExercises} تمرين إضافي ناقص (بدون سؤال أو بدون إجابة صحيحة) ولم يُستورد.`);
     // FIX165 #10: grammar sub-collections dropped by normalization

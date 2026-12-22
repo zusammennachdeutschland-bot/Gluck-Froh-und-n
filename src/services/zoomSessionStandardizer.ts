@@ -131,7 +131,33 @@ export function toRRuleByDay(dayInput: string | number): string {
 /**
  * Normalizes any time string (including 12h AM/PM or Arabic ص/م) to strict 24-hour `HH:mm`.
  */
+// Perf 2026-12-22: this parser builds large word-numeral dictionaries
+// and runs many regex folds on EVERY call, and the projector/portal
+// call it per lesson/session (CPU profile: ~52% of a 180-day
+// projection, ~32% of one portal snapshot). Canonical stored times
+// take a fast path; other spellings are cached by raw input+fallback
+// (bounded, cleared whole when full). Semantics unchanged: invalid
+// canonical ranges still delegate to the slow parser/fallback.
+const normalize24HourTimeCache = new Map<string, string>();
 export function normalize24HourTime(timeInput?: string | null, fallback = '17:00'): string {
+  const raw = foldDigits41(String(timeInput || '')).trim();
+  const canonical = /^(\d{1,2}):(\d{1,2})$/.exec(raw);
+  if (canonical) {
+    const hour = Number(canonical[1]);
+    const minute = Number(canonical[2]);
+    if (hour <= 23 && minute <= 59) {
+      return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    }
+  }
+  const key = `${fallback}\u0000${String(timeInput ?? '')}`;
+  const hit = normalize24HourTimeCache.get(key);
+  if (hit !== undefined) return hit;
+  const out = normalize24HourTimeSlow(timeInput, fallback);
+  if (normalize24HourTimeCache.size >= 512) normalize24HourTimeCache.clear();
+  normalize24HourTimeCache.set(key, out);
+  return out;
+}
+function normalize24HourTimeSlow(timeInput?: string | null, fallback = '17:00'): string {
   // Round14: Arabic-Indic digits ('٧:٣٠ م') and single-digit minutes
   // ('7:5') fell back to 17:00, silently moving the lesson; a junk
   // fallback ('99:99') was returned verbatim as the meeting time.

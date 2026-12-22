@@ -43,7 +43,7 @@ check('heal: teacher delete / tombstone / purge never resurrect; Judy pre-audit 
   assert.equal(findMissingStandingLessons([group], [], { today, horizonDays: 0, automaticDeletedIds: new Set([slotId]), teacherDeletedIds: new Set([slotId]) }).length, 0);
   // Caller wiring: audit chain awaited, latest-reason split, teacher set passed.
   assert.ok(app.includes('await lessonDeletionAuditChainRef.current'), 'heal awaits audit chain');
-  assert.ok(app.includes("reason.startsWith('teacher-')"), 'teacher reasons split out');
+  assert.ok(app.includes('classifyLessonDeletionAudit(auditRaw)'), 'deliberate reasons split out (2026-12-22: incl. group-deleted/archived sweeps)');
   assert.ok(app.includes('automaticDeletedIds, teacherDeletedIds'), 'teacher set passed to heal');
 });
 

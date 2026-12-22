@@ -20,9 +20,9 @@ assert.ok(settings.includes('max-w-[72px] sm:max-w-[110px]'), 'meta cap 72px mob
 // M10-3: About contact buttons wrap at 320px.
 assert.ok(settings.includes('flex flex-wrap items-center gap-2 w-full sm:w-auto justify-center'),
   'dev contact row wraps');
-// M10-4: short subpages no half-empty card on mobile.
-assert.ok(settings.includes('lg:min-h-[55vh]') && !settings.includes('p-3.5 sm:p-5 min-h-[55vh]'),
-  'min-height desktop only');
+// M10-4 superseded 2026-12-22 (live-browser): lg:min-h-[55vh] made
+// short desktop subpages/overview half-blank — removed entirely.
+assert.ok(!settings.includes('min-h-[55vh]'), 'no forced half-blank settings pane');
 
 // M11 P2: LTR names not head-truncated in RTL.
 const cert = src('components/certificates/CertificateCenter.tsx');

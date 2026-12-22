@@ -93,7 +93,7 @@ assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,purgedL
 assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,purgedLessonIds:new Set([deletedJudy.id]),automaticDeletedIds:new Set([deletedJudy.id])}).length,0,'purge beats automatic evidence');
 assert.equal(findMissingStandingLessons([judy22],[deletedJudy],{today,horizonDays:0,teacherDeletedIds:new Set([deletedJudy.id])}).length,0,'teacher delete never restores');
 const appSrc=readFileSync(new URL('../context/AppContext.tsx',import.meta.url),'utf8');
-assert.ok(appSrc.includes('findMissingStandingLessons(groups, prev'),'refresh scans standing slots');
+assert.ok(appSrc.includes('findMissingStandingLessons(latestGroups, prev'),'refresh scans standing slots of latest groups (2026-12-22: not the pre-delete closure)');
 assert.ok(appSrc.includes("'pull-refresh-restored'"),'restore audited');
 const zoomSrc=readFileSync(new URL('../services/zoomService.ts',import.meta.url),'utf8');
 assert.ok(/cloud recording is not available/i.test(zoomSrc)&&zoomSrc.includes('delete body.autoRecording'),'zoom resync retries without cloud recording');

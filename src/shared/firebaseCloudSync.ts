@@ -956,16 +956,15 @@ async function executeGoogleSignInInternal(): Promise<User | null> {
     }
   }
 
-  // 2. WEB & ELECTRON DESKTOP: Prefer durable IndexedDB persistence (fallback to localStorage)
-  try {
-    await setPersistence(auth, indexedDBLocalPersistence);
-  } catch {
-    try {
-      await setPersistence(auth, browserLocalPersistence);
-    } catch {
-      // Ignore persistence fallback errors
-    }
-  }
+  // 2. WEB & ELECTRON DESKTOP: durable IndexedDB persistence is set at
+  // module init (after authStateReady, above). Do NOT await
+  // setPersistence here: the await breaks the click's transient
+  // activation, Chrome blocks the Google popup (auth/popup-blocked,
+  // no window ever appears — live-browser finding 2026-12-22).
+  // Kick it off unawaited so the preference still lands, then open
+  // the popup synchronously inside the user gesture.
+  void setPersistence(auth, indexedDBLocalPersistence).catch(() =>
+    setPersistence(auth, browserLocalPersistence).catch(() => {}));
 
   try {
     if (firebaseAuthTestOverrides?.signInWithPopup) {

@@ -10,7 +10,7 @@ import {
   nativeAlarmScheduleCovers, nativeAlarmScheduleGeneration,
   rememberNativeAlarmSchedule,
 } from '../services/worship/adhanNative';
-import { formatCountdownMinutes } from '../services/worship/prayerTimes';
+import { formatCountdown, formatCountdownMinutes } from '../services/worship/prayerTimes';
 import {
   SURAHS, fetchAyah, fetchSurahAyahs,
 } from '../services/worship/quranService';
@@ -210,7 +210,13 @@ await check('P3-7 countdown label is minute-granularity', () => {
   assert.equal(formatCountdownMinutes(179_000), formatCountdownMinutes(121_000));
   const card = read('src/components/PrayerHomeCard.tsx');
   assert.ok(card.includes('formatCountdownMinutes(next.msUntil)'));
-  assert.ok(card.includes('{formatCountdown(next.msUntil)}'),
+  // Perf 2026-12-22: visual seconds live in the isolated per-second
+  // PrayerCountdownText child; formatCountdown (no `short`) is HH:MM:SS.
+  assert.equal(formatCountdown(3_661_000), '01:01:01');
+  assert.equal(formatCountdown(61_000), '00:01:01');
+  assert.ok(card.includes('<PrayerCountdownText'));
+  assert.ok(card.includes('targetMs={next.time.getTime()}'));
+  assert.ok(card.includes('{formatCountdown(Math.max(0, targetMs - Date.now()))}'),
     'visual countdown keeps seconds');
 });
 

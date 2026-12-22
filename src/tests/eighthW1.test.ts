@@ -163,7 +163,10 @@ check('S8-106 import merges notifications and rolls back tracked writes', () => 
 
 // S8-107 hooks
 check('S8-107 hook race guards', () => {
-  has(read('src/hooks/useDlSyncState.ts'), 'setSyncState(state || null);', 'clears stale');
+  // Perf updater: missing state still clears (next=null), identity is
+  // kept only when the whole metadata is unchanged.
+  has(read('src/hooks/useDlSyncState.ts'), 'const next = state || null;', 'clears stale');
+  has(read('src/hooks/useDlSyncState.ts'), 'JSON.stringify(prev) === JSON.stringify(next)', 'identity only on identical metadata');
   has(read('src/hooks/useParentPortalTokens.ts'), 'refreshSeqRef', 'token sequence');
   has(read('src/hooks/useAutomatedDailyBackup.ts'), 'backupInFlightRef', 'backup in-flight');
 });

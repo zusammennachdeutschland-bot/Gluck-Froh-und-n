@@ -153,7 +153,9 @@ assert.ok(robotSrc.includes('BOODY_PEEK_HANDS_IMG')&&cssSrc.includes('.boody-han
 assert.ok(robotSrc.includes('BOODY_PEEK_IMG')&&robotSrc.includes('both hands leaning/gripping'),'peek asset present');
 assert.ok(navSrc.includes("'--gluck-dock-edge-x'")&&navSrc.includes("'--gluck-dock-progress'"),'dock publishes edge-x + progress for peek ride/lean');
 assert.ok(cssSrc.includes('.boody-peek-lean')&&cssSrc.includes('--gluck-dock-progress'),'peek lean follows dock shrink');
-assert.ok((viewSrc.match(/max\(calc\(4% \+ 26px\), calc\(50% - 218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
+// Body layer is a Tailwind arbitrary value (underscores for spaces),
+// hands layer an inline style (real spaces) — same inset either way.
+assert.ok((viewSrc.match(/max\(calc\(4%[\s_]\+[\s_]26px\),\s?calc\(50%[\s_]?-[\s_]218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
 assert.ok((viewSrc.match(/w-\[52px\] h-\[76px\]/g)||[]).length===2&&!viewSrc.includes('w-[60px] h-[88px]'),'peek Boody shrunk a bit more (52x76, was 60x88) on both layers, hands stay aligned');
 assert.ok(!viewSrc.includes('justify-center [&>span]:w-full')&&viewSrc.includes('boody-badge-pulse absolute'),'float button must not stretch direct span children: badge is one, it covered Boody as a green arch (2026-12-20)');
 console.log('aiAssistant peek-behind-dock ok');

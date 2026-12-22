@@ -1095,6 +1095,10 @@ export interface Student extends SyncableRecord {
   certificateName?: string; // Transliterated/custom name used on certificates (e.g. "Rital Tarek" for "ريتال طارق")
   gender?: 'male' | 'female';
   groupId: string;
+  /** Additional groups the student also attends (2026-12-22).
+   *  `groupId` stays the primary group (money/cycle/portal);
+   *  membership = primary + these. Never contains groupId itself. */
+  extraGroupIds?: string[];
   archivedGroupId?: string;
   /** Review20 pass11: set only when a GROUP archive took this student
    *  (with the group's archivedBatchAt). Individual archive clears it,
@@ -1653,6 +1657,10 @@ export interface PaymentRecord extends SyncableRecord {
   status: PaymentStatus;
   paymentType?: 'lesson_fee' | 'package_bundle' | 'advance_payment' | 'refund' | 'adjustment' | 'exemption';
   financeAccountId?: string;
+  /** One cash receipt split across records (advance FIFO) shares
+   * this id; gains count it as one payment (sandbox 2026-12-22). */
+  collectionId?: string;
+  paymentHistory?: Array<{ date: string; amount: number; collectionId?: string }>;
   paymentMethod?: string; // Kept for legacy
   lessonsIncluded?: string[];
   notes?: string;
@@ -1915,6 +1923,10 @@ export interface GrainMatchEvidence {
   durationMinutesLesson: number;
   durationDiffMinutes: number;
   secondaryTitleMatched: boolean;
+  /** Exact standardized topic "{Weekday} - {HH:mm} - {Group}" matched THIS
+   * lesson's slot — the slot discriminator when two same-group lessons
+   * share one Zoom link (regular + same-evening makeup). */
+  standardizedTopicMatched?: boolean;
   secondaryParticipantsMatchedCount: number;
   matchedStudentIds?: string[];
   matchedGroupId?: string;

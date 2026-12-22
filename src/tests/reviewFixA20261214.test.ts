@@ -96,7 +96,11 @@ check('#2: missing-session fill never bills scheduled/cancelled/absent lessons',
   const cycles = calculateDuePaymentCycles([student], [group], lessons, []);
   assert.equal(cycles.length, 1);
   assert.deepEqual(cycles[0].lessonIds, ['l4'], 'only the real completed lesson is billed');
-  assert.equal(cycles[0].lessonDates.length, 4, 'virtual slots still label the cycle');
+  // 2026-12-22: the absent session-3 slot holds its cycle position
+  // but is never listed in the due notice, so the labels are the two
+  // virtual fills + session 4 (was 4 when absent was virtual-filled).
+  assert.equal(cycles[0].lessonDates.length, 3, 'virtual slots label the cycle, absent slot unlisted');
+  assert.ok(!cycles[0].lessonDates.some(d => d.includes('Session 3/4')), 'absent session not listed');
 });
 
 // ------------------------------------------------------------------ #3

@@ -85,7 +85,12 @@ check('game setup: padded/cased mode+type resolve like canonical', () => {
   assert.equal(resolveEffectiveQuestionType(' Sentence_Builder ', 'grammar' as never), 'mixed');
   assert.equal(isQuestionTimerSupported(' Bridge_Builder '), true);
   assert.equal(getMinPlayableItemsForGame(' grammar ' as never, false), 1);
-  assert.equal(getMinPlayableItemsForGame('mixed', 'yes' as never), 4);
+  // Later rounds widened the flag reader to junk-typed truthy
+  // spellings ('yes'/نعم/true/1) like every other stored flag, so a
+  // mixed set with self-contained content keeps the 1-item minimum;
+  // a falsy spelling still needs the full 4 (victory rule).
+  assert.equal(getMinPlayableItemsForGame('mixed', 'yes' as never), 1);
+  assert.equal(getMinPlayableItemsForGame('mixed', 'no' as never), 4);
 });
 
 check('ultimate XO: closed board immutable, junk boards safe, padded decide', () => {

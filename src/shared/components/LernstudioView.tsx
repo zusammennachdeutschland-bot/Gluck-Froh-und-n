@@ -157,7 +157,27 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
 // distinct empty sets with the same title both stay visible.
 const normMeta = (v: unknown): string => String(v || '').normalize('NFC').trim().toLowerCase();
 
+// Perf 2026-12-22: the dedup key fingerprints every word (and hashes
+// image data URLs) and was recomputed for all ~378 sets on every
+// search keystroke. Cache per set object identity + teacher (sets are
+// replaced immutably on edit, so a changed set is a new object).
+const libraryDedupKeyCache = new WeakMap<object, Map<string, string>>();
 export function getLibraryDedupKey(
+  set: Partial<LernstudioSet> | null | undefined,
+  effectiveTeacher: string
+): string {
+  if (set && typeof set === 'object') {
+    let byTeacher = libraryDedupKeyCache.get(set);
+    const hit = byTeacher?.get(effectiveTeacher || '');
+    if (hit !== undefined) return hit;
+    const out = getLibraryDedupKeyRaw(set, effectiveTeacher);
+    if (!byTeacher) { byTeacher = new Map(); libraryDedupKeyCache.set(set, byTeacher); }
+    byTeacher.set(effectiveTeacher || '', out);
+    return out;
+  }
+  return getLibraryDedupKeyRaw(set, effectiveTeacher);
+}
+function getLibraryDedupKeyRaw(
   set: Partial<LernstudioSet> | null | undefined,
   effectiveTeacher: string
 ): string {

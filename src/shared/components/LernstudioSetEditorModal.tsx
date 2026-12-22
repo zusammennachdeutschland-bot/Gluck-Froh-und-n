@@ -32,7 +32,7 @@ import {
 import { GrammarPageImagesPanel } from './GrammarPageImagesPanel';
 import { SERIES_LIST, SERIES_META, sanitizeSeriesEdition, type SeriesId } from '../seriesMeta';
 import { inAppConfirm } from '../inAppDialog';
-import { filterSelectableGroups, isSelectableGroup } from '../../utils/lessonUtils';
+import { filterSelectableGroups, isSelectableGroup, resolveGroupOptionLabel } from '../../utils/lessonUtils';
 import { AlertCircle, AlertTriangle, BookOpen, Plus, Save, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 
 interface Props {
@@ -1175,7 +1175,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                 <option value="">{isRtl ? 'بدون ربط (مستقلة)' : 'None (Independent)'}</option>
                 {selectableGroups.map((g) => (
                   <option key={g.id} value={g.id}>
-                    {g.name} ({g.grade})
+                    {resolveGroupOptionLabel(g, isRtl ? 'مجموعة بدون اسم' : 'Unnamed group')}
                   </option>
                 ))}
               </select>

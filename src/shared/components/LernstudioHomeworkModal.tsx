@@ -65,7 +65,7 @@ import {
   signInTeacherWithGoogle
 } from '../firebaseCloudSync';
 import { inAppConfirm, inAppToast } from '../inAppDialog';
-import { filterSelectableGroups, isSelectableGroup } from '../../utils/lessonUtils';
+import { filterSelectableGroups, isSelectableGroup, cleanSelectLabelName } from '../../utils/lessonUtils';
 import { parseRecordingStartMs } from '../recordingStartTime';
 import {
   ALL_VERBS,
@@ -2597,7 +2597,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           ).length;
                           return (
                             <option key={g.id} value={g.id}>
-                              🏫 {g.name} ({groupCount} طالب)
+                              🏫 {cleanSelectLabelName(g.name) || 'مجموعة بدون اسم'} ({groupCount} طالب)
                             </option>
                           );
                         })}
@@ -4095,7 +4095,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           <option value="open_only">🌍 مفتوح لأي اسم</option>
                           {groups.map((g) => (
                             <option key={g.id} value={g.id}>
-                              🏫 {g.name}
+                              🏫 {cleanSelectLabelName(g.name) || 'مجموعة بدون اسم'}
                             </option>
                           ))}
                         </select>

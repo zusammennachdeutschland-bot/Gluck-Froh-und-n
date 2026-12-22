@@ -1,6 +1,6 @@
 /**
  * Review 20 (build/config/electron): CSP must allow the Quran hosts and
- * the two inline pre-paint scripts (by exact sha256 hash, never
+ * the three inline pre-paint scripts (by exact sha256 hash, never
  * 'unsafe-inline'), Electron must not trust localhost when packaged and
  * must gate device permissions, APK/OTA asset pruning must not delete
  * referenced icons, the build number must not come from publish-ota's
@@ -34,10 +34,12 @@ check('CSP connect-src allows Quran text API, media-src allows ayah audio CDN', 
   assert.ok(directive('media-src').includes('https://cdn.islamic.network'));
 });
 
-check('CSP script-src carries exact sha256 hashes of both inline index.html scripts', () => {
+check('CSP script-src carries exact sha256 hashes of all inline index.html scripts', () => {
   const html = read('index.html');
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-  assert.equal(inline.length, 2, 'expected the zoom + theme inline scripts');
+  // 2026-12-22 boot watchdog is the third inline script; the loop
+  // below hash-pins every one of them against script-src.
+  assert.equal(inline.length, 3, 'expected the zoom + theme + boot-watchdog inline scripts');
   for (const body of inline) {
     const hash = 'sha256-' + createHash('sha256').update(body).digest('base64');
     assert.ok(

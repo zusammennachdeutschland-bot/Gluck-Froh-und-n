@@ -183,7 +183,10 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   const home = read('src/components/PrayerHomeCard.tsx');
   assert.match(home, /getNextPrayer/);
   assert.match(home, /next\.labelAr/);
-  assert.match(home, /formatCountdown\(next\.msUntil\)/);
+  // Perf 2026-12-22: seconds tick in the isolated PrayerCountdownText
+  // child (target = next prayer instant), not the whole card.
+  assert.match(home, /<PrayerCountdownText\s+targetMs=\{next\.time\.getTime\(\)\}/);
+  assert.match(home, /formatCountdown\(Math\.max\(0, targetMs - Date\.now\(\)\)\)/);
   assert.match(home, /hijri\.formattedAr/);
   assert.match(home, /data-weather-scene=\{scene\}/); // v2 sky scene, not flat theme colour
   assert.match(home, /setActiveTab\('worship'\)/);

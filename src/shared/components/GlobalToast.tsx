@@ -78,13 +78,13 @@ export function GlobalToast({ msg }: { msg: string | null }) {
       aria-atomic="true"
       data-global-toast="true"
       className={shown
-        ? 'fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-[9999] pointer-events-none bg-slate-900/95 dark:bg-slate-100/95 text-white dark:text-slate-900 text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl border border-slate-700 dark:border-slate-300 flex items-center gap-2 animate-scale-up backdrop-blur-md max-w-[90vw] text-center'
+        ? 'fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] inset-x-4 mx-auto w-fit max-w-[min(92vw,36rem)] z-[9999] pointer-events-none bg-slate-900/95 dark:bg-slate-100/95 text-white dark:text-slate-900 text-xs font-bold px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700 dark:border-slate-300 flex items-center gap-2 animate-scale-up backdrop-blur-md text-center'
         : 'sr-only'}
     >
       {shown ? (
         <>
           <span className="w-2 h-2 rounded-full bg-primary shrink-0 animate-ping" aria-hidden="true" />
-          <span>{shown}</span>
+          <span className="min-w-0 break-words">{shown}</span>
         </>
       ) : null}
     </div>

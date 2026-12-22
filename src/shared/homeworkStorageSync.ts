@@ -552,6 +552,19 @@ export function getAuthorizedGroupStudentsForAssignment(
 
   const targetGroupId = hwCleanStr(hw?.groupId);
   const byId = new Map<string, AssignedStudentSnapshot>();
+  // Real-scenario 2026-12-22: a student archived AFTER the assignment
+  // was created stays in its assignedStudents snapshot (no gone marker
+  // on the entry) and remained authorized on every surface that knows
+  // the roster. Archived = does not exist: when a roster is supplied,
+  // its gone students lose authorization (same rule the follow-up
+  // roster already applied). No roster (student player) = snapshot
+  // stays authoritative, unchanged.
+  const goneRosterIds = new Set(
+    (Array.isArray(rosterStudents) ? rosterStudents : [])
+      .filter((st) => st && hwGone(st))
+      .map((st) => hwCleanStr(st.id))
+      .filter(Boolean)
+  );
 
   if (Array.isArray(hw?.assignedStudents)) {
     for (const raw of hw.assignedStudents) {
@@ -563,6 +576,7 @@ export function getAuthorizedGroupStudentsForAssignment(
       // (deleted/archived) is not authorized either.
       // R23 R28: deleted:'true' still authorised the snapshot entry.
       if (hwGone(raw)) continue;
+      if (goneRosterIds.has(cleanId)) continue;
       const rawGroupId = hwCleanStr(raw.groupId);
       if (rawGroupId && targetGroupId && rawGroupId !== targetGroupId) {
         continue;

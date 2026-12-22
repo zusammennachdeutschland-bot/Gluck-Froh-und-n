@@ -380,6 +380,17 @@ export function detectZoomRuntime(): ZoomRuntimeType {
  */
 export function redactZoomSecrets(input: unknown): string {
   const raw = typeof input === 'string' ? input : String((input as any)?.message || input || '');
+  // Perf (2026-12-22): same fast path as redactGrainSecrets — this
+  // runs on every string field of every synced/backed-up record and
+  // the chain is ~9 regexes with ~90 KB of label alternations.
+  // Every pattern needs a separator ([:=]), Bearer/Basic, a
+  // client_secret/passwort/kennwort label, or an Arabic secret
+  // label (كلمة/سر/مرور/باسورد/مفتاح/رمز); a plain name/date/id has
+  // none and cannot match. Trigger strings run the full chain.
+  if (/^[0-9+().\-/ :]+$/.test(raw)) return raw; // pure date/time/number: no label possible
+  if (!/[:=]|bearer|basic|secret|passwort|kennwort|كلمة|باسورد|سر|مرور|مفتاح|رمز/i.test(raw)) {
+    return raw;
+  }
   return raw
     // Review23 round6: bare `zak=…` (log line, JSON value) leaked —
     // only the ?zak=/&zak= URL shape was covered. Bearer tokens with

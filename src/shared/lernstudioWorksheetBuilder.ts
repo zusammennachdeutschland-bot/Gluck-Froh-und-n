@@ -1,5 +1,5 @@
 import { LernstudioSet, LernstudioItem, VerbConjugationForms } from '../types/lernstudio';
-import { WorksheetOptions } from './lernstudioPdfUtils';
+import type { WorksheetOptions } from './lernstudioPdfUtils'; // type-only: value import dragged jspdf/html2canvas into entry
 import { escapeHtml } from './securityUtils';
 import { isGenericTeacherName, TEACHER_BRAND_NAME } from '../utils/teacherUtils';
 import {
