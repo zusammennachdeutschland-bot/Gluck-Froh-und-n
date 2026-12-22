@@ -35,8 +35,50 @@ const MIGRATION_KEYS = [
  * isLegacyLanOnlyPeer (port > 0 was the only check) yet un-paired a
  * valid P2P peer in migrateLegacyPeerRecords (port === 0 required).
  * One normalization: a real TCP port, else 0 (P2P). */
+// R39: peer flags/stamps round-trip as 'نعم'/'false'/1 and ISO/seconds
+// stamps — raw truthiness un-paired valid peers, claimed stored tokens
+// that do not exist, and dedupe kept the stale peer row.
+const boolishPeer39 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  return undefined;
+};
+const peerStampMs39 = (v: unknown): number => {
+  const fold = (x: string) => x.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const asNum = (x: unknown): number | null =>
+    typeof x === 'number' && Number.isFinite(x) ? x
+    : typeof x === 'string' && /^\d+(\.\d+)?$/.test(fold(x.trim())) ? Number(fold(x.trim())) : null;
+  const raw = asNum(v);
+  if (raw !== null && raw > 0) return raw >= 1e9 && raw <= 4.2e9 ? raw * 1000 : raw;
+  if (typeof v === 'string' && v.trim()) {
+    const t = Date.parse(fold(v.trim()));
+    return Number.isFinite(t) && t > 0 ? t : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = asNum((v as any).seconds) ?? asNum((v as any)._seconds);
+    if (sec !== null && sec > 0) return sec * 1000;
+  }
+  return 0;
+};
+const isP2pMarker39 = (v: unknown): boolean => {
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  return ['p2p (webrtc)','p2p','p2p-webrtc','p2p_webrtc','webrtc'].includes(t); // R45
+};
 function normalizePeerPort(value: unknown): number {
-  const n = Number(value);
+  // R42: Number('٨٠٨٠')=NaN un-paired a LAN peer; Number(true)=1
+  // invented a port. Shape-aware, bool never a port.
+  const fold42 = (x: string) => x.normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) =>
+      String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const n = typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d+$/.test(fold42(value)) ? Number(fold42(value)) : NaN;
   return Number.isSafeInteger(n) && n > 0 && n <= 65535 ? n : 0;
 }
 
@@ -47,10 +89,10 @@ function dedupePeersByDeviceId(peers: PairedPeer[]): PairedPeer[] {
   const byId = new Map<string, PairedPeer>();
   const noId: PairedPeer[] = [];
   for (const peer of peers) {
-    const id = typeof peer.deviceId === 'string' ? peer.deviceId.trim() : '';
+    const id = typeof peer.deviceId === 'string' || typeof peer.deviceId === 'number' ? String(peer.deviceId).trim() : ''; // R45
     if (!id) { noId.push(peer); continue; }
     const existing = byId.get(id);
-    const stamp = (x: PairedPeer) => Number.isFinite(Number(x.lastSyncedTimestamp)) ? Number(x.lastSyncedTimestamp) : 0;
+    const stamp = (x: PairedPeer) => peerStampMs39(x.lastSyncedTimestamp); // R39
     if (!existing || stamp(peer) > stamp(existing)) byId.set(id, peer);
   }
   return [...byId.values(), ...noId];
@@ -58,7 +100,11 @@ function dedupePeersByDeviceId(peers: PairedPeer[]): PairedPeer[] {
 
 function isNumericIpv4(value?: string): boolean {
   if (!value) return false;
-  return /^(\d{1,3}\.){3}\d{1,3}$/.test(value.trim());
+  const folded45 = value.normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const parts45 = folded45.split('.');
+  return parts45.length === 4 && parts45.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255);
 }
 
 /**
@@ -67,13 +113,15 @@ function isNumericIpv4(value?: string): boolean {
  */
 export function isLegacyLanOnlyPeer(peer: PairedPeer | null | undefined): boolean {
   if (!peer) return true;
-  if (peer.requiresRePairing) return true;
+  if (boolishPeer39(peer.requiresRePairing) === true) return true; // R39 'false' string
 
-  const ip = String(peer.lastKnownIp || '').trim();
+  const ip = String(peer.lastKnownIp || '').normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))); // R45
   const port = normalizePeerPort(peer.port);
   if (port > 0) return true;
 
-  const isP2pMarker = ip === 'P2P (WebRTC)' || ip === 'P2P';
+  const isP2pMarker = isP2pMarker39(ip); // R39 padded/cased
   if (!isP2pMarker) {
     // Numeric PIN-as-IP, IPv4, or empty non-P2P host
     if (/^\d{6}$/.test(ip) || isNumericIpv4(ip) || ip.length > 0) {
@@ -101,6 +149,9 @@ export function sanitizeSyncStateForStorage(state: SyncStateMetadata): SyncState
         .filter((p) => p && typeof p === 'object')
         .map((p) => ({
           ...p,
+          deviceId: typeof p.deviceId === 'string' || typeof p.deviceId === 'number' ? String(p.deviceId).trim() : p.deviceId, // R45
+          ...(boolishPeer39(p.requiresRePairing) !== undefined
+            ? { requiresRePairing: boolishPeer39(p.requiresRePairing) } : {}),
           port: normalizePeerPort(p.port),
           // A non-string token object can never authenticate; do not
           // let it claim a stored token exists.
@@ -109,7 +160,8 @@ export function sanitizeSyncStateForStorage(state: SyncStateMetadata): SyncState
           pairingToken: typeof p.pairingToken === 'string' && p.pairingToken.trim()
             ? p.pairingToken.trim() : undefined,
           hasStoredAuthToken: Boolean(
-            (typeof p.pairingToken === 'string' && p.pairingToken.trim()) || p.hasStoredAuthToken
+            (typeof p.pairingToken === 'string' && p.pairingToken.trim())
+            || boolishPeer39(p.hasStoredAuthToken) === true // R39 'false' claimed token
           )
         })))
     : [];
@@ -172,14 +224,12 @@ function extractTimestamp(item: any): number {
 
   let timeValue: string | number | undefined;
 
+  // R42: Arabic/ISO/{seconds}/epoch-sec stamps read 0 and migrated
+  // records were stamped now, winning merges they should lose.
+  const stamp42 = peerStampMs39(item.updatedAt);
+  if (stamp42 > 0) return sane(stamp42);
   if (item.updatedAt) {
-    // R20-data15: numeric-string epoch ('1735689600000') through
-    // new Date() gave year 123 (negative, truthy) — parse as epoch.
-    if (typeof item.updatedAt === 'number') return sane(item.updatedAt);
-    const t = String(item.updatedAt).trim();
-    if (/^\d+(\.\d+)?$/.test(t)) return sane(Number(t));
-    const parsed = new Date(t).getTime();
-    return sane(parsed);
+    return 0;
   } else if (item.createdAt) {
     timeValue = item.createdAt;
   } else if (item.joinedDate) {
@@ -189,10 +239,9 @@ function extractTimestamp(item: any): number {
   }
 
   if (timeValue !== undefined) {
-    if (typeof timeValue === 'number') {
-      return sane(timeValue);
-    }
-    const parsed = new Date(timeValue).getTime();
+    const ms42 = peerStampMs39(timeValue); // R42 shape-aware
+    if (ms42 > 0) return sane(ms42);
+    const parsed = new Date(timeValue as any).getTime();
     if (!isNaN(parsed)) {
       return sane(parsed);
     }
@@ -279,9 +328,9 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
     // cleared hasStoredAuthToken on every boot migration.
     const hasToken =
       (typeof rawPeer.pairingToken === 'string' && rawPeer.pairingToken.trim().length > 0) ||
-      rawPeer.hasStoredAuthToken === true;
+      boolishPeer39(rawPeer.hasStoredAuthToken) === true; // R39 'نعم' tokenless
     const wasP2p =
-      (ip === 'P2P (WebRTC)' || ip === 'P2P' || rawPeer.legacyMigratedFrom === 'P2P (WebRTC)' || rawPeer.legacyMigratedFrom === 'P2P') &&
+      (isP2pMarker39(ip) || isP2pMarker39(rawPeer.legacyMigratedFrom)) && // R39 padded
       port === 0;
 
     if (wasP2p) {
@@ -292,7 +341,7 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
       // the dead pairing, auto-sync retried into the same rejection
       // forever, and the re-pair state never stuck. Only clear the
       // flag when no such rejection is recorded.
-      if (hasToken && rawPeer.requiresRePairing && rawPeer.lastErrorCode !== 'UNAUTHORIZED_DEVICE') {
+      if (hasToken && boolishPeer39(rawPeer.requiresRePairing) === true && rawPeer.lastErrorCode !== 'UNAUTHORIZED_DEVICE') {
         didChange = true;
         return {
           ...rawPeer,
@@ -302,7 +351,7 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
           requiresRePairing: false
         };
       }
-      if (!hasToken && !rawPeer.requiresRePairing) {
+      if (!hasToken && boolishPeer39(rawPeer.requiresRePairing) !== true) {
         didChange = true;
         return {
           ...rawPeer,
@@ -317,12 +366,12 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
         ...rawPeer,
         lastKnownIp: 'P2P (WebRTC)',
         port: 0,
-        hasStoredAuthToken: hasToken || Boolean(rawPeer.hasStoredAuthToken)
+        hasStoredAuthToken: hasToken || boolishPeer39(rawPeer.hasStoredAuthToken) === true
       };
     }
 
     // Legacy LAN-only peer or PIN-as-IP
-    if (!rawPeer.requiresRePairing || port > 0 || isNumericIpv4(ip) || /^\d{6}$/.test(ip)) {
+    if (boolishPeer39(rawPeer.requiresRePairing) !== true || port > 0 || isNumericIpv4(ip) || /^\d{6}$/.test(ip)) {
       didChange = true;
       return {
         ...rawPeer,

@@ -36,6 +36,8 @@ export interface ParseResult {
   };
 }
 
+// R45 helpers are below (foldQrDigits40/qrNum40/qrStampMs40, hoisted
+// function consts evaluated at call time).
 export function createPairingPayload(
   deviceId: string,
   deviceName: string,
@@ -46,13 +48,16 @@ export function createPairingPayload(
   // producing a QR that looked freshly issued.
   issuedAtMs: number = Date.now()
 ): string {
+  const version45 = qrNum40(version);
+  const ts45 = qrStampMs40(issuedAtMs);
   const data: QrPairingData = {
     app: 'glueck',
-    v: version,
-    deviceId: deviceId.trim(),
-    deviceName: deviceName.trim(),
-    pin: pin.replace(/\D/g, '').slice(0, 6),
-    ts: issuedAtMs
+    v: version45 !== null && Number.isSafeInteger(version45) && version45 > 0 && version45 <= 100
+      ? version45 : 2, // R45 Arabic/string version
+    deviceId: String(deviceId ?? '').trim(),
+    deviceName: String(deviceName ?? '').trim(),
+    pin: foldQrDigits40(String(pin ?? '')).replace(/\D/g, '').slice(0, 6), // R45 Arabic PIN stripped
+    ts: Number.isFinite(ts45) && ts45 > 0 ? ts45 : Date.now()
   };
   return JSON.stringify(data);
 }
@@ -65,13 +70,41 @@ export function isPairingTimestampExpired(
   maxAgeMs: number = PAIRING_PIN_TTL_MS,
   now: number = Date.now()
 ): boolean {
-  if (!Number.isFinite(timestamp) || timestamp <= 0) return true;
-  if (timestamp - now > PAIRING_QR_CLOCK_SKEW_MS) return true;
-  // Review23 round6: NaN/negative maxAge made every QR immortal
-  // (age > NaN is false); an invalid TTL is expired, never infinite.
-  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || !Number.isFinite(now)) return true;
-  return now - timestamp > maxAgeMs;
+  // R45: Arabic/string stamp, TTL and now read expired/invalid.
+  const ts45 = qrStampMs40(timestamp);
+  const max45 = qrNum40(maxAgeMs);
+  const now45 = qrStampMs40(now);
+  if (!Number.isFinite(ts45) || ts45 <= 0) return true;
+  if (!Number.isFinite(now45) || now45 <= 0) return true;
+  if (ts45 - now45 > PAIRING_QR_CLOCK_SKEW_MS) return true;
+  if (max45 === null || max45 < 0) return true;
+  return now45 - ts45 > max45;
 }
+
+
+// R40: pairing payload shapes from other keyboards/tools — Arabic/
+// fullwidth PIN digits rejected, ISO/seconds/{seconds} ts expired,
+// app ' Glueck ' foreign, version '٢' reset.
+const foldQrDigits40 = (s: string): string => s.normalize('NFKC')
+  .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+const qrNum40 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(foldQrDigits40(v.trim()))) return Number(foldQrDigits40(v.trim()));
+  return null;
+};
+const qrStampMs40 = (v: unknown): number => {
+  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? NaN
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  const direct = qrNum40(v);
+  if (direct !== null) return norm(direct);
+  if (typeof v === 'string' && v.trim()) return norm(Date.parse(foldQrDigits40(v.trim())));
+  if (v && typeof v === 'object') {
+    const sec = qrNum40((v as any).seconds) ?? qrNum40((v as any)._seconds);
+    if (sec !== null && sec > 0) return norm(sec * 1000);
+  }
+  return NaN;
+};
 
 export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS): ParseResult {
   if (!raw || typeof raw !== 'string') {
@@ -80,13 +113,13 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
 
   const trimmed = raw.trim();
 
-  if (/^\d{6}$/.test(trimmed)) {
+  if (/^\d{6}$/.test(foldQrDigits40(trimmed))) {
     return {
       valid: true,
       payload: {
         deviceId: '',
         deviceName: 'Companion Device',
-        pin: trimmed,
+        pin: foldQrDigits40(trimmed),
         version: 1,
         timestamp: Date.now()
       }
@@ -102,10 +135,10 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
     // Team7 2026-12-21: a foreign app's QR, or a mangled PIN
     // (letters around digits / 7 digits), must not pair — stripping
     // and truncating silently manufactured a valid-looking code.
-    if (parsed.app !== undefined && parsed.app !== 'glueck') {
+    if (parsed.app !== undefined && !(typeof parsed.app === 'string' && parsed.app.normalize('NFKC').trim().toLowerCase() === 'glueck')) { // R40
       return { valid: false, error: 'Unrecognized QR code format. Please scan an authentic pairing code.' };
     }
-    const rawPin = (parsed.pin ?? parsed.pairingPin ?? '').toString().trim();
+    const rawPin = foldQrDigits40((parsed.pin ?? parsed.pairingPin ?? '').toString().trim()); // R40
     const pin = /^\d{6}$/.test(rawPin) ? rawPin : '';
     if (!pin) {
       return { valid: false, error: 'Missing or invalid 6-digit security PIN in QR code' };
@@ -113,15 +146,16 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
 
     // Review23 round6: object ids stringified to "[object Object]"
     // and unbounded names/versions rode into pairing + storage.
-    const rawDeviceId = typeof parsed.deviceId === 'string' ? parsed.deviceId
-      : typeof parsed.id === 'string' ? parsed.id : '';
+    const rawDeviceId = typeof parsed.deviceId === 'string' || typeof parsed.deviceId === 'number'
+      ? String(parsed.deviceId)
+      : typeof parsed.id === 'string' || typeof parsed.id === 'number' ? String(parsed.id) : ''; // R45
     const deviceId = rawDeviceId.trim().slice(0, 128);
     const rawDeviceName = typeof parsed.deviceName === 'string' ? parsed.deviceName
       : typeof parsed.name === 'string' ? parsed.name : 'Companion Device';
     const deviceName = (rawDeviceName.trim() || 'Companion Device').slice(0, 80);
-    const rawVersion = Number(parsed.v || parsed.version || 2);
+    const rawVersion = qrNum40(parsed.v ?? parsed.version) ?? 2; // R40
     const version = Number.isSafeInteger(rawVersion) && rawVersion > 0 && rawVersion <= 100 ? rawVersion : 2;
-    const timestamp = Number(parsed.ts || parsed.timestamp);
+    const timestamp = qrStampMs40(parsed.ts ?? parsed.timestamp); // R40
     // R18-37: a future timestamp never expired (age stayed negative),
     // and a missing/invalid one defaulted to now. Both are expired;
     // small clock skew between the two devices is tolerated.
@@ -143,14 +177,14 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
     // behaviour the JSON path dropped (pin=1234567 or pin=abc123456
     // manufactured a valid code) and accepted any foreign URL that
     // merely contained pin=. Only our scheme + an exact 6-digit PIN.
-    if (trimmed.startsWith('glueck://')) {
+    if (/^glueck:\/\//i.test(trimmed.normalize('NFKC'))) { // R45 scheme case/fullwidth
       try {
-        const urlStr = trimmed.replace('glueck://', 'http://glueck/');
+        const urlStr = trimmed.normalize('NFKC').replace(/^glueck:\/\//i, 'http://glueck/');
         const url = new URL(urlStr);
-        const pin = (url.searchParams.get('pin') || '').trim();
+        const pin = foldQrDigits40((url.searchParams.get('pin') || '').trim()); // R40
         const deviceId = (url.searchParams.get('id') || url.searchParams.get('deviceId') || '').trim().slice(0, 128);
         const deviceName = ((url.searchParams.get('name') || 'Companion Device').trim() || 'Companion Device').slice(0, 80);
-        const ts = Number(url.searchParams.get('ts'));
+        const ts = qrStampMs40(url.searchParams.get('ts')); // R40
 
         if (/^\d{6}$/.test(pin)) {
           return {
@@ -191,8 +225,7 @@ export function createQrMatrix(text: string): boolean[][] {
 }
 
 export function generateQrSvg(text: string, size = 200): string {
-  // Round9: NaN/Infinity/negative size produced a broken NaN-viewBox
-  // svg instead of a scannable pairing code.
+  size = qrNum40(size) ?? 200; // R45 Arabic/string size
   if (!Number.isFinite(size) || size <= 0) size = 200;
   size = Math.min(2048, Math.max(32, Math.round(size)));
   let matrix: boolean[][];
@@ -235,13 +268,12 @@ export function canScanQrWithCamera(): boolean {
 }
 
 function isImageDataLike(source: any): source is { data: Uint8ClampedArray; width: number; height: number } {
-  return Boolean(
-    source &&
-      typeof source === 'object' &&
-      source.data instanceof Uint8ClampedArray &&
-      typeof source.width === 'number' &&
-      typeof source.height === 'number'
-  );
+  const w45 = qrNum40(source?.width); const h45 = qrNum40(source?.height); // R45
+  if (source && typeof source === 'object' && source.data instanceof Uint8ClampedArray
+    && w45 !== null && h45 !== null && w45 > 0 && h45 > 0) {
+    source.width = w45; source.height = h45; return true;
+  }
+  return false;
 }
 
 function isBlobLike(source: unknown): source is Blob {

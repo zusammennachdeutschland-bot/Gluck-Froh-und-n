@@ -86,15 +86,29 @@ export class PresenceService {
     // map without bound (ghost prune only runs inside a pulse).
     const cleanId = typeof deviceId === 'string' ? deviceId.trim().slice(0, 256) : '';
     if (!cleanId) return;
-    const cleanLatency = typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
-      ? Math.min(latencyMs, 10 * 60 * 1000) : undefined;
+    // R44: latency string/Arabic dropped; isOnline 'false' truthy.
+    const latRaw44: unknown = latencyMs; // R44: runtime may pass a string
+    const lat44 = typeof latencyMs === 'number' && Number.isFinite(latencyMs) ? latencyMs
+      : typeof latRaw44 === 'string' && /^\d+(\.\d+)?$/.test(latRaw44.normalize('NFKC').trim()
+          .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+            (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))))
+        ? Number(latRaw44.normalize('NFKC').trim()
+            .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+              (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))))
+        : null;
+    const cleanLatency = lat44 !== null && lat44 >= 0
+      ? Math.min(lat44, 10 * 60 * 1000) : undefined;
+    const online44 = isOnline === true || (isOnline as unknown) === 1 ||
+      (typeof isOnline === 'string' &&
+        ['true','yes','on','y','1','١','نعم'].includes(
+          (isOnline as string).normalize('NFKC').trim().toLowerCase()));
     const existing = this.activePresences.get(cleanId);
     if (existing) {
-      existing.isOnline = isOnline;
-      existing.lastHeartbeat = isOnline ? Date.now() : existing.lastHeartbeat;
+      existing.isOnline = online44;
+      existing.lastHeartbeat = online44 ? Date.now() : existing.lastHeartbeat;
       if (cleanLatency !== undefined) {
         existing.latencyMs = cleanLatency;
-      } else if (!isOnline) {
+      } else if (!online44) {
         existing.latencyMs = undefined;
       }
     } else {
@@ -102,8 +116,8 @@ export class PresenceService {
       this.activePresences.set(cleanId, {
         deviceId: cleanId,
         deviceName: 'Companion Device',
-        isOnline,
-        lastHeartbeat: isOnline ? Date.now() : 0,
+        isOnline: online44,
+        lastHeartbeat: online44 ? Date.now() : 0,
         latencyMs: cleanLatency
       });
     }

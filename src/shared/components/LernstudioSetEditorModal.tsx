@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { homeworkFlagValue } from '../homeworkStorageSync';
 import { DrillInPageShell } from './DrillInPageShell';
 import { escapeBelongsToOverlayOverPage } from '../backNavigation';
 import {
@@ -515,7 +516,8 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   );
   const [creatorTeacherName, setCreatorTeacherName] = useState(defaultCreatorName);
   const [description, setDescription] = useState(setToEdit?.description || '');
-  const [hasArticles, setHasArticles] = useState<boolean>(setToEdit?.hasArticles ?? true);
+  const [hasArticles, setHasArticles] = useState<boolean>(
+    homeworkFlagValue((setToEdit as any)?.hasArticles) !== false);
   // Raw pipe-separated text per exercise id: the controlled value used
   // to be options.join(' | ') re-parsed with split/trim/filter on every
   // keystroke, which ate the separator the teacher just typed, so a

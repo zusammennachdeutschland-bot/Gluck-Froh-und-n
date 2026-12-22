@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { isLiveActiveRecord, isDeletedRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
 import { DrillInPageShell } from './DrillInPageShell';
 import { useLocalToast } from '../useLocalToast';
 import { LernstudioSet } from '../../types/lernstudio';
@@ -40,6 +41,10 @@ import {
   getCurrentHomeworkOwnerEmail,
   migrateLegacyHomeworkForAccount,
   resolveAssignmentAudienceMode,
+  isHomeworkClosedLike,
+  homeworkFlagValue,
+  isHomeworkSubmissionCompleted,
+  isHomeworkSubmissionInProgress,
   resolveStageQuestionCount,
   calculateTotalHomeworkQuestions,
   setHomeworkAssignmentActiveStatus,
@@ -424,7 +429,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const activeSelectedGroupStudents = useMemo(() => {
     if (audienceMode !== 'group' || !selectedGroupId) return [];
     return students.filter(
-      (s) => !s.deleted && s.status !== 'archived' && (s as any).archived !== true && s.groupId === selectedGroupId
+      (s) => isLiveActiveRecord(s) && s.groupId === selectedGroupId
     );
   }, [audienceMode, selectedGroupId, students]);
 
@@ -634,7 +639,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       return;
     }
     const groupStudents = studentsRef.current.filter(
-      (s) => !s.deleted && s.status !== 'archived' && (s as any).archived !== true && s.groupId === selectedGroupId
+      (s) => isLiveActiveRecord(s) && s.groupId === selectedGroupId
     );
     if (groupStudents.length === 0) {
       setReviewWords([]);
@@ -831,7 +836,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         if (d) {
           setSelectedDetails(d);
           setDetailsNextCursor(d.nextCursor || null);
-          setDetailsHasMore(Boolean(d.hasMore));
+          setDetailsHasMore(homeworkFlagValue(d.hasMore) === true);
         }
       }
     } finally {
@@ -1553,7 +1558,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       const serverAssignment = confirmRes.cloudSynced
         ? null
         : await persistHomeworkAssignmentToServer(confirmRes.assignment).catch(() => null);
-      const isCloudSynced = Boolean(confirmRes.cloudSynced || serverAssignment?.id);
+      const isCloudSynced = homeworkFlagValue(confirmRes.cloudSynced) === true || !!serverAssignment?.id;
 
       const finalAssignment: HomeworkAssignment = {
         ...confirmRes.assignment,
@@ -1692,11 +1697,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       if (details) {
         setSelectedDetails(details);
         setDetailsNextCursor(details.nextCursor || null);
-        setDetailsHasMore(Boolean(details.hasMore));
-        // cloudSyncOk === false means the cloud did not answer (timeout /
+        setDetailsHasMore(homeworkFlagValue(details.hasMore) === true);
+        // cloudSyncOk false means the cloud did not answer (timeout /
         // offline): the numbers on screen are still the stale local ones.
         setDetailsSyncError(
-          details.cloudSyncOk === false ? 'تعذر جلب أحدث التسليمات — تحقق من الإنترنت ثم أعد المحاولة' : null
+          homeworkFlagValue(details.cloudSyncOk) === false ? 'تعذر جلب أحدث التسليمات — تحقق من الإنترنت ثم أعد المحاولة' : null
         );
       }
     } finally {
@@ -1718,9 +1723,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       if (details) {
         setSelectedDetails(details);
         setDetailsNextCursor(details.nextCursor || null);
-        setDetailsHasMore(Boolean(details.hasMore));
+        setDetailsHasMore(homeworkFlagValue(details.hasMore) === true);
         setDetailsSyncError(
-          details.cloudSyncOk === false ? 'تعذر جلب باقي التسليمات — تحقق من الإنترنت ثم أعد المحاولة' : null
+          homeworkFlagValue(details.cloudSyncOk) === false ? 'تعذر جلب باقي التسليمات — تحقق من الإنترنت ثم أعد المحاولة' : null
         );
       }
     } finally {
@@ -1813,7 +1818,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const handleToggleAssignmentActive = async (hw: HomeworkAssignment) => {
     if (!hw?.id || togglingActiveId) return;
     const isCurrentlyClosed =
-      hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw);
+      isHomeworkClosedLike(hw) || isHomeworkAutoClosedByDeadline(hw);
     const nextActive = isCurrentlyClosed;
     setTogglingActiveId(hw.id);
     try {
@@ -1945,8 +1950,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     () =>
       assignmentsList.filter(
         (a) =>
-          a?.deleted !== true &&
-          a?.status !== 'deleted' &&
+          !isDeletedRecord(a) && // R23 R36 variant tombstones
           isHomeworkAssignmentWithinFollowUpWindow(a)
       ),
     [assignmentsList]
@@ -2589,7 +2593,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       >
                         {selectableGroups.map((g) => {
                           const groupCount = students.filter(
-                            (st) => !st.deleted && st.status !== 'archived' && (st as any).archived !== true && st.groupId === g.id
+                            (st) => isLiveActiveRecord(st) && st.groupId === g.id
                           ).length;
                           return (
                             <option key={g.id} value={g.id}>
@@ -3278,7 +3282,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         try {
                           const retryRes = await saveAssignmentWithConfirmation(createdAssignment);
                           const serverHw = await persistHomeworkAssignmentToServer(retryRes.assignment).catch(() => null);
-                          const synced = Boolean(retryRes.cloudSynced || serverHw?.id);
+                          const synced = homeworkFlagValue(retryRes.cloudSynced) === true || !!serverHw?.id;
                           const updatedHw: HomeworkAssignment = {
                             ...retryRes.assignment,
                             ...(serverHw || {}),
@@ -3416,15 +3420,13 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         disabled={togglingActiveId === selectedDetails.assignment.id}
                         onClick={() => handleToggleAssignmentActive(selectedDetails.assignment)}
                         className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                          selectedDetails.assignment.isActive === false ||
-                          selectedDetails.assignment.status === 'closed' ||
+                          isHomeworkClosedLike(selectedDetails.assignment) ||
                           isHomeworkAutoClosedByDeadline(selectedDetails.assignment)
                             ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                             : 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-600 dark:text-amber-400'
                         } min-h-[44px]`}
                       >
-                        {selectedDetails.assignment.isActive === false ||
-                        selectedDetails.assignment.status === 'closed' ||
+                        {isHomeworkClosedLike(selectedDetails.assignment) ||
                         isHomeworkAutoClosedByDeadline(selectedDetails.assignment) ? (
                           <>
                             <Unlock className="w-3.5 h-3.5" />
@@ -3480,7 +3482,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         </div>
                         <p className="text-xs text-text-muted mt-0.5">
                           {selectedDetails.assignment.setSnapshot?.title} · 📖 التعلم والنطق + مراحل الأسئلة ·{' '}
-                          {selectedDetails.assignment.allowReplay === false || selectedDetails.assignment.maxAttempts === 1
+                          {homeworkFlagValue(selectedDetails.assignment.allowReplay) === false || Number(String(selectedDetails.assignment.maxAttempts ?? '').normalize('NFKC').replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))) === 1
                             ? 'محاولة واحدة'
                             : selectedDetails.assignment.maxAttempts > 1
                             ? `${selectedDetails.assignment.maxAttempts} محاولات`
@@ -3546,11 +3548,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                             <h4 className="text-sm font-black text-text-main">
                               إجابات الطالب: {inspectingSubmission.studentName}
                             </h4>
-                            {inspectingSubmission.status === 'in_progress' && !inspectingSubmission.completedAt ? (
+                            {isHomeworkSubmissionInProgress(inspectingSubmission) ? (
                               <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold flex items-center gap-1">
                                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
                                 {(inspectingSubmission.responses?.length || 0) === 0
-                                  ? inspectingSubmission.completedStudyPhase
+                                  ? homeworkFlagValue(inspectingSubmission.completedStudyPhase) === true
                                     ? `دخل الواجب · يحل الآن السؤال 1 من ${inspectingSubmission.totalQuestions}`
                                     : `دخل الواجب الآن · في مرحلة تعلم الكلمات (قبل السؤال 1 من ${inspectingSubmission.totalQuestions})`
                                   : `يحل الآن مباشرة · في السؤال ${Math.min(
@@ -3563,7 +3565,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 مكتمل ✓
                               </span>
                             )}
-                            {inspectingSubmission.cloudSynced !== false ? (
+                            {homeworkFlagValue(inspectingSubmission.cloudSynced) !== false ? (
                               <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
                                 <Cloud className="w-3 h-3" /> سحابي
                               </span>
@@ -3603,7 +3605,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           {inspectingStudentAttempts.map((att, idx) => {
                             const isCurrent = att.id === inspectingSubmission.id;
                             const attScore = att.scorePercentage ?? att.accuracyPercent ?? att.accuracy ?? 0;
-                            const isAttCompleted = att.status === 'completed' || Boolean(att.completedAt);
+                            const isAttCompleted = isHomeworkSubmissionCompleted(att);
                             return (
                               <button
                                 key={att.id || idx}
@@ -3796,8 +3798,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       ) : (
                         <div className="space-y-2">
                           {filteredStudentRows.map((st: any) => {
-                            const isCompleted = st.status === 'completed';
-                            const isInProgress = st.status === 'in_progress';
+                            const isCompleted = isHomeworkSubmissionCompleted(st);
+                            const isInProgress = isHomeworkSubmissionInProgress(st);
                             return (
                               <div
                                 key={st.studentId || st.studentName}
@@ -3829,7 +3831,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                         <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1">
                                           · <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />{' '}
                                           {(st.answeredCount || 0) === 0
-                                            ? st.latestAttempt?.completedStudyPhase
+                                            ? homeworkFlagValue(st.latestAttempt?.completedStudyPhase) === true
                                               ? `دخل الواجب · يحل السؤال 1 من ${st.totalQuestions}`
                                               : `دخل الواجب الآن · يدرس الكلمات (0/${st.totalQuestions})`
                                             : `يحل الآن · في السؤال ${Math.min(
@@ -3985,7 +3987,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         <div className="space-y-2">
                           {selectedDetails.submissions.map((sub: HomeworkSubmission, idx: number) => {
                             const acc = sub.accuracy ?? sub.scorePercentage ?? 0;
-                            const isSubInProgress = sub.status === 'in_progress' && !sub.completedAt;
+                            const isSubInProgress = isHomeworkSubmissionInProgress(sub);
                             return (
                               <div
                                 key={sub.id || idx}
@@ -4002,7 +4004,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                         <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
                                           ·{' '}
                                           {(sub.responses?.length || 0) === 0
-                                            ? sub.completedStudyPhase
+                                            ? homeworkFlagValue(sub.completedStudyPhase) === true
                                               ? `دخل الواجب · يحل السؤال 1 من ${sub.totalQuestions}`
                                               : `دخل الواجب الآن · يدرس الكلمات (0/${sub.totalQuestions})`
                                             : `في السؤال ${Math.min(
@@ -4178,12 +4180,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                   <h4 className="text-sm font-bold text-text-main group-hover:text-primary transition-colors truncate">
                                     {hw.title}
                                   </h4>
-                                  {hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw) ? (
+                                  {isHomeworkClosedLike(hw) || isHomeworkAutoClosedByDeadline(hw) ? (
                                     <span className="text-[10px] font-black text-amber-600 dark:text-amber-400">
                                       · 🔒 مغلق
                                     </span>
                                   ) : null}
-                                  {hw.cloudSynced !== false ? (
+                                  {homeworkFlagValue(hw.cloudSynced) !== false ? (
                                     <span title="متزامن سحابياً مع Firestore" className="text-emerald-500 shrink-0">
                                       <Cloud className="w-3.5 h-3.5" />
                                     </span>
@@ -4212,21 +4214,21 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                   disabled={togglingActiveId === hw.id}
                                   onClick={() => handleToggleAssignmentActive(hw)}
                                   className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                                    hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw)
+                                    isHomeworkClosedLike(hw) || isHomeworkAutoClosedByDeadline(hw)
                                       ? 'text-amber-500 hover:bg-emerald-500/10 hover:text-emerald-500'
                                       : 'text-text-muted hover:text-amber-500 hover:bg-amber-500/10'
                                   } min-h-[44px] min-w-[44px] inline-flex items-center justify-center`}
                                   title={
-                                    hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw)
+                                    isHomeworkClosedLike(hw) || isHomeworkAutoClosedByDeadline(hw)
                                       ? 'إعادة فتح الواجب للطلاب'
                                       : 'إغلاق الواجب مؤقتاً'
                                   } aria-label={
-                                    hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw)
+                                    isHomeworkClosedLike(hw) || isHomeworkAutoClosedByDeadline(hw)
                                       ? 'إعادة فتح الواجب للطلاب'
                                       : 'إغلاق الواجب مؤقتاً'
                                   }
                                 >
-                                  {hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw) ? (
+                                  {isHomeworkClosedLike(hw) || isHomeworkAutoClosedByDeadline(hw) ? (
                                     <Unlock className="w-3.5 h-3.5" />
                                   ) : (
                                     <Lock className="w-3.5 h-3.5" />

@@ -34,7 +34,9 @@ export const RACE_NAME = 'بودا';
 const canonicalRaceName = (v: unknown): string =>
   typeof v === 'string'
     ? Array.from(v.normalize('NFC')
-        .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '')
+        // R23 R38b: tatweel/diacritic twin 'بـُودا' never matched
+        // forceRaceName 'بودا' — board row did not merge, prev dup.
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u0640\u064B-\u065F\u0670]/g, '')
         .replace(/\s+/g, ' ').trim()).slice(0, 40).join('')
     : '';
 export function forceRaceName(name: string): string {
@@ -117,7 +119,8 @@ export const isFridayKey = (key: string): boolean => {
 // R23 R26: sanitizeDay accepts 1/'1'/true bits, but score/mask only
 // counted exact 1/2 — a synced day scored less than it stored.
 const raceBit = (v: unknown): boolean => v === 1 || v === true
-  || (typeof v === 'string' && ['1', '١', 'true'].includes(v.trim().toLowerCase()));
+  || (typeof v === 'string' && ['1', '١', 'true', 'yes', 'on', 'نعم']
+    .includes(v.normalize('NFKC').trim().toLowerCase()));
 const racePrayerDone = (v: unknown): boolean => raceBit(v) || v === 2
   || (typeof v === 'string' && ['2', '٢'].includes(v.trim()));
 // R23 R31: a synced day with p as a digit string ('11111' /
@@ -179,22 +182,24 @@ function sanitizeDay(raw: unknown): RaceDay {
   const rawPrayers = racePrayersOf(r.p);
   if (rawPrayers.length) d.p = [0, 1, 2, 3, 4].map((i) => {
     const cell: unknown = rawPrayers[i];
-    const v = cell === true ? 1
-      : Math.floor(Number(typeof cell === 'string'
-        ? cell.trim().replace(/[٠-٩۰-۹]/g,
-          (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-        : cell) || 0);
+    // R23 R38: 'نعم'/'true'/fullwidth cells scored via raceBit but
+    // sanitised to 0 — the stored day lost prayers the score counted.
+    if (racePrayerDone(cell) && !raceBit(cell)) return 2;
+    if (raceBit(cell)) return 1;
+    const v = Math.floor(Number(typeof cell === 'string'
+      ? cell.trim().replace(/[٠-٩۰-۹]/g,
+        (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+      : cell) || 0);
     return v === 1 || v === 2 ? v : 0;
   });
   // Review23 R22: a=-1 & 3 set BOTH azkar bits and q/t/k/f:'false'
   // (truthy string) sanitised to done — corrupt storage scored 5
   // points nobody earned. Only exact 1/'1'/true count, like the
   // score/mask readers already require.
-  const bit = (v: unknown): number =>
-    v === 1 || v === true || v === '1' || v === '١' ? 1 : 0;
+  const bit = (v: unknown): number => raceBit(v) ? 1 : 0;
   d.a = raceAzkarOf(r.a) & 3;
   d.q = bit(r.q); d.t = bit(r.t); d.k = bit(r.k); d.f = bit(r.f);
-  const suppressedRaw = Number(r.s);
+  const suppressedRaw = raceAzkarOf(r.s);
   const suppressed =
     Number.isInteger(suppressedRaw) && suppressedRaw > 0
       ? suppressedRaw & 0b1111111111
@@ -636,7 +641,7 @@ export function validateBoardResponse(raw: unknown): BoardResponse {
     // Fix165 K (team16 P3): seen was the one unclamped field — a
     // finite-but-huge value (1e20) made new Date(seen) invalid and
     // cairoDateKey threw RangeError during RaceSection render.
-    const seenRaw = Math.floor(Number(r.seen));
+    const seenRaw = Math.floor(raceNumber(r.seen)); // R39: Arabic-digit seen dropped
     const seen = Number.isFinite(seenRaw) && seenRaw > 0
       && seenRaw <= Date.now() + 15 * 60 * 1000 ? seenRaw : 0;
     const player: BoardPlayer = {
@@ -684,9 +689,14 @@ export function validateBoardResponse(raw: unknown): BoardResponse {
   }
   return {
     players,
-    show: data.show === true,
+    // R37: board show/isOwner as 'نعم'/'true' hid the board / owner row.
+    // Army: garbage 'yes'/'on' from the unauthenticated board must not
+    // flip visibility/ownership — only the server's own spellings count.
+    show: data.show === true || data.show === 1
+      || (typeof data.show === 'string' && ['1', 'true', 'نعم'].includes(data.show.trim().toLowerCase())),
     me,
-    isOwner: data.isOwner === true,
+    isOwner: data.isOwner === true || data.isOwner === 1
+      || (typeof data.isOwner === 'string' && ['1', 'true', 'نعم'].includes(data.isOwner.trim().toLowerCase())),
   };
 }
 
@@ -805,8 +815,9 @@ export function shouldSendRaceBody(
   body: string, lastBody: string, lastAt: number, now: number,
 ): boolean {
   if (body !== lastBody) return true;
-  const last = typeof lastAt === 'string' ? Number(lastAt) : lastAt;
-  const at = typeof now === 'string' ? Number(now) : now;
+  // R39: Arabic/fullwidth stamps read NaN and forced a resend.
+  const last = typeof lastAt === 'string' ? raceNumber(lastAt) : lastAt;
+  const at = typeof now === 'string' ? raceNumber(now) : now;
   // R23 R30: NaN/future last-send stamps wedged the periodic resend
   // off forever (now - NaN and now - future are never >= interval).
   if (!Number.isFinite(last) || !Number.isFinite(at) || last > at) return true;

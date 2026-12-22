@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { isLiveActiveRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
 import { useLocalToast } from '../useLocalToast';
 import { LernstudioSet, LernstudioThemeId, LernstudioLevel, LernstudioGameMode, LernstudioSetKind } from '../../types/lernstudio';
 import { Group } from '../../types';
@@ -402,7 +403,8 @@ import {
   subscribeTeacherAuth,
   getCurrentHomeworkOwnerUid,
   migrateLegacyHomeworkForAccount,
-  getHomeworkSummaryStats
+  getHomeworkSummaryStats,
+  homeworkFlagValue
 } from '../homeworkStorageSync';
 import { RandomStudentPickerModal } from '../RandomStudentPickerModal';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
@@ -1293,8 +1295,8 @@ export const LernstudioView: React.FC<Props> = ({
         : {}),
       level: cleanedSet.level || 'A1',
       difficulty: cleanedSet.difficulty || 'medium',
-      hasArticles: cleanedSet.hasArticles !== false,
-      sentenceBuilderSupported: cleanedSet.sentenceBuilderSupported !== false,
+      hasArticles: homeworkFlagValue((cleanedSet as any).hasArticles) !== false,
+      sentenceBuilderSupported: homeworkFlagValue((cleanedSet as any).sentenceBuilderSupported) !== false,
       setKind: inferSetKind(cleanedSet),
       ...(cleanedSet.contentOrigin ? { contentOrigin: cleanedSet.contentOrigin } : {}),
       ...(cleanedSet.verbIds ? { verbIds: cleanedSet.verbIds } : {}),
@@ -2746,7 +2748,7 @@ export const LernstudioView: React.FC<Props> = ({
                 const hasGrammar = hasGrammarContent(set);
                 const rulesCount = set.grammarContent?.rules?.length || 0;
                 const grammarExCount = hasGrammar ? getGrammarLessonExercises(set).length : 0;
-                const assignedGroup = groups.find((g) => g.id === set.assignedGroupId && !g.deleted && g.status !== 'archived' && (g as any).archived !== true); // R23 R10
+                const assignedGroup = groups.find((g) => g.id === set.assignedGroupId && isLiveActiveRecord(g)); // R23 R10
                 const isCustom = !isBuiltinLernstudioSet(set);
                 const creatorTeacher = getEffectiveSetTeacherName(set);
                 const isNonOwned = isCustom && Boolean(set.createdByUid && activeAuthUid && set.createdByUid !== activeAuthUid);

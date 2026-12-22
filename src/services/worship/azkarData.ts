@@ -348,8 +348,12 @@ export function getAzkar(period: AzkarPeriod): readonly Zikr[] {
   // R23 R16: padded period/id from stored state found nothing.
   // R23 R29: Arabic period names (صباح/مساء, as Boody/stored state may
   // carry them) found no azkar at all.
+  // R23 R40: tatweel/diacritic periods ('أذكار الصبـاح', 'أَذْكَار
+  // الصَّبَاح') and adverbial 'صباحاً'/'مساءً' found no azkar.
   const rawKey = typeof period === 'string'
-    ? period.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : period;
+    ? period.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .replace(/ـ/g, '').replace(/[\u064B-\u065F\u0670]/g, '')
+        .trim().toLowerCase().replace(/(صباح|مساء)ا$/, '$1') : period;
   // R23 R35: hamza-less typing ('اذكار الصباح', 'أذكار صباح') found none.
   const key = ['صباح', 'الصباح', 'أذكار الصباح', 'اذكار الصباح', 'أذكار صباح', 'اذكار صباح']
       .includes(rawKey as string) ? 'morning'

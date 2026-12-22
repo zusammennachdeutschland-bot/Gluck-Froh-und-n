@@ -38,6 +38,29 @@ import { APK_ASSET_NAME, GITHUB_RELEASES_API_BASE_URL } from './appUpdate';
 
 export const APK_FILE_NAME = 'app-release.apk';
 
+// R42: installer numerics/flags round-trip as Arabic/string shapes.
+const numShape42 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) =>
+      String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+const boolish42 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  return undefined;
+};
+const connType42 = (raw: unknown): string =>
+  typeof raw === 'string'
+    ? raw.normalize('NFKC').trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+
 export interface AppUpdateInstallerPlugin {
   downloadApk(options: { url: string; fileName: string; expectedBytes?: number; expectedSha256?: string }): Promise<{
     fileName: string;
@@ -90,7 +113,7 @@ export async function downloadApkFile(
   return NativeAppUpdateInstaller.downloadApk({
     url,
     fileName: APK_FILE_NAME,
-    ...(typeof expectedBytes === 'number' && expectedBytes > 0 ? { expectedBytes } : {}),
+    ...((numShape42(expectedBytes as unknown) ?? 0) > 0 ? { expectedBytes: numShape42(expectedBytes as unknown)! } : {}), // R42
     ...(expectedSha256 ? { expectedSha256 } : {})
   });
 }
@@ -137,9 +160,11 @@ export function writeReadyApkRecord(
   // R20-syncfix: never persist (or session-trust) a malformed record —
   // NaN/Infinity bytes or versionCode read back as a "ready" APK that
   // could never match the release, looping install/redownload.
-  if (record && (!record.tag || !Number.isFinite(record.bytes) || record.bytes <= 0
-    || !Number.isFinite(record.versionCode) || record.versionCode < 0)) {
-    record = null;
+  if (record) { // R42 Arabic/string bytes+versionCode
+    const b42 = numShape42(record.bytes as unknown);
+    const v42 = numShape42(record.versionCode as unknown);
+    record = (!record.tag || b42 === null || b42 <= 0 || v42 === null || v42 < 0)
+      ? null : { ...record, bytes: b42, versionCode: v42 };
   }
   if (record) {
     // Review23 round12: write accepted what read would normalize —
@@ -156,8 +181,8 @@ export function writeReadyApkRecord(
         versionCode: Math.floor(record.versionCode),
         bytes,
         sha256: typeof record.sha256 === 'string'
-          && /^[a-f0-9]{64}$/i.test(record.sha256)
-          ? record.sha256.toLowerCase() : null,
+          && /^[a-f0-9]{64}$/i.test(record.sha256.normalize('NFKC').trim())
+          ? record.sha256.normalize('NFKC').trim().toLowerCase() : null, // R42
       };
     }
   }
@@ -190,13 +215,15 @@ export function readReadyApkRecord(
     if (!raw) return readyApkMemory ? { ...readyApkMemory } : null; // R20-sync12 session fallback
     const j = JSON.parse(raw);
     if (!j || typeof j.tag !== 'string' || !j.tag.trim()) return null;
-    if (typeof j.bytes !== 'number' || !Number.isFinite(j.bytes) || Math.floor(j.bytes) < 1) return null;
+    const bytes42 = numShape42(j.bytes); // R42 Arabic/string ready record
+    if (bytes42 === null || Math.floor(bytes42) < 1) return null;
+    const vc42 = numShape42(j.versionCode);
     return {
-      tag: j.tag.trim(),
-      versionCode: typeof j.versionCode === 'number' && Number.isFinite(j.versionCode) && j.versionCode >= 0
-        ? Math.floor(j.versionCode) : 0,
-      bytes: Math.floor(j.bytes),
-      sha256: typeof j.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(j.sha256) ? j.sha256.toLowerCase() : null
+      tag: j.tag.normalize('NFKC').trim(),
+      versionCode: vc42 !== null && vc42 >= 0 ? Math.floor(vc42) : 0,
+      bytes: Math.floor(bytes42),
+      sha256: typeof j.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(j.sha256.normalize('NFKC').trim())
+        ? j.sha256.normalize('NFKC').trim().toLowerCase() : null
     };
   } catch {
     return null;
@@ -209,11 +236,14 @@ export function isReadyApkForRelease(
   record: ReadyApkRecord | null,
   release: { tag: string; sizeBytes?: number | null; sha256?: string | null }
 ): boolean {
-  if (!record || record.tag !== release.tag) return false;
-  if (!Number.isFinite(record.bytes) || record.bytes <= 0) return false;
-  if (typeof release.sizeBytes === 'number' && Number.isFinite(release.sizeBytes)
-    && release.sizeBytes > 0 && record.bytes !== release.sizeBytes) return false;
-  if (release.sha256 && record.sha256 !== release.sha256.toLowerCase()) return false;
+  if (!record || String(record.tag || '').normalize('NFKC').trim()
+    !== String(release.tag || '').normalize('NFKC').trim()) return false; // R42
+  const recBytes42 = numShape42(record.bytes as unknown);
+  if (recBytes42 === null || recBytes42 <= 0) return false;
+  const relSize42 = numShape42(release.sizeBytes as unknown);
+  if (relSize42 !== null && relSize42 > 0 && recBytes42 !== relSize42) return false;
+  if (release.sha256 && String(record.sha256 || '').normalize('NFKC').trim().toLowerCase()
+    !== String(release.sha256).normalize('NFKC').trim().toLowerCase()) return false;
   return true;
 }
 
@@ -253,9 +283,9 @@ export function watchWifiOnlyDuringDownload(
   }
   Network.addListener('networkStatusChange', (status) => {
     if (stopped) return;
-    const type = !status.connected ? 'unknown'
-      : status.connectionType === 'wifi' ? 'wifi'
-      : status.connectionType === 'cellular' ? 'cellular' : 'other';
+    const type = boolish42(status.connected as unknown) !== true ? 'unknown' // R42
+      : connType42(status.connectionType) === 'wifi' ? 'wifi'
+      : connType42(status.connectionType) === 'cellular' ? 'cellular' : 'other';
     checkType(type as UpdateConnectionType);
   }).then(async (h) => {
     handle = h;
@@ -283,7 +313,7 @@ export function watchWifiOnlyDuringDownload(
 export async function cancelApkDownload(): Promise<boolean> {
   try {
     const res = await NativeAppUpdateInstaller.cancelDownload();
-    return res?.cancelled === true;
+    return boolish42(res?.cancelled as unknown) === true; // R42
   } catch {
     return false;
   }
@@ -329,12 +359,10 @@ export function resolveDownloadTotal(
   eventTotal: number | null | undefined,
   assetSizeBytes: number | null | undefined
 ): number | null {
-  if (typeof eventTotal === 'number' && Number.isFinite(eventTotal) && eventTotal > 0) {
-    return eventTotal;
-  }
-  if (typeof assetSizeBytes === 'number' && Number.isFinite(assetSizeBytes) && assetSizeBytes > 0) {
-    return assetSizeBytes;
-  }
+  const et42 = numShape42(eventTotal as unknown); // R42
+  if (et42 !== null && et42 > 0) return et42;
+  const as42 = numShape42(assetSizeBytes as unknown);
+  if (as42 !== null && as42 > 0) return as42;
   return null;
 }
 
@@ -343,17 +371,10 @@ export function computeDownloadPercent(
   bytes: number | null | undefined,
   totalBytes: number | null | undefined
 ): number | null {
-  if (
-    typeof bytes !== 'number' ||
-    typeof totalBytes !== 'number' ||
-    !Number.isFinite(bytes) ||
-    !Number.isFinite(totalBytes) ||
-    bytes < 0 ||
-    totalBytes <= 0
-  ) {
-    return null;
-  }
-  return Math.min(100, Math.floor((bytes * 100) / totalBytes));
+  const b42 = numShape42(bytes as unknown); // R42
+  const t42 = numShape42(totalBytes as unknown);
+  if (b42 === null || t42 === null || b42 < 0 || t42 <= 0) return null;
+  return Math.min(100, Math.floor((b42 * 100) / t42));
 }
 
 /**
@@ -365,9 +386,12 @@ export function computeDownloadPercent(
 export function isDownloadCancelledError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  if (code === 'DOWNLOAD_CANCELLED') return true;
+  // R42: padded/lower/fullwidth cancelled code read as real failure.
+  if (typeof code === 'string'
+    && code.normalize('NFKC').trim().toUpperCase() === 'DOWNLOAD_CANCELLED') return true;
   const message = (err as { message?: unknown }).message;
-  return typeof message === 'string' && message.includes('DOWNLOAD_CANCELLED');
+  return typeof message === 'string'
+    && message.normalize('NFKC').toUpperCase().includes('DOWNLOAD_CANCELLED');
 }
 
 /**
@@ -416,10 +440,12 @@ export async function fetchApkAssetSize(
     if (release.tag_name !== tag || !Array.isArray(release.assets)) return null;
     const apk = release.assets.find(
       (a): a is { name?: unknown; size?: unknown } =>
-        !!a && typeof a === 'object' && (a as { name?: unknown }).name === APK_ASSET_NAME
+        !!a && typeof a === 'object'
+        && typeof (a as { name?: unknown }).name === 'string'
+        && ((a as { name: string }).name).normalize('NFKC').trim() === APK_ASSET_NAME // R42
     );
-    const size = apk?.size;
-    return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : null;
+    const size = numShape42(apk?.size);
+    return size !== null && size > 0 ? size : null;
   } catch {
     return null;
   } finally {
@@ -429,7 +455,9 @@ export async function fetchApkAssetSize(
 
 /** Human-readable size, e.g. 8743346 -> "8.3 MB". Null for unknown/invalid. */
 export function formatDownloadSize(bytes: number | null | undefined): string | null {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null;
+  const bytes42 = numShape42(bytes as unknown); // R42
+  if (bytes42 === null || bytes42 <= 0) return null;
+  bytes = bytes42;
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -462,9 +490,8 @@ export function getUpdateConnectionType(
     ? (navigator as unknown as { connection?: { type?: unknown } | null })
     : undefined
 ): UpdateConnectionType {
-  const raw = nav?.connection?.type;
-  if (typeof raw !== 'string') return 'unknown';
-  const t = raw.toLowerCase();
+  const t = connType42(nav?.connection?.type); // R42 Wi-Fi/fullwidth/padded
+  if (!t) return 'unknown';
   if (t === 'wifi') return 'wifi';
   if (t === 'cellular') return 'cellular';
   if (t === 'ethernet') return 'ethernet';
@@ -477,7 +504,8 @@ export function getUpdateConnectionType(
  * Wi-Fi or ethernet (P3-43: cellular, other and unknown all wait).
  */
 export function shouldWaitForWifi(wifiOnly: boolean, connectionType: UpdateConnectionType): boolean {
-  return wifiOnly === true && connectionType !== 'wifi' && connectionType !== 'ethernet';
+  return boolish42(wifiOnly as unknown) === true // R42 'true' setting
+    && connType42(connectionType) !== 'wifi' && connType42(connectionType) !== 'ethernet';
 }
 
 /**
@@ -491,8 +519,8 @@ export async function getNativeConnectionType(): Promise<UpdateConnectionType> {
   try {
     if (Capacitor.isNativePlatform()) {
       const status = await Network.getStatus();
-      if (!status.connected) return 'unknown';
-      const t = String(status.connectionType || '').toLowerCase();
+      if (boolish42(status.connected as unknown) !== true) return 'unknown'; // R42
+      const t = connType42(status.connectionType);
       if (t === 'wifi') return 'wifi';
       if (t === 'cellular') return 'cellular';
       if (t === 'none') return 'unknown';
@@ -523,7 +551,7 @@ export async function onWifiConnected(cb: () => void): Promise<void> {
       pending?.();
     };
     const handle = await Network.addListener('networkStatusChange', (status) => {
-      if (status.connected && (status.connectionType === 'wifi' || String(status.connectionType) === 'ethernet')) {
+      if (boolish42(status.connected as unknown) === true && (connType42(status.connectionType) === 'wifi' || connType42(status.connectionType) === 'ethernet')) { // R42
         void handle.remove();
         fire();
       }
@@ -534,7 +562,7 @@ export async function onWifiConnected(cb: () => void): Promise<void> {
     // wifi-wait forever. Re-read the current status once registered.
     try {
       const status = await Network.getStatus();
-      if (status.connected && (status.connectionType === 'wifi' || String(status.connectionType) === 'ethernet')) {
+      if (boolish42(status.connected as unknown) === true && (connType42(status.connectionType) === 'wifi' || connType42(status.connectionType) === 'ethernet')) { // R42
         void handle.remove();
         fire();
       }
@@ -567,7 +595,8 @@ export function readWifiOnlyUpdateSetting(
   if (wifiOnlyMemory !== null) return wifiOnlyMemory;
   try {
     if (!storage) return true;
-    return storage.getItem(UPDATE_WIFI_ONLY_STORAGE_KEY) !== 'false';
+    // R42: stored 'false '/'لا'/'0'/'off' read ON (user toggle ignored).
+    return boolish42(storage.getItem(UPDATE_WIFI_ONLY_STORAGE_KEY)) !== false;
   } catch {
     return true;
   }

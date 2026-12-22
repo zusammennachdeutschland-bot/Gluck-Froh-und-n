@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { isLiveActiveRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
 import { LernstudioSet, LernstudioTheme, LernstudioGameMode } from '../../types/lernstudio';
 import { Group, Student } from '../../types';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../utils/lernstudioTranslations';
@@ -9,6 +10,7 @@ import {
   getStudentsForGroup
 } from '../../utils/groupScheduleUtils';
 import { isArticleGameSupported } from '../lernstudioQuestionAdapter';
+import { homeworkFlagValue } from '../homeworkStorageSync';
 import { getGrammarLessonExercises, hasGrammarContent, isGrammarSet } from '../grammarEngine';
 import { getSetPlayableItems } from '../lernstudioVocabularyAdapter';
 import { BUILTIN_VERB_GROUPS, VERBS_BY_ID, isItemVerb } from '../verbEngine';
@@ -76,16 +78,26 @@ export const MIN_PLAYABLE_ITEMS_FOR_GAME = 4;
 
 // R23 R19: a padded/cased stored mode/type (' Race ', ' Grammar ')
 // resolved as an unknown vocab-only game — wrong pool, wrong minimum.
-const cleanGameModeId = (v: unknown): string =>
-  typeof v === 'string' ? v.trim().toLowerCase() : '';
+const cleanGameModeId = (v: unknown): string => {
+  // R23 R38b: fullwidth/Arabic type spellings missed the 1-item
+  // grammar/mixed minimum and blocked a playable game.
+  const key = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
+        .replace(/[\s-]+/g, '_') : '';
+  return ({ 'قواعد': 'grammar', 'مختلط': 'mixed', 'أدوات': 'article',
+    'صوتي': 'audio' } as Record<string, string>)[key] ?? key;
+};
 
 // Minimum playable items before Start, by question type. `mixed` on a set
 // with grammar/verb content can draw self-contained questions, so it shares
 // the 1-item minimum; `mixed` on a pure vocab set needs the full 4.
 export function getMinPlayableItemsForGame(
   questionType: GameSetupConfig['questionType'],
-  hasSelfContainedContent: boolean
+  hasSelfContainedContent: boolean | string | number
 ): number {
+  const rawSelf: unknown = hasSelfContainedContent;
+  const hasSelf = rawSelf === true || rawSelf === 1
+    || (typeof rawSelf === 'string' && /^(نعم|yes|true|1|✓)$/i.test(rawSelf.trim()));
   const cleanType = cleanGameModeId(questionType);
   if (
     cleanType === 'grammar' ||
@@ -94,7 +106,7 @@ export function getMinPlayableItemsForGame(
   ) {
     return 1;
   }
-  if (cleanType === 'mixed' && hasSelfContainedContent === true) return 1;
+  if (cleanType === 'mixed' && hasSelf) return 1;
   return MIN_PLAYABLE_ITEMS_FOR_GAME;
 }
 
@@ -343,7 +355,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   // so its roster/team names load instead of generic teams.
   const [selectedGroupId, setSelectedGroupId] = useState<string>(() =>
     set.assignedGroupId &&
-    groups.some((g) => g.id === set.assignedGroupId && !g.deleted && g.status !== 'archived' && (g as any).archived !== true)
+    groups.some((g) => g.id === set.assignedGroupId && isLiveActiveRecord(g))
       ? set.assignedGroupId
       : ''
   );
@@ -361,9 +373,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   ]);
 
   const [timerSeconds, setTimerSeconds] = useState<number>(15);
-  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>(() =>
-    set.difficulty === 'easy' || set.difficulty === 'hard' ? set.difficulty : 'medium'
-  );
+  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>(() => {
+    // R23 R38b: difficulty:'صعب'/'ＥＡＳＹ' reset to medium.
+    // R39: feminine/tatweel/German difficulty reset to medium.
+    const d = String((set as any).difficulty || '').normalize('NFKC')
+      .replace(/[\u0640\u064b-\u065f]/g, '').trim().toLowerCase();
+    return d === 'easy' || d === 'سهل' || d === 'سهلة' || d === 'leicht' ? 'easy'
+      : d === 'hard' || d === 'صعب' || d === 'صعبة' || d === 'schwer' ? 'hard' : 'medium';
+  });
   const [enableAudio, setEnableAudio] = useState<boolean>(true);
   const [enableSoundFx, setEnableSoundFx] = useState<boolean>(true);
 
@@ -381,7 +398,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
 
   // Selected Group Obj & Students
   const selectedGroupObj = useMemo(() => {
-    return groups.find((g) => g.id === selectedGroupId && !g.deleted && g.status !== 'archived' && (g as any).archived !== true); // R23 R10 stale selection
+    return groups.find((g) => g.id === selectedGroupId && isLiveActiveRecord(g)); // R23 R10 stale selection
   }, [groups, selectedGroupId]);
 
   const groupStudents = useMemo(() => {
@@ -389,7 +406,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   }, [students, selectedGroupId]);
 
   const selectedStudentObj = useMemo(() => {
-    return students.find((s) => s.id === selectedStudentId && !s.deleted && s.status !== 'archived' && (s as any).archived !== true); // R23 R10 stale selection
+    return students.find((s) => s.id === selectedStudentId && isLiveActiveRecord(s)); // R23 R10 stale selection
   }, [students, selectedStudentId]);
 
   const activeTeamsCount =
@@ -828,7 +845,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {questionStyleOptions.map((item) => {
                 const isSelected = effectiveQuestionType === item.id;
-                const isDisabled = Boolean(item.disabled);
+                const isDisabled = homeworkFlagValue((item as any).disabled) === true;
                 return (
                   <button
                     key={item.id}

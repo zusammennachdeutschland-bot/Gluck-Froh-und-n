@@ -38,9 +38,19 @@ import {
 // Round30: separator spellings ('needs-update', 'in progress') and US
 // 'canceled' canonicalize like backupEngine does for imported rows.
 const normStatusTok = (v: unknown): string => {
-  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
+    : '';
   return t === 'canceled' ? 'cancelled' : t;
 };
+// R39: checkpoint isLive/verification 'false'/'نعم' + padded ids —
+// a live meeting stopped blocking (deleted live) or a dead one blocked.
+const boolish39 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
+const trimId39 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
 
 export const CLEANUP_REBUILD_OPERATION_STORAGE_KEY = 'glueck_zoom_cleanup_rebuild_op_v1';
 export const CLEANUP_RECOVERY_SNAPSHOTS_STORAGE_KEY = 'glueck_zoom_cleanup_recovery_snapshots_v1';
@@ -218,9 +228,10 @@ export interface ZoomDeletionCheckpointItem {
 /** A checkpoint entry the operation planned to delete (associated,
  * not kept/excluded), or a live associated meeting still to delete. */
 export function isPlannedOrLiveAssociatedDeletion(z: ZoomDeletionCheckpointItem): boolean {
-  if (z.status === 'skipped_kept' || z.status === 'skipped_excluded') return false;
-  if (z.associationSource === 'unreferenced_external_or_manual') return false;
-  if (z.status === 'skipped_live') {
+  const status39 = normStatusTok(z.status); // R39 ' Skipped-Live '
+  if (status39 === 'skipped_kept' || status39 === 'skipped_excluded') return false;
+  if (normStatusTok(z.associationSource) === 'unreferenced_external_or_manual') return false;
+  if (status39 === 'skipped_live') {
     // Live blocks only when associated. Legacy entries without
     // association fields are backfilled before this is consulted;
     // an entry still unknown here is treated as kept, never deleted.
@@ -247,19 +258,22 @@ export function selectBlockingRemainingZoomMeetings<T extends { id: string; isLi
   // live-associated entry always wins over a kept/excluded twin.
   const byId = new Map<string, ZoomDeletionCheckpointItem>();
   for (const z of zoomDeletions || []) {
-    if (!z?.meetingId) continue;
-    const prev = byId.get(z.meetingId);
+    const zid = trimId39(z?.meetingId); // R39 padded checkpoint id
+    if (!zid) continue;
+    const prev = byId.get(zid);
     if (!prev || (!isPlannedOrLiveAssociatedDeletion(prev)
       && isPlannedOrLiveAssociatedDeletion(z))) {
-      byId.set(z.meetingId, z);
+      byId.set(zid, z);
     }
   }
+  const newIds39 = new Set([...newlyCreatedIds].map((id) => trimId39(id)));
   return (meetings || []).filter((m) => {
-    if (newlyCreatedIds.has(m.id)) return false;
-    const entry = byId.get(m.id);
+    const mid = trimId39(m.id);
+    if (!mid || newIds39.has(mid)) return false;
+    const entry = byId.get(mid);
     if (!entry) return false; // appeared after preview: kept, not ours to delete
     if (!isPlannedOrLiveAssociatedDeletion(entry)) return false;
-    if (entry.status === 'skipped_live') return Boolean(m.isLive || entry.isLive);
+    if (normStatusTok(entry.status) === 'skipped_live') return boolish39(m.isLive) || boolish39(entry.isLive);
     return true;
   });
 }
@@ -456,7 +470,12 @@ async function writeStorageKey(key: string, value: any): Promise<void> {
 export async function loadCleanupRebuildOperation(): Promise<CleanupRebuildOperationRecord | null> {
   const persisted = await readStorageKey(CLEANUP_REBUILD_OPERATION_STORAGE_KEY);
   if (persisted && typeof persisted === 'object' && typeof persisted.operationId === 'string') {
-    inMemoryOperationFallback = deepSanitizeForCleanupStorage(persisted as CleanupRebuildOperationRecord);
+    const cleanOp = deepSanitizeForCleanupStorage(persisted as CleanupRebuildOperationRecord);
+    // R40: stored cleanupOnly/includeGoogleCalendar 'false' truthy —
+    // cleanup-only skipped rebuild / calendar deleted unasked.
+    cleanOp.cleanupOnly = boolish39((cleanOp as any).cleanupOnly);
+    cleanOp.includeGoogleCalendar = boolish39((cleanOp as any).includeGoogleCalendar);
+    inMemoryOperationFallback = cleanOp;
     return inMemoryOperationFallback;
   }
   return inMemoryOperationFallback ? { ...inMemoryOperationFallback } : null;
@@ -572,7 +591,7 @@ function buildReportFromOperation(op: CleanupRebuildOperationRecord): CleanupReb
     newGluckZoomMeetingsCreated,
     calendarEventsRecreatedOrUpdated,
     failedItemsCount,
-    verificationPassed: Boolean(op.verification?.passed),
+    verificationPassed: boolish39(op.verification?.passed), // R39 'false' passed
     remainingProblems
   };
 }
@@ -726,7 +745,7 @@ export async function previewZoomCalendarCleanupRebuild(params: {
 
   const zoomMeetings: PreviewZoomMeetingEntry[] = zoomInv.meetings.map((m: ZoomScheduledMeetingItem) => {
     const assoc = idToSession.get(m.id);
-    const isLive = Boolean(m.isLive || liveIdSet.has(m.id));
+    const isLive = boolish39(m.isLive) || liveIdSet.has(m.id) || liveIdSet.has(trimId39(m.id)); // R39
     return {
       id: m.id,
       uuid: m.uuid,
@@ -1030,7 +1049,7 @@ function buildInitialOperationRecord(params: {
   cleanupOnly?: boolean;
 }): CleanupRebuildOperationRecord {
   const nowIso = new Date().toISOString();
-  const cleanupOnly = Boolean(params.cleanupOnly);
+  const cleanupOnly = boolish39(params.cleanupOnly); // R40 'false'
   const sessionIdsToClear = params.preview.activeSessionsToRebuild.map((s) => s.sessionId);
   const op: CleanupRebuildOperationRecord = {
     operationId: params.operationId,
@@ -1043,7 +1062,7 @@ function buildInitialOperationRecord(params: {
     hostEmail: params.preview.hostEmail,
     hostScope: 'single_connected_host',
     timezone: params.preview.timezone,
-    includeGoogleCalendar: params.includeGoogleCalendar,
+    includeGoogleCalendar: boolish39(params.includeGoogleCalendar), // R40
     obsoleteReferencesCleared: false,
     zoomMeetingsFoundBeforeCleanup: params.preview.totalScheduledZoomMeetingsFound,
     calendarEventsUntouchedCount: params.preview.calendarEventsUntouchedCount,
@@ -1076,7 +1095,7 @@ function buildInitialOperationRecord(params: {
               : 'skipped_kept',
       attempts: 0
     })),
-    calendarDeletions: params.includeGoogleCalendar
+    calendarDeletions: boolish39(params.includeGoogleCalendar)
       ? params.preview.calendarEventsToDelete.map((e) => ({
           eventId: e.eventId,
           summary: e.summary,
@@ -1102,7 +1121,7 @@ function buildInitialOperationRecord(params: {
           durationMinutes: s.durationMinutes,
           zoomStatus: 'pending',
           zoomAttempts: 0,
-          calendarStatus: params.includeGoogleCalendar ? 'pending' : 'skipped_disconnected',
+          calendarStatus: boolish39(params.includeGoogleCalendar) ? 'pending' : 'skipped_disconnected',
           calendarAttempts: 0
         })),
     manualResolutionItems: [...params.preview.manualResolutionItems],
@@ -1289,12 +1308,12 @@ async function executeZoomCalendarCleanupRebuildInner(
     if (!params.preview) {
       throw new Error('Cleanup preview is required before starting cleanup.');
     }
-    const cleanupOnly = Boolean(params.cleanupOnly);
+    const cleanupOnly = boolish39(params.cleanupOnly); // R40 'false'
     const operationId = `${cleanupOnly ? 'cleanup_only' : 'cleanup_rebuild'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const includeGoogleCalendar =
       params.includeGoogleCalendar !== undefined
-        ? params.includeGoogleCalendar
-        : Boolean(params.preview.calendarConnected && activeCalToken);
+        ? boolish39(params.includeGoogleCalendar) // R40 'false'
+        : boolish39(params.preview.calendarConnected) && Boolean(activeCalToken);
 
     workingSessions = [...params.preview.reconciledSessions];
     workingHistory = [...params.preview.reconciledHistory, ...workingHistory];
@@ -1754,7 +1773,7 @@ async function executeZoomCalendarCleanupRebuildInner(
             isRecurring: straggler.isRecurring,
             startTime: straggler.startTime,
             joinUrl: straggler.joinUrl,
-            isLive: Boolean(straggler.isLive),
+            isLive: boolish39(straggler.isLive), // R40
             status: 'pending',
             attempts: 0
           };
@@ -2240,7 +2259,7 @@ async function verifyCleanupAndRebuildOutcome(params: {
 
   // 3. Re-fetch Google Calendar inventory & verify Calendar invariants
   let expectedCalendarEventsExistWithExactNewZoomUrl =
-    !operation.includeGoogleCalendar || Boolean(operation.cleanupOnly);
+    !operation.includeGoogleCalendar || boolish39(operation.cleanupOnly);
   let zeroUnrelatedCalendarEventsDeleted = true;
   let zeroOldLinkedCalendarEventsRemain = !operation.includeGoogleCalendar;
   const missingCalendarSessionIds: string[] = [];
@@ -2249,7 +2268,7 @@ async function verifyCleanupAndRebuildOutcome(params: {
 
   if (operation.includeGoogleCalendar) {
     if (!params.calendarAccessToken) {
-      expectedCalendarEventsExistWithExactNewZoomUrl = Boolean(operation.cleanupOnly);
+      expectedCalendarEventsExistWithExactNewZoomUrl = boolish39(operation.cleanupOnly);
       zeroOldLinkedCalendarEventsRemain = false;
       issues.push('Google Calendar access token unavailable for final Calendar verification.');
     } else {
@@ -2260,7 +2279,7 @@ async function verifyCleanupAndRebuildOutcome(params: {
       });
 
       if (!calInv.ok) {
-        expectedCalendarEventsExistWithExactNewZoomUrl = Boolean(operation.cleanupOnly);
+        expectedCalendarEventsExistWithExactNewZoomUrl = boolish39(operation.cleanupOnly);
         zeroOldLinkedCalendarEventsRemain = false;
         issues.push(`Final Google Calendar verification failed: ${calInv.error || 'Unknown Calendar API error'}`);
       } else {

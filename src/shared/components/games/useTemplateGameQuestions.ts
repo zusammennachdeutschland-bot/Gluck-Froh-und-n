@@ -18,8 +18,7 @@ import {
 } from '../../../utils/lernstudioQuestionAdapter';
 import {
   playGermanVoiceFeedback,
-  playLernstudioSound
-} from '../../../utils/lernstudioAudioUtils';
+  playLernstudioSound, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { documentCoveredForGame, overlayInHiddenBranch } from '../../backNavigation';
@@ -140,7 +139,8 @@ const tplNumber = (v: unknown): number => {
 };
 const tplFlag = (v: unknown): boolean =>
   v === true || v === 1
-  || (typeof v === 'string' && ['true', '1', 'yes', 'on'].includes(v.trim().toLowerCase()));
+  || (typeof v === 'string' && ['true', '1', '١', 'yes', 'on', 'نعم', 'أيوه', 'ايوه']
+    .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
 
 /**
  * Pure first-attempt accuracy (0–100) from attempt counts — the same
@@ -623,8 +623,8 @@ export function useTemplateGameSession(
   onGameComplete?: (result: LernstudioGameCompletionPayload) => void
 ) {
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
-  const enableAudio = gameConfig?.enableAudio ?? true;
-  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
+  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
+  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
   const baseTimerSeconds = gameConfig?.timerSeconds || 0;
   const effectiveTimerSeconds = useMemo(() => {
     if (!baseTimerSeconds || baseTimerSeconds <= 0) return 0;

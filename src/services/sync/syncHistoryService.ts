@@ -37,10 +37,25 @@ const histTs = (v: unknown): number => {
   return 0;
 };
 const histStatus = (v: unknown): SyncHistoryEntry['status'] => {
-  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return t === 'failed' || t === 'partial' ? t : 'success';
+  const t = typeof v === 'string' ? v.normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  if (['failed','failure','error','فشل','فاشلة','فاشل'].includes(t)) return 'failed'; // R45 Arabic
+  if (['partial','partially','جزئي','جزئية'].includes(t)) return 'partial';
+  return 'success';
 };
-const histId = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const histId45 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+const histId = histId45;
+const histTrigger45 = (v: unknown): SyncTriggerSource => {
+  const t = typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase()
+    .replace(/[\s_-]+/g, ' ') : '';
+  const map: Record<string, SyncTriggerSource> = {
+    'manual sync': 'Manual Sync', 'force full sync': 'Force Full Sync',
+    'repair sync': 'Repair Sync', 'auto sync': 'Auto Sync' as SyncTriggerSource,
+    'background sync': 'Background Sync' as SyncTriggerSource,
+  };
+  return map[t] || (typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) as SyncTriggerSource : 'Manual Sync');
+};
 
 class SyncHistoryService {
   private inMemoryCache: SyncHistoryEntry[] | null = null;
@@ -79,12 +94,12 @@ class SyncHistoryService {
       if (!records) {
         const legacyRecords = await storage.getItem<any[]>('dl_sync_history');
         if (legacyRecords && Array.isArray(legacyRecords)) {
-          records = legacyRecords.map((r: any) => ({
-            id: r.id || 'hist_' + (r.timestamp || Date.now()),
+          records = legacyRecords.filter((r: any) => r && typeof r === 'object').map((r: any) => ({
+            id: histId45(r.id) || 'hist_' + (histTs(r.timestamp) || Date.now()),
             timestamp: r.timestamp || Date.now(),
-            trigger: (r.trigger as SyncTriggerSource) || 'Manual Sync',
-            peerId: r.peerId || 'unknown',
-            peerName: r.peerName || 'Peer Device',
+            trigger: histTrigger45(r.trigger),
+            peerId: histId45(r.peerId) || 'unknown',
+            peerName: typeof r.peerName === 'string' && r.peerName.trim() ? r.peerName : 'Peer Device',
             durationMs: r.durationMs || (r.report?.durationMs) || 0,
             uploadedCount: r.uploadedCount || 0,
             downloadedCount: r.downloadedCount || 0,
@@ -137,23 +152,24 @@ class SyncHistoryService {
     downloadedCount: number = 0
   ): Promise<SyncHistoryEntry> {
     const existing = await this.getHistoryLocked();
-    const entryId = report.id || ('hist_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
+    report = (report && typeof report === 'object' ? report : {}) as SyncCycleReport;
+    const entryId = histId45(report.id)
+      || ('hist_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
 
     // Check if an entry for the same report ID or identical peer + timestamp window already exists (#18)
     const duplicateExisting = [...this.pendingEntries, ...existing].find(
       item =>
-        item.id === entryId ||
-        (item.peerId === report.peerId &&
-          item.status === report.status &&
-          Math.abs((item.timestamp || 0) - (report.timestamp || 0)) < 1500 &&
-          item.transferredCount === report.totalRecordsTransferred)
+        histId45(item.id) === entryId ||
+        (histId45(item.peerId) === histId45(report.peerId) &&
+          histStatus(item.status) === histStatus(report.status) &&
+          Math.abs(histTs(item.timestamp) - histTs(report.timestamp)) < 1500 &&
+          histCount(item.transferredCount) === histCount(report.totalRecordsTransferred))
     );
 
     const effectiveId = duplicateExisting ? duplicateExisting.id : entryId;
-    const effectiveTrigger =
-      trigger !== 'Manual Sync'
-        ? trigger
-        : duplicateExisting?.trigger || trigger;
+    const trigger45 = histTrigger45(trigger);
+    const effectiveTrigger = trigger45 !== 'Manual Sync'
+      ? trigger45 : duplicateExisting?.trigger || trigger45;
 
     // Round12: a far-future / long-expired report stamp was pruned
     // out of the very history addEntry claimed to have written.
@@ -166,15 +182,15 @@ class SyncHistoryService {
       id: effectiveId,
       timestamp: entryTs,
       trigger: effectiveTrigger,
-      peerId: report.peerId,
-      peerName: report.peerName,
+      peerId: histId45(report.peerId) || 'unknown',
+      peerName: typeof report.peerName === 'string' && report.peerName.trim() ? report.peerName.trim().slice(0, 120) : 'Peer Device',
       durationMs: histCount(report.durationMs),
       uploadedCount: histCount(uploadedCount) || duplicateExisting?.uploadedCount || 0,
       downloadedCount: histCount(downloadedCount) || duplicateExisting?.downloadedCount || 0,
       conflictCount: histCount(report.conflictsResolved),
       status: histStatus(report.status),
       summary: histStatus(report.status) === 'failed'
-        ? `Failed: ${report.errorMessage || 'Unknown error'}`
+        ? `Failed: ${typeof report.errorMessage === 'string' && report.errorMessage.trim() ? report.errorMessage.trim().slice(0, 200) : 'Unknown error'}`
         : `${histCount(report.totalRecordsTransferred)} records synced (${histCount(report.conflictsResolved)} conflicts)`,
       transferredCount: histCount(report.totalRecordsTransferred),
       report
@@ -264,6 +280,7 @@ class SyncHistoryService {
         downloadedCount: histCount(r.downloadedCount),
         conflictCount: histCount(r.conflictCount),
         transferredCount: histCount(r.transferredCount),
+        trigger: histTrigger45((r as any).trigger), // R45 object trigger reached UI
       }))
       .sort((a, b) => b.timestamp - a.timestamp)
       .slice(0, MAX_HISTORY_RECORDS);

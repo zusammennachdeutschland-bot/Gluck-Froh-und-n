@@ -81,6 +81,33 @@ export const updateAlertDismissedAtKey = (versionCode: number): string =>
 function isValidAlertVersionCode(versionCode: number): boolean {
   return Number.isSafeInteger(versionCode) && versionCode > 0;
 }
+// R41: stored flag/stamp shapes ('true'/1 flags, Arabic/ISO/epoch-s/
+// {seconds} stamps) read never-dismissed/never-checked — banner
+// nagged and the 5-minute throttle was lost.
+const alertFlag41 = (v: unknown): boolean =>
+  v === '1' || v === 1 || v === true || (typeof v === 'string' &&
+    ['true','yes','on','y','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
+const alertStampMs41 = (v: unknown): number => {
+  const fold = (s: string) => s.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const asNum = (x: unknown): number | null =>
+    typeof x === 'number' && Number.isFinite(x) ? x
+    : typeof x === 'string' && /^\d+(\.\d+)?$/.test(fold(x.trim())) ? Number(fold(x.trim())) : null;
+  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  const direct = asNum(v);
+  if (direct !== null) return norm(direct);
+  if (typeof v === 'string' && v.trim()) {
+    const ms = Date.parse(fold(v.trim()));
+    return Number.isFinite(ms) ? norm(ms) : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = asNum((v as any).seconds) ?? asNum((v as any)._seconds);
+    if (sec !== null && sec > 0) return norm(sec * 1000);
+  }
+  return 0;
+};
 function saneAlertNow(now: number): number {
   return Number.isFinite(now) && now > 0 ? now : Date.now();
 }
@@ -124,7 +151,7 @@ const defaultStorage = (): AlertStorage => {
 
 function readFlag(key: string, storage: AlertStorage): boolean {
   try {
-    return storage?.getItem(key) === '1';
+    return alertFlag41(storage?.getItem(key)); // R41
   } catch {
     return false;
   }
@@ -146,7 +173,7 @@ export function getUpdateAlertDismissedAt(
   if (!isValidAlertVersionCode(versionCode)) return null;
   try {
     const raw = storage?.getItem(updateAlertDismissedAtKey(versionCode));
-    const at = raw ? Number(raw) : 0;
+    const at = alertStampMs41(raw); // R41
     return Number.isFinite(at) && at > 0 ? at : null;
   } catch {
     return null;
@@ -246,7 +273,7 @@ export function shouldRunUpdateCheck(
   now = saneAlertNow(now);
   try {
     const rawErr = storage?.getItem(UPDATE_ALERT_LAST_CHECK_ERROR_KEY);
-    const lastErr = rawErr ? Number(rawErr) : 0;
+    const lastErr = alertStampMs41(rawErr); // R41
     if (
       Number.isFinite(lastErr) &&
       lastErr > 0 &&
@@ -256,7 +283,7 @@ export function shouldRunUpdateCheck(
       return false;
     }
     const raw = storage?.getItem(UPDATE_ALERT_LAST_CHECK_KEY);
-    const last = raw ? Number(raw) : 0;
+    const last = alertStampMs41(raw); // R41
     if (!Number.isFinite(last) || last <= 0) return true;
     if (last > now) return true; // R14-41: future stamp must not block checks
     return now - last >= UPDATE_ALERT_CHECK_THROTTLE_MS;

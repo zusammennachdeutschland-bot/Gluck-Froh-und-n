@@ -21,7 +21,7 @@ import { buildOutboundDelta, updateWatermarks, resetWatermarksForPeer, isDangero
 import { mergeEntities, mergePurgedTombstones, mergeRecentlyDeleted } from './mergeEngine';
 import { syncHistoryService } from './syncHistoryService';
 import { negotiateProtocol, adaptOutboundPayloadForPeer } from './protocolNegotiator';
-import { syncEventQueue } from './syncEventQueue';
+import { syncEventQueue, normalizeSyncEventType, parseSyncEventTimestampMs } from './syncEventQueue'; // R38 variant inbound events
 import { recalculateAllAccountBalances } from '../financeService';
 import { storage } from '../storageService';
 import { isLegacyLanOnlyPeer, sanitizeSyncStateForStorage } from './syncMigration';
@@ -59,6 +59,25 @@ const normStatusTok = (v: unknown): string => {
   const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
   return t === 'canceled' ? 'cancelled' : t;
 };
+
+// R40: exchange/authority flags carried variant spellings ('نعم'/1/
+// fullwidth) from synced/backup peers; ===true pre-booleanised them
+// away before deltaBuilder's R39 reader ever saw them.
+const boolishExchange40 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
+// R42: page-image/peer numerics round-trip as Arabic/string shapes.
+const numShape42 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) =>
+      String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+const trimPeerId40 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
 
 export function runSyncMergeExclusive<T>(fn: () => Promise<T>): Promise<T> {
   const run = syncMergeQueue.then(fn, fn);
@@ -422,18 +441,18 @@ async function ingestAndSweepPurgedTombstonesOnDataSource(
   let hasPriorSyncWithSender = false;
   try {
     const receiverState = dataSource.getSyncState();
-    const senderPeer = (receiverState.pairedPeers || []).find(p => p.deviceId === inboundDelta.senderDeviceId);
+    const senderPeer = (receiverState.pairedPeers || []).find(p => trimPeerId40(p.deviceId) === trimPeerId40(inboundDelta.senderDeviceId)); // R40 padded id
     // S8-34: explicit completed-exchange marker (or watermarks, which
     // only a completed exchange produces) — pairing/heartbeat stamps
     // are set before any exchange and prove nothing.
     hasPriorSyncWithSender =
-      senderPeer?.hasCompletedExchange === true ||
-      Object.keys(receiverState.peerWatermarkTable?.[inboundDelta.senderDeviceId] || {}).length > 0;
+      boolishExchange40(senderPeer?.hasCompletedExchange) ||
+      Object.keys(receiverState.peerWatermarkTable?.[trimPeerId40(inboundDelta.senderDeviceId)] || receiverState.peerWatermarkTable?.[inboundDelta.senderDeviceId] || {}).length > 0;
   } catch {
     // No prior-sync evidence: the claim stays untrusted.
   }
   const hasAuthoritativeTombstones = Boolean(
-    inboundDelta.hasAuthoritativeTombstones === true &&
+    boolishExchange40(inboundDelta.hasAuthoritativeTombstones) &&
     (inboundPurgedCount > 0 || hasPriorSyncWithSender)
   );
 
@@ -588,21 +607,24 @@ export function applySessionCancelledEvent(
   lessonId: string,
   eventTimestamp: number
 ): any[] | null {
+  // R42: event/lesson stamps arrive ISO/Arabic/{seconds}; typeof-
+  // number-only ignored the event and let a stale cancel beat a
+  // newer restored lesson whose stamp was not a bare number.
+  const eventTs42 = parseSyncEventTimestampMs(eventTimestamp as unknown);
   // Round2-D: Infinity / far-future event time stamped the lesson
   // updatedAt=Infinity (merge poison) and cancelled over any newer
   // restore. An untrustworthy stamp applies nothing; the caller
   // still acks the event so it is not re-sent forever.
-  const evtTs = typeof eventTimestamp === 'number' && Number.isFinite(eventTimestamp)
-    && eventTimestamp > 0 && eventTimestamp <= Date.now() + 5 * 60 * 1000
-    ? eventTimestamp : 0;
+  const evtTs = eventTs42 > 0 && eventTs42 <= Date.now() + 5 * 60 * 1000
+    ? eventTs42 : 0;
   if (eventTimestamp && !evtTs) return null;
   let updated = false;
   const next = (lessons || []).map((l: any) => {
     if (!l || l.id !== lessonId || normStatusTok(l.status) === 'cancelled' || isDeletedSyncRecord(l)) return l; // Round33
     if (normStatusTok(l.status) === 'completed' || normStatusTok(l.status) === 'in_progress' || normStatusTok(l.status) === 'pending_action') return l;
     if (evtTs > 0) {
-      const statusTs = typeof l._fieldUpdatedAt?.status === 'number' && Number.isFinite(l._fieldUpdatedAt.status) ? l._fieldUpdatedAt.status : 0;
-      const updatedAt = typeof l.updatedAt === 'number' && Number.isFinite(l.updatedAt) ? l.updatedAt : 0;
+      const statusTs = parseSyncEventTimestampMs(l._fieldUpdatedAt?.status);
+      const updatedAt = parseSyncEventTimestampMs(l.updatedAt);
       if (statusTs > evtTs || updatedAt > evtTs) return l;
     }
     updated = true;
@@ -610,7 +632,7 @@ export function applySessionCancelledEvent(
     return {
       ...l,
       status: 'cancelled',
-      updatedAt: Math.max(typeof l.updatedAt === 'number' && Number.isFinite(l.updatedAt) ? l.updatedAt : 0, stamp),
+      updatedAt: Math.max(parseSyncEventTimestampMs(l.updatedAt), stamp), // R42
       _fieldUpdatedAt: { ...(l._fieldUpdatedAt || {}), status: stamp }
       // No version bump: applying a peer's event is not a new local
       // edit, and a bumped version could win a merge tie-break over
@@ -729,7 +751,7 @@ export async function runSyncCycle(
         ...(options?.forceFull ? { forceFull: true } : {}),
         peerLastSynced: workingPeer.lastSyncedTimestamp,
         peerLastHeartbeat: workingPeer.lastHeartbeat,
-        peerHasCompletedExchange: workingPeer.hasCompletedExchange === true,
+        peerHasCompletedExchange: boolishExchange40(workingPeer.hasCompletedExchange),
         ...(pendingExtras.deferredByPeer.length > 0
           ? { forceIncludeIds: new Set(pendingExtras.deferredByPeer) }
           : {})
@@ -806,7 +828,8 @@ export async function runSyncCycle(
       workingPeer.lastKnownIp = 'P2P (WebRTC)';
       workingPeer.port = 0;
       if (exchangeRes.iceCandidateType) workingPeer.iceCandidateType = exchangeRes.iceCandidateType;
-      if (typeof exchangeRes.latencyMs === 'number') workingPeer.latencyMs = exchangeRes.latencyMs;
+      const lat42 = numShape42((exchangeRes as any).latencyMs); // R42
+      if (lat42 !== null) workingPeer.latencyMs = lat42;
     }
 
     // G9 (moved): the exchange succeeded, but the acks/deferrals attached
@@ -836,7 +859,7 @@ export async function runSyncCycle(
     const appliedInboundEventIds: string[] = [];
     if (inboundDelta.syncEvents && Array.isArray(inboundDelta.syncEvents)) {
       for (const evt of inboundDelta.syncEvents) {
-        if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
+        if (normalizeSyncEventType(evt.type) === 'session_cancelled' && evt.payload?.lessonId) {
           const lessonId = String(evt.payload.lessonId).trim();
           // R18-31: ack even when the lesson is permanently purged —
           // skipping the ack left the event in the sender's queue,
@@ -853,7 +876,7 @@ export async function runSyncCycle(
           const updatedLessons = applySessionCancelledEvent(
             lessons,
             lessonId,
-            Number(evt.payload?.timestamp || evt.timestamp || 0)
+            parseSyncEventTimestampMs(evt.payload?.timestamp) || parseSyncEventTimestampMs(evt.timestamp)
           );
           if (updatedLessons) {
             localData['lessons'] = updatedLessons;
@@ -971,7 +994,7 @@ export async function runSyncCycle(
         lastKnownIp: workingPeer.lastKnownIp,
         port: workingPeer.port,
         ...(workingPeer.iceCandidateType ? { iceCandidateType: workingPeer.iceCandidateType } : {}),
-        ...(typeof workingPeer.latencyMs === 'number' ? { latencyMs: workingPeer.latencyMs } : {})
+        ...(numShape42(workingPeer.latencyMs as unknown) !== null ? { latencyMs: numShape42(workingPeer.latencyMs as unknown)! } : {}) // R42
       },
       watermarks: newWatermarks,
       sanitize: true
@@ -1085,7 +1108,7 @@ async function handleInboundExchangeLocked(
   const appliedInboundEventIds: string[] = [];
   if (inboundDelta.syncEvents && Array.isArray(inboundDelta.syncEvents)) {
     for (const evt of inboundDelta.syncEvents) {
-      if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
+      if (normalizeSyncEventType(evt.type) === 'session_cancelled' && evt.payload?.lessonId) {
         const lessonId = String(evt.payload.lessonId).trim();
         // R18-31: ack even when the lesson is permanently purged —
         // skipping the ack left the event in the sender's queue,
@@ -1100,7 +1123,7 @@ async function handleInboundExchangeLocked(
         const updatedLessons = applySessionCancelledEvent(
           lessons,
           lessonId,
-          Number(evt.payload?.timestamp || evt.timestamp || 0)
+          parseSyncEventTimestampMs(evt.payload?.timestamp) || parseSyncEventTimestampMs(evt.timestamp)
         );
         if (updatedLessons) {
           localData['lessons'] = updatedLessons;
@@ -1180,7 +1203,7 @@ async function handleInboundExchangeLocked(
       ...(inboundDelta.requestFullSync ? { forceFull: true } : {}),
       peerLastSynced: pairedPeer?.lastSyncedTimestamp,
       peerLastHeartbeat: pairedPeer?.lastHeartbeat,
-      peerHasCompletedExchange: pairedPeer?.hasCompletedExchange === true,
+      peerHasCompletedExchange: boolishExchange40(pairedPeer?.hasCompletedExchange),
       // M1: records the peer deferred in a previous exchange are
       // force-included even when the watermark already passed them.
       ...(Array.isArray(inboundDelta.deferredRecordIds) && inboundDelta.deferredRecordIds.length > 0
@@ -1334,9 +1357,9 @@ export async function buildLocalPageImageManifest(params?: {
       id: rec.id,
       fileName: rec.fileName,
       mimeType: rec.mimeType || 'image/jpeg',
-      sizeBytes: rec.sizeBytes,
-      ...(typeof rec.width === 'number' ? { width: rec.width } : {}),
-      ...(typeof rec.height === 'number' ? { height: rec.height } : {}),
+      sizeBytes: numShape42(rec.sizeBytes as unknown) ?? rec.sizeBytes, // R42
+      ...(numShape42(rec.width as unknown) !== null ? { width: numShape42(rec.width as unknown)! } : {}),
+      ...(numShape42(rec.height as unknown) !== null ? { height: numShape42(rec.height as unknown)! } : {}),
       createdAt: rec.createdAt || Date.now(),
       checksum,
       totalChunks
@@ -1356,7 +1379,16 @@ export async function getLocalPageImageChunk(params: {
     throw new Error(`Page image ${imageId} not found on peer.`);
   }
   const chunks = splitPageImageIntoChunks(rec, params.chunkSizeChars || DEFAULT_PAGE_IMAGE_CHUNK_SIZE);
-  const chunkIdx = Number(params.chunkIndex);
+  const chunkIdxRaw41 = (params as any).chunkIndex; // R41 Arabic/string chunk index
+  const chunkIdx = typeof chunkIdxRaw41 === 'number' ? chunkIdxRaw41
+    : typeof chunkIdxRaw41 === 'string'
+      && /^\d+$/.test(chunkIdxRaw41.normalize('NFKC')
+        .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+          (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim())
+      ? Number(chunkIdxRaw41.normalize('NFKC')
+        .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+          (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim())
+      : NaN;
   if (!Number.isInteger(chunkIdx) || chunkIdx < 0 || chunkIdx >= chunks.length) {
     throw new Error(`Chunk index ${chunkIdx} out of range for ${imageId}.`);
   }
@@ -1392,7 +1424,7 @@ export function syncMissingPageImagesWithPeer(params: {
   failedIds: string[];
   error?: string;
 }> {
-  const peerKey = String(params.peer?.deviceId || '');
+  const peerKey = trimPeerId40(params.peer?.deviceId); // R41 padded peer ran twice
   const running = pageImageSyncInFlight.get(peerKey);
   if (running) return running;
   const run = syncMissingPageImagesWithPeerLocked(params).finally(() => {
@@ -1448,7 +1480,7 @@ async function syncMissingPageImagesWithPeerLocked(params: {
       deviceId: params.peer.deviceId,
       deviceName: params.peer.deviceName || 'Peer Device',
       lastKnownIp: params.peer.lastKnownIp || 'P2P (WebRTC)',
-      port: typeof params.peer.port === 'number' ? params.peer.port : 0,
+      port: numShape42(params.peer.port as unknown) ?? 0, // R42 Arabic port
       pairingToken: params.peer.pairingToken,
       hasStoredAuthToken: params.peer.hasStoredAuthToken,
       lastSyncedTimestamp: params.peer.lastSyncedTimestamp || 0,
@@ -1488,8 +1520,10 @@ async function syncMissingPageImagesWithPeerLocked(params: {
       if (!meta?.id) continue;
       // R16-11: declared-size and cumulative caps before fetching a
       // single chunk (the assembler enforces the actual payload).
-      if (typeof meta.sizeBytes === 'number'
-        && meta.sizeBytes > (MAX_PAGE_IMAGE_BASE64_CHARS * 3) / 4) {
+      // R42: string/Arabic declared size bypassed the cap entirely.
+      const metaSize42 = numShape42(meta.sizeBytes as unknown);
+      if (metaSize42 !== null
+        && metaSize42 > (MAX_PAGE_IMAGE_BASE64_CHARS * 3) / 4) {
         failedIds.push(meta.id);
         continue;
       }
@@ -1506,9 +1540,9 @@ async function syncMissingPageImagesWithPeerLocked(params: {
         imageId: meta.id,
         fileName: meta.fileName,
         mimeType: meta.mimeType,
-        sizeBytes: meta.sizeBytes,
-        width: meta.width,
-        height: meta.height,
+        sizeBytes: metaSize42 ?? meta.sizeBytes, // R42 canonical
+        width: numShape42(meta.width as unknown) ?? meta.width,
+        height: numShape42(meta.height as unknown) ?? meta.height,
         createdAt: meta.createdAt,
         checksum: meta.checksum,
         totalChunks: meta.totalChunks

@@ -63,10 +63,13 @@ import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import { sanitizeShortLinkAssignmentSnapshot } from './shortLinkSanitizer';
 import { storage } from '../services/storageService';
 
-const BUILTIN_CURRICULUM_SET_ID_SET = new Set<string>(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
+const BUILTIN_CURRICULUM_SET_ID_SET = new Set<string>(DEFAULT_LERNSTUDIO_SETS.map((s) => String(s.id).toLowerCase()));
 
 export function isBuiltinCurriculumSetId(setId: string): boolean {
-  const clean = String(setId || '').trim();
+  // R23 R36: cased/fullwidth/ZW builtin ids read as custom sets and
+  // were republished to Firestore / assignable as teacher sets.
+  const clean = String(setId || '').normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase();
   if (!clean) return false;
   return (
     clean.startsWith('curric_') ||
@@ -90,6 +93,13 @@ const hwDocFlag = (v: unknown): boolean =>
   v === true || v === 1 ||
   ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
     .includes(hwDocKey(v));
+// R23 R38b: raw status==='completed' / Boolean(completedAt) here
+// disagreed with homeworkStorageSync on variant spellings.
+const hwSubCompleted = (sub: any): boolean =>
+  !!sub && typeof sub === 'object' &&
+  (['completed', 'complete', 'done', 'finished', 'مكتملة', 'مكتمل', 'تم',
+    'abgeschlossen', 'fertig'].includes(hwDocKey(sub.status)) ||
+    (!hwDocKey(sub.status) && hwDocStamp(sub.completedAt)));
 const hwDocActive = (v: unknown): boolean | null =>
   hwDocFlag(v) ? true
   : v === false || v === 0 ||
@@ -233,13 +243,19 @@ export function isQuotaErrorLike(error: unknown): boolean {
   let code = '';
   let msg = '';
   let status: unknown;
-  try { code = typeof (error as any)?.code === 'string' ? (error as any).code.toLowerCase() : ''; } catch { /* ignore */ }
+  // R23 R37: padded/underscore code, string status '429' and
+  // Arabic-digit ٤٢٩ missed, so no cooldown armed and writes kept failing.
+  const foldDigits = (t: string) => t.replace(/[٠-٩۰-۹]/g,
+    (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
+  try { code = typeof (error as any)?.code === 'string' ? (error as any).code.normalize('NFKC').trim().toLowerCase().replace(/_/g, '-') : ''; } catch { /* ignore */ }
   try { status = (error as any)?.status ?? (error as any)?.httpStatus; } catch { /* ignore */ }
-  try { msg = (error instanceof Error ? error.message : String(error)).toLowerCase(); } catch { msg = ''; }
+  try { msg = foldDigits(error instanceof Error ? error.message : String(error)).toLowerCase(); } catch { msg = ''; }
+  const statusNum = typeof status === 'string' && status.trim()
+    ? Number(foldDigits(status.normalize('NFKC').trim())) : status;
   return (
     code === 'resource-exhausted' ||
     code.endsWith('/resource-exhausted') ||
-    status === 429 ||
+    statusNum === 429 ||
     msg.includes('resource-exhausted') ||
     msg.includes('resource_exhausted') ||
     msg.includes('quota exceeded') ||
@@ -1317,7 +1333,11 @@ export function sanitizeDocId(rawId: string): string {
   const raw = typeof rawId === 'string' || typeof rawId === 'number' || typeof rawId === 'bigint'
     ? String(rawId)
     : '';
-  return (raw || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  // R23 R37: padded/fullwidth/ZW ids sanitised to a different doc
+  // ('_hw_1_' / '____'), splitting one homework into two cloud docs.
+  const clean = raw.normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '').trim();
+  return (clean || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
 }
 
 function getUtf8ByteLength(str: string): number {
@@ -2627,7 +2647,7 @@ export async function fetchAssignmentsPageFromFirestore(options?: {
               cloudSynced: true
             })),
           nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
-          hasMore: Boolean(data.hasMore)
+          hasMore: hwDocFlag(data.hasMore)
         };
       }
     }
@@ -3136,7 +3156,7 @@ function buildSubmissionDedupeSignature(
         w: r?.germanWord || '',
         s: r?.studentAnswer ?? '',
         c: r?.correctAnswer ?? '',
-        ok: Boolean(r?.isCorrect),
+        ok: hwDocFlag(r?.isCorrect),
         sec: Number(r?.timeSpentSeconds || 0),
         v: r?.isVerbQuestion ? {
           verbId: r.verbId || '',
@@ -3170,7 +3190,7 @@ function buildSubmissionDedupeSignature(
     goldEarned: Number(submission.goldEarned || 0),
     maxStreak: Number((submission as any).maxStreak || 0),
     xpEarned: Number((submission as any).xpEarned || 0),
-    completedStudyPhase: Boolean(submission.completedStudyPhase),
+    completedStudyPhase: hwDocFlag(submission.completedStudyPhase),
     timeSpentSeconds: Number(submission.timeSpentSeconds || 0),
     gamification: rawGam && typeof rawGam === 'object' ? rawGam : null,
     responses: responsesCanonical
@@ -3207,7 +3227,7 @@ export async function saveSubmissionToFirestoreWithDetails(
   const path = `homework_submissions/${safeId}`;
 
   const isCompleted =
-    submission.status === 'completed' || (!submission.status && Boolean(submission.completedAt));
+    hwSubCompleted(submission);
   const statusValue = isCompleted ? 'completed' : 'in_progress';
   const nowIso = new Date().toISOString();
   const completedAtValue = isCompleted ? (submission.completedAt || nowIso).slice(0, 60) : '';
@@ -3276,7 +3296,7 @@ export async function saveSubmissionToFirestoreWithDetails(
           return {
             synced: true,
             authoritativeSubmission: authSub,
-            isIdempotentRetry: Boolean(data?.isIdempotentRetry)
+            isIdempotentRetry: hwDocFlag(data?.isIdempotentRetry)
           };
         }
         // Fail closed on client authoritative rejections (400, 401, 403, 404,
@@ -3341,9 +3361,9 @@ function mergeSubmissionLists(
       continue;
     }
     const existingCompleted =
-      existing.status === 'completed' || (!existing.status && Boolean(existing.completedAt));
+      hwSubCompleted(existing);
     const subCompleted =
-      sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
+      hwSubCompleted(sub);
     if (subCompleted && !existingCompleted) {
       byId.set(sub.id, sub);
       continue;
@@ -3469,7 +3489,7 @@ export async function fetchSubmissionsPageFromFirestore(
               cloudSynced: true
             })),
             nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
-            hasMore: Boolean(data.hasMore)
+            hasMore: hwDocFlag(data.hasMore)
           };
         }
       }
@@ -3826,8 +3846,8 @@ export async function publishCustomLernstudioSetOnce(
           const data = await res.json().catch(() => null);
           return {
             synced: true,
-            deduplicated: Boolean(data?.deduplicated),
-            wrote: data?.wrote !== false
+            deduplicated: hwDocFlag(data?.deduplicated),
+            wrote: hwDocActive(data?.wrote) !== false
           };
         }
       }
@@ -3971,7 +3991,7 @@ export async function fetchPublishedCustomLernstudioSetsFromFirestore(options?: 
         return {
           sets: data.sets,
           nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
-          hasMore: Boolean(data.hasMore)
+          hasMore: hwDocFlag(data.hasMore)
         };
       }
     }

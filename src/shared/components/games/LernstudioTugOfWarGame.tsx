@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioItem, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedTeamName } from '../../../utils/lernstudioTranslations';
 import {
@@ -75,8 +75,8 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
   const isRtl = language === 'ar';
   const displayTitle = getLocalizedSetTitle(set, language);
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
-  const enableAudio = gameConfig?.enableAudio ?? true;
-  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
+  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
+  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
   const maxRounds = Math.max(6, gameConfig?.questionCount || 12);
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());

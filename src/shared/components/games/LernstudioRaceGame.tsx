@@ -5,7 +5,7 @@ import {
   evaluateGameQuestionAnswer,
   GameQuestion
 } from '../../../utils/lernstudioQuestionAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { buildTeamScoresMap, decideTemplateGameEnd, resolveNonSpoilerSpeakText } from './useTemplateGameQuestions';
@@ -92,7 +92,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   // 60% quiz accuracy — the champion banner and `passed` are gated.
   const [racePassed, setRacePassed] = useState(false);
   const [finalAccuracy, setFinalAccuracy] = useState(0);
-  const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
+  const [soundEnabled, setSoundEnabled] = useState(isGameAudioEnabled(gameConfig?.enableSoundFx));
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
   // Questions

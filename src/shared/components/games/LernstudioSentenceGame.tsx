@@ -3,7 +3,7 @@ import { LernstudioSet, LernstudioTheme, TeamScore, LernstudioGameCompletionPayl
 import { buildSentenceGameQuestions, SentenceGameQuestion } from '../../../utils/lernstudioQuestionAdapter';
 import { createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
 import { evaluateNormalizedGrammarAnswer } from '../../grammarEngine';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedTeamName } from '../../../utils/lernstudioTranslations';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
@@ -74,8 +74,8 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   const t = getLernstudioTranslations(language);
   const isRtl = language === 'ar';
   const { triggerSparkles, triggerFloatingText, triggerConfetti } = useGameEffects();
-  const enableAudio = gameConfig?.enableAudio ?? true;
-  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
+  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
+  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
 
   const defaultTeams: TeamScore[] = useMemo(() => {
     const fallbackNames = [

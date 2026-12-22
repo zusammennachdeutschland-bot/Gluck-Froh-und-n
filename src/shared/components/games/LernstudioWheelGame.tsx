@@ -5,7 +5,7 @@ import {
   evaluateGameQuestionAnswer,
   GameQuestion
 } from '../../../utils/lernstudioQuestionAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import {
@@ -95,7 +95,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   // (mirrors totalRef as state) — the Finish button stays disabled until
   // the first answer, so an accidental tap can never report a result.
   const [answeredCount, setAnsweredCount] = useState(0);
-  const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
+  const [soundEnabled, setSoundEnabled] = useState(isGameAudioEnabled(gameConfig?.enableSoundFx));
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
   // Wheel state

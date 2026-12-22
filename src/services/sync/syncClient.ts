@@ -22,6 +22,19 @@ import {
   recordP2pDiagnosticAttempt
 } from './peerNetwork';
 import { isLegacyLanOnlyPeer } from './syncMigration';
+// R42: chunk index/total + auth ok round-trip as string/Arabic shapes.
+const chunkNum42 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) =>
+      String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  return /^\d+$/.test(t) ? Number(t) : null;
+};
+const okFlag42 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
 import { generatePeerAuthNonce, verifyPeerAuthProof } from './peerAuth';
 import type { GrammarPageImageChunk } from '../../shared/lernstudioPageImageStore';
 import type { PageImageManifestEntry } from './syncOrchestrator';
@@ -79,7 +92,7 @@ export async function authenticateResponder(args: {
   }
   const ok =
     res &&
-    res.ok === true &&
+    okFlag42(res.ok) && // R42 'true' auth reply rejected
     String(res.deviceId || '') === targetDeviceId &&
     (await verifyPeerAuthProof({
       pairingToken,
@@ -592,7 +605,8 @@ async function fetchRemainingResponseSlices(
     };
   }
   const total = initial.total;
-  const fetched = new Set(responses.map(r => r.chunk?.index).filter(i => typeof i === 'number'));
+  const fetched = new Set(responses.map(r => chunkNum42(r.chunk?.index))
+    .filter((i): i is number => i !== null)); // R42
   for (let idx = 0; idx < total; idx++) {
     if (fetched.has(idx)) continue;
     const emptyDelta: SyncDeltaPayload = {
@@ -609,7 +623,7 @@ async function fetchRemainingResponseSlices(
     // count as fetched while its records never arrived.
     const isWantedSlice = (r: ExchangeDeltasResult): boolean =>
       Boolean(r.ok && r.delta && r.delta.chunk
-        && r.delta.chunk.index === idx && r.delta.chunk.total === total
+        && chunkNum42(r.delta.chunk.index) === idx && chunkNum42(r.delta.chunk.total) === total // R42
         // R19-17: the slice must belong to THIS exchange. A slice
         // stamped with another exchange's id is a different
         // exchange's records, however well the index lines up.

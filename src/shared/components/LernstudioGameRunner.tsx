@@ -7,7 +7,7 @@ import {
   LernstudioGameCompletionPayload
 } from '../../types/lernstudio';
 import { CheckCircle2, XCircle, RotateCcw, ArrowRight, Award, Trophy, HelpCircle, ThumbsUp, Volume2 } from 'lucide-react';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../utils/lernstudioTranslations';
 import { GameStageBanner, SharedVictoryTrophyArt } from './GameArtAssets';
@@ -151,12 +151,12 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     pendingTimeoutRef.current = setTimeout(fn, ms);
   };
 
-  const soundFxEnabled = gameConfig?.enableSoundFx !== false;
+  const soundFxEnabled = isGameAudioEnabled(gameConfig?.enableSoundFx);
   const playSfx = (sound: Parameters<typeof playLernstudioSound>[0]) => {
     if (soundFxEnabled) playLernstudioSound(sound);
   };
   const playVoice = (feedbackKey: Parameters<typeof playGermanVoiceFeedback>[0]) => {
-    if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback(feedbackKey);
+    if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback(feedbackKey);
   };
 
   // A5: a stable per-device id (created once in localStorage) so two

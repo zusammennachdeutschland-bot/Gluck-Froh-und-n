@@ -44,6 +44,37 @@ export const APK_ASSET_NAME = 'app-release.apk';
 /** Android versionCode = VERSION_CODE_BASE + GitHub run number. */
 export const VERSION_CODE_BASE = 300;
 
+// R41: release shapes (Arabic/fullwidth tag digits, draft:'true',
+// padded asset name, Arabic size, epoch/{seconds} published_at) —
+// raw reads missed the update or offered a draft.
+const fold41 = (s: string): string => s.normalize('NFKC')
+  .replace(/[\u200b-\u200f\ufeff]/g, '')
+  .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+const num41 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = fold41(v.trim());
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+const bool41 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(fold41(v.trim()).toLowerCase()));
+const stampIso41 = (v: unknown): string | null => {
+  const norm = (n: number): number | null => !Number.isFinite(n) || n <= 0 ? null
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  let ms = norm(num41(v) ?? NaN);
+  if (ms === null && typeof v === 'string' && v.trim() && v.length <= 64) {
+    const t = Date.parse(fold41(v.trim()));
+    ms = Number.isFinite(t) ? t : null;
+  }
+  if (ms === null && v && typeof v === 'object') {
+    const sec = num41((v as any).seconds) ?? num41((v as any)._seconds);
+    if (sec !== null && sec > 0) ms = norm(sec * 1000);
+  }
+  return ms !== null && ms > 0 ? new Date(ms).toISOString() : null;
+};
+
 export interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
@@ -85,7 +116,7 @@ export function parseAssetSha256(digest: unknown): string | null {
  * ("Android APK Latest (Build #447)"), so a renamed release cannot fool it.
  */
 export function parseApkReleaseNumber(tag: string): number | null {
-  const m = /^apk-(\d+)$/.exec((tag || '').trim());
+  const m = /^apk-(\d+)$/.exec(fold41(String(tag || '')).trim().toLowerCase()); // R41
   if (!m) return null;
   const n = Number(m[1]);
   // Review23 round7: apk-9007199254740991 parsed "valid" and its
@@ -136,7 +167,7 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
     // stay eligible — build-apk.yml publishes every apk-N release with
     // prerelease:true (only apk-latest is prerelease:false, and its tag
     // does not parse), so skipping prereleases finds no update ever.
-    if (r.draft === true) continue;
+    if (bool41((r as any).draft)) continue; // R41
     const runNumber = parseApkReleaseNumber(r.tag_name);
     if (runNumber === null) continue;
     const assets = Array.isArray(r.assets) ? r.assets : [];
@@ -147,9 +178,9 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
     // Round13: pick the first asset row that is actually usable — a
     // junk duplicate row first used to hide the real asset.
     const apk = assets.find(
-      (a) => a && a.name === APK_ASSET_NAME && typeof a.browser_download_url === 'string'
+      (a) => a && fold41(String(a.name || '')).trim().toLowerCase() === APK_ASSET_NAME && typeof a.browser_download_url === 'string' // R41
         && validateApkDownloadUrl(a.browser_download_url)
-        && a.browser_download_url.includes(`/releases/download/${r.tag_name}/${APK_ASSET_NAME}`)
+        && a.browser_download_url.includes(`/releases/download/${fold41(r.tag_name).trim().toLowerCase()}/${APK_ASSET_NAME}`) // R41
     );
     if (!apk) continue;
     const versionCode = VERSION_CODE_BASE + runNumber;
@@ -161,12 +192,11 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
         downloadUrl: apk.browser_download_url,
         // Round7: an unparseable/unbounded published_at rode into the
         // update UI verbatim; only a real timestamp is displayable.
-        publishedAt: typeof r.published_at === 'string' && r.published_at.length <= 64
-          && Number.isFinite(Date.parse(r.published_at)) ? r.published_at : null,
+        publishedAt: stampIso41((r as any).published_at), // R41
         // Review23 round6: Infinity (JSON 1e999) / fractional sizes
         // poisoned progress + size binding; real assets are bytes.
-        sizeBytes: typeof apk.size === 'number' && Number.isFinite(apk.size) && apk.size > 0 && apk.size <= 512 * 1024 * 1024
-          ? Math.floor(apk.size) : null,
+        sizeBytes: (num41(apk.size) ?? 0) > 0 && (num41(apk.size) ?? 0) <= 512 * 1024 * 1024 // R41
+          ? Math.floor(num41(apk.size) as number) : null,
         sha256: parseAssetSha256(apk.digest)
       };
     }

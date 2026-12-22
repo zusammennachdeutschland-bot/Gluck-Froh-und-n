@@ -84,8 +84,8 @@ export function findGermanVoice(
   // R23 R17: lang boundary — 'den'/'deutsch' start with 'de' but are
   // not German voices; padded ' de-DE ' was missed. 'de', 'de-*',
   // 'de_*' and ISO-639-2 'deu' are German.
-  const langOf = (v: SpeechSynthesisVoice) => v.lang.trim().toLowerCase();
-  const isGerman = (v: SpeechSynthesisVoice) => /^(de|deu)([-_]|$)/.test(langOf(v));
+  const langOf = (v: SpeechSynthesisVoice) => v.lang.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase(); // R23 R36 fullwidth lang
+  const isGerman = (v: SpeechSynthesisVoice) => /^(de|deu|ger)([-_]|$)/.test(langOf(v)); // R36 ISO-639-2/B 'ger'
   return (
     usable.find((v) => langOf(v) === 'de-de' || langOf(v) === 'de_de') ||
     usable.find(isGerman) ||
@@ -119,7 +119,7 @@ export function decideWebSpeechVoice(
   if (
     cachedVoice &&
     typeof cachedVoice.lang === 'string' &&
-    /^(de|deu)([-_]|$)/.test(cachedVoice.lang.trim().toLowerCase())
+    /^(de|deu|ger)([-_]|$)/.test(cachedVoice.lang.normalize('NFKC').trim().toLowerCase())
   ) {
     return { useWebSpeech: true, voice: cachedVoice, warnNoGermanVoice: false };
   }

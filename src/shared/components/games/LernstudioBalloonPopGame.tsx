@@ -5,7 +5,7 @@ import {
   LernstudioItem,
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import {
   computeStreakArcadeMaxScore,
   computeWholeDeckAccuracy,
@@ -298,11 +298,11 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
 
     if (isCorrect) {
       correctRef.current += 1;
-      if (gameConfig?.enableSoundFx !== false) {
+      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) {
         playLernstudioSound('pop');
         playLernstudioSound('correct');
       }
-      if (gameConfig?.enableAudio !== false) speakGermanText(balloon.item.german);
+      if (isGameAudioEnabled(gameConfig?.enableAudio)) speakGermanText(balloon.item.german);
 
       advanceLockRef.current = true;
       const nextStreak = streakRef.current + 1;
@@ -321,10 +321,10 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
         if (end.showVictory) {
           setIsVictory(true);
           triggerVictory();
-          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+          if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
         } else {
           setIsGameOver(true);
-          if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+          if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
         }
         reportFinishOnce(nextScore, end.passed);
       } else {
@@ -337,9 +337,9 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       }
     } else {
       wrongRef.current += 1;
-      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
       triggerWrong(balloon.xPercent, balloon.yPercent);
-      if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('try_again');
+      if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('try_again');
       streakRef.current = 0;
       setStreak(0);
       const nextL = Math.max(0, livesRef.current - 1);
@@ -351,7 +351,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
         if (end.showVictory) {
           setIsVictory(true);
           triggerVictory();
-          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
+          if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
         } else {
           setIsGameOver(true);
         }

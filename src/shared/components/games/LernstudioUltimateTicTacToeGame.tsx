@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LernstudioSet, LernstudioTheme, LernstudioItem, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
@@ -571,8 +571,8 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>(gameConfig?.difficulty || 'medium');
   const [starterChoice, setStarterChoice] = useState<StarterChoice>('X');
   const [vocabGateEnabled, setVocabGateEnabled] = useState<boolean>(true);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(gameConfig?.enableSoundFx ?? true);
-  const enableAudio = gameConfig?.enableAudio ?? true;
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(isGameAudioEnabled(gameConfig?.enableSoundFx));
+  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
   const [showRulesModal, setShowRulesModal] = useState<boolean>(false);
 
   // Player Names

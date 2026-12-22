@@ -10,6 +10,58 @@ export interface SyncOutgoingEvent {
 
 const OUTGOING_EVENTS_KEY = 'dl_sync_outgoing_events';
 
+// R23 R38: stored/inbound event type spellings ('Session-Cancelled',
+// fullwidth, US 'session_canceled') never deduped in the queue and
+// the peer orchestrator never applied them (cancel lost, event acked
+// away or resent forever); stored timestamp shapes (ISO / numeric-
+// string / seconds-epoch / Firestore {seconds}) were dropped on load
+// as malformed. One canonical reader for queue + orchestrator.
+export function normalizeSyncEventType(v: unknown): string {
+  if (typeof v !== 'string') return '';
+  const t = v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+    .trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '');
+  return t === 'session_canceled' ? 'session_cancelled' : t;
+}
+// R46: numeric/padded ids at the queue boundary.
+const id46 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim()
+  : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+export function parseSyncEventTimestampMs(v: unknown): number {
+  const epochMs = (n: number): number => {
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  };
+  const asNum = (x: unknown): number | null => {
+    if (typeof x === 'number') return Number.isFinite(x) ? x : null;
+    if (typeof x === 'string' && x.trim()) {
+      const t = x.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
+        const c = d.charCodeAt(0);
+        return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+      });
+      if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    }
+    return null;
+  };
+  const direct = asNum(v);
+  if (direct !== null) return epochMs(direct);
+  if (typeof v === 'string' && v.trim()) {
+    // R42: ISO with Arabic/fullwidth digits never parsed.
+    const parsed = Date.parse(v.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
+      const c = d.charCodeAt(0);
+      return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+    }));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  if (v && typeof v === 'object') {
+    const seconds = asNum((v as any).seconds) ?? asNum((v as any)._seconds);
+    if (seconds !== null && seconds > 0) {
+      const nanos = asNum((v as any).nanoseconds) ?? asNum((v as any)._nanoseconds) ?? 0;
+      return Math.round(seconds * 1000 + (Number.isFinite(nanos) ? nanos / 1e6 : 0));
+    }
+  }
+  return 0;
+}
+
 /**
  * N39: the outgoing queue is bounded — events older than 30 days are
  * dropped, the queue keeps at most the newest 200 events, and a repeated
@@ -90,25 +142,36 @@ class SyncEventQueue {
     const retained = this.events;
     const retainedCancelLessons = new Set(
       retained
-        .filter((e) => e.type === 'session_cancelled' && typeof e.payload?.lessonId === 'string')
-        .map((e) => e.payload.lessonId)
+        .filter((e) => normalizeSyncEventType(e.type) === 'session_cancelled' && id46(e.payload?.lessonId))
+        .map((e) => id46(e.payload.lessonId))
     );
     const seenIds = new Set<string>();
     const merged: SyncOutgoingEvent[] = [];
-    for (const e of [...storedEvents, ...retained]) {
+    for (const rawEvent of [...storedEvents, ...retained]) {
       // Team22: malformed stored events (no type / NaN timestamp) were
       // retained and re-sent to the peer on every exchange.
-      if (!e || typeof e.id !== 'string' || !e.id || typeof e.type !== 'string' || !e.type
-        || typeof e.timestamp !== 'number' || !Number.isFinite(e.timestamp)
-        || seenIds.has(e.id)) continue;
-      if (this.pendingClearIds.has(e.id)) continue;
+      // R38: variant type/timestamp/id/lessonId shapes canonicalize
+      // instead of dropping a real cancel on load.
+      if (!rawEvent || typeof rawEvent !== 'object') continue;
+      const id = id46(rawEvent.id);
+      const type = normalizeSyncEventType(rawEvent.type);
+      const timestamp = parseSyncEventTimestampMs(rawEvent.timestamp);
+      if (!id || !type || !timestamp || seenIds.has(id)) continue;
+      if (this.pendingClearIds.has(id)) continue;
+      const payload = rawEvent.payload && typeof rawEvent.payload === 'object'
+        && id46(rawEvent.payload.lessonId)
+        ? { ...rawEvent.payload, lessonId: id46(rawEvent.payload.lessonId) }
+        : rawEvent.payload;
       if (
-        retainedCancelLessons.has(e.payload?.lessonId) &&
-        e.type === 'session_cancelled' &&
-        !retained.includes(e)
+        retainedCancelLessons.has(payload?.lessonId) &&
+        type === 'session_cancelled' &&
+        !retained.includes(rawEvent)
       ) continue;
-      seenIds.add(e.id);
-      merged.push(cloneSyncEvent(e));
+      seenIds.add(id);
+      merged.push(cloneSyncEvent({
+        ...rawEvent, id, type, timestamp, payload,
+        deviceId: id46(rawEvent.deviceId) || 'local',
+      }));
     }
     this.events = merged;
     this.pendingClearIds.clear();
@@ -146,8 +209,11 @@ class SyncEventQueue {
         }
         return e;
       });
+    // R46: cap by timestamp, not array position — a stored queue
+    // out of order dropped its newest events.
     this.events = fresh.length > SYNC_EVENT_QUEUE_MAX_EVENTS
-      ? fresh.slice(fresh.length - SYNC_EVENT_QUEUE_MAX_EVENTS)
+      ? [...fresh].sort((a, b) => a.timestamp - b.timestamp)
+          .slice(fresh.length - SYNC_EVENT_QUEUE_MAX_EVENTS)
       : fresh;
     return clamped || this.events.length !== before;
   }
@@ -184,11 +250,11 @@ class SyncEventQueue {
     // unserializable payload (circular/BigInt) stayed in the queue
     // making EVERY later save fail, so all subsequent events were
     // undurable forever. Reject the junk event, keep the queue clean.
-    const cleanType = typeof type === 'string' ? type.trim() : '';
+    const cleanType = normalizeSyncEventType(type); // R38 variant spellings canonical
     if (!cleanType) throw new Error('Sync event type is required.');
     if (cleanType === 'session_cancelled' || cleanType === 'lesson_updated') {
       const lessonId = payload && typeof payload === 'object' ? payload.lessonId : undefined;
-      if (typeof lessonId !== 'string' || !lessonId.trim()) {
+      if (!id46(lessonId)) {
         throw new Error(`Sync event ${cleanType} requires a lesson id.`);
       }
     }
@@ -199,22 +265,20 @@ class SyncEventQueue {
     } catch {
       throw new Error('Sync event payload is not serializable.');
     }
-    const cleanDeviceId = typeof deviceId === 'string' && deviceId.trim()
-      ? deviceId.trim() : 'local';
+    const cleanDeviceId = id46(deviceId) || 'local';
     // Round23: a padded lessonId passed validation but was stored raw —
     // dedup against the clean id missed (two pending cancels) and the
     // peer's exact-id lesson match never fired. Store the trimmed id.
-    const cleanPayload = payload && typeof payload === 'object' && typeof payload.lessonId === 'string'
-      ? { ...payload, lessonId: payload.lessonId.trim() }
+    const cleanPayload = payload && typeof payload === 'object' && id46(payload.lessonId)
+      ? { ...payload, lessonId: id46(payload.lessonId) }
       : payload;
     const loaded = await this.ensureLoaded();
     // N39: dedup — cancelling the same lesson twice must not enqueue two
     // `session_cancelled` events; the fresh one replaces the pending one.
-    if (cleanType === 'session_cancelled' && cleanPayload && typeof cleanPayload.lessonId === 'string') {
+    if (cleanType === 'session_cancelled' && cleanPayload && id46(cleanPayload.lessonId)) {
       this.events = this.events.filter(
-        (e) => !(e.type === 'session_cancelled'
-          && typeof e.payload?.lessonId === 'string'
-          && e.payload.lessonId.trim() === cleanPayload.lessonId),
+        (e) => !(normalizeSyncEventType(e.type) === 'session_cancelled'
+          && id46(e.payload?.lessonId) === cleanPayload.lessonId),
       );
     }
     const event: SyncOutgoingEvent = {
@@ -253,7 +317,7 @@ class SyncEventQueue {
       // Team22: a bare string argument made includes() a substring
       // test, clearing unrelated events whose id was a substring.
       if (!Array.isArray(eventIds) || eventIds.length === 0) return;
-      const idSet = new Set(eventIds.filter((x) => typeof x === 'string'));
+      const idSet = new Set(eventIds.map(id46).filter(Boolean)); // R46 padded/numeric ack
       if (idSet.size === 0) return;
       this.events = this.events.filter(e => !idSet.has(e.id));
       if (loaded) {

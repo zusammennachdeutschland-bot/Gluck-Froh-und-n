@@ -75,7 +75,7 @@ export function weatherKind(code: number, isDay: boolean): WeatherKind {
     ? rawIsDay.normalize('NFKC').trim().toLowerCase() : '';
   const cleanIsDay = rawIsDay === true || rawIsDay === 1 ||
     isDayKey === '1' || isDayKey === '١' || isDayKey === 'true' ||
-    isDayKey === 'yes' || isDayKey === 'نعم';
+    isDayKey === 'yes' || isDayKey === 'on' || isDayKey === 'نعم' || isDayKey === 'أيوه' || isDayKey === 'ايوه';
   code = typeof cleanCode === 'number' && Number.isFinite(cleanCode) ? cleanCode : -1;
   if (code === 0 || code === 1) return cleanIsDay ? 'clear-day' : 'clear-night';
   if (code === 2) return 'partly-cloudy';
@@ -95,7 +95,7 @@ export function buildWeatherUrl(city: EgyptianCity): string {
   // R23 R26: string coords from a synced city fell back to Cairo.
   // R23 R31: Arabic-digit coords fell back to Cairo weather.
   const coord = (v: unknown) => (typeof v === 'string' && v.trim()
-    ? Number(v.trim()
+    ? Number(v.normalize('NFKC').trim()
       .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
       .replace('٫', '.'))
     : v);
@@ -119,10 +119,15 @@ const numIn = (value: unknown, min: number, max: number): number | null => {
   // Review23 R4: Number(null)/Number('')/Number(false) are all 0, so a
   // payload with null fields parsed as a plausible 0°C/clear/humidity-0
   // reading (and a cached todayMax:null rehydrated as 0°) instead of
-  // being rejected. Only real numbers count.
-  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
-    ? value
-    : null;
+  // being rejected. R37: a cached/synced string numeric ('25'/'٢٤')
+  // rejected the whole payload instead — read those, junk stays null.
+  const n = typeof value === 'number' ? value
+    : typeof value === 'string' && value.trim()
+      ? Number(value.normalize('NFKC').trim()
+          .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+          .replace('٫', '.'))
+      : NaN;
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
 };
 
 /** Validate an Open-Meteo payload; null on anything implausible. */
@@ -144,10 +149,12 @@ export function parseWeather(
   // synced payload) read as night — weatherKind already accepted
   // the string form, parseWeather did not.
   if (!Number.isInteger(code)) return null;
+  // R37: is_day 'نعم'/'١'/fullwidth (cached/synced) read as night here
+  // while weatherKind already accepted those spellings.
   const isDayKey = typeof current.is_day === 'string'
-    ? current.is_day.trim().toLowerCase() : '';
+    ? current.is_day.normalize('NFKC').trim().toLowerCase() : '';
   const isDay = current.is_day === 1 || current.is_day === true
-    || isDayKey === '1' || isDayKey === 'true';
+    || ['1', '١', 'true', 'yes', 'on', 'نعم', 'أيوه', 'ايوه'].includes(isDayKey);
   const daily = root?.daily;
   const maxArr = Array.isArray(daily?.temperature_2m_max) ? daily.temperature_2m_max : [];
   const minArr = Array.isArray(daily?.temperature_2m_min) ? daily.temperature_2m_min : [];
@@ -161,7 +168,7 @@ export function parseWeather(
   }
   return {
     // R23 R26: padded cityId stored verbatim never matched the cache key.
-    cityId: typeof cityId === 'string' ? cityId.trim().toLowerCase() : cityId,
+    cityId: typeof cityId === 'string' ? cityId.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : cityId,
     temperature,
     apparentTemperature: apparent,
     humidity,
@@ -195,13 +202,19 @@ const weatherGeneration = new Map<string, number>();
 // city missed its own cache, and a cached entry carrying a padded
 // cityId or string fetchedAt was rejected outright.
 const cleanWeatherCityId = (cityId: unknown): string =>
-  typeof cityId === 'string' ? cityId.trim().toLowerCase().replace(/_/g, '-') : '';
+  typeof cityId === 'string' ? cityId.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/_/g, '-') : '';
 
 function validateCachedWeather(parsed: Partial<WeatherNow> | null, cityId: string): WeatherNow | null {
   const cleanCity = cleanWeatherCityId(cityId);
   const rawFetchedAt: unknown = parsed?.fetchedAt;
+  // R23 R40 (R39 partial): Arabic/fullwidth-digit fetchedAt ('١٧٩…')
+  // read NaN and the whole cached reading was rejected; the num()
+  // pre-convert below likewise destroyed Arabic-digit fields that
+  // parseWeather's numIn already reads — pass raw values through.
   const fetchedAt = typeof rawFetchedAt === 'string' && rawFetchedAt.trim()
-    ? Number(rawFetchedAt) : rawFetchedAt;
+    ? Number(rawFetchedAt.normalize('NFKC').trim()
+        .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)))
+    : rawFetchedAt;
   if (!parsed || cleanWeatherCityId(parsed.cityId) !== cleanCity
     || typeof fetchedAt !== 'number') return null;
   parsed = { ...parsed, fetchedAt };
@@ -209,23 +222,21 @@ function validateCachedWeather(parsed: Partial<WeatherNow> | null, cityId: strin
   // went stale and kept driving the scene/label indefinitely.
   if (!Number.isFinite(parsed.fetchedAt) || parsed.fetchedAt <= 0
     || parsed.fetchedAt > Date.now() + 5 * 60 * 1000) return null;
-  const num = (v: unknown): unknown =>
-    typeof v === 'string' && v.trim() ? Number(v) : v;
   return parseWeather({
     current: {
-      temperature_2m: num(parsed.temperature),
-      apparent_temperature: num(parsed.apparentTemperature),
-      relative_humidity_2m: num(parsed.humidity),
-      wind_speed_10m: num(parsed.windKmh),
-      weather_code: num(parsed.weatherCode),
+      temperature_2m: parsed.temperature,
+      apparent_temperature: parsed.apparentTemperature,
+      relative_humidity_2m: parsed.humidity,
+      wind_speed_10m: parsed.windKmh,
+      weather_code: parsed.weatherCode,
       // R23 R27: 'false' is truthy — pre-converting here read a
       // cached night as day; parseWeather already parses the raw
       // string/boolean forms.
       is_day: parsed.isDay,
     },
     daily: {
-      temperature_2m_max: [num(parsed.todayMax)],
-      temperature_2m_min: [num(parsed.todayMin)],
+      temperature_2m_max: [parsed.todayMax],
+      temperature_2m_min: [parsed.todayMin],
     },
   }, cleanCity, parsed.fetchedAt);
 }

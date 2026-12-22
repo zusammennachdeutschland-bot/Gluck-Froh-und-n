@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -82,8 +82,8 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
   const isRtl = language === 'ar';
   const displayTitle = getLocalizedSetTitle(set, language);
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
-  const enableAudio = gameConfig?.enableAudio ?? true;
-  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
+  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
+  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
   const items = useMemo(

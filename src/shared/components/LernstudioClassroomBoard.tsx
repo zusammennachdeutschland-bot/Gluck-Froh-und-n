@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { isLiveActiveRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
 import { motion, AnimatePresence } from 'motion/react';
 import { LernstudioSet, LernstudioTheme, LernstudioItem, LernstudioGameCompletionPayload } from '../../types/lernstudio';
 import { useApp } from '../../context/AppContext';
@@ -550,7 +551,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
     if (
       selectedGroupId &&
       groups.length > 0 &&
-      !groups.some((g) => g.id === selectedGroupId && !g.deleted && g.status !== 'archived' && (g as any).archived !== true)
+      !groups.some((g) => g.id === selectedGroupId && isLiveActiveRecord(g))
     ) {
       setSelectedGroupId('');
     }

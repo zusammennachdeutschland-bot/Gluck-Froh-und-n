@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { extractSortingItems, SortingItem } from '../../../utils/lernstudioQuestionAdapter';
 import { createSeededRandom, getItemPromptText } from '../../../utils/lernstudioVocabularyAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
@@ -84,7 +84,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
   const [streak, setStreak] = useState(0);
   const [lives, setLives] = useState(maxLives);
   const [feedback, setFeedback] = useState<{ isCorrect: boolean; selectedArticle: string } | null>(null);
-  const [soundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
+  const [soundEnabled] = useState(isGameAudioEnabled(gameConfig?.enableSoundFx));
   const [isGameOver, setIsGameOver] = useState(false);
   // OLD-12 (2026-12-01): finishing all items is not a victory below 60%
   // first-attempt accuracy — the trophy and `passed` are gated.
@@ -133,7 +133,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
     setFeedback({ isCorrect, selectedArticle: article });
     // Pronunciation (2026-12-21): only AFTER answering, speak the
     // full article + noun — before that it would give the bin away.
-    if (gameConfig?.enableAudio ?? true) {
+    if (isGameAudioEnabled(gameConfig?.enableAudio)) {
       const fullForm = `${currentItem.article} ${currentItem.nounOnly}`;
       const speakTid = setTimeout(() => speakGermanText(fullForm), 550);
       timeoutsRef.current.push(speakTid);

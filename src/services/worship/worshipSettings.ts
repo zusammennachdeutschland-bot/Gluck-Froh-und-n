@@ -61,7 +61,7 @@ export const DEFAULT_WORSHIP_SETTINGS: WorshipSettings = {
 const settingNumber = (value: unknown): number =>
   typeof value === 'number' ? value
   : typeof value === 'string' && value.trim() !== ''
-    ? Number(value.trim()
+    ? Number(value.normalize('NFKC').trim() // R39: fullwidth '１５' NaN
         .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
         .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0)))
     : NaN;
@@ -79,11 +79,11 @@ const boolOr = (value: unknown, fallback: boolean): boolean => {
   // default — adhan the teacher turned OFF came back ON.
   if (typeof value === 'boolean') return value;
   if (typeof value === 'string') {
-    const k = value.trim().toLowerCase();
+    const k = value.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase(); // R39 fullwidth toggle
     // R23 R28: an 'off'/'no' toggle fell back to the default — the
     // adhan the teacher turned OFF came back ON.
-    if (['true', '1', 'yes', 'on'].includes(k)) return true;
-    if (['false', '0', 'no', 'off'].includes(k)) return false;
+    if (['true', '1', '١', 'yes', 'on'].includes(k)) return true;
+    if (['false', '0', '٠', 'no', 'off'].includes(k)) return false;
     // R23 R32: Arabic toggles ('لا'/'نعم') fell back to the default —
     // the adhan the teacher turned OFF came back ON, like 'off' in R28.
     if (['نعم', 'ايوه', 'أيوه', 'مفتوح', 'مفعّل', 'مفعل'].includes(k)) return true;
@@ -121,7 +121,9 @@ export function normalizeWorshipSettings(
     // R23 R31: 'حنفي' silently became Shafi Asr too.
     asrMethod: typeof r.asrMethod === 'string'
       && ['hanafi', 'hanafy', 'حنفي', 'الحنفي', 'حنفية', 'الحنفية'].includes(
-        r.asrMethod.trim().toLowerCase().replace(/['’]/g, ''))
+        // R39: fullwidth/tatweel asrMethod silently became Shafi.
+        r.asrMethod.normalize('NFKC').replace(/[\u0640\u064b-\u065f]/g, '')
+          .trim().toLowerCase().replace(/['’]/g, ''))
       ? 'hanafi' : 'shafi',
     adhanEnabled: boolOr(r.adhanEnabled, d.adhanEnabled),
     beforePrayerEnabled: boolOr(r.beforePrayerEnabled, d.beforePrayerEnabled),
@@ -260,7 +262,7 @@ export function updateWorshipSettings(patch: Partial<WorshipSettings>): WorshipS
     if (typeof currentValue === 'boolean') {
       const b = boolOr(v, currentValue);
       if (typeof v !== 'boolean' && b === currentValue
-        && !(typeof v === 'string' && ['true','false','1','0','yes','no','on','off','نعم','ايوه','أيوه','مفتوح','مفعّل','مفعل','لا','لأ','مغلق','مقفول','معطّل','معطل'].includes(v.trim().toLowerCase()))
+        && !(typeof v === 'string' && ['true','false','1','0','١','٠','yes','no','on','off','نعم','ايوه','أيوه','مفتوح','مفعّل','مفعل','لا','لأ','مغلق','مقفول','معطّل','معطل'].includes(v.normalize('NFKC').trim().toLowerCase()))
         && v !== 1 && v !== 0) continue;
       v = b;
     }

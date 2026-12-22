@@ -36,6 +36,13 @@ export const PRAYER_LABELS_AR: Record<PrayerName, string> = {
   isha: 'العشاء',
 };
 
+const sunriseIncluded = (v: unknown): boolean => {
+  if (v === false || v === 0) return false;
+  if (typeof v !== 'string') return true;
+  const k = v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase();
+  return !['false', 'no', 'off', '0', '٠', 'لا', 'nein'].includes(k);
+};
+
 export interface EgyptianCity {
   id: string;
   nameAr: string;
@@ -83,7 +90,7 @@ export function getCityById(cityId: string | null | undefined): EgyptianCity {
   // Cairo prayer times. Case/space/underscore variants resolve.
   // R23 R31: the Arabic city name ('الإسكندرية' / 'اسكندرية') from
   // synced/Boody settings did the same.
-  const key = String(cityId ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  const key = String(cityId ?? '').normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s_]+/g, '-'); // R39 fullwidth city fell back to Cairo
   const byId = EGYPTIAN_CITIES.find((c) => c.id === key
     || c.nameEn.toLowerCase().replace(/\s+/g, '-') === key);
   if (byId) return byId;
@@ -384,11 +391,9 @@ export function getNextPrayer(
   options: NextPrayerOptions = {},
 ): NextPrayer {
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
-  // R22: includeSunrise:'false' (synced settings) still counted
-  // down to sunrise.
-  const includeSunrise =
-    options.includeSunrise !== false &&
-    String(options.includeSunrise).trim().toLowerCase() !== 'false';
+  // R22/R37: includeSunrise 'false'/'لا'/'off'/0/fullwidth (synced
+  // settings) still counted down to sunrise.
+  const includeSunrise = sunriseIncluded(options.includeSunrise);
   const names = includeSunrise ? PRAYER_NAMES : ADHAN_PRAYERS;
   const todayStr = cairoDateStr(now);
   for (const [dateStr, isTomorrow] of [[todayStr, false], [addDaysToDateStr(todayStr, 1), true]] as const) {
@@ -421,11 +426,9 @@ export function getCurrentPrayer(
   options: NextPrayerOptions = {},
 ): { name: PrayerName; labelAr: string; time: Date; dateStr: string } {
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
-  // R22: includeSunrise:'false' (synced settings) still counted
-  // down to sunrise.
-  const includeSunrise =
-    options.includeSunrise !== false &&
-    String(options.includeSunrise).trim().toLowerCase() !== 'false';
+  // R22/R37: includeSunrise 'false'/'لا'/'off'/0/fullwidth (synced
+  // settings) still counted down to sunrise.
+  const includeSunrise = sunriseIncluded(options.includeSunrise);
   const names = includeSunrise ? PRAYER_NAMES : ADHAN_PRAYERS;
   const todayStr = cairoDateStr(now);
   const today = computePrayerTimes(todayStr, options);
@@ -452,7 +455,8 @@ export function formatCountdown(ms: number, short = false): string {
   // read as NaN and the aria countdown always said 00:01.
   let numMs: unknown = rawMs;
   if (typeof rawMs === 'string' && rawMs.trim()) {
-    let t = rawMs.trim()
+    // R23 R40: fullwidth ms ('９００００') rendered 00:00:00 / 00:01.
+    let t = rawMs.normalize('NFKC').trim()
       .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
     if (/^[+-]?\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/[,٬]/g, '');
     else t = t.replace('٫', '.').replace(',', '.');
@@ -461,7 +465,8 @@ export function formatCountdown(ms: number, short = false): string {
   const totalSeconds = typeof numMs === 'number' && Number.isFinite(numMs)
     ? Math.max(0, Math.floor(numMs / 1000)) : 0;
   const isShort = short === true || (short as unknown) === 1
-    || (typeof short === 'string' && ['true', '1'].includes((short as string).trim().toLowerCase()));
+    || (typeof short === 'string' && ['true', '1', '١', 'yes', 'on', 'نعم', 'أيوه', 'ايوه']
+      .includes((short as string).normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);
   const s = totalSeconds % 60;
@@ -479,7 +484,8 @@ export function formatCountdownMinutes(ms: number): string {
   const rawMs: unknown = ms;
   let numMs: unknown = rawMs;
   if (typeof rawMs === 'string' && rawMs.trim()) {
-    let t = rawMs.trim()
+    // R23 R40: fullwidth ms ('９００００') rendered 00:00:00 / 00:01.
+    let t = rawMs.normalize('NFKC').trim()
       .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
     if (/^[+-]?\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/[,٬]/g, '');
     else t = t.replace('٫', '.').replace(',', '.');
