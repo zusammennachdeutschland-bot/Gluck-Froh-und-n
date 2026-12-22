@@ -99,9 +99,16 @@ const str = (v: unknown, max = 320): string | undefined =>
 // tombstoned disconnect lost its connected:false.
 const bool = (v: unknown): boolean | undefined => {
   if (typeof v === 'boolean') return v;
-  // R23R17: 'True' / ' FALSE ' variants sanitized to unknown.
-  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return t === 'true' ? true : (t === 'false' ? false : undefined);
+  if (v === 1) return true;
+  if (v === 0) return false;
+  // R39 parity with grain/zoom loaders (R38): 'نعم'/١/fullwidth
+  // connected read unknown and a 'لا' disconnect tombstone vanished,
+  // resurrecting the cleared identity on the peer.
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  return undefined;
 };
 // R23R16: an invalid synced timezone rode into Zoom/Calendar
 // verbatim (every meeting create then fails) — same Intl gate the
@@ -115,8 +122,11 @@ const timeZone = (v: unknown): string | undefined => {
   catch { return undefined; }
 };
 const planTypeOf = (v: unknown): 'basic' | 'licensed' | undefined => {
-  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return t === 'basic' || t === 'licensed' ? t : undefined;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (t === 'basic' || t === 'أساسي' || t === 'اساسي') return 'basic';
+  if (t === 'licensed' || t === 'مرخص') return 'licensed';
+  return undefined;
 };
 const num = (v: unknown): number | undefined => {
   // Round30: stamp shapes R28/R29 accept elsewhere (numeric-string,
@@ -132,6 +142,12 @@ const num = (v: unknown): number | undefined => {
     return null;
   };
   let raw = asNum(v);
+  // R39: ISO-string updatedAt/disconnectedAt dropped the whole entry,
+  // disconnect tombstone included (other stamp readers accept ISO).
+  if (raw === null && typeof v === 'string' && v.trim()) {
+    const t = Date.parse(fold(v.trim()));
+    if (Number.isFinite(t)) raw = t;
+  }
   if (raw === null && v && typeof v === 'object') {
     const rec = v as Record<string, unknown>;
     const seconds = asNum(rec.seconds) ?? asNum(rec._seconds);
@@ -357,7 +373,7 @@ function currentMetaState(): Record<IntegrationKey, Record<string, any> | null> 
             : String(cal?.status || '').trim().toLowerCase() === 'disconnected'
               ? false
               : undefined,
-          autoCloudSyncEnabled: autoSyncRaw === null || autoSyncRaw === undefined ? undefined : autoSyncRaw === 'true',
+          autoCloudSyncEnabled: autoSyncRaw === null || autoSyncRaw === undefined ? undefined : bool(autoSyncRaw), // R44 '١'/' True '
           vercelDomain: vercelDomainOf(vercelDomain)
         }
       : null,
@@ -375,8 +391,7 @@ function currentMetaState(): Record<IntegrationKey, Record<string, any> | null> 
     grain: grain
       ? {
           // Round14: 'false'/0 spellings read as enabled.
-      enabled: !(grain.enabled === false || grain.enabled === 0 ||
-        String(grain.enabled).trim().toLowerCase() === 'false'),
+      enabled: bool(grain.enabled) !== false, // R44 enabled 'لا'/'٠' read enabled
           connected: bool(grain.connected),
           hasToken: bool(grain.hasToken),
           maskedToken: masked(grain.maskedToken),
@@ -524,8 +539,9 @@ function applyIntegrationSyncStateInner(incomingRaw: unknown): IntegrationKey[] 
             : meta.status ?? 'disconnected'
       });
       const store = ls();
-      if (store && typeof inc.autoCloudSyncEnabled === 'boolean') {
-        try { store.setItem('gluck_google_auto_sync_enabled', inc.autoCloudSyncEnabled ? 'true' : 'false'); } catch { writeOk = false; }
+      const autoSync44 = bool(inc.autoCloudSyncEnabled); // R44 string flag dropped
+      if (store && autoSync44 !== undefined) {
+        try { store.setItem('gluck_google_auto_sync_enabled', autoSync44 ? 'true' : 'false'); } catch { writeOk = false; }
       }
       if (store && inc.vercelDomain) {
         try { store.setItem('gluck_vercel_public_domain', inc.vercelDomain); } catch { writeOk = false; }

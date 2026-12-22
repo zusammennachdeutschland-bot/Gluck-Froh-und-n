@@ -5,14 +5,35 @@ type ConnectionListener = (state: SyncConnectionState) => void;
 /** R14-48: inside Capacitor the page is served from the local bundle
  * (capacitor://localhost / https://localhost), so probing /favicon.ico
  * always succeeds offline and announced phantom internet. */
+// R45: 'false'/'نعم' setter flags + Arabic/fullwidth host/protocol.
+const boolish45 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  if (typeof v === 'string') {
+    const t = v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase();
+    if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+    if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  }
+  return undefined;
+};
+const num45 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
+  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
 export function isLocalBundleOrigin(protocol: string, hostname: string): boolean {
-  // Review23 round6: LOCALHOST / localhost. / ::1 / 127.0.0.2 are the
-  // same local bundle — probing them announced phantom internet.
-  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  const proto45 = String(protocol || '').normalize('NFKC').trim().toLowerCase();
+  const host = String(hostname || '').normalize('NFKC')
+    .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)))
+    .trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
   // Round9: 0.0.0.0 and *.localhost also serve the local bundle
   // (phantom internet), while 127.999.x.x is not a loopback address.
   const loopback127 = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  return protocol === 'capacitor:' || protocol === 'file:' ||
+  return proto45 === 'capacitor:' || proto45 === 'file:' ||
     host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' ||
     Boolean(loopback127 && loopback127.slice(1).every((o) => Number(o) <= 255));
 }
@@ -166,6 +187,9 @@ class ConnectivityEngine {
   }
 
   public setBrokerStatus(connected: boolean, errorCode?: P2pSyncErrorCode | null, errorMessage?: string | null) {
+    connected = boolish45(connected) ?? false; // R45 'false' read ready
+    errorCode = (typeof errorCode === 'string'
+      ? errorCode.normalize('NFKC').trim().toUpperCase().replace(/[\s-]+/g, '_') : errorCode) as any;
     this.brokerConnected = connected;
     if (connected) {
       this.lastBrokerErrorCode = null;
@@ -180,19 +204,20 @@ class ConnectivityEngine {
   }
 
   public setSyncing(syncing: boolean) {
-    this.isSyncing = syncing;
+    this.isSyncing = boolish45(syncing) ?? false;
     this.evaluateState();
   }
 
   public setPeersReady(ready: boolean) {
-    this.hasPeersReady = ready;
+    this.hasPeersReady = boolish45(ready) ?? false;
     this.evaluateState();
   }
 
   public setDiscoveredCount(count: number) {
     // Round7: Infinity survived floor/max and the summary announced
     // "Discovered Infinity devices" forever.
-    const clean = Number.isFinite(count) ? Math.min(10000, Math.max(0, Math.floor(count))) : 0;
+    const count45 = num45(count); // R45 Arabic/string count
+    const clean = count45 !== null ? Math.min(10000, Math.max(0, Math.floor(count45))) : 0;
     if (this.discoveredCount !== clean) {
       this.discoveredCount = clean;
       this.notify();
@@ -200,7 +225,8 @@ class ConnectivityEngine {
   }
 
   public setLastIceCandidateType(candidateType: string | null) {
-    this.lastIceCandidateType = candidateType ? String(candidateType).slice(0, 64) : null;
+    const t45 = String(candidateType ?? '').normalize('NFKC').trim().toLowerCase();
+    this.lastIceCandidateType = t45 ? t45.slice(0, 64) : null;
   }
 
   public setSyncError(error: string) {
@@ -276,7 +302,14 @@ class ConnectivityEngine {
         try {
           const { Network } = await import('@capacitor/network');
           const status = await Network.getStatus();
-          return status.connected === true && status.connectionType !== 'none';
+          // R41: native variant flags/types ('نعم', ' None ', fullwidth)
+          const conn41 = (status as any).connected;
+          const type41 = String((status as any).connectionType ?? '')
+            .normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase();
+          const connected41 = conn41 === true || conn41 === 1 || (typeof conn41 === 'string' &&
+            ['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(
+              conn41.normalize('NFKC').trim().toLowerCase()));
+          return connected41 && type41 !== 'none' && type41 !== 'لا_يوجد';
         } catch {
           return typeof navigator === 'undefined' || navigator.onLine !== false;
         }

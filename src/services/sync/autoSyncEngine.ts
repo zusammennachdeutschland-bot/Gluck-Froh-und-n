@@ -15,8 +15,22 @@ const QUARANTINE_DURATION_MS = 5 * 60 * 1000; // 5 minutes
  * LinkedDevicesHub) and 'Repair Sync' are equally explicit teacher
  * actions: quarantine must neither block them (recovery is exactly when
  * the teacher forces a sync) nor be fed by their failures. */
+
+// R40: success variant spellings + padded peer ids.
+const boolishSuccess40 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const s = typeof v === 'string' ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(s)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(s)) return false;
+  return undefined;
+};
+
 export function isManualSyncTrigger(trigger: SyncTriggerSource): boolean {
-  return trigger === 'Manual Sync' || trigger === 'Force Full Sync' || trigger === 'Repair Sync';
+  const t45 = String(trigger ?? '').normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, ' '); // R45
+  return t45 === 'manual sync' || t45 === 'force full sync' || t45 === 'repair sync';
 }
 
 /** CROSS165-X3: RecoveryTools "force full sync against all connected
@@ -36,13 +50,18 @@ export async function runForceFullSyncForPeers(
   // force-full sync twice (and reported it twice); whitespace ids
   // were dialed as peers. One run per real peer id.
   const seenPeerIds = new Set<string>();
-  for (const peerId of peerIds) {
-    if (!peerId || !peerId.trim() || seenPeerIds.has(peerId)) continue;
+  for (const rawPeerId of (Array.isArray(peerIds) ? peerIds : [peerIds])) {
+    const peerId = typeof rawPeerId === 'string' || typeof rawPeerId === 'number'
+      ? String(rawPeerId).trim() : ''; // R45 numeric id crashed .trim
+    if (!peerId || seenPeerIds.has(peerId)) continue;
     seenPeerIds.add(peerId);
     try {
       const res: any = await runOne(peerId);
-      if (res && res.success === false) {
-        failures.push({ peerId, error: res.report?.errorMessage || 'Sync failed.' });
+      const status45 = String(res?.status ?? '').normalize('NFKC').trim().toLowerCase()
+        .replace(/[\s-]+/g, '_');
+      if (res && (boolishSuccess40(res.success) === false
+        || status45 === 'failed' || status45 === 'error')) { // R45 status-only failure
+        failures.push({ peerId, error: String(res.report?.errorMessage || res.errorMessage || 'Sync failed.') });
       } else {
         syncedPeerIds.push(peerId);
       }
@@ -79,6 +98,7 @@ class AutoSyncEngine {
   }
 
   public setEnabled(enabled: boolean) {
+    enabled = boolishSuccess40(enabled) ?? false; // R45 'false'
     this.isAutoSyncEnabled = enabled;
     if (!enabled) {
       this.cancelPendingDebounce();
@@ -86,7 +106,7 @@ class AutoSyncEngine {
   }
 
   public isQuarantined(peerId: string): boolean {
-    const record = this.failureTracker.get(peerId);
+    const record = this.failureTracker.get(String(peerId ?? '').trim()); // R45 padded
     if (!record) return false;
     if (record.quarantinedUntil > Date.now()) {
       return true;
@@ -103,11 +123,11 @@ class AutoSyncEngine {
    * recorded against the old revoked/half-paired state must not
    * quarantine the initial sync that drains the outbox. */
   public clearQuarantine(peerId: string): void {
-    this.failureTracker.delete(peerId);
+    this.failureTracker.delete(String(peerId ?? '').trim());
   }
 
   public getQuarantineInfo(peerId: string): { isQuarantined: boolean; remainingSeconds: number } {
-    const record = this.failureTracker.get(peerId);
+    const record = this.failureTracker.get(String(peerId ?? '').trim()); // R45 padded
     if (!record || record.quarantinedUntil <= Date.now()) {
       return { isQuarantined: false, remainingSeconds: 0 };
     }
@@ -135,7 +155,7 @@ class AutoSyncEngine {
   }
 
   private recordSuccess(peerId: string) {
-    this.failureTracker.delete(peerId);
+    this.failureTracker.delete(String(peerId ?? '').trim());
   }
 
   /**

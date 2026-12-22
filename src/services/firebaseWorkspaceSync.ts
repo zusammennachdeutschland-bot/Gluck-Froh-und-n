@@ -135,6 +135,34 @@ export function verifyWorkspaceOwnership(
   return true;
 }
 
+
+// R40: cloud doc stamps/seq/flags in variant shapes (ISO, epoch-s,
+// {seconds}, Arabic/fullwidth digits, 'false'/'نعم') read 0/true via
+// Number()/Boolean() — stale chunks/deltas won, sync paused itself.
+const foldFbDigits40 = (s: string): string => s.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g,
+  (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+const fbNum40 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(foldFbDigits40(v.trim()))) return Number(foldFbDigits40(v.trim()));
+  return null;
+};
+const fbStampMs40 = (v: unknown): number => {
+  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  const direct = fbNum40(v);
+  if (direct !== null) return norm(direct);
+  if (typeof v === 'string' && v.trim()) { const ms = Date.parse(foldFbDigits40(v.trim())); return Number.isFinite(ms) ? norm(ms) : 0; }
+  if (v && typeof v === 'object') {
+    const sec = fbNum40((v as any).seconds) ?? fbNum40((v as any)._seconds);
+    if (sec !== null && sec > 0) return norm(sec * 1000 + ((fbNum40((v as any).nanoseconds) ?? fbNum40((v as any)._nanoseconds) ?? 0) / 1e6));
+  }
+  return 0;
+};
+const fbBool40 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
+
 const AUTO_SYNC_KEY = 'gluck_google_auto_sync_enabled';
 const LAST_SYNC_TIME_KEY = 'gluck_google_last_sync_time';
 const DEVICE_ID_KEY = 'gluck_cloud_device_id';
@@ -206,7 +234,7 @@ export function nextDeviceOperationMetadata(
   let currentSeq = inMemoryOpSeqByKey.get(storageKey) || 0;
   if (typeof window !== 'undefined') {
     try {
-      const stored = parseInt(localStorage.getItem(storageKey) || '0', 10);
+      const stored = Math.floor(fbNum40(localStorage.getItem(storageKey)) ?? 0); // R41 Arabic opSeq reset
       // Review23 round6: a huge stored seq (1e21) lost precision so
       // +1 never advanced and opIds repeated; cap at safe range.
       if (Number.isSafeInteger(stored) && stored > currentSeq) {
@@ -303,7 +331,7 @@ export async function getCloudSyncControlState(workspaceId: string): Promise<{
       }
     }
     return {
-      isPaused: Boolean(parsedPayload.isPaused),
+      isPaused: fbBool40(parsedPayload.isPaused), // R40 'false' paused sync
       syncGeneration: parsedPayload.syncGeneration || 'gen_initial',
       rawDoc: d
     };
@@ -874,23 +902,20 @@ export function computeChunkRevisionToken(docData: any): string {
   const payloadDigest = fastHash(payloadStr);
 
   let opId = typeof docData.opId === 'string' ? docData.opId : '';
-  let opSeq = typeof docData.opSeq === 'number' ? String(docData.opSeq) : '';
+  let opSeq = fbNum40(docData.opSeq) !== null ? String(fbNum40(docData.opSeq)) : ''; // R40 Arabic seq
   if (!opId && categoryKey === 'delta_log' && payloadStr.length > 0 && payloadStr.length < 300000) {
     try {
       const parsed = JSON.parse(payloadStr);
       if (parsed && typeof parsed === 'object') {
         if (typeof parsed.opId === 'string') opId = parsed.opId;
-        if (typeof parsed.opSeq === 'number') opSeq = String(parsed.opSeq);
+        if (fbNum40(parsed.opSeq) !== null) opSeq = String(fbNum40(parsed.opSeq));
       }
     } catch {
       // Ignore
     }
   }
 
-  const updatedAtMsStr =
-    typeof docData.updatedAtMs === 'number' && Number.isFinite(docData.updatedAtMs)
-      ? String(docData.updatedAtMs)
-      : '';
+  const updatedAtMsStr = fbStampMs40(docData.updatedAtMs) > 0 ? String(fbStampMs40(docData.updatedAtMs)) : ''; // R40 ISO/seconds stamp
 
   return `${id}|${categoryKey}|${deviceId}|${opId}|${opSeq}|${payloadDigest}|${updatedAtMsStr}`;
 }
@@ -905,15 +930,14 @@ export function parseChunkRevisionToken(token: string): ParsedChunkRevisionToken
   const payloadDigest = parts[5] || '';
   const rawUpdatedAt = parts[6] || '';
 
-  let opSeq: number | null = rawSeq !== '' && Number.isFinite(Number(rawSeq)) ? Number(rawSeq) : null;
+  let opSeq: number | null = fbNum40(rawSeq);
   if (opSeq === null && opId) {
-    const m = opId.match(/_(\d+)$/);
+    const m = foldFbDigits40(opId).match(/_(\d+)$/); // R40 Arabic seq in opId
     if (m) {
       opSeq = Number(m[1]);
     }
   }
-  const updatedAtMs: number | null =
-    rawUpdatedAt !== '' && Number.isFinite(Number(rawUpdatedAt)) ? Number(rawUpdatedAt) : null;
+  const updatedAtMs: number | null = fbStampMs40(rawUpdatedAt) > 0 ? fbStampMs40(rawUpdatedAt) : null;
 
   return {
     id,
@@ -1087,7 +1111,7 @@ export function evaluateRemoteSnapshotChanges(
     const token = computeChunkRevisionToken(d);
     if (!token) continue;
 
-    const docUpdatedAt = typeof d.updatedAtMs === 'number' ? d.updatedAtMs : 0;
+    const docUpdatedAt = fbStampMs40(d.updatedAtMs); // R44 ISO/Arabic/epoch-s doc stamp
     if (docUpdatedAt > maxRemoteUpdatedAtMs) {
       maxRemoteUpdatedAtMs = docUpdatedAt;
     }
@@ -1291,7 +1315,10 @@ export function isAutoCloudSyncEnabled(): boolean {
   if (typeof window === 'undefined') return true;
   try {
     const val = localStorage.getItem(AUTO_SYNC_KEY);
-    return val === null ? true : val === 'true';
+    if (val === null) return true;
+    const t44 = val.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase(); // R44
+    if (['false','no','off','n','0','٠','لا'].includes(t44)) return false;
+    return ['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t44);
   } catch {
     return true;
   }
@@ -1591,8 +1618,8 @@ export function mergeDeltaPayloads(existingDelta: any, incomingDelta: any): any 
   }
 
   const maxUpdatedAtMs = Math.max(
-    Number(existingDelta.updatedAtMs) || 0,
-    Number(incomingDelta.updatedAtMs) || 0,
+    fbStampMs40(existingDelta.updatedAtMs),
+    fbStampMs40(incomingDelta.updatedAtMs),
     Date.now()
   );
 
@@ -1601,7 +1628,7 @@ export function mergeDeltaPayloads(existingDelta: any, incomingDelta: any): any 
   baseClone.updatedAtIso = incomingDelta.updatedAtIso || new Date(maxUpdatedAtMs).toISOString();
   baseClone.deviceId = incomingDelta.deviceId || existingDelta.deviceId;
   baseClone.opId = incomingDelta.opId || existingDelta.opId;
-  baseClone.opSeq = Math.max(Number(existingDelta.opSeq) || 0, Number(incomingDelta.opSeq) || 0);
+  baseClone.opSeq = Math.max(fbNum40(existingDelta.opSeq) || 0, fbNum40(incomingDelta.opSeq) || 0);
   baseClone.appliedOpIds = combinedOpIds;
   baseClone.operations = Array.from(opsById.values()).slice(-100);
 
@@ -1684,7 +1711,7 @@ export async function executeTransactionalDeltaWrite(
           throw new Error('DELTA_COMPACTION_REQUIRED: Merged delta exceeds single-chunk threshold.');
         }
 
-        const nowMs = Number(mergedDelta.updatedAtMs) || Date.now();
+        const nowMs = fbStampMs40(mergedDelta.updatedAtMs) || Date.now();
         const nowIso = mergedDelta.updatedAtIso || new Date(nowMs).toISOString();
         const chunkObj = {
           id: deltaDocId,
@@ -2040,15 +2067,15 @@ function reassembleCategoryChunks(chunkDocs: any[]): any | null {
   let latestHeaderDoc: any = null;
 
   for (const docData of validDocs) {
-    const idx = Number(docData.chunkIndex);
+    const idx = fbNum40(docData.chunkIndex) ?? NaN;
     if (!Number.isInteger(idx) || idx < 0) continue;
     const existing = newestByIndex.get(idx);
-    if (!existing || (Number(docData.updatedAtMs) || 0) >= (Number(existing.updatedAtMs) || 0)) {
+    if (!existing || fbStampMs40(docData.updatedAtMs) >= fbStampMs40(existing.updatedAtMs)) {
       newestByIndex.set(idx, docData);
     }
     if (
       !latestHeaderDoc ||
-      (Number(docData.updatedAtMs) || 0) > (Number(latestHeaderDoc.updatedAtMs) || 0)
+      fbStampMs40(docData.updatedAtMs) > fbStampMs40(latestHeaderDoc.updatedAtMs)
     ) {
       latestHeaderDoc = docData;
     }
@@ -2057,7 +2084,7 @@ function reassembleCategoryChunks(chunkDocs: any[]): any | null {
   const chunkZero = newestByIndex.get(0);
   const expectedTotalChunks = Math.max(
     1,
-    Number(latestHeaderDoc?.totalChunks) || Number(chunkZero?.totalChunks) || 1
+    fbNum40(latestHeaderDoc?.totalChunks) || fbNum40(chunkZero?.totalChunks) || 1
   );
 
   const orderedParts: string[] = [];
@@ -2120,9 +2147,9 @@ export function reassembleDeltaLogDocuments(deltaDocs: any[]): {
   }
 
   deltas.sort((a, b) => {
-    const timeDiff = (Number(a.updatedAtMs) || 0) - (Number(b.updatedAtMs) || 0);
+    const timeDiff = fbStampMs40(a.updatedAtMs) - fbStampMs40(b.updatedAtMs);
     if (timeDiff !== 0) return timeDiff;
-    const seqDiff = (Number(a.opSeq) || 0) - (Number(b.opSeq) || 0);
+    const seqDiff = (fbNum40(a.opSeq) || 0) - (fbNum40(b.opSeq) || 0);
     if (seqDiff !== 0) return seqDiff;
     const devCmp = String(a.deviceId || '').localeCompare(String(b.deviceId || ''));
     if (devCmp !== 0) return devCmp;
@@ -2187,12 +2214,12 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
             {
               id: 'singleton_teacher_settings',
               profile: baseObj.profile,
-              updatedAt: Number(baseObj.updatedAtMs) || 1
+              updatedAt: fbStampMs40(baseObj.updatedAtMs) || 1
             } as any,
             {
               id: 'singleton_teacher_settings',
               profile: deltaObj.profile,
-              updatedAt: Number(deltaObj.updatedAtMs) || Date.now()
+              updatedAt: fbStampMs40(deltaObj.updatedAtMs) || Date.now()
             } as any
           );
           baseObj.profile = mergedSettings.profile;
@@ -2213,8 +2240,8 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
           deltaObj.activeLessonSessionState &&
           typeof deltaObj.activeLessonSessionState === 'object'
         ) {
-          const baseTs = Number(baseObj.activeLessonSessionState.updatedAt) || 0;
-          const deltaTs = Number(deltaObj.activeLessonSessionState.updatedAt) || 0;
+          const baseTs = fbStampMs40(baseObj.activeLessonSessionState.updatedAt);
+          const deltaTs = fbStampMs40(deltaObj.activeLessonSessionState.updatedAt);
           if (deltaTs >= baseTs) {
             baseObj.activeLessonSessionState = deltaObj.activeLessonSessionState;
           }
@@ -2239,7 +2266,7 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
         .ignoredTeacherSets;
       if (ignored > 0) {
         baseObj._legacyFirestoreTeacherSetsIgnored =
-          (Number(baseObj._legacyFirestoreTeacherSetsIgnored) || 0) + ignored;
+          Math.max(0, fbNum40(baseObj._legacyFirestoreTeacherSetsIgnored) ?? 0) + ignored; // R43
       }
       continue;
     }
@@ -2360,7 +2387,11 @@ export function reassembleWorkspaceSnapshot(
       const parsedProfileCat = reassembleCategoryChunks(profileChunks);
       if (parsedProfileCat && typeof parsedProfileCat === 'object') {
         Object.assign(reassembled, parsedProfileCat);
-        hasCompleteProfileSettings = Boolean(parsedProfileCat.recentlyDeleted);
+        // R43: recentlyDeleted 'false'/[]/bool claimed complete +
+        // authoritative tombstones for a partial snapshot.
+        hasCompleteProfileSettings = !!parsedProfileCat.recentlyDeleted
+          && typeof parsedProfileCat.recentlyDeleted === 'object'
+          && !Array.isArray(parsedProfileCat.recentlyDeleted);
       } else {
         skippedIncompleteCategories.push('profile_settings');
       }
@@ -2427,7 +2458,9 @@ export function reassembleWorkspaceSnapshot(
     }
     for (const parsedDelta of deltas) {
       if (parsedDelta && typeof parsedDelta === 'object') {
-        if (parsedDelta.recentlyDeleted) {
+        if (parsedDelta.recentlyDeleted
+          && typeof parsedDelta.recentlyDeleted === 'object'
+          && !Array.isArray(parsedDelta.recentlyDeleted)) { // R43
           hasCompleteProfileSettings = true;
         }
         applyDeltaOnWorkspace(reassembled, parsedDelta);
@@ -2479,7 +2512,7 @@ export function reassembleWorkspaceSnapshot(
   const strippedSets = stripLegacyFirestoreTeacherSets(reassembled.lernstudioSets || []);
   if (strippedSets.ignoredTeacherSets > 0) {
     reassembled._legacyFirestoreTeacherSetsIgnored =
-      (Number(reassembled._legacyFirestoreTeacherSetsIgnored) || 0)
+      Math.max(0, fbNum40(reassembled._legacyFirestoreTeacherSetsIgnored) ?? 0) // R43
       + strippedSets.ignoredTeacherSets;
   }
   reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(strippedSets.kept);
@@ -2588,7 +2621,7 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
     for (const rDoc of relayDocs) {
       if (!rDoc || !rDoc.id || isSyncControlDocument(rDoc)) continue;
       const existing = rawDocsMap.get(rDoc.id);
-      if (!existing || (Number(rDoc.updatedAtMs) || 0) >= (Number(existing.updatedAtMs) || 0)) {
+      if (!existing || fbStampMs40(rDoc.updatedAtMs) >= fbStampMs40(existing.updatedAtMs)) {
         rawDocsMap.set(rDoc.id, rDoc);
       }
     }
@@ -2620,9 +2653,9 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
       if (data.id && token) {
         downloadedDocTokens[data.id] = token;
       }
-      if (typeof data.updatedAtMs === 'number' && data.updatedAtMs > maxUpdatedAtMs) {
-        maxUpdatedAtMs = data.updatedAtMs;
-        maxUpdatedAtIso = data.updatedAtIso || new Date(data.updatedAtMs).toISOString();
+      if (fbStampMs40(data.updatedAtMs) > maxUpdatedAtMs) { // R40 variant stamp
+        maxUpdatedAtMs = fbStampMs40(data.updatedAtMs);
+        maxUpdatedAtIso = data.updatedAtIso || new Date(maxUpdatedAtMs).toISOString();
       }
     });
 
@@ -2668,7 +2701,7 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
     const strippedDownloadSets = stripLegacyFirestoreTeacherSets(reassembled.lernstudioSets || []);
     if (strippedDownloadSets.ignoredTeacherSets > 0) {
       reassembled._legacyFirestoreTeacherSetsIgnored =
-        (Number(reassembled._legacyFirestoreTeacherSetsIgnored) || 0)
+        Math.max(0, fbNum40(reassembled._legacyFirestoreTeacherSetsIgnored) ?? 0) // R43
         + strippedDownloadSets.ignoredTeacherSets;
     }
     reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(strippedDownloadSets.kept);
@@ -2704,7 +2737,7 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
         ? reassembled.lernstudioSets.length
         : 0,
       legacyFirestoreTeacherSetsIgnored:
-        Number(reassembled._legacyFirestoreTeacherSetsIgnored) || 0,
+        Math.max(0, fbNum40(reassembled._legacyFirestoreTeacherSetsIgnored) ?? 0), // R43
       hodRecordsCount:
         (Array.isArray(reassembled.hodStudents) ? reassembled.hodStudents.length : 0) +
         (Array.isArray(reassembled.hodComplaints) ? reassembled.hodComplaints.length : 0) +

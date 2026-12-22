@@ -19,10 +19,17 @@ export function gradeSyncBenchmark(
   mergeExecutionTimeMs: number,
   outboxCalculationTimeMs: number
 ): BenchmarkMetrics['performanceGrade'] {
-  const times = [deltaBuildTimeMs, mergeExecutionTimeMs, outboxCalculationTimeMs];
-  if (times.some((t) => !Number.isFinite(t) || t < 0)) return 'DEGRADED';
-  if (times.every((t) => t < 50)) return 'OPTIMAL';
-  if (times.every((t) => t < 150)) return 'ACCEPTABLE';
+  const num45 = (v: unknown): number | null => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string') return null;
+    const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
+    return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+  };
+  const times = [deltaBuildTimeMs, mergeExecutionTimeMs, outboxCalculationTimeMs].map(num45);
+  if (times.some((t) => t === null || t < 0)) return 'DEGRADED'; // R45 Arabic/string/bool
+  if (times.every((t) => (t as number) < 50)) return 'OPTIMAL';
+  if (times.every((t) => (t as number) < 150)) return 'ACCEPTABLE';
   return 'DEGRADED';
 }
 

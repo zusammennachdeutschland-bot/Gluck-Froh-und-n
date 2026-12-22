@@ -26,6 +26,48 @@ import { presenceService } from './presenceService';
 import { shouldChunkDelta, splitDeltaByEntityType } from './deltaBuilder';
 import { storage } from '../storageService';
 
+// R40: exchange/authority flags carried variant spellings ('نعم'/1/
+// fullwidth) from synced/backup peers; ===true pre-booleanised them
+// away before deltaBuilder's R39 reader ever saw them.
+const boolishExchange40 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
+const trimPeerId40 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+
+// R41: persisted PIN/lockout/chunk shapes (Arabic/fullwidth digits,
+// ISO/epoch-s/{seconds} stamps, string counts) — typeof-number
+// reads reset the lockout and regenerated a live pairing PIN.
+const foldDigits41 = (s: string): string => s.normalize('NFKC')
+  .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+const numShape41 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = foldDigits41(v.trim());
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+const stampMs41 = (v: unknown): number => {
+  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  const direct = numShape41(v);
+  if (direct !== null) return norm(direct);
+  if (typeof v === 'string' && v.trim()) {
+    const ms = Date.parse(foldDigits41(v.trim()));
+    return Number.isFinite(ms) ? norm(ms) : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = numShape41((v as any).seconds) ?? numShape41((v as any)._seconds);
+    if (sec !== null && sec > 0) return norm(sec * 1000);
+  }
+  return 0;
+};
+const pinShape41 = (v: unknown): string => {
+  const t = foldDigits41(String(v ?? '')).trim();
+  return /^\d{6}$/.test(t) ? t : '';
+};
+
 let activeDataSource: SyncDataSource | null = null;
 
 // R18-10: response slices are computed ONCE per exchange and cached
@@ -146,11 +188,9 @@ export function sanitizePinLockoutState(
   stored: { failures?: unknown; lockedUntilMs?: unknown } | null | undefined,
   nowMs: number
 ): { failures: number; lockedUntilMs: number } {
-  const rawFailures = typeof stored?.failures === 'number' && Number.isFinite(stored.failures)
-    ? Math.floor(stored.failures) : 0;
+  const rawFailures = Math.floor(numShape41(stored?.failures) ?? 0); // R41
   const failures = Math.min(PIN_LOCKOUT_MAX_ATTEMPTS, Math.max(0, rawFailures));
-  const rawLockedUntil = typeof stored?.lockedUntilMs === 'number' && Number.isFinite(stored.lockedUntilMs)
-    ? stored.lockedUntilMs : 0;
+  const rawLockedUntil = stampMs41(stored?.lockedUntilMs); // R41
   if (rawLockedUntil > 0 && rawLockedUntil <= nowMs) {
     return { failures: 0, lockedUntilMs: 0 };
   }
@@ -297,21 +337,21 @@ export function getLocalHostStatus(): P2pHostStartResult {
   // SyncCenter's "start hosting if disconnected" check never fired.
   // Reconcile pin/broker against the live peer network every read.
   const hasPin =
-    peerNetwork.brokerConnected &&
+    boolishExchange40(peerNetwork.brokerConnected) && // R41
     Boolean(peerNetwork.currentPairingPin) &&
     peerNetwork.currentPairingPinExpiresAt > Date.now();
   if (lastKnownHostStatus) {
     return {
       ...lastKnownHostStatus,
       listening: hasPin,
-      brokerConnected: Boolean(peerNetwork.brokerConnected),
+      brokerConnected: boolishExchange40(peerNetwork.brokerConnected),
       pin: hasPin ? peerNetwork.currentPairingPin! : '',
       pinExpiresAt: hasPin ? peerNetwork.currentPairingPinExpiresAt : 0
     };
   }
   return {
-    listening: Boolean(peerNetwork.brokerConnected),
-    brokerConnected: Boolean(peerNetwork.brokerConnected),
+    listening: boolishExchange40(peerNetwork.brokerConnected),
+    brokerConnected: boolishExchange40(peerNetwork.brokerConnected),
     peerId: peerNetwork.myId || '',
     deviceId: peerNetwork.myDeviceId || '',
     pin: hasPin ? peerNetwork.currentPairingPin! : '',
@@ -339,15 +379,10 @@ export async function getOrEnsureActivePairingPin(
   const state = ds?.getSyncState() || stateInput || (await storage.getItem<SyncStateMetadata>('dl_sync_state'));
   const now = Date.now();
 
-  if (
-    state?.pairingPin &&
-    /^\d{6}$/.test(state.pairingPin) &&
-    typeof state.pairingPinExpiresAt === 'number' &&
-    state.pairingPinExpiresAt > now
-  ) {
+  if (pinShape41(state?.pairingPin) && stampMs41(state?.pairingPinExpiresAt) > now) { // R41
     return {
-      pin: state.pairingPin,
-      pinExpiresAt: state.pairingPinExpiresAt
+      pin: pinShape41(state?.pairingPin),
+      pinExpiresAt: stampMs41(state?.pairingPinExpiresAt)
     };
   }
 
@@ -360,13 +395,12 @@ export async function getOrEnsureActivePairingPin(
     const freshest = ds?.getSyncState() || state;
     // A valid PIN appeared meanwhile (pairing rotation / New Code):
     // adopt it instead of overwriting with ours.
-    if (
+    if ( // R41
       freshest !== state &&
-      freshest.pairingPin && /^\d{6}$/.test(freshest.pairingPin) &&
-      typeof freshest.pairingPinExpiresAt === 'number' &&
-      freshest.pairingPinExpiresAt > Date.now()
+      pinShape41(freshest.pairingPin) &&
+      stampMs41(freshest.pairingPinExpiresAt) > Date.now()
     ) {
-      return { pin: freshest.pairingPin, pinExpiresAt: freshest.pairingPinExpiresAt };
+      return { pin: pinShape41(freshest.pairingPin), pinExpiresAt: stampMs41(freshest.pairingPinExpiresAt) };
     }
     const updatedState = sanitizeSyncStateForStorage({
       ...freshest,
@@ -594,7 +628,7 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
     }
   }
 
-  const submittedPin = String(data?.pairingPin || data?.pin || '').trim();
+  const submittedPin = pinShape41(data?.pairingPin || data?.pin) || String(data?.pairingPin || data?.pin || '').trim(); // R41
   // R18-32: pairing claiming THIS device's own id created a paired
   // self-record with a valid token (identity confusion, self-sync
   // loops). Refuse before any PIN work so the PIN is not burned.
@@ -615,10 +649,10 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
     // Also check persisted state expiry in case PIN expired between app restarts
     if (
       pinCheck.errorCode === 'PIN_INVALID' &&
-      state.pairingPin &&
-      state.pairingPin === submittedPin &&
-      typeof state.pairingPinExpiresAt === 'number' &&
-      Date.now() > state.pairingPinExpiresAt
+      pinShape41(state.pairingPin) &&
+      pinShape41(state.pairingPin) === pinShape41(submittedPin) &&
+      stampMs41(state.pairingPinExpiresAt) > 0 &&
+      Date.now() > stampMs41(state.pairingPinExpiresAt) // R41
     ) {
       throw createP2pError('PIN_EXPIRED', 'Pairing code has expired. Generate a new code and try again.');
     }
@@ -642,8 +676,8 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
   // changed under us is dead — refuse instead of pairing under it.
   const freshState = getCurrentDataSourceState() || state;
   if (
-    typeof freshState.pairingPin === 'string' && freshState.pairingPin &&
-    freshState.pairingPin !== submittedPin
+    pinShape41(freshState.pairingPin) &&
+    pinShape41(freshState.pairingPin) !== pinShape41(submittedPin) // R41
   ) {
     throw createP2pError('PIN_INVALID', 'Pairing code was regenerated. Enter the new code.');
   }
@@ -658,7 +692,7 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
   const newAuthToken = generateAuthToken();
   const now = Date.now();
   const existingPeers = Array.isArray(state.pairedPeers) ? state.pairedPeers : [];
-  const prevPeer = existingPeers.find((p) => p.deviceId === remoteDeviceId);
+  const prevPeer = existingPeers.find((p) => trimPeerId40(p.deviceId) === trimPeerId40(remoteDeviceId)); // R40 padded id
 
   const newPeer: PairedPeer = {
     deviceId: remoteDeviceId,
@@ -670,7 +704,7 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
     requiresRePairing: false,
     // S8-34: pairing is not an exchange — keep only a real prior stamp.
     lastSyncedTimestamp: prevPeer?.lastSyncedTimestamp || 0,
-    hasCompletedExchange: prevPeer?.hasCompletedExchange === true,
+    hasCompletedExchange: boolishExchange40(prevPeer?.hasCompletedExchange),
     isOnline: true,
     lastHeartbeat: now,
     protocolVersion: data?.header?.protocolVersion || CURRENT_SYNC_PROTOCOL_VERSION,
@@ -822,12 +856,11 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
         // outbound chunk index); it fetches the rest with empty-delta
         // requests. R18-10: slices come from the per-exchange cache
         // (resolveResponseSlice), never recomputed mid-exchange.
-        const wanted = typeof inboundDelta.responseChunkIndex === 'number'
-          ? inboundDelta.responseChunkIndex
-          : (inboundDelta.chunk?.index ?? 0);
+        const wanted = numShape41(inboundDelta.responseChunkIndex) // R41
+          ?? (numShape41(inboundDelta.chunk?.index) ?? 0);
         const isContinuation =
-          typeof inboundDelta.responseChunkIndex === 'number' ||
-          (typeof inboundDelta.chunk?.index === 'number' && inboundDelta.chunk.index > 0);
+          numShape41(inboundDelta.responseChunkIndex) !== null ||
+          (numShape41(inboundDelta.chunk?.index) ?? 0) > 0;
         const slice = resolveResponseSlice({
           peerId: peer.deviceId,
           outboundDelta,

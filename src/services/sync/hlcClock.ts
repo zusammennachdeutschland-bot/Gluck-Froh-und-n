@@ -37,6 +37,25 @@ function cleanHlcNodeId(value: unknown): string {
 export function isValidHlcStamp(s: { pt?: unknown; c?: unknown } | null | undefined): boolean {
   return !!s && isValidHlcPt(s.pt) && isValidHlcCounter(s.c);
 }
+/** R43: pt/c transported/persisted as string/Arabic/fullwidth digits
+ * were ignored — clock rolled back and newer edits lost merges.
+ * Normalize to real integers (fractional/bool still poison). */
+export function normalizeHlcStamp43(
+  s: { pt?: unknown; c?: unknown } | null | undefined
+): { pt: number; c: number } | null {
+  if (!s || typeof s !== 'object') return null;
+  const num = (v: unknown): number | null => {
+    if (typeof v === 'number') return Number.isSafeInteger(v) ? v : null;
+    if (typeof v !== 'string') return null;
+    const t = v.normalize('NFKC').trim()
+      .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+        (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+    return /^\d+$/.test(t) && Number.isSafeInteger(Number(t)) ? Number(t) : null;
+  };
+  const pt = num(s.pt); const c = num(s.c);
+  return pt !== null && c !== null && isValidHlcPt(pt) && isValidHlcCounter(c)
+    ? { pt, c } : null;
+}
 
 function readPersistedHlc(): { pt: number; c: number } | null {
   try {
@@ -44,7 +63,7 @@ function readPersistedHlc(): { pt: number; c: number } | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     // JSON.parse('1e999') yields Infinity — never re-seed from poison.
-    if (isValidHlcStamp(parsed)) return parsed;
+    return normalizeHlcStamp43(parsed); // R43 string/Arabic seed
   } catch {}
   return null;
 }
@@ -141,10 +160,11 @@ export class HybridLogicalClock {
           await new Promise(r => setTimeout(r, 1000));
           saved = await storage.getItem<{ pt: number; c: number }>(HLC_STORAGE_KEY).catch(() => null);
         }
-        if (isValidHlcStamp(saved)) {
+        const saved43 = normalizeHlcStamp43(saved); // R43
+        if (saved43) {
           // setState takes the max — a restored/wiped localStorage seed
           // can never rewind below the IndexedDB copy.
-          this.setState(saved);
+          this.setState(saved43);
         }
       })
       .catch(() => {})
@@ -154,7 +174,8 @@ export class HybridLogicalClock {
       });
   }
 
-  setState(saved: Partial<HlcState>) {
+  setState(savedRaw: Partial<HlcState>) {
+    const saved = normalizeHlcStamp43(savedRaw as any) ?? savedRaw; // R43
     // R20-sync14: the counter only belongs to its own pt. Maxing c
     // regardless of pt imported a maxed counter from an older pt and
     // the next increment overflowed past HLC_MAX_COUNTER (invalid stamp).
@@ -217,7 +238,8 @@ export class HybridLogicalClock {
   /**
    * Updates local HLC state upon receiving a remote HLC timestamp.
    */
-  update(remote: { pt: number; c: number; nodeId?: string }): HlcState {
+  update(remoteRaw: { pt: number; c: number; nodeId?: string }): HlcState {
+    const remote = normalizeHlcStamp43(remoteRaw as any) ?? remoteRaw; // R43
     if (!isValidHlcStamp(remote)) {
       // R15-12: Infinity/NaN/absurd remote stamps are ignored, never
       // adopted — adopting one poisoned this clock and every merge.
@@ -311,18 +333,19 @@ export class HybridLogicalClock {
    * also accepted (legacy records order by wall clock with c = 0).
    */
   static toHlc(record: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; originRevision?: any; deviceId?: any; hlc?: { pt?: number; c?: number; nodeId?: string } }): HlcState {
-    const nested = (record as any)?.hlc;
-    if (isValidHlcStamp(nested)) {
+    const nested = normalizeHlcStamp43((record as any)?.hlc); // R43
+    if (nested) {
       return {
         pt: nested.pt,
         c: nested.c,
-        nodeId: cleanHlcNodeId(nested.nodeId ?? record.nodeId ?? record.deviceId ?? record.originRevision)
+        nodeId: cleanHlcNodeId((record as any)?.hlc?.nodeId ?? record.nodeId ?? record.deviceId ?? record.originRevision)
       };
     }
-    if (isValidHlcStamp(record)) {
+    const bare43 = normalizeHlcStamp43(record as any); // R43
+    if (bare43) {
       return {
-        pt: record.pt,
-        c: record.c,
+        pt: bare43.pt,
+        c: bare43.c,
         nodeId: cleanHlcNodeId(record.nodeId ?? record.deviceId ?? record.originRevision)
       };
     }

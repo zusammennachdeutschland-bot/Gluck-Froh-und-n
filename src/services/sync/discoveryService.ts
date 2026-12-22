@@ -11,7 +11,7 @@ export function resolvePeerP2pTarget(peer: PairedPeer | null | undefined): strin
   // Review23 round13: a whitespace id formatted to the bare
   // `glueck-dev-` prefix (whoever squats it) and a non-string id
   // (corrupt import) crashed on .trim().
-  const deviceId = typeof peer?.deviceId === 'string' ? peer.deviceId.trim() : '';
+  const deviceId = typeof peer?.deviceId === 'string' || typeof peer?.deviceId === 'number' ? String(peer.deviceId).trim() : ''; // R45
   if (!peer || !deviceId || isLegacyLanOnlyPeer(peer)) {
     return null;
   }
@@ -58,7 +58,7 @@ export async function rediscoverPairedPeers(
   // device twice (checkedCount + online list inflated).
   const seenPeerIds = new Set<string>();
   const validPeers = (pairedPeers || []).filter((p) => {
-    const id = typeof p?.deviceId === 'string' ? p.deviceId.trim() : '';
+    const id = typeof p?.deviceId === 'string' || typeof p?.deviceId === 'number' ? String(p.deviceId).trim() : '';
     if (!id || isLegacyLanOnlyPeer(p) || seenPeerIds.has(id)) return false;
     seenPeerIds.add(id);
     return true;
@@ -92,12 +92,12 @@ export async function rediscoverPairedPeers(
 export function discoverNewDevices(pairedPeers: PairedPeer[] = []): DiscoveredRoomDevice[] {
   const activePairedIds = new Set(
     (pairedPeers || [])
-      .filter((p) => typeof p?.deviceId === 'string' && p.deviceId.trim() && !isLegacyLanOnlyPeer(p))
-      .map((p) => p.deviceId.trim())
+      .filter((p) => (typeof p?.deviceId === 'string' || typeof p?.deviceId === 'number') && String(p.deviceId).trim() && !isLegacyLanOnlyPeer(p))
+      .map((p) => String(p.deviceId).trim())
   );
   const seen = new Set<string>();
   return presenceRoom.getDiscoveredDevices().filter((d) => {
-    const id = typeof d?.deviceId === 'string' ? d.deviceId.trim() : '';
+    const id = typeof d?.deviceId === 'string' || typeof d?.deviceId === 'number' ? String(d.deviceId).trim() : '';
     if (!id || activePairedIds.has(id) || seen.has(id)) return false;
     seen.add(id);
     return true;
@@ -163,7 +163,7 @@ export function startRediscoveryLoop(getPeers: () => PairedPeer[]): () => void {
 
   const onOnline = () => runProbe();
   const onVisibility = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    if (typeof document !== 'undefined' && String(document.visibilityState).trim().toLowerCase() === 'visible') {
       runProbe();
     }
   };

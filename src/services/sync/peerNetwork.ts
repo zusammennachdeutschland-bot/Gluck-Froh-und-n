@@ -7,6 +7,11 @@ import {
 import { connectivityEngine } from './connectivityEngine';
 
 const DefaultPeerCtor = (PeerPkg as any).default || PeerPkg;
+// R44: ICE/connection state variants (' Failed ', fullwidth) reused
+// dead connections; candidate-pair 'Succeeded' missed.
+const peerState44 = (v: unknown): string => typeof v === 'string'
+  ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
+      .replace(/[\s-]+/g, '_') : '';
 
 export interface PeerLike {
   id: string;
@@ -840,7 +845,7 @@ class PeerNetwork {
         .getStats()
         .then((stats) => {
           stats.forEach((report: any) => {
-            if (report?.type === 'candidate-pair' && report.state === 'succeeded' && report.remoteCandidateId) {
+            if (peerState44(report?.type) === 'candidate_pair' && peerState44(report.state) === 'succeeded' && report.remoteCandidateId) { // R44
               const remote = stats.get(report.remoteCandidateId);
               const cType = remote?.candidateType || report?.candidateType;
               if (cType) {
@@ -860,8 +865,8 @@ class PeerNetwork {
   private isConnectionUsable(conn: DataConnection): boolean {
     if (!conn || !conn.open) return false;
     const pc: any = (conn as any).peerConnection;
-    const ice = pc?.iceConnectionState;
-    const cs = pc?.connectionState;
+    const ice = peerState44(pc?.iceConnectionState); // R44
+    const cs = peerState44(pc?.connectionState);
     if (ice === 'disconnected' || ice === 'failed' || ice === 'closed') return false;
     if (cs === 'disconnected' || cs === 'failed' || cs === 'closed') return false;
     return true;
@@ -919,8 +924,9 @@ class PeerNetwork {
     // S7-48: identity guards — a late close/error/ICE-failure from a
     // replaced connection must not evict the live connection registered
     // under the same target, nor settle another attempt's pending entry.
-    conn.on('iceStateChanged', (state: string) => {
-      if (state === 'disconnected' || state === 'closed') {
+    conn.on('iceStateChanged', (rawState44: string) => {
+      const state44 = peerState44(rawState44); // R44
+      if (state44 === 'disconnected' || state44 === 'closed') {
         // P2-28: dead-but-open — drop from the reuse map so the next
         // request reconnects instead of timing out on this connection.
         if (this.connections.get(targetId) === conn) {
@@ -930,7 +936,7 @@ class PeerNetwork {
           this.authenticatedConnections.delete(targetId);
         }
       }
-      if (state === 'failed') {
+      if (state44 === 'failed') {
         if (this.connections.get(targetId) === conn) {
           this.connections.delete(targetId);
         }
@@ -1269,7 +1275,7 @@ class PeerNetwork {
         });
 
         conn.on('iceStateChanged', (state: string) => {
-          if (state === 'failed') {
+          if (peerState44(state) === 'failed') { // R44
             clearTimeout(connectTimeout);
             this.removePendingConnect(targetId, pendingEntry);
             if (this.connections.get(targetId) === conn) {

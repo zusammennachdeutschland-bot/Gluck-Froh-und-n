@@ -22,10 +22,24 @@ export function detectLocalOriginPlatform(localDeviceId?: string): 'android' | '
 
 // Review23 round6: fractional/huge versions and NaN/Infinity
 // revisions were stamped verbatim and poisoned merge ordering.
-const saneVersion = (v: unknown): number =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
-const saneRevision = (v: unknown, fallback: unknown): number =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : saneVersion(fallback);
+// R42: synced version/revision '٥' read typeof-number-only as 0, so
+// the next local mutation stamped version 1 and regressed merge order.
+const numShape42 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').trim()
+    .replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) =>
+      String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+const saneVersion = (v: unknown): number => {
+  const n = numShape42(v);
+  return n !== null && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+};
+const saneRevision = (v: unknown, fallback: unknown): number => {
+  const n = numShape42(v);
+  return n !== null && Number.isSafeInteger(n) && n >= 0 ? n : saneVersion(fallback);
+};
 
 export function trackLocalMutation<T extends SyncableRecord>(
   record: T,

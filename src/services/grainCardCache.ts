@@ -41,6 +41,28 @@ const MAX_HOMEWORK_OPTIONS = 8;
 const MAX_OPTION_CHARS = 200;
 const MAX_TITLE_CHARS = 120;
 const MAX_EXPLAINED_CHARS = 600;
+// R38: Dexie/localStorage round-trip shapes — complete:'نعم',
+// cachedAtMs numeric/Arabic string, source ' Transcript-Analysis '.
+const boolish38 = (v: unknown): boolean =>
+  v === true || v === 1 || (typeof v === 'string' &&
+    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
+      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
+const stamp38 = (v: unknown): number => {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim()) {
+    const t = v.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
+      const c = d.charCodeAt(0);
+      return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+    });
+    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    const ms = Date.parse(t); return Number.isFinite(ms) ? ms : NaN;
+  }
+  if (v && typeof v === 'object') {
+    const sec = stamp38((v as any).seconds ?? (v as any)._seconds);
+    if (Number.isFinite(sec) && sec > 0) return sec * 1000;
+  }
+  return NaN;
+};
 
 export interface GrainCardCacheEntry {
   key: string;
@@ -63,13 +85,16 @@ export interface GrainCardCacheEntry {
 }
 
 /** Identity key: same lesson + same recording set, order-independent. */
+const scalarId45 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
 export function buildGrainCardCacheKey(lessonId: string, recordingIds: string[]): string {
-  const ids = [...new Set((Array.isArray(recordingIds) ? recordingIds : []).map((id) => String(id || '').trim()).filter(Boolean))].sort();
+  const ids = [...new Set((Array.isArray(recordingIds) ? recordingIds : [recordingIds])
+    .map(scalarId45).filter(Boolean))].sort(); // R45 numeric/single id
   // Team27: "::"/"+" joining collided — lesson "x" + ids ["a+b"] and
   // lesson "x" + ids ["a","b"] shared one key and served each
   // other's card. JSON encoding is unambiguous; persisted entries
   // rebuild their key on sanitize, so old entries self-heal.
-  return JSON.stringify([String(lessonId || '').trim(), ids]);
+  return JSON.stringify([scalarId45(lessonId), ids]);
 }
 
 const memoryCache = new Map<string, GrainCardCacheEntry>();
@@ -77,7 +102,8 @@ const memoryCache = new Map<string, GrainCardCacheEntry>();
 /** Round14: a NaN/Infinity clock made every TTL comparison false —
  * expired cards served forever and fresh puts sanitized to null. */
 function saneNowMs(nowMs: number): number {
-  return Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const ms45 = stamp38(nowMs); // R45 Arabic/string/ISO now read wall clock
+  return Number.isFinite(ms45) && ms45 > 0 ? ms45 : Date.now();
 }
 let hydratedFromStorage = false;
 
@@ -95,7 +121,7 @@ function capOptions(value: unknown, maxItems: number): string[] {
   const out: string[] = [];
   for (const item of value) {
     // Team27: object options stringified to "[object Object]".
-    const clean = (typeof item === 'string' ? item : '').trim().slice(0, MAX_OPTION_CHARS);
+    const clean = scalarId45(item).slice(0, MAX_OPTION_CHARS);
     if (clean && !out.includes(clean)) out.push(clean);
     if (out.length >= maxItems) break;
   }
@@ -105,19 +131,15 @@ function capOptions(value: unknown, maxItems: number): string[] {
 /** Validate + re-cap an untrusted persisted entry; null when unusable. */
 function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
   if (!raw || typeof raw !== 'object') return null;
-  const lessonId = (typeof raw.lessonId === 'string' ? raw.lessonId : '').trim().slice(0, 200);
-  const recordingIds: string[] = Array.isArray(raw.recordingIds)
-    ? [...new Set<string>(
-        raw.recordingIds
-          .slice(0, 64)
-          .map((id: any) => (typeof id === 'string' ? id.trim().slice(0, 200) : ''))
-          .filter(Boolean)
-      )].sort()
-    : [];
+  const lessonId = scalarId45(raw.lessonId).slice(0, 200); // R45 numeric ids dropped
+  const recordingIds: string[] = [...new Set<string>(
+    (Array.isArray(raw.recordingIds) ? raw.recordingIds : [raw.recordingIds])
+      .slice(0, 64).map((id: any) => scalarId45(id).slice(0, 200)).filter(Boolean)
+  )].sort();
   // Team27: a card is one lesson's part set; an unbounded id list is
   // corrupt storage, not a card.
   if (recordingIds.length > 16) return null;
-  const cachedAtMs = Number(raw.cachedAtMs);
+  const cachedAtMs = stamp38(raw.cachedAtMs);
   if (!lessonId || recordingIds.length === 0 || !Number.isFinite(cachedAtMs)) return null;
   if (nowMs - cachedAtMs > GRAIN_CARD_CACHE_TTL_MS || cachedAtMs > nowMs + 60 * 1000) return null;
   const title = (typeof raw.title === 'string' ? raw.title : '').trim().slice(0, MAX_TITLE_CHARS);
@@ -129,9 +151,8 @@ function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
   // cache/rehydrate instead of being dropped here.
   const homeworkOptionsAr = capOptions(raw.homeworkOptionsAr, MAX_HOMEWORK_OPTIONS);
   if (!title && !explainedAr && capOptions(raw.titlesDe, MAX_TITLE_OPTIONS).length === 0 && homeworkOptionsAr.length === 0) return null;
-  const primaryRecordingId = recordingIds.includes(raw.primaryRecordingId)
-    ? String(raw.primaryRecordingId)
-    : recordingIds[0];
+  const primaryRecordingId = recordingIds.includes(scalarId45(raw.primaryRecordingId))
+    ? scalarId45(raw.primaryRecordingId) : recordingIds[0];
   const titlesDe = capOptions(raw.titlesDe, MAX_TITLE_OPTIONS);
   return {
     key: buildGrainCardCacheKey(lessonId, recordingIds),
@@ -142,12 +163,13 @@ function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
     // complete — the AI may succeed on retry, so a reopen must re-check
     // instead of serving the empty card for the whole TTL. (Empty
     // homework options can be genuine and do not block completeness.)
-    complete: raw.complete === true && titlesDe.length > 0,
+    complete: boolish38(raw.complete) && titlesDe.length > 0,
     cachedAtMs,
-    source:
-      raw.source === 'transcript_analysis' || raw.source === 'recording_metadata'
-        ? raw.source
-        : 'grain_ai_summary',
+    source: ((): GrainCardCacheEntry['source'] => {
+      const t = typeof raw.source === 'string'
+        ? raw.source.normalize('NFKC').trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+      return t === 'transcript_analysis' || t === 'recording_metadata' ? t : 'grain_ai_summary';
+    })(),
     title,
     explainedAr,
     titlesDe,
@@ -351,7 +373,7 @@ export function getCachedGrainCard(
   recordingIds: string[],
   nowMs: number = Date.now()
 ): GrainCardCacheEntry | null {
-  if (!lessonId || !Array.isArray(recordingIds) || recordingIds.length === 0) return null;
+  if (!scalarId45(lessonId) || !(Array.isArray(recordingIds) ? recordingIds.length : scalarId45(recordingIds))) return null;
   nowMs = saneNowMs(nowMs);
   hydrate(nowMs);
   pruneExpired(nowMs);
@@ -380,7 +402,7 @@ export function putCachedGrainCard(input: {
 }): GrainCardCacheEntry | null {
   const { lessonId, recordingIds, draft } = input;
   const nowMs = saneNowMs(input.nowMs ?? Date.now());
-  if (!lessonId || !Array.isArray(recordingIds) || recordingIds.length === 0 || !draft?.composedSummary) return null;
+  if (!scalarId45(lessonId) || !(Array.isArray(recordingIds) ? recordingIds.length : scalarId45(recordingIds)) || !draft?.composedSummary) return null;
   hydrate(nowMs);
   pruneExpired(nowMs);
   const entry = sanitizeEntry(
@@ -426,16 +448,18 @@ export function putCachedGrainCard(input: {
 
 /** Rebuild the picker-facing draft shape from a cached entry. */
 export function grainCardCacheEntryToDraft(entry: GrainCardCacheEntry): GrainEducationalDraft {
-  const homeworkOptionsAr = [...(Array.isArray(entry?.homeworkOptionsAr) ? entry.homeworkOptionsAr : [])];
-  const titlesDe = [...(Array.isArray(entry?.titlesDe) ? entry.titlesDe : [])];
+  const homeworkOptionsAr = (Array.isArray(entry?.homeworkOptionsAr)
+    ? entry.homeworkOptionsAr : [entry?.homeworkOptionsAr]).map(scalarId45).filter(Boolean);
+  const titlesDe = (Array.isArray(entry?.titlesDe) ? entry.titlesDe : [entry?.titlesDe])
+    .map(scalarId45).filter(Boolean);
+  const cached45 = stamp38(entry?.cachedAtMs); // R45 Arabic/string stamp
+  const source45 = typeof entry?.source === 'string'
+    ? entry.source.normalize('NFKC').trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
   return {
-    recordingId: entry?.primaryRecordingId || '',
-    // Round14: NaN cachedAtMs threw RangeError from toISOString
-    // into the report flow.
-    generatedAt: new Date(
-      Number.isFinite(entry?.cachedAtMs) && entry.cachedAtMs > 0 ? entry.cachedAtMs : 0
-    ).toISOString(),
-    source: entry?.source || 'grain_ai_summary',
+    recordingId: scalarId45(entry?.primaryRecordingId),
+    generatedAt: new Date(Number.isFinite(cached45) && cached45 > 0 ? cached45 : 0).toISOString(),
+    source: (source45 === 'transcript_analysis' || source45 === 'recording_metadata'
+      ? source45 : 'grain_ai_summary') as GrainEducationalDraft['source'],
     status: 'teacher_review_required',
     whatWasCoveredAr: entry?.explainedAr || '',
     mainLearningObjectives: entry?.title ? [entry.title] : [],
@@ -462,12 +486,12 @@ export function clearGrainCardCache(lessonId?: string): void {
   // Round9: a whitespace-only/empty lesson id meant "clear this
   // lesson" but fell through to clear-ALL. Only an omitted argument
   // (Grain disconnect) clears everything.
-  if (lessonId !== undefined && (typeof lessonId !== 'string' || !lessonId.trim())) return;
+  if (lessonId !== undefined && !scalarId45(lessonId)) return; // R45 numeric id
   hydrate(Date.now());
   persistGeneration++;
   // Review23 round6: entries store the TRIMMED lessonId; clearing
   // with an untrimmed id matched nothing and left the card cached.
-  const cleanLessonId = typeof lessonId === 'string' ? lessonId.trim() : '';
+  const cleanLessonId = scalarId45(lessonId);
   if (cleanLessonId) {
     clearedLessonAtMs.set(cleanLessonId, Date.now());
     if (dexieHydrationPromise && !dexieHydrationSettled) {

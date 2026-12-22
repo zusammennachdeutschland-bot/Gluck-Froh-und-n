@@ -293,13 +293,52 @@ function readLocalRegistryMirror(): DownloadedFileRecord[] {
   }
 }
 
+// R41: P2P/stored registry shapes — padded ids duplicated the
+// local file, enum variants fell to defaults, Arabic size/revision
+// dropped, epoch/{seconds} createdAt sorted oldest.
+const dlTrimId41 = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+const dlNum41 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (c) => String(c.charCodeAt(0) - (c.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+const dlStampMs41 = (v: unknown): number => {
+  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  const direct = dlNum41(v);
+  if (direct !== null) return norm(direct);
+  if (typeof v === 'string' && v.trim()) {
+    const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (c) => String(c.charCodeAt(0) - (c.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
+    const ms = Date.parse(t);
+    return Number.isFinite(ms) ? norm(ms) : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = dlNum41((v as any).seconds) ?? dlNum41((v as any)._seconds);
+    if (sec !== null && sec > 0) return norm(sec * 1000);
+  }
+  return 0;
+};
+const dlTok41 = (v: unknown): string => typeof v === 'string'
+  ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
+      .replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
+  : '';
+const dlCreatedIso41 = (v: unknown): string => {
+  const ms = dlStampMs41(v);
+  return ms > 0 ? new Date(ms).toISOString() : (typeof v === 'string' ? v : '');
+};
+
 function unionRegistryRecords(
   primary: DownloadedFileRecord[],
   secondary: DownloadedFileRecord[]
 ): DownloadedFileRecord[] {
   const byId = new Map<string, DownloadedFileRecord>();
   for (const r of [...primary, ...secondary]) {
-    if (r && typeof r.id === 'string' && r.id && !byId.has(r.id)) byId.set(r.id, r);
+    const id41 = dlTrimId41(r?.id); // R41
+    if (r && id41 && !byId.has(id41)) byId.set(id41, { ...r, id: id41 });
   }
   return Array.from(byId.values()).slice(0, MAX_STORED_RECORDS);
 }
@@ -371,25 +410,25 @@ export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
 export function toDownloadedFileSyncMeta(
   record: DownloadedFileRecord
 ): import('../types').DownloadedFileSyncMeta | null {
-  if (!record || typeof record.id !== 'string' || !record.id) return null;
+  if (!record || !dlTrimId41(record.id)) return null; // R41
   return {
-    id: record.id,
+    id: dlTrimId41(record.id),
     title: record.title || record.fileName || '',
     fileName: record.fileName || '',
     category: record.category,
     subFolder: record.subFolder || '',
     actionType: record.actionType,
     format: record.format,
-    createdAt: record.createdAt || '',
+    createdAt: dlCreatedIso41(record.createdAt), // R41
     dateStr: record.dateStr || '',
     studentId: record.studentId,
     studentName: record.studentName,
     groupId: record.groupId,
     groupName: record.groupName,
-    fileSizeBytes: record.fileSizeBytes,
-    updatedAt: Date.parse(record.createdAt || '') || 0,
+    fileSizeBytes: dlNum41(record.fileSizeBytes) ?? undefined,
+    updatedAt: dlStampMs41(record.createdAt),
     ...(record.originDeviceId ? { originDeviceId: record.originDeviceId } : {}),
-    ...(typeof record.originRevision === 'number' ? { originRevision: record.originRevision } : {})
+    ...(dlNum41(record.originRevision) !== null ? { originRevision: dlNum41(record.originRevision) as number } : {})
   };
 }
 
@@ -407,39 +446,41 @@ export function mergeDownloadedFilesMetadata(
 ): DownloadedFileRecord[] {
   const byId = new Map<string, DownloadedFileRecord>();
   for (const r of Array.isArray(local) ? local : []) {
-    if (r && typeof r.id === 'string' && r.id) byId.set(r.id, r);
+    const id41 = dlTrimId41(r?.id); // R41
+    if (r && id41) byId.set(id41, { ...r, id: id41 });
   }
   for (const m of Array.isArray(incoming) ? incoming : []) {
-    if (!m || typeof m.id !== 'string' || !m.id || byId.has(m.id)) continue;
-    byId.set(m.id, {
-      id: m.id,
+    const mid41 = dlTrimId41(m?.id); // R41
+    if (!m || !mid41 || byId.has(mid41)) continue;
+    byId.set(mid41, {
+      id: mid41,
       title: m.title || m.fileName || '',
       fileName: m.fileName || '',
       // R23 R11: peer-supplied enum junk ('__proto__', 'exe') was cast
       // verbatim into the registry; whitelist against the known sets.
-      category: (Object.prototype.hasOwnProperty.call(SUBFOLDER_BY_CATEGORY, m.category)
-        ? m.category : 'parent_reports') as DownloadedFileCategory,
+      category: (Object.prototype.hasOwnProperty.call(SUBFOLDER_BY_CATEGORY, dlTok41(m.category)) // R41
+        ? dlTok41(m.category) : 'parent_reports') as DownloadedFileCategory,
       subFolder: typeof m.subFolder === 'string' ? m.subFolder : '',
       fullStoragePath: '',
-      actionType: (['whatsapp', 'print', 'download_pdf', 'download_image', 'export_data'].includes(m.actionType as string)
-        ? m.actionType : 'download_pdf') as DownloadedFileActionType,
-      format: (['pdf', 'png', 'jpg', 'txt', 'html', 'ics', 'json', 'csv', 'vcf'].includes(m.format as string)
-        ? m.format : 'pdf') as DownloadedFileFormat,
-      createdAt: m.createdAt || '',
+      actionType: (['whatsapp', 'print', 'download_pdf', 'download_image', 'export_data'].includes(dlTok41(m.actionType)) // R41
+        ? dlTok41(m.actionType) : 'download_pdf') as DownloadedFileActionType,
+      format: (['pdf', 'png', 'jpg', 'txt', 'html', 'ics', 'json', 'csv', 'vcf'].includes(dlTok41(m.format))
+        ? dlTok41(m.format) : 'pdf') as DownloadedFileFormat,
+      createdAt: dlCreatedIso41(m.createdAt),
       dateStr: m.dateStr || '',
       studentId: m.studentId,
       studentName: m.studentName,
       groupId: m.groupId,
       groupName: m.groupName,
-      fileSizeBytes: typeof m.fileSizeBytes === 'number' && Number.isFinite(m.fileSizeBytes) && m.fileSizeBytes >= 0
-        ? m.fileSizeBytes : undefined,
+      fileSizeBytes: (dlNum41(m.fileSizeBytes) ?? -1) >= 0 // R41
+        ? (dlNum41(m.fileSizeBytes) as number) : undefined,
       remoteOnly: true,
       ...(m.originDeviceId ? { originDeviceId: m.originDeviceId } : {}),
-      ...(typeof m.originRevision === 'number' ? { originRevision: m.originRevision } : {})
+      ...(dlNum41(m.originRevision) !== null ? { originRevision: dlNum41(m.originRevision) as number } : {})
     });
   }
   return Array.from(byId.values())
-    .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
+    .sort((a, b) => dlStampMs41(b.createdAt) - dlStampMs41(a.createdAt)) // R41
     .slice(0, MAX_STORED_RECORDS);
 }
 
