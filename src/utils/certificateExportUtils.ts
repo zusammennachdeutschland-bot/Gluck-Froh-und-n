@@ -27,7 +27,10 @@ export const CERTIFICATES_FOLDER_NAME = `${APP_ROOT_FOLDER}/Certificates`;
 /** Review20 fix26 #6: whitespace-only title/recipient counts as empty. */
 export function nonEmptyCertText(value: string | undefined | null, fallback: string): string {
   // R23 R26: a junk-typed stored title/recipient crashed the export.
-  const trimmed = typeof value === 'string' ? value.trim() : '';
+  // R23 R38b: invisible-only (ZWSP/tatweel) title/recipient passed
+  // as non-empty and printed blank — branding must always show.
+  const trimmed = typeof value === 'string'
+    ? value.replace(/[\u200b-\u200f\u2060\ufeff\u0640\u061c]/g, '').trim() : '';
   return trimmed || (typeof fallback === 'string' ? fallback : '');
 }
 
@@ -105,11 +108,12 @@ export function sanitizeCertificateFilename(raw: string, ext: string): string {
   // saveFileToNativeFolder's filename parsing) reintroduced a path.
   const cleanExt =
     String(ext || '')
+      .normalize('NFKC')
       .replace(/^\./, '')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')
       .slice(0, 10) || 'bin';
-  let base = String(raw || 'Certificate')
+  let base = String(raw || 'Certificate').normalize('NFKC')
     // R23R20: bidi-override / isolate / zero-width chars spoofed
     // the visible extension (Ahmed<RLO>fdp.pdf reads reversed).
     // R23R21: ALM, deprecated format chars and C1 controls too.

@@ -633,6 +633,8 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
       if (!lessons.some((l: any) => l.id === a.lessonId) || !has(students, a.studentId)) return null;
       const gradeKeys = ['dictation','exam','homeworkGrade'];
       if (!gradeKeys.some(k => a[k] !== undefined) && a.homeworkDone === undefined) return null;
+      if (a.homeworkDone !== undefined && typeof a.homeworkDone !== 'boolean'
+        && a.homeworkDone !== 'partial') return null; // R46
       for (const k of gradeKeys) if (a[k] !== undefined && (!Number.isFinite(Number(a[k])) || Number(a[k]) < 0 || Number(a[k]) > 100 || !amountInQuestion(question, a[k]))) return null;
       keep('lessonId', 'studentId', 'dictation', 'exam', 'homeworkGrade', 'homeworkDone'); return out;
     }
@@ -1289,8 +1291,35 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
         ...(a.dictation !== undefined ? { dictationScore: a.dictation } : {}),
         ...(a.exam !== undefined ? { examScore: a.exam } : {}),
         ...(a.homeworkGrade !== undefined ? { homeworkScore: a.homeworkGrade } : {}) };
+      // R46: report/portal read report.studentHomeworkDone
+      // yes/no/partial — the top-level boolean alone never
+      // showed. Write both, preserving the rest of the report.
+      const hw46 = a.homeworkDone === true ? 'yes'
+        : a.homeworkDone === false ? 'no'
+        : a.homeworkDone === 'partial' ? 'partial' : undefined;
+      // R47: portal/report read report.studentExamGrade /
+      // studentDictationGrade / studentHomeworkGrade — scores
+      // written only into (top-level) studentPerformance never
+      // showed. Write both shapes, preserving the report.
+      const gradeMaps47: any = {
+        ...(a.exam !== undefined ? { studentExamGrade:
+          { ...(le.report?.studentExamGrade || {}), [a.studentId]: a.exam } } : {}),
+        ...(a.dictation !== undefined ? { studentDictationGrade:
+          { ...(le.report?.studentDictationGrade || {}), [a.studentId]: a.dictation } } : {}),
+        ...(a.homeworkGrade !== undefined ? { studentHomeworkGrade:
+          { ...(le.report?.studentHomeworkGrade || {}), [a.studentId]: a.homeworkGrade } } : {}),
+      };
       await app.updateLesson(a.lessonId, { studentPerformance: perf,
-        ...(a.homeworkDone !== undefined ? { studentHomeworkDone: { ...(le.studentHomeworkDone || {}), [a.studentId]: a.homeworkDone } } : {}) }, le);
+        ...(Object.keys(gradeMaps47).length ? {
+          report: { ...(le.report || {}), studentPerformance: perf, ...gradeMaps47,
+            ...(hw46 !== undefined ? { studentHomeworkDone:
+              { ...(le.report?.studentHomeworkDone || {}), [a.studentId]: hw46 } } : {}) },
+        } : {}),
+        ...(hw46 !== undefined ? {
+          studentHomeworkDone: { ...(le.studentHomeworkDone || {}), [a.studentId]: a.homeworkDone },
+          report: { ...(le.report || {}),
+            studentHomeworkDone: { ...(le.report?.studentHomeworkDone || {}), [a.studentId]: hw46 } },
+        } : {}) }, le);
       return;
     }
     case 'adjust_finance_balance': {

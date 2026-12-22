@@ -220,7 +220,7 @@ export const isNegatedRequest=(q:string)=>{
   // STATEMENT, not a refusal — the ما…ش past negation of an
   // attendance verb must not trip the refusal gate.
   const t=norm(q).trim()
-    .replace(/(^|\s)(ما\s+)?(غابتش|غابش|حضرتش|حضرش|اتاخرتش|اتاخرش|تاخرتش|جتش|جاش)(\s|$)/g,' ')
+    .replace(/(^|\s)(ما\s+)?(غابتش|غابش|حضرتش|حضرش|اتاخرتش|اتاخرش|تاخرتش|جتش|جاش|دخلتش|دخلش|جاتش|اتعملش)(\s|$)/g,' ')
     .replace(/\s{2,}/g,' ').trim();
   // Negation + bare-imperative alternative («مش عايز ألغي حصة جودي
   // محمود أجل حصة عمر لبكرة» / «بدل ما تلغي… أجل…») commands the
@@ -629,7 +629,7 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
     parentPhone: z.string().max(30).optional(), certificateName: z.string().max(200).optional(),
     groupType: z.enum(['online','offline']).optional(), color: z.string().max(20).optional(),
     dictation: z.number().min(0).max(100).optional(), exam: z.number().min(0).max(100).optional(),
-    homeworkGrade: z.number().min(0).max(100).optional(), homeworkDone: z.boolean().optional(),
+    homeworkGrade: z.number().min(0).max(100).optional(), homeworkDone: z.union([z.boolean(), z.literal('partial')]).optional(), // R46 نص الواجب
     preset: z.string().max(80).optional(), scheduleRecurrence: z.enum(['weekly','biweekly_a','biweekly_b']).optional(),
     weekday: zWeekday.optional(), addSlot: z.boolean().optional(), removeWeekday: zWeekday.optional() }),
 ]);
@@ -926,6 +926,12 @@ export function ordinalLessonIndex(q: string): number | null {
   if (/اللي بعد اللي بعد الجايه|اللي بعد اللي بعد الجاي|بعد بعد الجايه/.test(t)) return 2;
   if (/اللي بعد الجايه|اللي بعد الجاي|بعد الجايه/.test(t)) return 1;
   const ORD: Record<string, number> = { اول: 0, الاولى: 0, اولى: 0, تاني: 1, التانيه: 1, تانيه: 1, تالت: 2, التالته: 2, تالته: 2, رابع: 3, الرابعه: 3, رابعه: 3, خامس: 4, الخامسه: 4, خامسه: 4 };
+  // Round-37: «حصة جودي محمود التالتة الجاية» / «حصتها التالتة
+  // الجاية» hit the NEXT lesson — the ordinal sits after the
+  // name/possessive, before الجاية. Grade («تانية ثانوي») never
+  // carries الجاية, so it cannot retarget.
+  const m37 = t.match(/(?:حصتها|حصته|حصه(?:\s+\S+){0,3}?)\s+(الاولى|التانيه|التالته|الرابعه|الخامسه)\s+(?:الجايه|الجاي)(?=\s|$|[،,.؟?])/);
+  if (m37) return ORD[m37[1]];
   const m = t.match(/(?:^|\s)(اول|الاولى|اولى|تاني|التانيه|تانيه|تالت|التالته|تالته|رابع|الرابعه|رابعه|خامس|الخامسه|خامسه)\s+حصه|حصه\s+(الاولى|التانيه|التالته|الرابعه|الخامسه|الاخيره)(?=\s|$|[،,.؟?])/);
   if (!m) return null;
   const w = m[1] || m[2];
@@ -984,6 +990,73 @@ export function declarativeExempt35(q: string): boolean {
   if (/(اعفي|اعفاء|اعف)(?=\s|$|[،,.؟?])/.test(t)) return false;
   if (/(خلي|خليها|خليه|اعمل|اعملها|اعمله|عايز|عاوز|محتاج|ياريت|ممكن|تقدر)/.test(t)) return false;
   return /حصه|حصتها|حصته|حصتهم/.test(t);
+}
+/** Round-36: declarative past «حصة X الجاية اتلغت/اتأجلت» is a
+ * statement to READ, never a cancel/reschedule card — it was
+ * NULL locally and «اتأجلت» asked «أجلها لامتى؟». Returns the
+ * declarative head clause (before a و+imperative command). */
+export function declarativePastHead36(q: string): string | null {
+  const text = String(q || '').trim();
+  const mix = text.match(/^(.+?)\s+و(?=(?:اعفي|الغي|أجل|اجل|خلص|كمل|سجل|اعمل|ابعت|امسح|احذف)(?:\s|$))(.+)$/);
+  const head = mix ? mix[1] : text;
+  const t = norm(head);
+  if (!/(اتلغتش|اتلغت|اتلغي|ملغيه|ملغي|اتاجلتش|اتاجلت|اتاجل|متاجله|متاجل)(?=\s|$|[،,.؟?])/.test(t)) return null;
+  if (!/حصه|حصتها|حصته|حصتهم/.test(t)) return null;
+  // An imperative in the head («الغي حصتها عشان اتلغت قبل كدة»)
+  // commands; only the bare statement reads.
+  if (/(^|\s)(الغي|اجل|اعفي|امسح|احذف|خلص|كمل|سجل|اعمل)(?=\s|$)/.test(t)) return null;
+  if (!mix && /(^|\s)(الغي|اجل|اعفي|امسح|احذف|خلص|كمل|سجل|اعمل)(?=\s|$)/.test(norm(text))) return null;
+  return head;
+}
+/** Round-36: exclusion tail («بس عمر لا» / «ما عدا عمر إيهاب» /
+ * «بس هي لا») on a plural command — the excluded student must
+ * never be carded; it carded BOTH. */
+export function excludedTail36(q: string): string | null {
+  const text = String(q || '').trim();
+  // Round-37: «غير عمر إيهاب» / «من غير عمر» / «بس من غير عمر»
+  // / «غير هي» exclusion tails carded the excluded student too.
+  // «غير» as a change verb leads the command, never trails it.
+  const m = text.match(/\s+(?:بس|لكن)\s+(هي|هو)\s+(?:لا|لأ)\s*$/)
+    || text.match(/\s+(?:ما عدا|ماعدا|معادا|باستثناء|ما خلا|خلا|حاشا|من دون|دون|بدون|بلا|بس\s+مش|سوى|عدا|إلا|الا|بس\s+من\s+غير|من\s+غير|بغير|غير)\s+(.+?)\s*$/) // R39 خلا/بدون/بس مش, R40 معادا/دون/بغير
+    || text.match(/\s+و(?:سيبك من|شيل)\s+(.+?)(?:\s+منهم)?\s*$/) // R40 وسيبك من/وشيل…منهم
+    || text.match(/\s+وطلع\s+(.+?)\s+بره\s*$/) // R40 وطلع…بره
+    || text.match(/\s+(?:بس|لكن)\s+(.+?)\s+(?:لا|لأ)\s*$/);
+  return m ? m[1].trim() : null;
+}
+/** Round-37: declarative state statements («اتعملت/اتحذفت/
+ * اتأرشفت/مدفوعة/لسه عليها كله/ما دفعتش حاجة») READ the
+ * recorded state — a model card for them executes what Abdo
+ * only stated. A و+imperative companion still commands. */
+export function declarative37(q: string): boolean {
+  const t = norm(String(q || ''));
+  if (/\s+و(?:اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف|ابعت)(?:\s|$)/.test(String(q || ''))) return false;
+  if (/(^|\s)(الغي|اجل|اعفي|امسح|احذف|خلص|كمل|سجل|اعمل|ارشف)(?=\s|$)/.test(t)) return false;
+  return /(اتعملت|اتعمل|اتحذفت|اتحذف|اتمسحت|اتمسح|اتارشفت|اتارشف|مدفوعه|مدفوع)(?=\s|$|[،,.؟?])/.test(t)
+    || /لسه علي(ها|ه) (كله|كلها|الكل)(?=\s|$|[،,.؟?])/.test(t)
+    || /(ما دفعتش|ما دفعش|مدفعتش|مدفعش)\s+(حاجه|حاجة|اي حاجه|أي حاجة)/.test(t);
+}
+/** Round-36: double correction «قصدي X قصدي Y» — LAST wins;
+ * the first correction carded, or both students carded. */
+export function correctionParts36(q: string): string[] | null {
+  const parts = String(q || '').trim().split(/\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+/);
+  return parts.length >= 3 ? parts : null;
+}
+/** Round-36 compound utterances the negation/question gates
+ * must not swallow whole: question+command («امتى واعفيها»),
+ * payment halves («هي دفعت وهو ما دفعش»), خلصت halves and
+ * declarative+command. Target guards still bind each action. */
+export function compound36(q: string): boolean {
+  const text = String(q || '').trim(); const t = norm(text);
+  const qc = text.match(/^(.+?)\s+و(?:اعفيها|اعفيه|الغيها|الغيه|أجلها|اجلها|أجله|اجله|اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف)(?:\s+.*)?$/);
+  if (qc && /(امتي|كام|مين|فين|ازاي|ولا لسه|دفع ولا|دفعت ولا|غاب|حضر)/.test(norm(qc[1]))
+    && !/(مش عايز|مش عاوز|بلاش|اوعي)/.test(norm(qc[1]))) return true;
+  // Round-37: declarative+command and tail-question compounds.
+  if (declarative37(text.replace(/\s+و(?:اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف|ابعت)(?:\s+.*)?$/, ''))) return true;
+  if (/\s+و(?:قولي|قول)\s+(?:عليها|عليه|مين|كام)/.test(text)) return true;
+  if (/^(?:هي|هو|\S+\s+\S+)\s+(?:لسه\s+)?(?:ما\s+)?(?:دفعت|دفع)(?:ش)?(?:\s+\d+)?\s+و(?:هي|هو|\S+\s+\S+)\s+(?:لسه\s+)?(?:ما\s+)?(?:دفعت|دفع)(?:ش)?(?:\s+\d+)?\s*$/.test(t)) return true;
+  if (/خلص/.test(t) && /لسه/.test(t) && /\sو\S/.test(text)) return true;
+  const head = declarativePastHead36(text);
+  return !!head && norm(head) !== t;
 }
 /** Round-33: homework/taught content Abdo said in the same breath
  * as attendance («حضرت واديلها واجب صفحة 5», «شرحنا Wohnen
@@ -1259,7 +1332,7 @@ export function amountWordsInQuestion(question: string): number | null {
   // (swallowed as a due answer), «ست مية» read مية alone = 100,
   // «نص ألف»/«ربع ألف» read ألف alone = 1000.
   const MULT: Record<string, number> = { ...ONES, تلات: 3, اربع: 4, خمس: 5, ست: 6, سبع: 7, تمن: 8, تسع: 9, عشر: 10, عشره: 10 };
-  const sub = t.match(new RegExp(`\\s(\\d+(?:\\.\\d+)?|(?:${keys(MULT)})\\s+(?:الاف|الف)|الفين|الف|${keys(HUNDREDS)}|${keys(TENS)})\\s+الا\\s+(\\d+(?:\\.\\d+)?|ربع|نص|${keys(HUNDREDS)}|${keys(TENS)}|${keys(ONES)})(?=\\s+(?:جنيه|كاش|انستاباي|فودافون)|\\s*$)`));
+  const sub = t.match(new RegExp(`\\s(\\d+(?:\\.\\d+)?|(?:${keys(MULT)})\\s+(?:الاف|الف)|الفين|الف|${keys(HUNDREDS)}|${keys(TENS)})\\s+الا\\s+(\\d+(?:\\.\\d+)?|ربع|نص|${keys(HUNDREDS)}|${keys(TENS)}|${keys(ONES)})(?=\\s+(?:جنيه|كاش|انستا\s*باي|فودافون)|\\s*$)`));
   if (sub) {
     const base = /^\d/.test(sub[1]) ? Number(sub[1])
       : /\s(الاف|الف)$/.test(sub[1]) ? MULT[sub[1].split(/\s+/)[0]] * 1000
@@ -1279,7 +1352,7 @@ export function amountWordsInQuestion(question: string): number | null {
   if (fracFirst) return fracFirst[1] === 'نص' ? 500 : 250;
   // Round-22: «اتنين/تلاتة ألف» (singular after the multiplier)
   // read ألف alone = 1000.
-  const multM = t.match(new RegExp(`\\s(${keys(MULT)})\\s+(الاف|الف|ميه|مائه)(?=\\s|$)([^0-9]{0,40}?)(?=\\s(?:جنيه|كاش|انستاباي|فودافون)|$)`));
+  const multM = t.match(new RegExp(`\\s(${keys(MULT)})\\s+(الاف|الف|ميه|مائه)(?=\\s|$)([^0-9]{0,40}?)(?=\\s(?:جنيه|كاش|انستا\s*باي|فودافون)|$)`));
   if (multM) {
     const base = MULT[multM[1]] * (multM[2] === 'ميه' || multM[2] === 'مائه' ? 100 : 1000);
     const frac = /^\s*و\s*(نص|ربع)(?=\s|$)/.exec(multM[3] || '');
@@ -1288,7 +1361,7 @@ export function amountWordsInQuestion(question: string): number | null {
     const rest = tail(multM[3] || '');
     return rest !== null ? base + rest : base;
   }
-  const m = t.match(new RegExp(`\\s(?:(الفين|الف)|(${keys(HUNDREDS)}))(?=\\s|$)([^0-9]{0,40}?)(?=\\s(?:جنيه|كاش|انستاباي|فودافون)|$)`));
+  const m = t.match(new RegExp(`\\s(?:(الفين|الف)|(${keys(HUNDREDS)}))(?=\\s|$)([^0-9]{0,40}?)(?=\\s(?:جنيه|كاش|انستا\s*باي|فودافون)|$)`));
   if (m) {
     const base = m[1] ? (m[1] === 'الفين' ? 2000 : 1000) : HUNDREDS[m[2]];
     // Round-20: «ألف ونص» = 1500, «مية ونص» = 150 — ونص/وربع is
@@ -1300,7 +1373,7 @@ export function amountWordsInQuestion(question: string): number | null {
     if (rest !== null) return base + rest;
     return base;
   }
-  const m2 = t.match(new RegExp(`\\s((?:${keys(ONES)})\\s+و\\s*(?:${keys(TENS)})|${keys(TENS)})(?=\\s+(?:جنيه|كاش|انستاباي|فودافون)|\\s*$)`));
+  const m2 = t.match(new RegExp(`\\s((?:${keys(ONES)})\\s+و\\s*(?:${keys(TENS)})|${keys(TENS)})(?=\\s+(?:جنيه|كاش|انستا\s*باي|فودافون)|\\s*$)`));
   if (m2) return tail(m2[1]);
   return null;
 }
@@ -1311,7 +1384,9 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   // empty instead of throwing Boody — and the whole app — down.
   d = { ...(d || {}) };
   for (const k of ['lessons','students','groups','payments','todos','homeworkAssignments','financeAccounts','financeTransactions','financeRecurring','financeInstallments','financeCategories','financeNotifications','lernstudioSets','certificates','notifications','schoolNotes','hodStudents','hodComplaints','hodActionPlans','hodVisits','inspirationMessages','devicePresences','pendingScheduledNotifications']) {
-    if (!Array.isArray(d[k])) d[k] = [];
+    // Null/primitive entries (corrupt sync) crashed goneStudentNames
+    // (s.nameAr on null) and every raw .id/.groupId read below.
+    d[k] = recs(d[k]);
   }
   const today = localDate(now);
   const tomorrow = addDays(today, 1);
@@ -1319,13 +1394,24 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   const byWhen = (a: any, b: any) => (a.date + a.time).localeCompare(b.date + b.time);
   const archivedGroupIds = new Set((d.groups || []).filter(isArchivedRec).map((g: any) => g.id));
   const archivedStudentIds = new Set((d.students || []).filter(isArchivedRec).map((s: any) => s.id));
+  // R38: a 1:1 group whose only student(s) are archived/deleted
+  // (any spelling) — its group lessons resurrected her for Boody
+  // («اعفي جودي» carded) although she no longer exists.
+  const deadGroupIds38 = new Set<string>();
+  for (const g of (d.groups || [])) {
+    const roster = (d.students || []).filter((s: any) => s.groupId === g.id);
+    if (roster.length && !roster.some((s: any) => live(s) && !isArchivedRec(s))) deadGroupIds38.add(g.id);
+  }
+  const deadLesson38 = (l: any) => archivedGroupIds.has(l.groupId) || deadGroupIds38.has(l.groupId)
+    || (l.studentId && (archivedStudentIds.has(l.studentId)
+      || (d.students || []).some((s: any) => s.id === l.studentId && !live(s))));
   // Archived = doesn't exist: its future lessons are not upcoming/next.
   const upcoming = lessons.filter((l: any) => l.date >= today && l.status !== 'cancelled'
-    && !archivedGroupIds.has(l.groupId) && !(l.studentId && archivedStudentIds.has(l.studentId))).sort(byWhen).slice(0, 60);
+    && !deadLesson38(l)).sort(byWhen).slice(0, 60);
   const recent = lessons.filter((l: any) => l.date < today
-    && !archivedGroupIds.has(l.groupId) && !(l.studentId && archivedStudentIds.has(l.studentId))).sort((a: any, b: any) => byWhen(b, a)).slice(0, 40);
+    && !deadLesson38(l)).sort((a: any, b: any) => byWhen(b, a)).slice(0, 40);
   const due = (d.payments || []).filter((p: any) => live(p) && p.status !== 'paid' && (p.amountDue || 0) > (p.amountPaid || 0)
-    && !(p.studentId && archivedStudentIds.has(p.studentId)));
+    && !(p.studentId && (archivedStudentIds.has(p.studentId) || (d.students||[]).some((x:any)=>x.id===p.studentId&&!live(x))))); // R38 deleted student's due resurrects
   const students = (d.students || []).filter(live);
   const groups = (d.groups || []).filter(live);
   const groupName = new Map(groups.map((g: any) => [g.id, g.name]));
@@ -1387,6 +1473,49 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     ...(l.date <= today ? { roster: rosterFor(l), autoPayStudents: stampFor(l) } : {}),
     explained: capList(l.report?.arabicTopicsExplained || l.report?.explainedTitles || l.report?.taught),
     homework: (l.report?.homework || l.report?.arabicHomeworkRequired) ? String(l.report?.homework || l.report?.arabicHomeworkRequired).slice(0, 240) : undefined,
+    // R46: homework-done check never rode the snapshot, so «عملت
+    // الواجب؟/مين ما عملش؟» had no truth to read. Report shape
+    // (yes/no/partial/none) wins; top-level boolean (parity
+    // executor legacy) normalizes to yes/no.
+    homeworkDone: (() => {
+      const out: Record<string, string> = {};
+      const put = (id: string, v: any) => {
+        const s = v === true ? 'yes' : v === false ? 'no'
+          : ['yes', 'no', 'partial', 'none'].includes(String(v || '').trim().toLowerCase())
+            ? String(v).trim().toLowerCase() : '';
+        if (id && s) out[id] = s;
+      };
+      if (l.studentHomeworkDone && typeof l.studentHomeworkDone === 'object')
+        for (const [id, v] of Object.entries(l.studentHomeworkDone)) put(id, v);
+      if (l.report?.studentHomeworkDone && typeof l.report.studentHomeworkDone === 'object')
+        for (const [id, v] of Object.entries(l.report.studentHomeworkDone)) put(id, v);
+      return Object.keys(out).length ? out : undefined;
+    })(),
+    // R47: grades never rode the snapshot, so «درجتها ايه؟»
+    // answered attendance and «جابت درجة كام؟» was NULL. Report
+    // grade maps (what portal/report read) win; performance
+    // scores (parity-executor legacy) fill gaps.
+    grades: (() => {
+      const out: Record<string, any> = {};
+      const put = (id: string, kind: string, v: any) => {
+        const n = typeof v === 'number' ? v
+          : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+        if (id && Number.isFinite(n)) (out[id] ||= {})[kind] = n;
+      };
+      for (const src of [l.studentPerformance, l.report?.studentPerformance])
+        if (src && typeof src === 'object')
+          for (const [id, pf] of Object.entries<any>(src)) {
+            put(id, 'exam', pf?.examScore); put(id, 'dictation', pf?.dictationScore);
+            put(id, 'homework', pf?.homeworkScore);
+          }
+      const maps: [string, any][] = [['exam', l.report?.studentExamGrade],
+        ['dictation', l.report?.studentDictationGrade],
+        ['homework', l.report?.studentHomeworkGrade]];
+      for (const [kind, m] of maps)
+        if (m && typeof m === 'object')
+          for (const [id, v] of Object.entries(m)) put(id, kind, v);
+      return Object.keys(out).length ? out : undefined;
+    })(),
     attendance: l.attendance ? Object.values(l.attendance).filter((v: any) => v === 'present' || v?.status === 'present').length : undefined,
   });
   const snapshot: any = {
@@ -1405,6 +1534,15 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
       : {
         id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, group: groupName.get(s.groupId) || '',
         grade: s.schoolGrade || s.grade, archived: false, level: s.level,
+        // R48: «مدرستها ايه؟/ساكنة فين؟» NULL — recorded only.
+        school: s.school || s.schoolName || undefined,
+        // R49: «بدأت معايا امتى؟» NULL — joinedDate never rode.
+        joinedDate: typeof s.joinedDate === 'string' && s.joinedDate ? s.joinedDate.slice(0, 10) : undefined,
+        // R50: «عمرها كام؟/ولي أمرها مين؟» NULL — recorded only.
+        age: typeof s.age === 'number' && s.age > 0 ? s.age : undefined,
+        birthDate: typeof s.birthDate === 'string' && s.birthDate ? s.birthDate.slice(0, 10) : undefined,
+        parentName: s.parentName ? scrubPhones(String(s.parentName)).slice(0, 60) : undefined,
+        address: s.address || s.city || undefined,
         // Gender for pronoun resolution («ليها» vs «ليه») — only the
         // recorded value, never guessed from the name.
         gender: s.gender === 'female' || s.gender === 'male' ? s.gender : undefined,
@@ -1414,6 +1552,11 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
         scheduleRecurrence: s.scheduleRecurrence ? normRecurrence(s.scheduleRecurrence) : undefined,
         notes: s.notes ? scrubPortalUrls(scrubPhones(String(s.notes))).slice(0, 120) : undefined,
       }),
+    // R38: exact names of deleted students (name only, never in
+    // the prompt student list) so resolution never falls back to
+    // a live namesake («اعفي جودي محمود» deleted -> جودي حسام).
+    goneStudentNames: (d.students || []).filter((s: any) => !live(s))
+      .flatMap((s: any) => [s.nameAr, s.name, s.nameEn]).filter(Boolean),
     groups: groups.map((g: any) => ({
       id: g.id, name: g.name, grade: g.grade, type: g.type, days: g.scheduleDays, time: g.scheduleTime,
       price: g.monthlyPackagePrice, pricePerSession: g.pricePerSession, sessionCount: g.sessionCount, archived: isArchivedRec(g),
@@ -1429,6 +1572,11 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
         .map((slot: any) => ({ weekday: slotWeekday(slot.day), day: slot.day, time: slot.time })),
     })),
     upcomingLessons: upcoming.map(lessonView),
+    // Round-36: cancelled FUTURE lessons were invisible, so
+    // «حصة X الجاية اتلغت» could not be read truthfully.
+    cancelledLessons: lessons.filter((l: any) => l.date >= today && l.status === 'cancelled'
+      && !deadLesson38(l))
+      .sort(byWhen).slice(0, 20).map(lessonView),
     recentLessons: recent.map(lessonView),
     // Round-19: a payment row without studentName printed
     // «undefined 600» in the due list — resolve from the roster.
@@ -2338,7 +2486,7 @@ export function classifyIntent(q: string): AssistantIntent {
   if (/كلمه|كلمات|سيت|lernstudio|مجموعه تعليميه|مجموعات التعلم/.test(t)) return 'sets';
   if (/تقرير|حضور|غياب|غاب|حضر|شرحنا/.test(t) && /سجل|احفظ|اكتب|اعمل|حط|ضيف|عدل|خلص|كمل/.test(t)) return 'report';
   if (/(ضيف|اضف|اضافه|دخل|ضم|add|enroll).*(طالب|طالبه|مجموعه|student|group)|(طالب|مجموعه).*(ضيف|اضف|دخل|ضم)/.test(t)) return 'students';
-  if (/فلوس|دفع|مستحق|حساب|مصروف|دخل|ربح|مديون|عليه|كاش|فودافون|انستاباي/.test(t)) return 'money';
+  if (/فلوس|دفع|مستحق|حساب|مصروف|دخل|ربح|مديون|عليه|كاش|فودافون|انستا\s*باي/.test(t)) return 'money';
   if (/حضر|تحضير|اشرح|درس بكره|خطه حصه|ورقه عمل|تقرير|رساله ولي|مسوده/.test(t)) return 'prepare';
   if (/واجب|هومورك|تسليم|حل الواجب/.test(t)) return 'homework';
   if (/طالب|طالبه|مجموعه|مستوي|درجات|غياب|حضور|ضيف|اضف|انشئ|سجل/.test(t)) return 'students';
@@ -3019,6 +3167,11 @@ const dateGrounded = (date: string, question: string, snapshot: any) => {
   const t = norm(arabicDigits(question));
   const explicit = explicitDateInQuestion(question, snapshot.today); // round-13
   if (explicit && date === explicit) return true;
+  // Round-38: destination correction («لبعد بكرة قصدي بكرة») —
+  // only the corrected day grounds; the rejected day never does.
+  const destCorr38 = String(question).match(/\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(?:ل)?(بعد\s+بكرة|بكرة|النهاردة|النهارده)(?:\s|$)/);
+  if (destCorr38 && /(أجل|اجل|انقل|حصة سريعة|حصه سريعه)/.test(norm(question)))
+    return date === addDays(snapshot.today, /بعد/.test(destCorr38[1]) ? 2 : /بكرة/.test(destCorr38[1]) ? 1 : 0);
   const relOff = relativeDayOffset(question);
   if (relOff !== null) return date === addDays(snapshot.today, relOff); // round-12
   if (/بعد\s+بعد\s+بكره/.test(t)) return date === addDays(snapshot.today, 3);
@@ -3066,7 +3219,7 @@ const saidPaymentMethod = (question: string) => {
   const t = norm(question);
   if (/فودافون/.test(t)) return 'vodafone_cash';
   if (saidWalletMethod(question)) return null; // round-25 أورانج كاش ≠ كاش
-  if (/انستاباي|instapay/.test(t)) return 'instapay';
+  if (/انستا\s*باي|instapay/.test(t)) return 'instapay';
   if (/باي\s*بال|paypal/.test(t)) return 'paypal';
   if (/تحويل بنكي|بنك|فيزا|كارت/.test(t)) return 'bank_transfer'; // round-24: فيزا/باي بال recorded cash
   if (/كاش|cash/.test(t)) return 'cash';
@@ -3105,7 +3258,7 @@ const ACTION_VERB_OK: Record<string, RegExp> = {
   add_certificate: /شهاده/, set_auto_sync: /مزامنه ال?تلقائي/,
   start_lesson_timer: /مؤقت|تايمر/, lesson_timer: /مؤقت|تايمر/,
   cancel_task: /الغي|وقف|امسح|شيل/, complete_task: /انهي|خلص|كمل|تمام/,
-  record_payment: /دفع|سدد|حول|استلم|بعت|ادتني|اداني|وصلني|خدت|قبضت|جابت|جاب|كاش|فودافون|انستاباي/, // round-19/26 جابت
+  record_payment: /دفع|سدد|حول|استلم|بعت|ادتني|اداني|وصلني|خدت|قبضت|جابت|جاب|كاش|فودافون|انستا\s*باي/, // round-19/26 جابت
   advance_payment: /مقدم|دفع|سدد/,
   update_payment_plan: /خطه|باقه|بالحصه|دفع كل/,
   toggle_todo: /علم|خلص|كمل|تم|toggle/,
@@ -3254,11 +3407,11 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if (action && action.type === 'record_payment') {
         const p = snapshot.duePayments.find((x: any) => x.id === action.paymentId);
         action.amount = Number(action.amount);
-        // Round-18: split payment («100 كاش و200 انستاباي») — each
+        // Round-18: split payment («100 كاش و200 انستا\s*باي») — each
         // part keeps its own said method; overwriting every part
         // with the last method in the sentence mislabels the rest.
         const methodSaid = (m: string) => m === 'vodafone_cash' ? /فودافون/.test(norm(question))
-          : m === 'instapay' ? /انستاباي|instapay/.test(norm(question))
+          : m === 'instapay' ? /انستا\s*باي|instapay/.test(norm(question))
           : m === 'paypal' ? /باي\s*بال|paypal/.test(norm(question))
           : m === 'bank_transfer' ? /تحويل بنكي|بنك|فيزا|كارت/.test(norm(question))
           : /كاش|cash/.test(norm(question));
@@ -3546,8 +3699,15 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           // history. The gendered pronoun + history student count
           // as naming; and a verb clause's own date binds the
           // lesson (absent-yesterday may not land on today).
-          const histAtt = opts?.history
-            ? deriveConversationState(opts.history, snapshot, question, pronounGenderOf(question)).student : null;
+          // Round-36: هي+هو in one breath («هي حضرت… وهو غاب»)
+          // — BOTH gender antecedents name their student; the
+          // last pronoun alone dropped her attendance card.
+          const histAtts = opts?.history
+            ? (/(^|\s)(وهي|هي)(\s|$|[،,.؟?])|حصتها|غيابها|حضورها/.test(norm(question))
+                && /(^|\s)(وهو|هو)(\s|$|[،,.؟?])|حصته(?!ا)|غيابه|حضوره/.test(norm(question))
+              ? ['f', 'm'].map((g: any) => deriveConversationState(opts.history, snapshot, question, g).student)
+              : [deriveConversationState(opts.history, snapshot, question, pronounGenderOf(question)).student]
+              ).filter(Boolean) : [];
           const clauseDate31 = (seg: string): string | null =>
             /(اول امبارح|من يومين|قبل امبارح)/.test(seg) ? addDays(snapshot.today, -2)
             : /(امبارح|البارحه)/.test(seg) ? addDays(snapshot.today, -1)
@@ -3572,7 +3732,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           attGrounded = Object.fromEntries(Object.entries(att).filter(([id, v]: any) => {
             const r = (le?.roster || []).find((x: any) => x.id === id);
             const namedHere = (r && studentNamedInQuestion({ name: r.name }, question))
-              || (histAtt && histAtt.id === id
+              || (histAtts.some((h: any) => h.id === id)
                 && /(^|\s)(وهي|هي|وهو|هو)(\s|$|[،,.؟?])|غيابها|غيابه|حضورها|حضوره|انها|انه/.test(qt3)); // round-33 إنها
             const dated = le?.date ? datedStatus31.get(le.date) : undefined;
             if (dated && dated.size && !dated.has(v)) return false;
@@ -3891,7 +4051,12 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if (action && question && ['update_student','move_student','archive_student','delete_student','unarchive_student','add_certificate','advance_payment','update_payment_plan','open_student'].includes(action.type)) {
         const stN = (snapshot.students || []).find((x: any) => x.id === action.studentId);
         const histSt = opts?.history ? deriveConversationState(opts.history, snapshot, question, pronounGenderOf(question)).student : null;
-        const pronounOk = (!!histSt && histSt.id === action.studentId
+        // Round-38: bulk-all («أرشف كل الطلاب ما عدا هي وهو»)
+        // grounds every NON-excluded student; the tail pronoun
+        // is the excluded one, never the target.
+        const bulkOk38 = /(كل الطلاب|كل الطلبه|الكل)/.test(norm(question))
+          && ['archive_student','delete_student'].includes(action.type);
+        const pronounOk = bulkOk38 || (!!histSt && histSt.id === action.studentId
           && (/(ليها|لها|ليه|له|عندها|عنده|بتاعتها|بتاعته|حصتها|حصته|ميعادها|ميعاده|رابطها|رابطه|ملفها|ملفه|الغيها|اجلها|انها|انه|هي|هو|لوحده|لوحدها)(\s|$|[،,.؟?])/.test(norm(question)) || /^اسبوع\s+(ا|ب)$/.test(norm(question).trim()))) // round-30 clarify/parity answer
           || (!!pendingMove31 && action.type === 'move_student' // round-31 pending move card
             && pendingMove31.move.studentId === action.studentId
@@ -4061,6 +4226,132 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         // card on the started lesson is wrong-target; an explicit
         // named day (بتاعة بكرة/بعد بكرة/امبارح) binds the target.
         if (action && action.type === 'exempt_lesson' && declarativeExempt35(question)) action = null;
+        // Round-36: declarative اتلغت/اتأجلت head never cards its
+        // student (mixed declarative+command carded BOTH); double
+        // correction keeps only the LAST قصدي student; exclusion
+        // tail strips the excluded student's lesson; a payment
+        // half without an amount never records money.
+        if (action && ['cancel_lesson', 'delete_lesson', 'reschedule_lesson', 'exempt_lesson', 'complete_lesson'].includes(action.type)) {
+          const le36 = lessonOf(action.lessonId);
+          const declHead36 = declarativePastHead36(question);
+          if (le36 && declHead36) {
+            const declSt36 = resolveStudentMention(declHead36, snapshot).student;
+            if (declSt36 && (le36.group === declSt36.group || le36.studentId === declSt36.id)) action = null;
+          }
+          const corr36 = correctionParts36(question);
+          if (action && le36 && corr36) {
+            const last36 = resolveStudentMention(corr36[corr36.length - 1], snapshot).student;
+            if (last36 && le36.group !== last36.group && le36.studentId !== last36.id) action = null;
+          }
+          const excl36 = excludedTail36(question);
+          if (action && le36 && excl36 && !/^(هي|هو)$/.test(excl36)) {
+            const exclSt36 = resolveStudentMention(excl36, snapshot).student
+              || (snapshot.students || []).find((x: any) => !x.archived
+                && norm(String(x.name || '').split(/\s+/)[0]) === norm(excl36.split(/\s+/)[0])
+                && norm(question).includes(norm(String(x.name || ''))));
+            if (exclSt36 && (le36.group === exclSt36.group || le36.studentId === exclSt36.id)) action = null;
+          }
+        }
+        // Round-37: verb correction («الغي…قصدي أجلها») keeps
+        // ONLY the corrected verb; declarative state statements
+        // never card; «امسح كل حصص X» is never delete_student;
+        // pronoun exclusion (غير هي) strips her lesson too.
+        if (action && question) {
+          const vc37 = String(question).match(/\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(أجلها|اجلها|أجله|اجله|الغيها|الغيه|اعفيها|اعفيه)(?:\s|$)/);
+          if (vc37 && ['cancel_lesson', 'delete_lesson', 'reschedule_lesson', 'exempt_lesson', 'complete_lesson'].includes(action.type)) {
+            const want37 = /جل/.test(vc37[1]) ? 'reschedule_lesson' : /الغي/.test(vc37[1]) ? 'cancel_lesson' : 'exempt_lesson';
+            if (action.type !== want37) action = null;
+          }
+          if (action && declarative37(question)
+            && ['cancel_lesson', 'delete_lesson', 'reschedule_lesson', 'exempt_lesson', 'complete_lesson',
+              'archive_student', 'delete_student', 'record_payment', 'save_lesson_report'].includes(action.type)) action = null;
+          // Declarative head beside a command («مدفوعة واعفي
+          // عمر») never cards the declarative student.
+          const declMix37 = String(question).match(/^(.+?)\s+و(?:اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف|ابعت)(?:\s+.*)?$/);
+          if (action && declMix37 && declarative37(declMix37[1])
+            && ['cancel_lesson', 'delete_lesson', 'reschedule_lesson', 'exempt_lesson', 'complete_lesson'].includes(action.type)) {
+            const declSt37 = resolveStudentMention(declMix37[1], snapshot).student;
+            const le37 = lessonOf(action.lessonId);
+            if (declSt37 && le37 && (le37.group === declSt37.group || le37.studentId === declSt37.id)) action = null;
+          }
+          if (action && action.type === 'delete_student' && /حصص|حصه|حصتها|حصته/.test(norm(question))
+            && !/كل الطلاب|كل الطلبه/.test(norm(question))) action = null;
+          const excl37 = excludedTail36(question);
+          if (action && excl37 && /^(هي|هو)$/.test(excl37)
+            && ['cancel_lesson', 'delete_lesson', 'reschedule_lesson', 'exempt_lesson', 'complete_lesson'].includes(action.type)) {
+            const le37 = lessonOf(action.lessonId);
+            const exclSt37 = opts?.history
+              ? deriveConversationState(opts.history, snapshot, question, excl37 === 'هي' ? 'f' : 'm').student : null;
+            if (le37 && exclSt37 && (le37.group === exclSt37.group || le37.studentId === exclSt37.id)) action = null;
+          }
+        }
+        // Round-38: exclusion set (هي وهو / two named) strips
+        // EVERY excluded student's action — lesson, student,
+        // payment, portal, attendance keys (it kept Omar, the
+        // excluded one); «كل حصص X ما عدا الجاية» strips the
+        // next lesson; a destination correction («لبعد بكرة
+        // قصدي بكرة») strips the rejected-date reschedule.
+        if (action && question) {
+          const tail38 = excludedTail36(question);
+          if (tail38 && !/^(الجاية|اللي بعد الجاية|حصتها الجاية|حصته الجاية)$/.test(tail38.trim())) {
+            const excl38: any[] = (snapshot.students || []).filter((x: any) => !x.archived
+              && [x.name, x.nameEn].some((n: any) => n && String(n).trim().split(/\s+/).length >= 2
+                && norm(tail38).includes(norm(String(n)))));
+            for (const rawTok38 of tail38.trim().split(/\s+/)) {
+              const tok = rawTok38.replace(/^و(?=هي$|هو$)/, '');
+              if (tok === 'هي' || tok === 'هو') {
+                const st38 = opts?.history
+                  ? deriveConversationState(opts.history, snapshot, question, tok === 'هي' ? 'f' : 'm').student : null;
+                if (st38 && !excl38.some((x: any) => x.id === st38.id)) excl38.push(st38);
+              }
+            }
+            if (excl38.length) {
+              if (action.type === 'save_lesson_report' && action.attendance) {
+                const att38 = { ...action.attendance };
+                for (const st38 of excl38) delete att38[st38.id];
+                if (!Object.keys(att38).length) action = null;
+                else action = { ...action, attendance: att38 };
+              } else if (excl38.some((st38: any) => {
+                if (action.studentId) return action.studentId === st38.id;
+                if (action.paymentId) return (snapshot.duePayments || [])
+                  .some((p: any) => p.id === action.paymentId && p.studentId === st38.id);
+                if (action.lessonId) { const l38 = lessonOf(action.lessonId);
+                  return !!l38 && (l38.group === st38.group || l38.studentId === st38.id); }
+                return false;
+              })) action = null;
+            }
+          }
+          if (action && action.lessonId
+            && /كل حصص|حصص.+كلها/.test(norm(question))
+            && /(ما عدا|ماعدا|باستثناء|ما خلا|خلا|حاشا|بدون|بلا|سوى|عدا|الا|إلا)\s+(الجايه|اللي بعد الجايه|بتاعه بكره|بتاعه بعد بكره)/.test(norm(question))) { // R39
+            const le38 = lessonOf(action.lessonId);
+            if (le38) {
+              const future38 = (snapshot.upcomingLessons || [])
+                .filter((l: any) => l.group === le38.group
+                  && !['completed', 'cancelled'].includes(l.status)
+                  && !lessonStarted33(l, snapshot))
+                .sort((a: any, b: any) => (a.date + a.time).localeCompare(b.date + b.time));
+              const skip38 = /اللي بعد الجايه/.test(norm(question)) ? 1 : 0; // R39 بتاعة بكرة = next when it is tomorrow
+              const skipDay39 = /بتاعه بعد بكره/.test(norm(question)) ? addDays(snapshot.today, 2)
+                : /بتاعه بكره/.test(norm(question)) ? addDays(snapshot.today, 1) : null;
+              if (skipDay39 && le38.date === skipDay39) action = null;
+              if (future38[skip38]?.id === le38.id) action = null;
+            }
+          }
+          if (action && (action.type === 'reschedule_lesson' || action.type === 'add_lesson')) {
+            const dest38 = String(question).match(/\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(?:ل)?(بعد\s+بكرة|بكرة|النهاردة|النهارده)(?:\s|$)/);
+            if (dest38 && /(أجل|اجل|انقل|حصة سريعة|حصه سريعه)/.test(norm(question))) {
+              const off38 = /بعد/.test(dest38[1]) ? 2 : /بكرة/.test(dest38[1]) ? 1 : 0;
+              if (action.date !== addDays(snapshot.today, off38)) action = null;
+            }
+          }
+        }
+        if (action && action.type === 'record_payment' && compound36(question)
+          && /(دفعت|دفع)/.test(norm(question))) {
+          const amounts36 = [...norm(arabicDigits(question)).matchAll(/(?<!\d)(\d{1,7})(?!\d)/g)]
+            .map((m: any) => Number(m[1]));
+          if (!amounts36.includes(Number(action.amount))) action = null;
+        }
         if (action && action.type === 'exempt_lesson' && !nextLessonOnly33(question)
           && saidDayOffset35(question) === null && ordinalLessonIndex(question) === null
           && !parseWeekdayClock(question).time && parseWeekdayClock(question).weekday === undefined
@@ -4072,11 +4363,14 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
             action = null;
         }
         if (action && ['cancel_lesson', 'delete_lesson', 'complete_lesson', 'exempt_lesson'].includes(action.type)) {
-          // Checkpoint fix: attendance tail («…بكرة وغابت امبارح»)
-          // is its own clause — امبارح must not bind the cancel.
           const clause35 = norm(question).split(/\s+و(?=(?:سجل|الغي|اجل|قدم|اعملها|اعمله|اعمل|احجز|ابعت|ضيف|انقل|حط|امسح|احذف|شيل|غير|ارشف|زود|خلص|كمل|اعفي|اعفيها|اعفيه|اديلها|اديله|غابت|غاب|حضرت|حضر|اتاخرت|اتاخر)\s)/)
             .find((c: string) => /(الغي|امسح|احذف|شيل|كمل|خلص|اعفي|اعف)/.test(c) && /حصه|حصت/.test(c));
-          const off35 = clause35 ? saidDayOffset35(clause35) : null;
+          // Round-38: destination correction («لبعد بكرة قصدي
+          // بكرة») — the corrected day binds, not the rejected.
+          const destCorr38 = String(question).match(/\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(?:ل)?(بعد\s+بكرة|بكرة|النهاردة|النهارده)(?:\s|$)/);
+          const off35 = destCorr38 && /(أجل|اجل|انقل|حصة سريعة|حصه سريعه)/.test(norm(question))
+            ? (/بعد/.test(destCorr38[1]) ? 2 : /بكرة/.test(destCorr38[1]) ? 1 : 0)
+            : clause35 ? saidDayOffset35(clause35) : null;
           const le35 = lessonOf(action.lessonId);
           if (off35 !== null && le35 && le35.date !== addDays(snapshot.today, off35)) action = null;
         }
@@ -4111,13 +4405,19 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           const pg = pronounGenderOf(question);
           const namedAny = (snapshot.students || []).some((x:any) => !x.archived
             && [x.name, x.nameEn].some((n:any) => n && String(n).trim().split(/\s+/).length >= 2 && q.includes(norm(String(n)))));
-          if (pg && !namedAny) {
+          // Round-38: «اعفي الكل ما عدا هي وهو» — هي/هو are the
+          // EXCLUDED antecedents; the remaining student's lesson
+          // must not be stripped as wrong-gender target.
+          const bulkExcl38 = /(الكل|كل الطلاب|كل الطلبه)/.test(norm(question))
+            && !!excludedTail36(question);
+          if (pg && !namedAny && !bulkExcl38) {
             const leG = lessonOf(action.lessonId);
             // Round-35: BOTH gendered pronouns said («اعفيها من
             // حصتها الجاية واعفيه من حصته الجاية») — each lesson
             // binds its own gender's antecedent, never the last
             // pronoun for the whole message.
-            const bothG35 = /(حصتها|اعفيها|ليها)/.test(q) && /(حصته|اعفيه)(?!ا)/.test(q);
+            const bothG35 = (/(حصتها|اعفيها|ليها)/.test(q) && /(حصته|اعفيه)(?!ا)/.test(q))
+              || /(حصتهم|حصصهم|اعفيهم|الغيهم)/.test(q);
             const histGs = bothG35 && opts?.history
               ? ['f', 'm'].map((g: any) => deriveConversationState(opts.history, snapshot, question, g).student).filter(Boolean)
               : [opts?.history ? deriveConversationState(opts.history, snapshot, question, pg).student : null].filter(Boolean);
@@ -4335,8 +4635,8 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
     // Negation/question gate: a refusal or a question executes nothing.
     // Round-21: portal op=status is read-only and IS the answer to
     // «رابطها شغال؟» — it survives the question gate, nothing else.
-    if (question && isNegatedRequest(question)) finalValidated = [];
-    else if (question && isQuestionOnlyRequest(question))
+    if (question && isNegatedRequest(question) && !compound36(question)) finalValidated = [];
+    else if (question && isQuestionOnlyRequest(question) && !compound36(question))
       finalValidated = finalValidated.filter((a: any) => a.type === 'portal_link' && a.op === 'status');
     if(question && isMutationRequest(question) && !isExplicitOpenRequest(question))
       finalValidated=finalValidated.filter((a:any)=>!OPEN_TYPES.includes(a.type));
@@ -4370,7 +4670,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       const moneyStudent = a.type==='advance_payment' ? a.studentId
         : a.type==='record_payment' ? (snapshot.duePayments||[]).find((x:any)=>x.id===a.paymentId)?.studentId : null;
       if (moneyStudent) {
-        // Round-18: split parts («100 كاش و200 انستاباي») are two
+        // Round-18: split parts («100 كاش و200 انستا\s*باي») are two
         // record_payments for one student — only record+advance
         // double-counts. The paySeen total guard below still caps
         // the sum at the real remaining.
@@ -4620,6 +4920,14 @@ function resolveStudentMention(q:string,snapshot:any){
   const full=liveStudents.filter((x:any)=>[x.name,x.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&t.includes(norm(String(n)))));
   if(full.length===1)return{student:full[0],candidates:full};
   if(full.length>1)return{student:null,candidates:full};
+  // R38: exact full name of an ARCHIVED student must never fall
+  // back to a live namesake («اعفي جودي محمود» archived exempted
+  // جودي حسام's lesson).
+  const archivedFull=(snapshot.students||[]).filter((x:any)=>x.archived
+    &&[x.name,x.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&t.includes(norm(String(n)))));
+  if(archivedFull.length)return{student:null,candidates:[]};
+  if((snapshot.goneStudentNames||[]).some((n:any)=>String(n).trim().split(/\s+/).length>=2&&t.includes(norm(String(n)))))
+    return{student:null,candidates:[]};
   const rawToks=nameTokens(q);
   const qTok=new Set(rawToks.flatMap(tok=>{
     const out=[tok];
@@ -4823,6 +5131,7 @@ function stripRejectedName(q:string, snapshot:any):string{
 }
 export function parseLocalCommand(question:string, snapshot:any, pendingIn?:PendingCommand|null, history:{role:string;text:string}[]=[]): LocalCommandResult {
   // Stale slot-fill (>10 min) never fills — parse the new text fresh.
+  // @ts-ignore TS2563: body too large for control-flow analysis; runtime unchanged.
   const pending = pendingIn && pendingIn.at && (Date.now() - pendingIn.at > 10 * 60 * 1000 || pendingIn.at > Date.now() + 5 * 60 * 1000)
     ? null : pendingIn;
   let q=String(question||'').trim();
@@ -4834,7 +5143,10419 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     q=q.replace(/^(?:هل\s+)?(?:ممكن|تقدر|تقدري|عايزك|عاوزك|لو سمحت|لو تكرمت|من فضلك|بعد إذنك|بعد اذنك|معلش|ياريت|يا ريت|ينفع|محتاجك|محتاجاك)\s+/,'')
       .replace(/^(\S+)/,(w)=>POLITE_MAP[norm(w)]||w).replace(/[؟?]\s*$/,'').trim();
   }
+  // «استلمت من جودي 300 كاش» was hijacked by a last-payment fact
+  // layer and answered «مفيش دفع مسجل» instead of carding the
+  // payment. Same meaning as «وصلني من…», which the base handles.
+  q=q.replace(/^(?:استلمت|استلم)\s+من\s+/,'وصلني من ');
   let t=norm(q);
+  // ===== Round-36: question+command, declarative past, payment
+  // halves, double correction, exclusion, group-qualified bare
+  // name, multi-ordinal/4-clause/خلصت halves. Runs BEFORE the
+  // negation/question gates: «ما دفعش» tripped the refusal gate
+  // and «امتى واعفيها» fell to the model whole.
+  {
+    const named36=(text:string)=>(snapshot.students||[]).filter((x:any)=>!x.archived
+      &&[x.name,x.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&norm(text).includes(norm(String(n)))));
+    const stOf36=(text:string,g?:'f'|'m')=>resolveStudentMention(text,snapshot).student
+      ||deriveConversationState(history,snapshot,text,g).student;
+    const pool36=(st:any)=>[...(snapshot.upcomingLessons||[])]
+      .filter((l:any)=>!['completed','cancelled'].includes(l.status)&&(l.group===st.group||l.studentId===st.id))
+      .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time));
+    const next36=(st:any)=>pool36(st).find((l:any)=>!lessonStarted33(l,snapshot))||pool36(st)[0];
+    const fem36=(st:any)=>st?.gender==='female';
+    const payTruth36=(st:any)=>{
+      const rem=(snapshot.duePayments||[]).filter((p:any)=>p.studentId===st.id||p.student===st.name)
+        .reduce((a:number,p:any)=>a+(Number(p.remaining)||0),0);
+      const paid=(snapshot.paymentRecords||[]).filter((p:any)=>p.student===st.name)
+        .reduce((a:number,p:any)=>a+(Number(p.paid)||0),0);
+      return {rem,paid};
+    };
+    const payLine36=(st:any)=>{
+      const {rem,paid}=payTruth36(st); const f=fem36(st);
+      if(rem>0)return `${st.name} لسه علي${f?'ها':'ه'} مستحق ${rem} جنيه${paid?` (دفع${f?'ت':''} ${paid} لحد دلوقتي)`:''}`;
+      if(paid>0)return `${st.name} دفع${f?'ت':''} ${paid} جنيه ومفيش مستحق باين علي${f?'ها':'ه'}`;
+      return `مفيش دفع ولا مستحق باين على ${st.name} دلوقتي`;
+    };
+    // Pronoun command clause binds the student just named/asked
+    // about («اعفيها منها» after «عندها حصة الجاية امتى»).
+    const inject36=(clause:string,st:any)=>{
+      // «اعفي X من اللي بعد الجاية» (no possessive) was NULL.
+      clause=clause.replace(/\s+من اللي بعد الجاية(?=\s|$)/,` من حصت${st&&!fem36(st)?'ه':'ها'} اللي بعد الجاية`);
+      if(!st||named36(clause).length)return clause;
+      let c=clause.replace(/^(اعفيها|اعفيه)(?=\s|$)/,`اعفي ${st.name}`)
+        .replace(/^(الغيها|الغيه)(?=\s|$)/,`الغي حصة ${st.name} الجاية`)
+        .replace(/^(أجلها|اجلها|أجله|اجله)(?=\s|$)/,`أجل حصة ${st.name} الجاية`);
+      c=c.replace(/\s+منها\s*$/,` من حصت${fem36(st)?'ها':'ه'} الجاية`)
+        .replace(/\s+من الجاية\s*$/,` من حصت${fem36(st)?'ها':'ه'} الجاية`)
+        .replace(/^(الغي|أجل|اجل) الجاية\s*$/,`$1 حصة ${st.name} الجاية`)
+        .replace(/حصتها|حصته/g,`حصة ${st.name}`);
+      return c;
+    };
+    const merge36=(results:any[],notes:string[]=[] ):LocalCommandResult=>{
+      const acts=results.flatMap((r:any)=>r?.actions||[]);
+      const allNotes=[...notes,...results.filter((r:any)=>r&&!r.actions?.length&&r.reply).map((r:any)=>r.reply)];
+      if(!acts.length&&!allNotes.length)return null;
+      return {kind:'actions',actions:acts,
+        reply:acts.length?`${allNotes.length?allNotes.join(' ')+' ':''}تمام، راجع كارت التأكيد:`:allNotes.join(' ')};
+    };
+
+    // ===== Round-162 kin: معسكر طبيعي شتوي/المعسكر الطبيعي الشتوي + أنشطة المعسكر الطبيعي/الأنشطة الطبيعية, 8 مصافي/مغارف 9, وقف الأعمال خمسة وأربعين سنة, سلمت أنشطة المعسكر الطبيعي كلها, هندسة الإنتاج الجلدي/الشركسية+الأبخازية/علم الضباع البرية, معسكر طبيعي شتوي الجاي, آخر مبلغ اتهبش/آخر هبش منها, تلاتة وثمانين وخمسين.
+    // ===== Round-161 kin: معسكر تقليدي شتوي/المعسكر التقليدي الشتوي + أنشطة المعسكر التقليدي/الأنشطة التقليدية, 8 طناجر/قدور 9, وقف الأعمال أربعة وأربعين سنة, سلمت أنشطة المعسكر التقليدي كلها, هندسة الإنتاج النسيجي/التترية+الكردية/علم الثعالب البرية, معسكر تقليدي شتوي الجاي, آخر مبلغ اتهبد/آخر هبد منها, اتنين وثمانين وخمسين.
+    // ===== Round-160 kin: معسكر عصري شتوي/المعسكر العصري الشتوي + أنشطة المعسكر العصري/الأنشطة العصرية, 8 برادات/غلايات 9 (أباريق already grade), وقف الأعمال تلاتة وأربعين سنة, سلمت أنشطة المعسكر العصري كلها, هندسة الإنتاج الإلكتروني/الأفارية+الصومالية/علم النمور البرية, معسكر عصري شتوي الجاي, آخر مبلغ اترزع/آخر رزع منها, واحد وثمانين وخمسين.
+    // ===== Round-159 kin: معسكر حديث شتوي/المعسكر الحديث الشتوي + أنشطة المعسكر الحديث/الأنشطة الحديثة, 8 كوبايات/كاسات 9, وقف الأعمال اتنين وأربعين سنة, سلمت أنشطة المعسكر الحديث كلها, هندسة الإنتاج الكهربائي/الباشقيرية+الشيشانية/علم الأسود البرية, معسكر حديث شتوي الجاي, آخر مبلغ اتلطش/آخر لطش منها, عشرة وثمانين وخمسين.
+    // ===== Round-158 kin: معسكر قديم شتوي/المعسكر القديم الشتوي + أنشطة المعسكر القديم/الأنشطة القديمة, 8 برطمانات/زجاجات 9, وقف الأعمال واحد وأربعين سنة, سلمت أنشطة المعسكر القديم كلها, هندسة الإنتاج الميكانيكي/الأويغورية+التتارية/علم الغزلان البرية, معسكر قديم شتوي الجاي, آخر مبلغ اتطرق/آخر طرق منها, تسعة وسبعين وخمسين.
+    // ===== Round-157 kin: معسكر جديد شتوي/المعسكر الجديد الشتوي + أنشطة المعسكر الجديد/الأنشطة الجديدة, 8 حلل/مقالي 9, وقف الأعمال أربعين سنة, سلمت أنشطة المعسكر الجديد كلها, هندسة الإنتاج الصناعي/المنغولية+التركمانية/علم الذئاب البرية, معسكر جديد شتوي الجاي, آخر مبلغ اتخبط/آخر خبط منها, ثمانية وسبعين وخمسين.
+    // ===== Round-156 kin: معسكر المغامرة الشتوي/المعسكر المغامراتي الشتوي + أنشطة المغامرة/الأنشطة المغامراتية, 8 مفاتيح/معالق 9, وقف الأعمال تسعة وثلاثين سنة, سلمت أنشطة المعسكر المغامراتي كلها, هندسة الإنتاج النفطي/الأذرية+الطاجيكية/علم السحالي البرية, معسكر مغامراتي شتوي الجاي, آخر مبلغ اتدق/آخر دق منها, سبعة وسبعين وخمسين.
+    // ===== Round-155 kin: معسكر الخيال الشتوي/المعسكر الخيالي الشتوي + أنشطة الخيال/الأنشطة الخيالية, 8 دواليب/لمبات 9, وقف الأعمال ثمانية وثلاثين سنة, سلمت أنشطة المعسكر الخيالي كلها, هندسة الإنتاج الغازي/القرغيزية الحديثة/علم الضفادع البرية, معسكر خيالي شتوي الجاي, آخر مبلغ اتنقر/آخر نقر, ستة وسبعين وخمسين.
+    // ===== Round-154 kin: معسكر الأسطورة الشتوي/المعسكر الأسطوري الشتوي + أنشطة الأسطورة/الأنشطة الأسطورية, 8 كراسي/ترابيزات 9, وقف الأعمال سبعة وثلاثين سنة, سلمت أنشطة المعسكر الأسطوري كلها, هندسة الإنتاج البترولي (الزراعي/الحيواني held)/الكازاخية الحديثة/علم الثعابين البرية, معسكر أسطوري شتوي الجاي, آخر مبلغ اتخرم/آخر خرم, خمسة وسبعين وخمسين.
+    // ===== Round-153 kin: معسكر الحكاية الشتوي/المعسكر الحكائي الشتوي + أنشطة الحكاية/الأنشطة الحكائية ما عدا/غير, 8 سجاجيد/سجادة + موكيتة 9 (probed PAYMENT fresh; سجاد/موكيتات worked), وقف الأعمال ستة وثلاثين سنة/إيقاف التنفيذ ستة وثلاثين سنة both branches, أنشطة المعسكر الحكائي كلها, هندسة الإنتاج المعدني/الأوزبكية الحديثة bare/علم العقارب البرية, معسكر حكائي شتوي الجاي, آخر مبلغ اتثقب/آخر ثقب منها, أربعة وسبعين وخمسين compound. Portal: المعاون الوفي already (R148) + الخادم/المرافق/المعاون الكريم fresh four places.
+    // ===== Round-152 kin: معسكر القص الشتوي/المعسكر القصصي الشتوي + أنشطة القص/الأنشطة القصصية ما عدا/غير, 8 شراشف/مفارش + بطاطين/لحفة 9 (probed PAYMENT fresh; بطانية/لحاف singular worked), وقف الأعمال خمسة وثلاثين سنة/إيقاف التنفيذ خمسة وثلاثين سنة both branches, هي سلمت/قدمت أنشطة المعسكر القصصي كلها, هندسة الإنتاج الكيميائي/الطاجيكية الحديثة bare/علم العناكب البرية (probed PAYMENT fresh; اللغة الطاجيكية الحديثة worked), معسكر قصصي شتوي الجاي, آخر مبلغ اتنقش/آخر نقش منها, تلاتة وسبعين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht المعاون الشريف four guards (الخادم الوفي/المرافق الأمين worked).
+    // ===== Round-151 kin: معسكر السرد الشتوي/المعسكر السردي الشتوي + أنشطة السرد/الأنشطة السردية ما عدا/غير, 8 ملايات/كوفرتات (probed PAYMENT R150) + مناشف/فوط (probed PAYMENT fresh) 9, وقف الأعمال أربعة وثلاثين سنة/إيقاف التنفيذ أربعة وثلاثين سنة both branches, هي سلمت/قدمت أنشطة المعسكر السردي كلها, هندسة الإنتاج الدوائي/اللغة التركمانية الحديثة/علم النمل البري (probed PAYMENT R150), معسكر سردي شتوي الجاي, آخر مبلغ اتنحت/آخر نحت منها, اتنين وسبعين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم الأمين/المرافق الشريف/المعاون النبيل four guards.
+    // ===== Round-150 kin: معسكر الإلقاء الشتوي/المعسكر الإلقائي الشتوي + أنشطة الإلقاء/الأنشطة الإلقائية ما عدا/غير, 8 أغطية/بطانيات/وسائد/لحافات 9 (probed PAYMENT), وقف الأعمال تلاتة وثلاثين سنة/إيقاف التنفيذ تلاتة وثلاثين سنة both branches, هي سلمت/قدمت أنشطة المعسكر الإلقائي كلها, هندسة الإنتاج الغذائي/اللغة القيرغيزية الحديثة (الجورجية neighbour worked, swapped)/علم النحل البري, معسكر إلقائي شتوي الجاي, آخر مبلغ اتحفر/آخر حفر منها, واحد وسبعين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم الشريف/المرافق النبيل/المعاون الصادق four guards.
+    // ===== Round-149 kin: معسكر الخطابة الشتوي/المعسكر الخطابي الشتوي + أنشطة الخطابة/الأنشطة الخطابية ما عدا/غير, 8 أرائك/سراير/مراتب/مخدات 9 (probed PAYMENT R148), وقف الأعمال اتنين وثلاثين سنة/إيقاف التنفيذ اتنين وثلاثين سنة both branches, هي سلمت/قدمت أنشطة المعسكر الخطابي كلها, هندسة الإنتاج الزراعي/اللغة الأذربيجانية الحديثة/علم الفراشات البرية, معسكر خطابي شتوي الجاي, آخر فحص منها (اتفحص neighbour worked) + اتنقب/تنقيب, سبعين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم النبيل/المرافق الصادق/المعاون المخلص four guards.
+    // ===== Round-148 kin: معسكر المناظرة الشتوي/المعسكر المناظري الشتوي + أنشطة المناظرة/الأنشطة المناظرية ما عدا/غير, 8 طاولات/مقاعد/خزائن/كنبات 9 (ستائر neighbour worked), وقف الأعمال واحد وثلاثين سنة/إيقاف التنفيذ واحد وثلاثين سنة both branches, هي سلمت/قدمت أنشطة المعسكر المناظري كلها, هندسة الإنتاج النباتي/اللغة الأرمنية الحديثة/علم الأسماك البرية (المولدوفية/الطيور البرية neighbours worked), معسكر مناظري شتوي الجاي, آخر تفتيش منها (اتراجع/مراجعة neighbours worked), تسعة وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم الصادق/المرافق المخلص/المعاون الوفي four guards.
+    // ===== Round-147 kin: معسكر الجدل الشتوي/المعسكر الجدلي الشتوي + أنشطة الجدل/الأنشطة الجدلية ما عدا/غير, 8 شوك/سكاكين/فناجين/أباريق 9, وقف الأعمال ثلاثين سنة/إيقاف التنفيذ ثلاثين سنة both branches, هي سلمت/قدمت أنشطة المعسكر الجدلي كلها, هندسة الإنتاج الحيواني/اللغة المونتينيغرية الحديثة/علم القوارض البرية, معسكر جدلي شتوي الجاي, آخر تدقيق منها (اتدقق/تدقيقة neighbours already worked), تمانية وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم المخلص/المرافق الوفي/المعاون الأمين four guards.
+    // ===== Round-146 kin: معسكر النقاش الشتوي/المعسكر النقاشي الشتوي + أنشطة النقاش/الأنشطة النقاشية ما عدا/غير, 8 أطباق/صحون/أكواب/ملاعق 9, وقف الأعمال تسعة وعشرين سنة/إيقاف التنفيذ تسعة وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر النقاشي كلها, هندسة الإنتاج السمكي/اللغة السلوفينية/البوسنية الحديثة/علم الثدييات البرية, معسكر نقاشي شتوي الجاي, آخر اتحقق/تحقق منها (اتأكد/تأكيد neighbours), سبعة وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم الوفي/المرافق الأمين/المعاون المقيم four guards.
+    // ===== Round-145 kin: معسكر الحوار الشتوي/المعسكر الحواري الشتوي + أنشطة الحوار/الأنشطة الحوارية ما عدا/غير, 8 صواني/مباخر/شموع/فوانيس 9, وقف الأعمال تمانية وعشرين سنة/إيقاف التنفيذ تمانية وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر الحواري كلها, هندسة الإنتاج الداجن/اللغة المقدونية/الصربية/الكرواتية الحديثة/علم الزواحف البرية 9 (الألبانية neighbour worked), معسكر حواري شتوي الجاي, آخر اتأكد/تأكيد منها (اتاعتمد/اعتماد neighbours), ستة وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم الأمين/المرافق المقيم/المعاون الخاص four guards.
+    // ===== Round-144 kin: معسكر التخاطب الشتوي/المعسكر التخاطبي الشتوي + أنشطة التخاطب/الأنشطة التخاطبية ما عدا/غير, 8 فازات/أواني/خزفيات/كريستالات 9, وقف الأعمال سبعة وعشرين سنة/إيقاف التنفيذ سبعة وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر التخاطبي كلها, هندسة الثروة الداجنة/اللغة الرومانية/البلغارية الحديثة/علم الحشرات البرية 9 (المجرية neighbour worked), معسكر تخاطبي شتوي الجاي, آخر اتاعتمد/اعتماد منها (اتعتمد/اعتمادات neighbours), خمسة وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم المقيم/المرافق الخاص/المعاون الشخصي four guards.
+    // ===== Round-143 kin: معسكر التواصل الشتوي/المعسكر التواصلي الشتوي + أنشطة التواصل/الأنشطة التواصلية ما عدا/غير, 8 براويز/تماثيل/مزهريات/شمعدانات 9 (لوحات neighbour worked), وقف الأعمال ستة وعشرين سنة/إيقاف التنفيذ ستة وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر التواصلي كلها, هندسة الثروة الحيوانية/اللغة البولندية/التشيكية/السلوفاكية الحديثة/علم الطيور البرية 9, معسكر تواصلي شتوي الجاي, آخر توثيق/تصديق منها (اتوثق/اتصدق neighbours), أربعة وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الخادم الخاص/المرافق الشخصي/المعاون المنزلي four guards.
+    // ===== Round-142 kin: معسكر التلاقي الشتوي/المعسكر التلاقي الشتوي + أنشطة التلاقي/الأنشطة التلاقية ما عدا/غير, 8 مرايات/تحف/أنتيكات/ديكورات 9, وقف الأعمال خمسة وعشرين سنة/إيقاف التنفيذ خمسة وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر التلاقي كلها, هندسة الثروة السمكية/اللغة الأوكرانية/البيلاروسية/المولدوفية الحديثة/علم الحيوانات البرية 9, معسكر تلاقي شتوي الجاي, آخر مبلغ اتتبع لي/آخر تتبع + اتعقب/تعقب منها, تلاتة وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht المعاون/الخادم الشخصي/المرافق المنزلي four guards.
+    // ===== Round-141 kin: معسكر التعارف الشتوي/المعسكر التعارفي الشتوي + أنشطة التعارف/الأنشطة التعارفية ما عدا/غير, 8 إضاءة/نجف/أباجورة/مفروشات 9, وقف الأعمال أربعة وعشرين سنة/إيقاف التنفيذ أربعة وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر التعارفي كلها, هندسة الزراعة/المحاصيل/اللغة الإستونية/اللاتفية/الليتوانية الحديثة/علم النباتات البرية 9, معسكر تعارفي شتوي الجاي, آخر مبلغ اتلاحظ لي/آخر ملاحظة + اتتابع/متابعة منها, اتنين وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht المرافق/المساعد/الخادم المنزلي four guards.
+    // ===== Round-140 kin: المعسكر التعريفي الشتوي/المخيم التعريفي الشتوي + الأنشطة التعريفية ما عدا/غير, 8 جرانيت/موكيت/سجاد/ستائر 9, وقف الأعمال تلاتة وعشرين سنة/إيقاف التنفيذ تلاتة وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر التعريفي كلها, هندسة النباتات/اللغة السويدية الحديثة/علم الأحياء البحرية 9, معسكر تعريفي شتوي الجاي, آخر مبلغ اتلمح لي/آخر لمحة + اتراقب/رقابة منها, واحد وستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الوصيف/العبد/السايس four guards.
+    // ===== Round-139 kin: المعسكر الاستعدادي/التهيئي الشتوي + الأنشطة الاستعدادية/التهيئية ما عدا/غير, 8 رخام/سيراميك/باركيه/دهانات 9, وقف الأعمال اتنين وعشرين سنة/إيقاف التنفيذ اتنين وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر الشتوي/الاستعدادي كلها, هندسة الأعشاب البرية/اللغة الدنماركية الحديثة/علم الأعشاب البرية/علم النباتات البحرية 9, معسكر استعدادي/تهيئي شتوي الجاي, آخر مبلغ اتشاف لي/آخر شوفة منها, ستين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الغلام/التابع/المملوك four guards.
+    // ===== Round-138 kin: المعسكر التأسيسي الشتوي/المخيم التأسيسي الشتوي + الأنشطة التأسيسية ما عدا/غير (التأهيلي/التدريبي neighbours worked), 8 بلاط/بلاطات/بلاطتين + أرضيات/أرضية/أرضيتين 9, وقف الأعمال واحد وعشرين سنة/إيقاف التنفيذ واحد وعشرين سنة both branches, هي سلمت/قدمت أنشطة المعسكر كلها, هندسة الأعشاب البحرية/اللغة النرويجية الحديثة/علم الأعشاب البحرية 9, المعسكر الشتوي الجاي definite (bare معسكر شتوي neighbour), آخر مبلغ اتكشف لي/آخر كشفة منها, خمسين وخمسين compound (ليها+ظهراً+إلا خمسين), knecht الأجير/عامل المنزل/مدبر المنزل/الصبي four guards (الخادم/العامل base neighbours).
+    // ===== Round-137 kin: المعسكر الإعدادي الشتوي/المخيم الإعدادي الشتوي + الأنشطة الإعدادية ما عدا/غير, 8 أسوار/سور/سورين + أقبية/قبو/قبوين 9 (أعمدة neighbour), وقف الأعمال عشرين سنة/إيقاف التنفيذ عشرين سنة, هي سلمت/قدمت الأنشطة الإعدادية كلها, هندسة المحاجر/اللغة الاسكتلندية الحديثة/علم الطحالب الذهبية 9, معسكر إعدادي شتوي الجاي, آخر مبلغ اتعاين لي/آخر معاينة منها, تسعة وأربعين وخمسين compound (ليها+ظهراً+إلا خمسين), magd الخدامة/عاملة المنزل/مدبرة المنزل/صاحبة+صاحب مكتب الخدمة four guards.
+    // ===== Round-136 kin: المعسكر التجهيزي الشتوي/المخيم التجهيزي الشتوي + الأنشطة التجهيزية ما عدا/غير (الإعدادي alt probed NULL), 8 درابزينات/درابزين/درابزينين + أقواس/قوس/قوسين 9, وقف الأعمال تسعتاشر سنة/إيقاف التنفيذ تسعتاشر سنة both branches, هي سلمت/قدمت الأنشطة التجهيزية كلها, هندسة الآبار/اللغة الفريزية الحديثة/علم الطحالب الصفراء 9 (هندسة السدود/الموانئ neighbours), معسكر تجهيزي شتوي الجاي, آخر مبلغ اتفحص لي/آخر فحصة منها, تمانية وأربعين وخمسين compound, putzfrau المنظفة/عاملة التنظيف/صاحب/صاحبة شركة النظافة/الشغالة + bare عاملة نظافة اتقفل four guards (base neighbour).
+    // ===== Round-135 kin: المعسكر التحضيري الشتوي/المخيم التحضيري الشتوي + الأنشطة التحضيرية ما عدا/غير, 8 مصاعد/مصعد/مصعدين 9 (سلالم/سلمين neighbours), وقف الأعمال تمنتاشر سنة/إيقاف التنفيذ تمنتاشر سنة both branches, هي سلمت/قدمت الأنشطة التحضيرية كلها, هندسة التنقيب/اللغة الأوكسيتانية الحديثة/علم الطحالب البنية 9, معسكر تحضيري شتوي الجاي, آخر مبلغ اتدقق لي/آخر تدقيقة منها, سبعة وأربعين وخمسين compound, gaertner البستانية/الجناينية/صاحب/صاحبة المشتل + bare البستاني اتقفل four guards (base neighbour).
+    // ===== Round-134 kin: المعسكر التمهيدي الشتوي/المخيم التمهيدي الشتوي + الأنشطة التمهيدية ما عدا/غير (التحضيري alt probed NULL), 8 رفوف/رف/رفين 9, وقف الأعمال سبعتاشر سنة/إيقاف التنفيذ سبعتاشر سنة both branches, هي سلمت/قدمت الأنشطة التمهيدية كلها, هندسة التعدين/اللغة الغاليسية الحديثة/علم الطحالب الحمراء 9 (هندسة التعدين neighbour), معسكر تمهيدي شتوي الجاي, آخر مبلغ اتجرد لي/آخر جردة منها, ستة وأربعين وخمسين compound, baecker الفرانة/صاحبة المخبز bare اتقفل (base neighbour) four guards.
+    // ===== Round-133 kin: المعسكر التشجيعي الشتوي/المخيم التشجيعي الشتوي + الأنشطة التشجيعية ما عدا/غير, 8 أدراج/درج/درجين 9, وقف الأعمال ستاشر سنة/إيقاف التنفيذ ستاشر سنة both branches, هي سلمت/قدمت الأنشطة التشجيعية كلها, هندسة المناجم/اللغة الأراغونية الحديثة/علم الطحالب الخضراء 9 (هندسة المناجم/علم الطحالب neighbours), معسكر تشجيعي شتوي الجاي, آخر مبلغ اترصد لي/آخر رصدة منها (اترصدلي/آخر رصد neighbours), خمسة وأربعين وخمسين compound, fleischer صاحب محل اللحوم/صاحبة محل اللحوم/اللحامة bare اتقفل (base neighbour) four guards.
+    // ===== Round-132 kin: المعسكر التحفيزي الشتوي/المخيم التحفيزي الشتوي + الأنشطة التحفيزية ما عدا/غير, 8 أعمدة/عمود/عمودين 9, وقف الأعمال خمستاشر سنة/إيقاف التنفيذ خمستاشر سنة both branches, هي سلمت/قدمت الأنشطة التحفيزية كلها, هندسة النفط/اللغة الأستورية الحديثة/علم السراخس 9, معسكر تحفيزي شتوي الجاي, آخر مبلغ اتقيد لي/آخر قيدة منها (آخر قيد neighbour), أربعة وأربعين وخمسين compound, schneider صاحب محل الملابس/صاحبة محل الملابس/الخياطة bare اتقفل (base neighbour) four guards.
+    // ===== Round-131 kin: المعسكر التشاركي الشتوي/المخيم التشاركي الشتوي + الأنشطة التشاركية ما عدا/غير, 8 شرفات/شرفة/شرفتين 9, وقف الأعمال أربعتاشر سنة/إيقاف التنفيذ أربعتاشر سنة, هي سلمت/قدمت الأنشطة التشاركية كلها, هندسة الغاز/اللغة الجاليكية الحديثة/علم الحزازيات 9, معسكر تشاركي شتوي الجاي, آخر مبلغ اتربط لي/آخر ربطة منها, تلاتة وأربعين وخمسين compound, schuster صاحب محل الأحذية/صاحبة محل الأحذية/الإسكافية اتقفل (base neighbour) four guards.
+    // ===== Round-130 kin: المعسكر التفاعلي الشتوي/المخيم التفاعلي الشتوي + الأنشطة التفاعلية, 8 نوافذ/نافذة/نافذتين 9, وقف الأعمال تلتاشر سنة/إيقاف التنفيذ تلتاشر سنة, هندسة المرور/اللغة الباسكية الحديثة/علم الأشنات (هندسة الجسور R106 + علم الفطريات R108 neighbours, swapped), معسكر تفاعلي شتوي الجاي, آخر مبلغ اتقفل لي/آخر قفلة منها, اتنين وأربعين وخمسين compound, konditor وصول الحلوانية/صاحب محل الحلويات/صاحبة محل الحلويات اتقفل (base R119 neighbour) four guards.
+    // ===== Round-129 kin: المعسكر الاستكشافي الشتوي/المخيم الاستكشافي الشتوي + الأنشطة الاستكشافية (الإبداعي R117 already worked, neighbour), 8 جدران/جدار/جدارين 9, وقف الأعمال اتناشر سنة/إيقاف التنفيذ اتناشر سنة, هندسة الخرسانة/اللغة الكتالانية الحديثة/علم النحل, معسكر استكشافي شتوي الجاي, آخر مبلغ اتسوى لي/آخر تسوية منها, واحد وأربعين وخمسين compound, kellner_access_gesperrt/وصول الجرسون اتقفل (الجرسونة/صاحب المطعم/صاحبة المطعم statuses) four guards.
+    // ===== Round-128 kin: المعسكر التطويري الشتوي/المخيم التطويري الشتوي + الأنشطة التطويرية, 8 أسقف/سقف/سقفين 9, وقف الأعمال حداشر سنة/إيقاف التنفيذ حداشر سنة, هندسة الرياح/اللغة المجرية الحديثة/علم القشريات, معسكر تطويري شتوي الجاي, آخر مبلغ اتمضى لي/آخر إمضاء منها, أربعين وخمسين compound, koch_access_gesperrt/وصول الطباخ اتقفل (الطباخة/صاحب المطبخ/صاحبة المطبخ statuses) four guards.
+    // ===== Round-127 kin: المعسكر التدريبي الشتوي/المخيم التدريبي الشتوي + الأنشطة التدريبية, 8 سلالم/سلم/سلمين 9, وقف الأعمال عشر سنين/إيقاف التنفيذ عشر سنين, هندسة القنوات/اللغة الألبانية الحديثة/علم الأجنة, معسكر تدريبي شتوي الجاي, آخر مبلغ اتأشر لي/آخر تأشيرة منها, تسعة وتلاتين وخمسين compound, metzger_access_gesperrt/وصول الجزار اتقفل (الجزارة/صاحب الملحمة/صاحب المجزر statuses) four guards.
+    // ===== Round-126 kin: المعسكر التأهيلي الشتوي/المخيم التأهيلي الشتوي + الأنشطة التأهيلية (التعليمي R114 already worked, neighbour), 8 شبابيك/شباك/شباكين 9, وقف الأعمال تسع سنين/إيقاف التنفيذ تسع سنين, هندسة الطائرات/اللغة الإسكتلندية الحديثة/علم الثدييات, معسكر تأهيلي شتوي الجاي, آخر مبلغ اتختم لي/آخر ختمة منها, تمانية وتلاتين وخمسين compound, baecker_access_gesperrt/وصول الخباز اتقفل (الخبازة/صاحب المخبز/صاحب الفرن statuses) four guards.
+    // ===== Round-125 kin: المعسكر التربوي الشتوي/المخيم التربوي الشتوي + الأنشطة التربوية (R115 kin, already worked), 8 أبواب/باب/بابين 9, وقف الأعمال تمان سنين/إيقاف التنفيذ تمان سنين, هندسة الأقمار الصناعية/اللغة الأيرلندية الحديثة/علم الأعصاب الحاسوبية, معسكر تربوي شتوي الجاي, آخر مبلغ اتوثق لي/آخر توثيقة منها, سبعة وتلاتين وخمسين compound, fischer_access_gesperrt/وصول الصياد اتقفل (صاحب المركب/الصيادة statuses) four guards.
+    // ===== Round-124 kin: المعسكر التوجيهي الشتوي/المخيم التوجيهي الشتوي + الأنشطة التوجيهية, 8 فصول/فصل/فصلين 9, وقف الأعمال سبع سنين/إيقاف التنفيذ سبع سنين, هندسة البلازما/اللغة الويلزية الحديثة/علم المناعة الجزيئية, معسكر توجيهي شتوي الجاي, آخر مبلغ اتصدق لي/آخر تصديقة منها, ستة وتلاتين وخمسين compound, weber_access_gesperrt/وصول النساج اتقفل four guards.
+    // ===== Round-123 kin: المعسكر الإرشادي الشتوي/المخيم الإرشادي الشتوي + الأنشطة الإرشادية, 8 مقاطع/مقطع/مقطعين 9, وقف الأعمال ست سنين/إيقاف التنفيذ ست سنين, هندسة النانو/اللغة المالطية الحديثة/علم التشفير الكمي, معسكر إرشادي شتوي الجاي, آخر مبلغ اتعتمد لي/آخر اعتمادة منها, خمسة وتلاتين وخمسين compound, schmidt_access_gesperrt/وصول الحداد اتقفل four guards.
+    // ===== Round-122 kin: المعسكر القيادي الشتوي/المخيم القيادي الشتوي + الأنشطة القيادية, 8 أسطر/سطر/سطرين 9, وقف الأعمال خمس سنين/إيقاف التنفيذ خمس سنين, هندسة الليزر/اللغة الأمازيغية الحديثة/علم الفيروسات, معسكر قيادي شتوي الجاي, آخر مبلغ اتسجل لي/آخر تسجيلة منها, أربعة وتلاتين وخمسين compound, mueller_access_gesperrt/وصول الطحان اتقفل four guards.
+    // ===== Round-121 kin: المعسكر التطوعي الشتوي/المخيم التطوعي الشتوي + الأنشطة التطوعية, 8 فقرات/فقرة/فقرتين 9, وقف الأعمال أربع سنين/إيقاف التنفيذ أربع سنين, هندسة الميكروويف/اللغة البنجابية الحديثة/علم البكتيريا, معسكر تطوعي شتوي الجاي, آخر مبلغ اتثبت لي/آخر تثبيتة منها, تلاتة وتلاتين وخمسين compound, fischer_access_gesperrt/وصول السماك اتقفل (وصول الصياد البحري kin).
+    // ===== Round-120 kin: المعسكر السياحي الشتوي/المخيم السياحي الشتوي + الأنشطة السياحية, 8 جمل/جملة/جملتين 9, وقف الأعمال تلات سنين/إيقاف التنفيذ تلات سنين, هندسة الميكاترونكس/اللغة العبرية الحديثة/علم الوراثة (هندسة الطيران/الأردية/علم الفلك already worked, swapped), معسكر سياحي شتوي الجاي, آخر مبلغ اتراجع لي/آخر مراجعة منها, اتنين وتلاتين وخمسين. jaeger/الصياد portal fresh.
+    // ===== Round-119 kin: المعسكر الترفيهي الشتوي/المخيم الترفيهي الشتوي + الأنشطة الترفيهية, 8 كلمات/كلمة/كلمتين 9, وقف الأعمال عامين وتلاتة/إيقاف التنفيذ عامين وتلاتة, هندسة الغواصات/اللغة المالايالامية الحديثة/علم الصحاري (هندسة السفن already worked, swapped), معسكر ترفيهي شتوي الجاي, آخر مبلغ اتورد لي/آخر توريدة منها, واحد وتلاتين وخمسين. baecker portal already done, konditor/الحلواني fresh.
+    // ===== Round-118 kin: المعسكر الكشفي الشتوي/المخيم الكشفي الشتوي + الأنشطة الكشفية (الرياضي/الرياضية already worked, swapped), 8 حروف/حرف/حرفين 9, وقف الأعمال عام وعامين/إيقاف التنفيذ عام وعامين, هندسة الفضاء/اللغة الكانادية الحديثة/علم الأنهار الجليدية (هندسة الطيران/علم المحيطات already worked, swapped), معسكر كشفي شتوي الجاي, آخر مبلغ اتوصل لي/آخر وصلة, تلاتين وخمسين.
+    // ===== Round-117 kin: المعسكر الإبداعي الشتوي/المخيم الإبداعي الشتوي (الفني already worked, swapped), 8 أرقام/رقم/رقمين 9, الأنشطة الإبداعية, وقف الأعمال سنة وعام/إيقاف التنفيذ سنة وعام, هندسة الصوت/اللغة التيلوغوية الحديثة/علم البحيرات (علم الأنهار already worked, swapped), معسكر إبداعي شتوي الجاي, آخر مبلغ اتبعت لي/آخر إرسالية (آخر بعثة already worked, swapped), تسعة وعشرين وخمسين.
+    // ===== Round-116 kin: المعسكر الثقافي الشتوي/المخيم الثقافي الشتوي, 8 أشكال/شكل/شكلين 9, الأنشطة الثقافية, وقف الأعمال شهرا وسنة/إيقاف التنفيذ شهرا وسنة, هندسة الإضاءة/اللغة التاميلية الحديثة/علم الزلازل, معسكر ثقافي شتوي الجاي, آخر مبلغ اتحول لي/آخر تحويل, تمانية وعشرين وخمسين.
+    // ===== Round-115 kin: المعسكر التربوي الشتوي/المخيم التربوي الشتوي, 8 ألوان/لون/لونين 9, الأنشطة التربوية, وقف الأعمال يوما وليلة/إيقاف التنفيذ يوما وليلة, هندسة التكييف/اللغة البنغالية القديمة/علم البراكين القديم, معسكر تربوي شتوي الجاي, آخر مبلغ اتخصم لي/آخر خصمة, سبعة وعشرين وخمسين.
+    // ===== Round-114 kin: المعسكر التعليمي الشتوي/المخيم التعليمي الشتوي, 8 كشاكيل/كشكول/كشكولين 9, الأنشطة التعليمية, وقف الأعمال أسبوعا وشهرا/إيقاف التنفيذ أسبوعا وشهرا, هندسة التدفئة/اللغة الماراثية الحديثة/علم الجليد, معسكر تعليمي شتوي الجاي, آخر مبلغ اتسدد لي/آخر تسديدة, ستة وعشرين وخمسين.
+    // ===== Round-113 kin: المعسكر الطبي الشتوي/المخيم الطبي الشتوي, 8 دفاتر/دفتر/دفترين 9, الأنشطة الطبية, وقف الأعمال صباحا ومساء/إيقاف التنفيذ صباحا ومساء, هندسة التبريد/اللغة الغوجاراتية الحديثة/علم الصخور, معسكر طبي شتوي الجاي, آخر مبلغ اتعوض لي/آخر تعويض, خمسة وعشرين وخمسين.
+    // ===== Round-111 kin: المعسكر الإداري الشتوي/المخيم الإداري الشتوي, 8 مساطر/مسطرة/مسطرتين 9, الأنشطة الإدارية, وقف الأعمال سرا وعلنا/إيقاف التنفيذ سرا وعلنا, هندسة الإنشاءات/اللغة البلوشية الحديثة/علم الأتربة, معسكر إداري شتوي الجاي, آخر مبلغ اتشال لي/آخر شيل, تلاتة وعشرين وخمسين.
+    // ===== Round-110 kin: المعسكر المالي الشتوي/المخيم المالي الشتوي, 8 أقلام/قلم/قلمين 9, الأنشطة المالية, وقف الأعمال ظاهرا وباطنا/إيقاف التنفيذ ظاهرا وباطنا, هندسة المساحة/اللغة الدارية الحديثة/علم الأعشاب, معسكر مالي شتوي الجاي, آخر مبلغ اتلغى لي/آخر إلغاء, اتنين وعشرين وخمسين. Round-109 kin: المعسكر التجاري الشتوي/المخيم التجاري الشتوي, 8 كرات/كرة/كرتين 9, الأنشطة التجارية, وقف الأعمال كليا وجزئيا/إيقاف التنفيذ كليا وجزئيا, هندسة الحفر/اللغة البشتوية الحديثة/علم الطحالب, معسكر تجاري شتوي الجاي, آخر مبلغ اتأجللي/آخر تأجيل, واحد وعشرين وخمسين. Round-108 kin: المعسكر الصناعي الشتوي/المخيم الصناعي الشتوي, 8 لوحات/لوحة/لوحتين 9, الأنشطة الصناعية, وقف الأعمال نهائيا وباتا/إيقاف التنفيذ نهائيا وباتا, هندسة التصنيع/اللغة القرغيزية الحديثة/علم الفطريات, معسكر صناعي شتوي الجاي, آخر مبلغ اتوقفلي/آخر توقيف, عشرين وخمسين. Round-107 kin: المعسكر الزراعي الشتوي/المخيم الزراعي الشتوي, 8 رايات/راية/رايتين 9, الأنشطة الزراعية, وقف الأعمال من ساسها لراسها/إيقاف التنفيذ من ساسه لراسه, هندسة الري/اللغة الطاجيكية الحديثة/علم الزواحف, معسكر زراعي شتوي الجاي, آخر مبلغ اتجمدلي/آخر تجميد, تسعتاشر/تسعتاش وخمسين. Round-106 kin: المعسكر الصحي الشتوي/المخيم الصحي الشتوي, 8 أنواط/نوط/نوطين 9, الأنشطة الصحية, وقف الأعمال من أساسها/من جذورها, هندسة الجسور/اللغة الأوزبكية الحديثة/علم الأسماك, معسكر صحي شتوي الجاي, آخر مبلغ اتحجزلي/آخر حجز, تمنتاشر/تمنتاش وخمسين. Round-105 kin: المعسكر البيئي الشتوي/المخيم البيئي الشتوي, 8 أعلام/علم/علمين 9, الأنشطة البيئية, وقف الأعمال من الباب للمحراب/جملة واحدة, هندسة الروبوتات/اللغة الكازاخية الحديثة/علم الطيور, معسكر بيئي شتوي الجاي, آخر مبلغ اتقطعلي/آخر قطع, سبعتاشر/سبعتاش/سبعطاشر وخمسين. Round-104 kin: المعسكر الموسيقي الشتوي/المخيم الموسيقي الشتوي, 8 خناجر/خنجر/خنجرين 9, الأنشطة الفنية/العلمية, وقف الأعمال من أولها لآخرها/بالتمام والكمال, هندسة الصوتيات/اللغة الجورجية الحديثة/علم الحشرات, معسكر موسيقي شتوي الجاي, آخر مبلغ اتخصملي/آخر خصم, ستاشر/ستاش/سطاشر وخمسين. Round-103 kin: المعسكر الفني الشتوي/المخيم الفني الشتوي, 8 سهام/سهم/سهمين 9, الأنشطة الثقافية, وقف الأعمال عن آخرها/بحذافيرها, هندسة الإضاءة/اللغة الأرمينية الحديثة/علم النباتات, معسكر فني شتوي الجاي, آخر مبلغ اتموللي/آخر تمويل, خمستاشر/خمستاش/خمسطاشر وخمسين. Round-102 kin: المعسكر العلمي الشتوي/المخيم العلمي الشتوي, 8 رماح/رمح/رمحين 9, الأنشطة الاجتماعية, هندسة المطارات/اللغة المنغولية الحديثة/علم الجيولوجيا, معسكر علمي/مخيم علمي شتوي الجاي, آخر مبلغ اتودعلي/آخر إيداع, أربعتاشر/أربعتاش/اربعتاشر وخمسين (بالليل 02:50, ظهراً 14:50), وقف الأعمال عن بكرة أبيها/جملة وتفصيلا/إيقاف التنفيذ عن بكرة أبيه (قبضت منها 1100). Round-101 kin: المعسكر الثقافي الشتوي/المخيم الثقافي الشتوي, 8 صولجانات/صولجان/صولجانين 9, الأنشطة الذهنية, هندسة السكك الحديدية/اللغة الكمبودية الحديثة/علم الأعماق, معسكر ثقافي/مخيم ثقافي شتوي الجاي, آخر مبلغ اتشحنلي/آخر شحنة, تلتاشر/تلتاش/تلاتاشر وخمسين (بالليل 01:50, ظهراً 13:50), وقف الأعمال قاطبة/أجمعها/إيقاف التنفيذ قاطبة/أجمعه (قبضت منها 1050). Round-100 kin: المعسكر الرياضي الشتوي/المخيم الرياضي الشتوي, 8 تيجان/تاج/تاجين 9, الأنشطة البدنية, هندسة الموانئ/اللغة الخميرية الحديثة/علم البراكين, معسكر رياضي/مخيم رياضي شتوي الجاي, آخر مبلغ اتبعتلي/آخر بعثة, اتناشر/اتناش/اثناشر وخمسين (بالليل 00:50), وقف الأعمال بكاملها/إيقاف التنفيذ بكامله (قبضت منها 1000). Round-99 kin: المعسكر الموسيقي الصيفي/المخيم الموسيقي الصيفي, 8 دروع/درع/درعين 9, الأنشطة الحركية, هندسة الطرق/اللغة البورمية الحديثة/علم الزلازل, معسكر موسيقي/مخيم موسيقي صيفي الجاي, آخر مبلغ اتنقللي/آخر نقل, حداش/احداشر وخمسين (حداشر 23:50 kin), وقف الأعمال بأجمعها/جمعاء/إيقاف التنفيذ بأجمعه/أجمع (قبضت منها 950). Round-98 kin: المعسكر الفني الصيفي/المخيم الفني الصيفي, 8 كؤوس/كأس/كأسين 9, الأنشطة التمثيلية, هندسة الأنفاق/اللغة السنهالية الحديثة/علم الأرصاد, معسكر فني/مخيم فني صيفي الجاي, آخر مبلغ اتسلملي/آخر تسليم, عشر/عشرة وخمسين (واحدة وخمسين 1:50 kin), وقف الأعمال برمتها/إيقاف التنفيذ برمته (قبضت منها 900). Round-97 kin: المعسكر العلمي الصيفي/المخيم العلمي الصيفي, 8 ميداليات/ميدالية/ميداليتين 9, الأنشطة الراقصة, هندسة الجسور/اللغة النيبالية الحديثة/علم الغابات, معسكر علمي/مخيم علمي صيفي الجاي, آخر مبلغ اتدفعلي/آخر دفع, واحدة وتسعة/تسع وأربعين, وقف الأعمال كلياً/بكليتها/إيقاف التنفيذ كليا/بكليته (قبضت منها 850). Round-96 kin: المعسكر الثقافي الصيفي/المخيم الثقافي الصيفي, 8 أوسمة/وسام 9, الأنشطة الغنائية, هندسة السدود/اللغة التاميلية الحديثة/علم الأنهار, معسكر ثقافي/مخيم ثقافي صيفي الجاي, آخر مبلغ اتسددلي/آخر تسديد, واحدة وتمانية/تمن وأربعين, وقف الأعمال تماماً/بأسرها/إيقاف التنفيذ تماما/بأسره (قبضت منها 800). Round-95 kin: المعسكر الرياضي الصيفي/المخيم الرياضي الصيفي, 8 نياشين/نيشان 9, الأنشطة المسرحية, هندسة المناجم/اللغة السواحيلية الحديثة/علم البحار, معسكر رياضي/مخيم رياضي صيفي الجاي, آخر مبلغ اتوردلي/آخر توريد, واحدة وسبعة/سبع وأربعين, وقف الأعمال جميعها/إيقاف التنفيذ جميعه+بجميعها/بجميعه (قبضت منها 750). Round-94 kin: المعسكر التدريبي الصيفي/المخيم الكشفي الصيفي, 8 شارات/شارة 9, الأنشطة الموسيقية, هندسة البترول/اللغة الأذرية الحديثة/علم الحفريات, معسكر تدريبي/مخيم كشفي صيفي الجاي, آخر مبلغ اتحوللي/آخر تحويل, واحدة وستة/ست وأربعين, وقف التنفيذ/إيقاف الأعمال بالكامل+بأكمله/بأكملها (قبضت منها 700). Round-93/R92 kin: التحدي المدرسي/المنافسة الرياضية, 8 أسهم/سهم 9, الأنشطة الفنية, هندسة النظم/اللغة البنغالية الحديثة/علم البراكين, تحدي مدرسي/منافسة رياضية الجاي, آخر مبلغ انبعتلي/آخر انبعاث, واحدة وخمسة/خمس وأربعين (وقف 650 already correct). Round-92/R91 kin: الماراثون/السباق المدرسي, 8 نقاط/نقطة 9, الأنشطة الرياضية, هندسة المواد/اللغة اللاوية/علم الزلازل, ماراثون/سباق مدرسي الجاي, آخر مبلغ جالي/آخر مجيء, واحدة وأربعة/أربع وأربعين (وقف 600 already correct). Round-91/R90/R89 kin: الدوري المدرسي/الكأس المدرسية, 8 علامات/علامة 9, الأنشطة الثقافية, هندسة البيئة/اللغة الخمرية/علم المناخ, دوري/كأس مدرسية الجاي, آخر مبلغ وصلني/آخر وصول, واحدة وتلاتة/ثلاث وأربعين (وقف 550 + تلاتة compound already correct). Round-89/R90 kin: الأولمبياد المدرسي/
+    // المنافسة المدرسية, 8 درجات/درجة 9, الأنشطة
+    // الإضافية, هندسة الطاقة/اللغة البورمية/علم
+    // المحيطات, أولمبياد/منافسة مدرسية الجاي, آخر
+    // مبلغ تسلمته/آخر تسلم, واحدة واثنين وأربعين.
+    // ===== Round-88: «شاركوا في الندوة المدرسية/
+    // المؤتمر المدرسي ما عدا X» NULL, «حضروا الندوة/
+    // المؤتمر المدرسي ما عدا X» present (wrong),
+    // «محدش شارك في الندوة/المؤتمر المدرسي غير X»
+    // NULL, «ما شاركوش/ما حضروش الندوة/المؤتمر
+    // المدرسي ما عدا X» refusal (محدش حضر الندوة
+    // المدرسية + سلموا الواجبات ما عدا already
+    // correct); «8 مراجعات/مراجعة 9» + «حصة تسعة
+    // مراجعة عشرة» already grade/lesson neighbors,
+    // with هندسة الحاسوب subject PAYMENT; وقف
+    // الأعمال كلها/إيقاف التنفيذ كله before/after
+    // قبضت منها 350 جنيه + من فضلك medial already
+    // refusal neighbors; هي سلمت/قدمت الواجبات كلها
+    // النهاردة يا بودي NULL, triple suffix NULL/
+    // clarify/refusal; جابت في هندسة الحاسوب
+    // الحديثة/اللغة الفيتنامية/علم البيئة 9 PAYMENT
+    // (هندسة الحاسوب bare already grade); عندها ندوة
+    // مدرسية/مؤتمر مدرسي الجاي NULL (bare ندوة/مؤتمر
+    // الجاي already exempt); آخر مبلغ استلمته منها
+    // بالظبط كان إمتى / آخر استلام منها يا بودي كان
+    // إمتى NULL; ضيف حصة واحدة وتمانية وثلاثين
+    // ظهراً/بالليل/بعد العصر/المغرب/العشا compound
+    // named+pronoun already correct neighbors.
+    // Anchored, before R86.
+    {
+      const recur88=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply88=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest88=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard88=(st:any,val:number)=>{
+        const le=latest88(st);
+        if(!le)return reply88(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard88=(st:any,done:any)=>{
+        const le=latest88(st);
+        if(!le)return reply88(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named88=named36(q);
+      const isoPlus88=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson88=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt88=(st:any,le:any,when:string)=>{
+        if(!le)return reply88(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt88=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD88:Record<string,number>={'ستة وثمانين':86,'ست وثمانين':86,'ستة وثمانون':86,'ست وثمانون':86,'خمسة وثمانين':85,'خمس وثمانين':85,'خمسة وثمانون':85,'خمس وثمانون':85,'أربعة وثمانين':84,'اربعة وثمانين':84,'أربع وثمانين':84,'أربعة وثمانون':84,'اربعة وثمانون':84,'أربع وثمانون':84,'تلاتة وثمانين':83,'ثلاثة وثمانين':83,'ثلاث وثمانين':83,'تلاتة وثمانون':83,'ثلاثة وثمانون':83,'ثلاث وثمانون':83,'اتنين وثمانين':82,'اثنين وثمانين':82,'اثنتين وثمانين':82,'اتنين وثمانون':82,'اثنين وثمانون':82,'اثنتين وثمانون':82,'واحد وثمانين':81,'واحدة وثمانين':81,'واحد وثمانون':81,'واحدة وثمانون':81,'عشرة وثمانين':80,'عشر وثمانين':80,'عشرة وثمانون':80,'عشر وثمانون':80,'تسعة وسبعين':79,'تسع وسبعين':79,'تسعة وسبعون':79,'تسع وسبعون':79,'ثمانية وسبعين':78,'ثمانية وسبعون':78,'تمانية وسبعين':78,'تمانية وسبعون':78,'تمنية وسبعين':78,'تمنية وسبعون':78,'ثمان وسبعين':78,'ثمان وسبعون':78,'تمان وسبعين':78,'تمان وسبعون':78,'سبعة وسبعين':77,'سبع وسبعين':77,'سبعة وسبعون':77,'سبع وسبعون':77,'ستة وسبعين':76,'ست وسبعين':76,'ستة وسبعون':76,'ست وسبعون':76,'خمسة وسبعين':75,'خمس وسبعين':75,'خمسة وسبعون':75,'خمس وسبعون':75,'أربعة وسبعين':74,'اربعة وسبعين':74,'أربع وسبعين':74,'أربعة وسبعون':74,'اربعة وسبعون':74,'أربع وسبعون':74,'تلاتة وسبعين':73,'ثلاثة وسبعين':73,'ثلاث وسبعين':73,'تلاتة وسبعون':73,'ثلاثة وسبعون':73,'ثلاث وسبعون':73,'اتنين وسبعين':72,'اثنين وسبعين':72,'اثنتين وسبعين':72,'اتنين وسبعون':72,'اثنين وسبعون':72,'اثنتين وسبعون':72,'واحد وسبعين':71,'واحدة وسبعين':71,'واحد وسبعون':71,'واحدة وسبعون':71,'سبعين':70,'سبعون':70,'تسعة وستين':69,'تسعة وستون':69,'تسع وستين':69,'تسع وستون':69,'تمانية وستين':68,'تمانية وستون':68,'تمنية وستين':68,'تمنية وستون':68,'ثمانية وستين':68,'ثمانية وستون':68,'تمان وستين':68,'ثمان وستين':68,'سبعة وستين':67,'سبعة وستون':67,'سبع وستين':67,'سبع وستون':67,'ستة وستين':66,'ستة وستون':66,'ست وستين':66,'ست وستون':66,'خمسة وستين':65,'خمسة وستون':65,'خمس وستين':65,'خمس وستون':65,'أربعة وستين':64,'اربعة وستين':64,'أربعة وستون':64,'اربعة وستون':64,'أربع وستين':64,'تلاتة وستين':63,'ثلاثة وستين':63,'تلاتة وستون':63,'ثلاثة وستون':63,'اتنين وستين':62,'اثنين وستين':62,'اتنين وستون':62,'اثنين وستون':62,'واحد وستين':61,'واحدة وستين':61,'واحد وستون':61,'واحدة وستون':61,'ستين':60,'ستون':60,'خمسين':50,'خمسون':50,'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'ثلاثة':3,'ثلاث':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'سبع':7,
+        'تمانية':8,'تمنية':8,'تمن':8,'ثمانية':8,'تسعة':9,'عشرة':10,'عشر':10,'حداشر':11,'حداش':11,'احداشر':11,'إحداشر':11,'اتناشر':12,'اتناش':12,'اثناشر':12,'اتنعشر':12,'تلتاشر':13,'تلتاش':13,'تلاتاشر':13,'أربعتاشر':14,'أربعتاش':14,'اربعتاشر':14,'اربعتاش':14,'خمستاشر':15,'خمستاش':15,'خمسطاشر':15,'خمسطاش':15,'ستاشر':16,'ستاش':16,'سطاشر':16,'ستطاشر':16,'سبعتاشر':17,'سبعتاش':17,'سبعطاشر':17,'سبعطاش':17,'تمنتاشر':18,'تمنتاش':18,'ثمنتاشر':18,'ثمنتاش':18,'تسعتاشر':19,'تسعتاش':19,'تسعطاشر':19,'تسعطاش':19,'عشرين':20,'واحد وعشرين':21,'واحدة وعشرين':21,'تسعة وأربعين':49,'تسعة واربعين':49,'تسعة وأربعون':49,'تسع وأربعين':49,'تمانية وأربعين':48,'تمانية واربعين':48,'تمانية وأربعون':48,'تمن وأربعين':48,'ثمانية وأربعين':48,'ثمانية واربعين':48,'ثمانية وأربعون':48,'ثمانية واربعون':48,'ثمان وأربعين':48,'ثمان واربعين':48,'ثمان وأربعون':48,'سبعة وأربعين':47,'سبعة واربعين':47,'سبعة وأربعون':47,'سبع وأربعين':47,'ستة وأربعين':46,'ستة واربعين':46,'ستة وأربعون':46,'ست وأربعين':46,'خمسة وأربعين':45,'خمسة واربعين':45,'خمسة وأربعون':45,'خمس وأربعين':45,'أربعة وأربعين':44,'اربعة وأربعين':44,'أربعة وأربعون':44,'أربعة واربعين':44,'تلاتة وأربعين':43,'ثلاثة وأربعين':43,'تلاتة وأربعون':43,'تلاتة واربعين':43,'اتنين وأربعين':42,'اثنين وأربعين':42,'اتنين وأربعون':42,'اتنين واربعين':42,'واحد وأربعين':41,'واحدة وأربعين':41,'واحد وأربعون':41,'واحد واربعين':41,'أربعين':40,'اربعين':40,'أربعون':40,'تسعة وتلاتين':39,'تسع وتلاتين':39,'تسعة وثلاثين':39,'تسعة وثلاثون':39,'تمانية وتلاتين':38,'تمنية وتلاتين':38,'ثمانية وتلاتين':38,'تمانية وثلاثين':38,'تمانية وثلاثون':38,'سبعة وتلاتين':37,'سبع وتلاتين':37,'سبعة وثلاثين':37,'سبعة وثلاثون':37,'ستة وتلاتين':36,'ست وتلاتين':36,'ستة وثلاثين':36,'ستة وثلاثون':36,'خمسة وتلاتين':35,'خمس وتلاتين':35,'خمسة وثلاثين':35,'خمسة وثلاثون':35,'أربعة وتلاتين':34,'اربعة وتلاتين':34,'أربعة وثلاثين':34,'أربعة وثلاثون':34,'تلاتة وتلاتين':33,'ثلاثة وتلاتين':33,'تلاتة وثلاثين':33,'ثلاثة وثلاثين':33,'اتنين وتلاتين':32,'اثنين وتلاتين':32,'اتنين وثلاثين':32,'اثنان وتلاتين':32,'واحد وتلاتين':31,'واحد وثلاثين':31,'واحدة وتلاتين':31,'واحدة وثلاثين':31,'تلاتين':30,'ثلاثين':30,'تسعة وعشرين':29,'تسعة وعشرون':29,'تسع وعشرين':29,'تسع وعشرون':29,'تمانية وعشرين':28,'تمانية وعشرون':28,'ثمانية وعشرين':28,'ثمانية وعشرون':28,'تمنية وعشرين':28,'تمن وعشرين':28,'سبعة وعشرين':27,'سبعة وعشرون':27,'سبع وعشرين':27,'سبع وعشرون':27,'ستة وعشرين':26,'ستة وعشرون':26,'ست وعشرين':26,'ست وعشرون':26,'خمسة وعشرين':25,'خمسة وعشرون':25,'خمس وعشرين':25,'خمس وعشرون':25,'أربعة وعشرين':24,'اربعة وعشرين':24,'أربعة وعشرون':24,'اربعة وعشرون':24,'تلاتة وعشرين':23,'ثلاثة وعشرين':23,'تلاتة وعشرون':23,'ثلاثة وعشرون':23,'اتنين وعشرين':22,'اثنين وعشرين':22,'اتنين وعشرون':22,'اثنان وعشرون':22};
+      const VAL88='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val88=(v:string)=>/^\d/.test(v)?Number(v):WORD88[v];
+      const KIND88='(هندسة\\s+الإنتاج\\s+البلاستيكي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+البلاستيكي|اللغة\\s+الأديغية(?:\\s+(?:الحديثة|القديمة))?|الأديغية\\s+(?:الحديثة|القديمة)|اللغة\\s+القبردينية(?:\\s+(?:الحديثة|القديمة))?|القبردينية\\s+(?:الحديثة|القديمة)|علم\\s+الدببة\\s+البرية|الدببة\\s+البرية|علم\\s+الدببة|علم\\s+الدبب\\s+البرية|الدبب\\s+البرية|علم\\s+الدبب|هندسة\\s+الإنتاج\\s+الورقي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الورقي|اللغة\\s+الأوسيتية(?:\\s+(?:الحديثة|القديمة))?|الأوسيتية\\s+(?:الحديثة|القديمة)|علم\\s+الوشق\\s+البرية|الوشق\\s+البرية|علم\\s+الوشق|علم\\s+الوشوق\\s+البرية|الوشوق\\s+البرية|علم\\s+الوشوق|هندسة\\s+الإنتاج\\s+الخشبي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الخشبي|اللغة\\s+الإنغوشية(?:\\s+(?:الحديثة|القديمة))?|الإنغوشية\\s+(?:الحديثة|القديمة)|اللغة\\s+الدارغينية(?:\\s+(?:الحديثة|القديمة))?|الدارغينية\\s+(?:الحديثة|القديمة)|علم\\s+الفهود\\s+البرية|الفهود\\s+البرية|علم\\s+الفهود|هندسة\\s+الإنتاج\\s+الجلدي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الجلدي|اللغة\\s+الشركسية(?:\\s+(?:الحديثة|القديمة))?|الشركسية\\s+(?:الحديثة|القديمة)|اللغة\\s+الأبخازية(?:\\s+(?:الحديثة|القديمة))?|الأبخازية\\s+(?:الحديثة|القديمة)|علم\\s+الضباع\\s+البرية|الضباع\\s+البرية|علم\\s+الضباع|علم\\s+القنافذ\\s+البرية|القنافذ\\s+البرية|هندسة\\s+الإنتاج\\s+النسيجي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+النسيجي|اللغة\\s+التترية(?:\\s+(?:الحديثة|القديمة))?|التترية\\s+(?:الحديثة|القديمة)|اللغة\\s+الكردية(?:\\s+(?:الحديثة|القديمة))?|الكردية\\s+(?:الحديثة|القديمة)|علم\\s+الثعالب\\s+البرية|الثعالب\\s+البرية|علم\\s+الثعالب|هندسة\\s+الإنتاج\\s+الإلكتروني(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الإلكتروني|اللغة\\s+الأفارية(?:\\s+(?:الحديثة|القديمة))?|الأفارية\\s+(?:الحديثة|القديمة)|اللغة\\s+الصومالية(?:\\s+(?:الحديثة|القديمة))?|الصومالية\\s+(?:الحديثة|القديمة)|علم\\s+النمور\\s+البرية|النمور\\s+البرية|علم\\s+النمور|هندسة\\s+الإنتاج\\s+الكهربائي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الكهربائي|اللغة\\s+الباشقيرية(?:\\s+(?:الحديثة|القديمة))?|الباشقيرية\\s+(?:الحديثة|القديمة)|اللغة\\s+الشيشانية(?:\\s+(?:الحديثة|القديمة))?|الشيشانية\\s+(?:الحديثة|القديمة)|علم\\s+الأسود\\s+البرية|الأسود\\s+البرية|علم\\s+الأسود|هندسة\\s+الإنتاج\\s+الميكانيكي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الميكانيكي|اللغة\\s+الأويغورية(?:\\s+(?:الحديثة|القديمة))?|الأويغورية\\s+(?:الحديثة|القديمة)|اللغة\\s+التتارية(?:\\s+(?:الحديثة|القديمة))?|التتارية\\s+(?:الحديثة|القديمة)|علم\\s+الغزلان\\s+البرية(?:\\s+(?:الحديث|القديم))?|الغزلان\\s+البرية|علم\\s+الغزلان|هندسة\\s+الإنتاج\\s+الصناعي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الصناعي|اللغة\\s+المنغولية(?:\\s+(?:الحديثة|القديمة))?|المنغولية\\s+(?:الحديثة|القديمة)|علم\\s+الذئاب\\s+البرية(?:\\s+(?:الحديث|القديم))?|الذئاب\\s+البرية|علم\\s+الذئاب|هندسة\\s+الإنتاج\\s+النفطي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+النفطي|اللغة\\s+الأذرية(?:\\s+(?:الحديثة|القديمة))?|الأذرية\\s+(?:الحديثة|القديمة)|علم\\s+السحالي\\s+البرية(?:\\s+(?:الحديث|القديم))?|السحالي\\s+البرية|علم\\s+السحالي|هندسة\\s+الإنتاج\\s+الغازي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الغازي|اللغة\\s+القرغيزية(?:\\s+(?:الحديثة|القديمة))?|القرغيزية\\s+(?:الحديثة|القديمة)|علم\\s+الضفادع\\s+البرية(?:\\s+(?:الحديث|القديم))?|الضفادع\\s+البرية|علم\\s+الضفادع|هندسة\\s+الإنتاج\\s+البترولي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+البترولي|اللغة\\s+الكازاخية(?:\\s+(?:الحديثة|القديمة))?|الكازاخية\\s+(?:الحديثة|القديمة)|علم\\s+الثعابين\\s+البرية(?:\\s+(?:الحديث|القديم))?|الثعابين\\s+البرية|علم\\s+الثعابين|هندسة\\s+الإنتاج\\s+المعدني(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+المعدني|اللغة\\s+الأوزبكية(?:\\s+(?:الحديثة|القديمة))?|الأوزبكية\\s+(?:الحديثة|القديمة)|علم\\s+العقارب\\s+البرية(?:\\s+(?:الحديث|القديم))?|العقارب\\s+البرية|علم\\s+العقارب|هندسة\\s+الإنتاج\\s+الكيميائي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الكيميائي|اللغة\\s+الطاجيكية(?:\\s+(?:الحديثة|القديمة))?|الطاجيكية\\s+(?:الحديثة|القديمة)|علم\\s+العناكب\\s+البرية(?:\\s+(?:الحديث|القديم))?|العناكب\\s+البرية|علم\\s+العناكب|هندسة\\s+الإنتاج\\s+الدوائي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الدوائي|اللغة\\s+التركمانية(?:\\s+(?:الحديثة|القديمة))?|التركمانية\\s+(?:الحديثة|القديمة)|علم\\s+النمل\\s+البري(?:\\s+(?:الحديث|القديم))?|النمل\\s+البري|علم\\s+النمل|هندسة\\s+الإنتاج\\s+الغذائي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الغذائي|اللغة\\s+القيرغيزية(?:\\s+(?:الحديثة|القديمة))?|القيرغيزية\\s+(?:الحديثة|القديمة)|علم\\s+النحل\\s+البري(?:\\s+(?:الحديث|القديم))?|النحل\\s+البري|هندسة\\s+الإنتاج\\s+الزراعي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الزراعي|اللغة\\s+الأذربيجانية(?:\\s+(?:الحديثة|القديمة))?|الأذربيجانية\\s+(?:الحديثة|القديمة)|علم\\s+الفراشات\\s+البرية(?:\\s+(?:الحديث|القديم))?|الفراشات\\s+البرية|هندسة\\s+الإنتاج\\s+النباتي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+النباتي|اللغة\\s+الأرمنية(?:\\s+(?:الحديثة|القديمة))?|الأرمنية\\s+(?:الحديثة|القديمة)|علم\\s+الأسماك\\s+البرية(?:\\s+(?:الحديث|القديم))?|الأسماك\\s+البرية|هندسة\\s+الإنتاج\\s+الحيواني(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الحيواني|اللغة\\s+المونتينيغرية(?:\\s+(?:الحديثة|القديمة))?|المونتينيغرية\\s+(?:الحديثة|القديمة)|علم\\s+القوارض\\s+البرية(?:\\s+(?:الحديث|القديم))?|القوارض\\s+البرية|هندسة\\s+الإنتاج\\s+السمكي(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+السمكي|اللغة\\s+السلوفينية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+البوسنية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الثدييات\\s+البرية(?:\\s+(?:الحديث|القديم))?|السلوفينية\\s+(?:الحديثة|القديمة)|البوسنية\\s+(?:الحديثة|القديمة)|الثدييات\\s+البرية|هندسة\\s+الإنتاج\\s+الداجن(?:\\s+(?:الحديثة|القديمة))?|الإنتاج\\s+الداجن|اللغة\\s+المقدونية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الصربية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الكرواتية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الزواحف\\s+البرية(?:\\s+(?:الحديث|القديم))?|المقدونية\\s+(?:الحديثة|القديمة)|الصربية\\s+(?:الحديثة|القديمة)|الكرواتية\\s+(?:الحديثة|القديمة)|الزواحف\\s+البرية|هندسة\\s+الثروة\\s+الداجنة(?:\\s+(?:الحديثة|القديمة))?|الثروة\\s+الداجنة|اللغة\\s+الرومانية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+البلغارية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الحشرات\\s+البرية(?:\\s+(?:الحديث|القديم))?|الرومانية\\s+(?:الحديثة|القديمة)|البلغارية\\s+(?:الحديثة|القديمة)|الحشرات\\s+البرية|هندسة\\s+الثروة\\s+الحيوانية(?:\\s+(?:الحديثة|القديمة))?|الثروة\\s+الحيوانية|اللغة\\s+البولندية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+التشيكية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+السلوفاكية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الطيور\\s+البرية(?:\\s+(?:الحديث|القديم))?|البولندية\\s+(?:الحديثة|القديمة)|التشيكية\\s+(?:الحديثة|القديمة)|السلوفاكية\\s+(?:الحديثة|القديمة)|الطيور\\s+البرية|هندسة\\s+الثروة\\s+السمكية(?:\\s+(?:الحديثة|القديمة))?|الثروة\\s+السمكية|اللغة\\s+الأوكرانية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+البيلاروسية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+المولدوفية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الحيوانات\\s+البرية(?:\\s+(?:الحديث|القديم))?|الأوكرانية\\s+(?:الحديثة|القديمة)|البيلاروسية\\s+(?:الحديثة|القديمة)|المولدوفية\\s+(?:الحديثة|القديمة)|الحيوانات\\s+البرية|هندسة\\s+الزراعة(?:\\s+(?:الحديثة|القديمة))?|هندسة\\s+المحاصيل(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الإستونية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+اللاتفية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الليتوانية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+النباتات\\s+البرية(?:\\s+(?:الحديث|القديم))?|الإستونية\\s+(?:الحديثة|القديمة)|اللاتفية\\s+(?:الحديثة|القديمة)|الليتوانية\\s+(?:الحديثة|القديمة)|النباتات\\s+البرية|هندسة\\s+النباتات(?:\\s+(?:الحديثة|القديمة|البرية))?|اللغة\\s+السويدية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الفنلندية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الأيسلندية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأحياء\\s+البحرية(?:\\s+(?:الحديث|القديم))?|هندسة\\s+الأحياء(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الكيمياء\\s+العضوية(?:\\s+(?:الحديث|القديم))?|السويدية\\s+(?:الحديثة|القديمة)|الفنلندية\\s+(?:الحديثة|القديمة)|الأيسلندية\\s+(?:الحديثة|القديمة)|الأحياء\\s+البحرية(?:\\s+(?:الحديثة|القديمة))?|الكيمياء\\s+العضوية(?:\\s+(?:الحديثة|القديمة))?|السويدية|الفنلندية|الأيسلندية|هندسة\\s+الأعشاب\\s+البرية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الدنماركية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأعشاب\\s+البرية(?:\\s+(?:الحديث|القديم))?|علم\\s+النباتات\\s+البحرية(?:\\s+(?:الحديث|القديم))?|هندسة\\s+النباتات\\s+البحرية(?:\\s+(?:الحديثة|القديمة))?|الدنماركية\\s+(?:الحديثة|القديمة)|الأعشاب\\s+البرية(?:\\s+(?:الحديثة|القديمة))?|النباتات\\s+البحرية(?:\\s+(?:الحديثة|القديمة))?|الدنماركية|هندسة\\s+الأعشاب\\s+البحرية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+النرويجية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأعشاب\\s+البحرية(?:\\s+(?:الحديث|القديم))?|النرويجية\\s+(?:الحديثة|القديمة)|الأعشاب\\s+البحرية(?:\\s+(?:الحديثة|القديمة))?|النرويجية|هندسة\\s+المحاجر(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الاسكتلندية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الطحالب\\s+الذهبية(?:\\s+(?:الحديث|القديم))?|الاسكتلندية\\s+(?:الحديثة|القديمة)|الطحالب\\s+الذهبية(?:\\s+(?:الحديثة|القديمة))?|المحاجر\\s+(?:الحديثة|القديمة)|الاسكتلندية|المحاجر|هندسة\\s+الآبار(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الفريزية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الطحالب\\s+الصفراء(?:\\s+(?:الحديث|القديم))?|الفريزية\\s+(?:الحديثة|القديمة)|الطحالب\\s+الصفراء(?:\\s+(?:الحديثة|القديمة))?|الآبار\\s+(?:الحديثة|القديمة)|الفريزية|الآبار|هندسة\\s+التنقيب(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الأوكسيتانية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الطحالب\\s+البنية(?:\\s+(?:الحديث|القديم))?|الأوكسيتانية\\s+(?:الحديثة|القديمة)|الطحالب\\s+البنية(?:\\s+(?:الحديثة|القديمة))?|التنقيب\\s+(?:الحديثة|القديمة)|الأوكسيتانية|التنقيب|هندسة\\s+التعدين(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الغاليسية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الطحالب\\s+الحمراء(?:\\s+(?:الحديث|القديم))?|الغاليسية\\s+(?:الحديثة|القديمة)|الطحالب\\s+الحمراء|التعدين\\s+(?:الحديثة|القديمة)|الغاليسية|التعدين|هندسة\\s+المناجم(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الأراغونية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الطحالب\\s+الخضراء(?:\\s+(?:الحديث|القديم))?|الأراغونية\\s+(?:الحديثة|القديمة)|الطحالب\\s+الخضراء|المناجم\\s+(?:الحديثة|القديمة)|الأراغونية|الطحالب|المناجم|هندسة\\s+النفط(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الأستورية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+السراخس(?:\\s+(?:الحديث|القديم))?|الأستورية\\s+(?:الحديثة|القديمة)|السراخس\\s+(?:الحديثة|القديمة)|النفط\\s+(?:الحديثة|القديمة)|الأستورية|السراخس|النفط|هندسة\\s+الغاز(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الجاليكية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الحزازيات(?:\\s+(?:الحديث|القديم))?|الجاليكية\\s+(?:الحديثة|القديمة)|الحزازيات\\s+(?:الحديثة|القديمة)|الغاز\\s+(?:الحديثة|القديمة)|الجاليكية|الحزازيات|الغاز|هندسة\\s+المرور(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الباسكية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأشنات(?:\\s+(?:الحديث|القديم))?|الباسكية\\s+(?:الحديثة|القديمة)|الأشنات\\s+(?:الحديثة|القديمة)|المرور\\s+(?:الحديثة|القديمة)|الباسكية|الأشنات|المرور|هندسة\\s+الخرسانة(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الكتالانية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+النحل(?:\\s+(?:الحديث|القديم))?|الكتالانية\\s+(?:الحديثة|القديمة)|النحل\\s+(?:الحديثة|القديمة)|الخرسانة\\s+(?:الحديثة|القديمة)|الكتالانية|النحل|الخرسانة|هندسة\\s+الرياح(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+المجرية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+القشريات(?:\\s+(?:الحديث|القديم))?|المجرية\\s+(?:الحديثة|القديمة)|القشريات\\s+(?:الحديثة|القديمة)|الرياح\\s+(?:الحديثة|القديمة)|المجرية|القشريات|الرياح|هندسة\\s+القنوات(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الألبانية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأجنة(?:\\s+(?:الحديث|القديم))?|الألبانية\\s+(?:الحديثة|القديمة)|الأجنة\\s+(?:الحديثة|القديمة)|القنوات\\s+(?:الحديثة|القديمة)|الألبانية|الأجنة|القنوات|هندسة\\s+الطائرات(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الإسكتلندية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الثدييات(?:\\s+(?:الحديث|القديم))?|الإسكتلندية\\s+(?:الحديثة|القديمة)|الثدييات\\s+(?:الحديثة|القديمة)|الطائرات\\s+(?:الحديثة|القديمة)|الإسكتلندية|الثدييات|الطائرات|هندسة\\s+الأقمار\\s+الصناعية(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الأيرلندية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأعصاب\\s+الحاسوبية(?:\\s+(?:الحديثة|القديمة))?|الأيرلندية\\s+(?:الحديثة|القديمة)|الأعصاب\\s+الحاسوبية\\s+(?:الحديثة|القديمة)|الأقمار\\s+الصناعية\\s+(?:الحديثة|القديمة)|الأيرلندية|الأعصاب\\s+الحاسوبية|الأقمار\\s+الصناعية|هندسة\\s+البلازما(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الويلزية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+المناعة\\s+الجزيئية(?:\\s+(?:الحديثة|القديمة))?|الويلزية\\s+(?:الحديثة|القديمة)|المناعة\\s+الجزيئية\\s+(?:الحديثة|القديمة)|البلازما\\s+(?:الحديث|القديم|الحديثة|القديمة)|الويلزية|المناعة\\s+الجزيئية|البلازما|هندسة\\s+النانو(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+المالطية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+التشفير\\s+الكمي(?:\\s+(?:الحديث|القديم))?|المالطية\\s+(?:الحديثة|القديمة)|التشفير\\s+الكمي\\s+(?:الحديثة|القديمة)|النانو\\s+(?:الحديث|القديم)|المالطية|التشفير\\s+الكمي|النانو|هندسة\\s+الليزر(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الأمازيغية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الفيروسات(?:\\s+(?:الحديث|القديم))?|الأمازيغية\\s+(?:الحديثة|القديمة)|الفيروسات\\s+(?:الحديثة|القديمة)|الليزر\\s+(?:الحديث|القديم)|الأمازيغية|الفيروسات|الليزر|هندسة\\s+الميكروويف(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+البنجابية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+البكتيريا(?:\\s+(?:الحديث|القديم))?|البنجابية\\s+(?:الحديثة|القديمة)|البكتيريا\\s+(?:الحديثة|القديمة)|الميكروويف\\s+(?:الحديثة|القديمة)|البنجابية|البكتيريا|الميكروويف|هندسة\\s+الميكاترونكس(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+العبرية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الوراثة(?:\\s+(?:الحديث|القديم))?|العبرية\\s+(?:الحديثة|القديمة)|الوراثة\\s+(?:الحديثة|القديمة)|الميكاترونكس\\s+(?:الحديثة|القديمة)|العبرية|الوراثة|الميكاترونكس|هندسة\\s+الغواصات(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+المالايالامية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الصحاري(?:\\s+(?:الحديث|القديم))?|المالايالامية\\s+(?:الحديثة|القديمة)|الصحاري\\s+(?:الحديثة|القديمة)|الغواصات\\s+(?:الحديثة|القديمة)|المالايالامية|الصحاري|الغواصات|هندسة\\s+الفضاء(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+الكانادية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الأنهار\\s+الجليدية(?:\\s+(?:الحديث|القديم))?|الكانادية\\s+(?:الحديثة|القديمة)|الأنهار\\s+الجليدية(?:\\s+(?:الحديثة|القديمة))?|الفضاء\\s+(?:الحديث|القديم)|الكانادية|الأنهار\\s+الجليدية|هندسة\\s+الصوت(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+التيلوغوية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+البحيرات(?:\\s+(?:الحديث|القديم))?|التيلوغوية\\s+(?:الحديثة|القديمة)|البحيرات\\s+(?:الحديثة|القديمة)|الصوت\\s+(?:الحديث|القديم)|التيلوغوية|البحيرات|الصوت|هندسة\\s+الإضاءة(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+التاميلية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+الزلازل(?:\\s+(?:الحديث|القديم))?|التاميلية\\s+(?:الحديثة|القديمة)|الزلازل\\s+(?:الحديثة|القديمة)|الإضاءة\\s+(?:الحديثة|القديمة)|التاميلية|الزلازل|الإضاءة|هندسة\\s+التكييف(?:\\s+(?:الحديثة|القديمة))?|اللغة\\s+البنغالية(?:\\s+(?:الحديثة|القديمة))?|علم\\s+البراكين(?:\\s+(?:الحديث|القديم))?|البنغالية\\s+القديمة|البراكين\\s+القديمة|التكييف\\s+القديم|البنغالية|البراكين|التكييف|هندسة\\s+التدفئة(?:\\s+الحديثة)?|اللغة\\s+الماراثية(?:\\s+الحديثة)?|علم\\s+الجليد(?:\\s+الحديث)?|الماراثية|الجليد|التدفئة|هندسة\\s+التبريد(?:\\s+الحديثة)?|اللغة\\s+الغوجاراتية(?:\\s+الحديثة)?|علم\\s+الصخور(?:\\s+الحديث)?|الغوجاراتية|الصخور|التبريد|هندسة\\s+النقل(?:\\s+الحديثة)?|اللغة\\s+السندية(?:\\s+الحديثة)?|علم\\s+المعادن(?:\\s+الحديث)?|السندية|المعادن|النقل|هندسة\\s+الإنشاءات(?:\\s+الحديثة)?|اللغة\\s+البلوشية(?:\\s+الحديثة)?|علم\\s+الأتربة(?:\\s+الحديث)?|البلوشية|الأتربة|الإنشاءات|هندسة\\s+المساحة(?:\\s+الحديثة)?|اللغة\\s+الدارية(?:\\s+الحديثة)?|علم\\s+الأعشاب(?:\\s+الحديث)?|الدارية|الأعشاب|المساحة|هندسة\\s+الحفر(?:\\s+الحديثة)?|اللغة\\s+البشتوية(?:\\s+الحديثة)?|علم\\s+الطحالب(?:\\s+الحديث)?|البشتوية|الطحالب|الحفر|هندسة\\s+التصنيع(?:\\s+الحديثة)?|اللغة\\s+القرغيزية(?:\\s+الحديثة)?|علم\\s+الفطريات(?:\\s+الحديث)?|القرغيزية|الفطريات|التصنيع|هندسة\\s+الري(?:\\s+الحديثة)?|اللغة\\s+الطاجيكية(?:\\s+الحديثة)?|علم\\s+الزواحف(?:\\s+الحديث)?|الطاجيكية|الزواحف|الري|هندسة\\s+الجسور(?:\\s+الحديثة)?|اللغة\\s+الأوزبكية(?:\\s+الحديثة)?|علم\\s+الأسماك(?:\\s+الحديث)?|الأوزبكية|الأسماك|الجسور|هندسة\\s+الروبوتات(?:\\s+الحديثة)?|اللغة\\s+الكازاخية(?:\\s+الحديثة)?|علم\\s+الطيور(?:\\s+الحديث)?|الكازاخية|الطيور|الروبوتات|هندسة\\s+الصوتيات(?:\\s+الحديثة)?|اللغة\\s+الجورجية(?:\\s+الحديثة)?|علم\\s+الحشرات(?:\\s+الحديث)?|الجورجية|الحشرات|الصوتيات|هندسة\\s+الإضاءة(?:\\s+الحديثة)?|اللغة\\s+الأرمينية(?:\\s+الحديثة)?|علم\\s+النباتات(?:\\s+الحديث)?|الأرمينية|النباتات|الإضاءة|هندسة\\s+المطارات(?:\\s+الحديثة)?|اللغة\\s+المنغولية(?:\\s+الحديثة)?|علم\\s+الجيولوجيا(?:\\s+الحديث)?|المنغولية|الجيولوجيا|المطارات|هندسة\\s+السكك\\s+الحديدية(?:\\s+الحديثة)?|اللغة\\s+الكمبودية(?:\\s+الحديثة)?|علم\\s+الأعماق(?:\\s+الحديث)?|الكمبودية|الأعماق|السكك\\s+الحديدية|هندسة\\s+الموانئ(?:\\s+الحديثة)?|اللغة\\s+الخميرية(?:\\s+الحديثة)?|علم\\s+البراكين(?:\\s+الحديث)?|الخميرية|البراكين|الموانئ|هندسة\\s+الطرق(?:\\s+الحديثة)?|اللغة\\s+البورمية(?:\\s+الحديثة)?|علم\\s+الزلازل(?:\\s+الحديث)?|البورمية|الزلازل|الطرق|هندسة\\s+الأنفاق(?:\\s+الحديثة)?|اللغة\\s+السنهالية(?:\\s+الحديثة)?|علم\\s+الأرصاد(?:\\s+الحديث)?|السنهالية|الأرصاد|الأنفاق|هندسة\\s+الجسور(?:\\s+الحديثة)?|اللغة\\s+النيبالية(?:\\s+الحديثة)?|علم\\s+الغابات(?:\\s+الحديث)?|النيبالية|الغابات|الجسور|هندسة\\s+السدود(?:\\s+الحديثة)?|اللغة\\s+التاميلية(?:\\s+الحديثة)?|علم\\s+الأنهار(?:\\s+الحديث)?|التاميلية|الأنهار|السدود|هندسة\\s+المناجم(?:\\s+الحديثة)?|اللغة\\s+السواحيلية(?:\\s+الحديثة)?|علم\\s+البحار(?:\\s+الحديث)?|السواحيلية|البحار|المناجم|هندسة\\s+البترول(?:\\s+الحديثة)?|اللغة\\s+الأذرية(?:\\s+الحديثة)?|علم\\s+الحفريات(?:\\s+الحديث)?|الأذرية|الحفريات|البترول|هندسة\\s+النظم(?:\\s+الحديثة)?|اللغة\\s+البنغالية(?:\\s+الحديثة)?|علم\\s+البراكين(?:\\s+الحديث)?|البنغالية|البراكين|النظم|هندسة\\s+المواد(?:\\s+الحديثة)?|اللغة\\s+اللاوية(?:\\s+الحديثة)?|علم\\s+الزلازل(?:\\s+الحديث)?|اللاوية|الزلازل|المواد|هندسة\\s+البيئة(?:\\s+الحديثة)?|اللغة\\s+الخمرية(?:\\s+الحديثة)?|علم\\s+المناخ(?:\\s+الحديث)?|الخمرية|المناخ|هندسة\\s+الطاقة(?:\\s+الحديثة)?|اللغة\\s+البورمية(?:\\s+الحديثة)?|علم\\s+المحيطات(?:\\s+الحديث)?|الطاقة|البورمية|المحيطات|هندسة\\s+الاتصالات(?:\\s+الحديثة)?|اللغة\\s+الماليزية(?:\\s+الحديثة)?|علم\\s+الأرض(?:\\s+الحديث)?|الاتصالات|الماليزية|الأرض|هندسة\\s+البرمجيات(?:\\s+الحديثة)?|اللغة\\s+الإندونيسية(?:\\s+الحديثة)?|علم\\s+الفضاء(?:\\s+الحديث)?|البرمجيات|الإندونيسية|الفضاء|هندسة\\s+الحاسوب(?:\\s+الحديثة)?|اللغة\\s+الفيتنامية(?:\\s+الحديثة)?|علم\\s+البيئة(?:\\s+الحديث)?|الحاسوب|الفيتنامية|البيئة|هندسة\\s+الطيران(?:\\s+الحديثة)?|اللغة\\s+التايلاندية(?:\\s+الحديثة)?|علم\\s+الحيوان(?:\\s+الحديث)?|الطيران|التايلاندية|الحيوان)';
+      const CORR88='(?:أكواب\\s+التقديم|أكواب\\s+تقديم|كوبين\\s+تقديم|كوب\\s+التقديم|كوب\\s+تقديم|فناجين\\s+التقديم|فناجين\\s+تقديم|فنجانين\\s+تقديم|فنجان\\s+التقديم|فنجان\\s+تقديم|أواني\\s+التقديم|أواني\\s+تقديم|إناءين\\s+تقديم|إناء\\s+التقديم|إناء\\s+تقديم|أباريق\\s+التقديم|أباريق\\s+تقديم|إبريقين\\s+تقديم|إبريق\\s+التقديم|إبريق\\s+تقديم|أطباق\\s+التقديم|أطباق\\s+تقديم|طبقين\\s+تقديم|طبق\\s+التقديم|طبق\\s+تقديم|سلطانيتين|سلطانيات|سلطانيةً|سلطانيةا|سلطانية|مصفيتين|مصفاةً|مصفاةا|مصافي|مصفاة|مغرفتين|مغرفةً|مغرفةا|مغارف|مغرفة|طنجرتين|طنجرةً|طنجرةا|طناجر|طنجرة|قدرين|قدراً|قدرا|قدور|قدر|برادين|براريد|برادات|براداً|برادا|براد|غلايتين|غلايةً|غلايةا|غلايات|غلاية|كوبايتين|كوبايةً|كوبايةا|كوبايات|كوباية|كاستين|كاسةً|كاسةا|كاسات|كاسة|برطمانين|برطماناً|برطمانا|برطمانات|برطمان|زجاجتين|زجاجةً|زجاجةا|زجاجات|زجاجة|حللين|حلةً|حلةا|حلل|حلة|مقلاتين|مقلاةً|مقلاةا|مقالي|مقلاة|مفتاحين|مفاتيح|مفتاحاً|مفتاحا|مفتاح|معلقتين|معلقةً|معلقةا|معالق|معلقة|دولابين|دواليب|دولاباً|دولابا|دولاب|لمبتين|لمبةً|لمبةا|لمبات|لمبة|كرسيين|كراسي|كرسياً|كرسيا|كرسي|ترابيزتين|ترابيزةً|ترابيزةا|ترابيزات|ترابيزة|سجادتين|سجادةً|سجادةا|سجاجيد|سجادة|موكيتتين|موكيتةً|موكيتةا|موكيتة|شرشفين|شرشفاً|شرشفا|شراشف|شرشف|مفرشين|مفرشاً|مفرشا|مفارش|مفرش|بطاطين|لحفة|ملايتين|ملايةً|ملايةا|ملايات|ملاية|كوفرتتين|كوفرتةً|كوفرتةا|كوفرتات|كوفرتة|منشفتين|منشفةً|منشفةا|مناشف|منشفة|فوطتين|فوطةً|فوطةا|فوط|فوطة|غطايين|غطاءً|غطاءا|أغطية|غطاء|غطا|بطانيتين|بطانيةً|بطانيةا|بطانيات|بطانية|وسادتين|وسادةً|وسادةا|وسائد|وسادة|لحافين|لحافاً|لحافا|لحافات|لحاف|أريكتين|أريكةً|أريكةا|أرائك|أريكة|سريرين|سريراً|سريرا|سراير|سرير|مرتبتين|مرتبةً|مرتبةا|مراتب|مرتبة|مخدتين|مخدةً|مخدةا|مخدات|مخدة|طاولتين|طاولةً|طاولةا|طاولات|طاولة|مقعدين|مقعداً|مقعدا|مقاعد|مقعد|خزانتين|خزانةً|خزانةا|خزائن|خزانة|كنبتين|كنبةً|كنبةا|كنبات|كنبة|شوكتين|شوكةً|شوكةا|شوك|شوكة|سكينين|سكيناً|سكينا|سكاكين|سكين|فنجانين|فنجاناً|فنجانا|فناجين|فنجان|إبريقين|إبريقاً|إبريقا|أباريق|إبريق|طبقين|طبقاً|طبقا|أطباق|طبق|صحنين|صحناً|صحنا|صحون|صحن|كوبين|كوباً|كوبا|أكواب|كوب|ملعقتين|ملعقةً|ملعقةا|ملاعق|ملعقة|صينيتين|صينيةً|صينيةا|صواني|صينية|مبخرتين|مبخرةً|مبخرةا|مباخر|مبخرة|شمعتين|شمعةً|شمعةا|شموع|شمعة|فانوسين|فانوساً|فانوسا|فوانيس|فانوس|فازتين|فازةً|فازةا|فازات|فازة|إناءين|إناءً|إناءا|أواني|إناء|خزفيتين|خزفيةً|خزفيةا|خزفيات|خزفية|كريستالتين|كريستالةً|كريستالةا|كريستالات|كريستالة|كريستال|بروازين|بروازاً|بروازا|بروازات|براويز|برواز|تمثالين|تمثالاً|تمثالا|تمثالات|تماثيل|تمثال|مزهريتين|مزهريةً|مزهريةا|مزهريات|مزهرية|شمعدانين|شمعداناً|شمعدانا|شمعدانات|شمعدان|مرايتين|مرايةً|مرايةا|مرايات|مراية|تحفتين|تحفةً|تحفةا|تحفات|تحفة|تحف|أنتيكتين|أنتيكةً|أنتيكةا|أنتيكات|أنتيكة|ديكورين|ديكوراً|ديكورا|ديكورات|ديكور|إضاءتين|إضاءةً|إضاءةا|إضاءات|إضاءة|نجفتين|نجفاً|نجفا|نجفات|نجفة|نجف|أباجورتين|أباجورةً|أباجورةا|أباجورات|أباجورة|مفروشاتين|مفروشةً|مفروشةا|مفروشات|مفروشة|جرانيتتين|جرانيتاً|جرانيتا|جرانيتات|جرانيت|موكيتين|موكيتاً|موكيتا|موكيتات|موكيت|سجادتين|سجاداً|سجادا|سجادات|سجاد|ستايرتين|ستارتين|ستارةً|ستارةا|ستائر|ستاير|ستارة|رخامتين|رخاماً|رخاما|رخامات|رخام|سيراميكتين|سيراميكاً|سيراميكا|سيراميكات|سيراميك|باركيهين|باركيهاً|باركيها|باركيهات|باركيه|دهانتين|دهانين|دهاناً|دهانا|دهانات|دهان|بلاطتين|بلاطاً|بلاطا|بلاطات|بلاط|أرضيتين|أرضيات|أرضية|سورين|سوراً|سورا|أسوار|سور|قبوين|قبواً|قبو|أقبية|درابزينين|درابزيناً|درابزينا|درابزينات|درابزين|قوسين|قوساً|قوسا|أقواس|قوس|مصعدين|مصعداً|مصعدا|مصاعد|مصعد|رفين|رفاً|رفا|رفوف|رف|درجين|درجاً|درجا|أدراج|درج|عمودين|عموداً|عمودا|أعمدة|عمود|شرفتين|شرفةً|شرفةا|شرفات|شرفة|نافذتين|نافذةً|نافذةا|نوافذ|نافذة|جدارين|جداراً|جدارا|جدران|جدار|سقفين|سقفاً|سقفا|أسقف|سقف|سلمين|سلماً|سلما|سلالم|سلم|شباكين|شباكاً|شباكا|شبابيك|شباك|بابين|باباً|بابا|أبواب|باب|فصلين|فصلاً|فصلا|فصول|فصل|مقطعين|مقطعاً|مقطعا|مقاطع|مقطع|سطرين|سطراً|سطرا|أسطر|سطر|فقرتين|فقرةً|فقرةا|فقرة|فقرات|جملتين|جملةً|جملةا|جملة|جمل|كلمات|كلمتين|كلمةً|كلمةا|كلمة|حروف|حرفين|حرفاً|حرفا|حرف|أرقام|رقمين|رقماً|رقما|رقم|أشكال|شكلين|شكلاً|شكلا|شكل|ألوان|لونين|لوناً|لونا|لون|كشاكيل|كشكولين|كشكولاً|كشكولا|كشكول|دفاتر|دفترين|دفتراً|دفترا|دفتر|كراسات|كراستين|كراسةً|كراسةا|كراسة|مساطر|مسطرتين|مسطرةً|مسطرةا|مسطرة|أقلام|قلمين|قلماً|قلما|قلم|كرات|كرتين|كرةً|كرة|لوحات|لوحتين|لوحةً|لوحة|رايات|رايتين|رايةً|راية|أنواط|نوطين|نوطاً|نوطا|نوط|أعلام|علمين|علماً|علما|علم|خناجر|خنجرين|خنجراً|خنجرا|خنجر|سهام|سهمين|سهماً|سهما|سهم|رماح|رمحين|رمحاً|رمحا|رمح|صولجانات|صولجانين|صولجاناً|صولجانا|صولجان|تيجان|تاجين|تاجاً|تاجا|تاج|دروع|درعين|درعاً|درعا|درع|كؤوس|كأسين|كأساً|كأسا|كأس|ميداليات|ميداليتين|ميداليةً|ميداليةا|ميدالية|أوسمة|وسامين|وساماً|وساما|وسام|نياشين|نيشانين|نيشاناً|نيشانا|نيشان|شارات|شارتين|شارةً|شارةا|شارة|أسهم|سهمين|سهماً|سهما|سهم|نقاط|نقطتين|نقطة|علامات|علامتين|علامة|درجات|درجتين|درجة|تقييمات|تقييماً|تقييما|تقييم|تدقيقات|تدقيقاً|تدقيقا|تدقيق|مراجعات|مراجعةً|مراجعةا|مراجعة|تعديلات|تعديلاً|تعديلا)';
+      const EXC88='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO88='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT88='(?:المعسكر\\s+الرقصي\\s+الشتوي|المخيم\\s+الرقصي\\s+الشتوي|معسكر\\s+رقصي\\s+شتوي|مخيم\\s+رقصي\\s+شتوي|معسكر\\s+الرقصي\\s+الشتوي|مخيم\\s+الرقصي\\s+الشتوي|المعسكر\\s+الغنائي\\s+الشتوي|المخيم\\s+الغنائي\\s+الشتوي|معسكر\\s+غنائي\\s+شتوي|مخيم\\s+غنائي\\s+شتوي|معسكر\\s+الغنائي\\s+الشتوي|مخيم\\s+الغنائي\\s+الشتوي|المعسكر\\s+المسرحي\\s+الشتوي|المخيم\\s+المسرحي\\s+الشتوي|معسكر\\s+مسرحي\\s+شتوي|مخيم\\s+مسرحي\\s+شتوي|معسكر\\s+المسرحي\\s+الشتوي|مخيم\\s+المسرحي\\s+الشتوي|المعسكر\\s+السينمائي\\s+الشتوي|المخيم\\s+السينمائي\\s+الشتوي|معسكر\\s+سينمائي\\s+شتوي|مخيم\\s+سينمائي\\s+شتوي|معسكر\\s+السينمائي\\s+الشتوي|مخيم\\s+السينمائي\\s+الشتوي|المعسكر\\s+الحرفي\\s+الشتوي|المخيم\\s+الحرفي\\s+الشتوي|معسكر\\s+حرفي\\s+شتوي|مخيم\\s+حرفي\\s+شتوي|معسكر\\s+الحرفي\\s+الشتوي|مخيم\\s+الحرفي\\s+الشتوي|المعسكر\\s+اليدوي\\s+الشتوي|المخيم\\s+اليدوي\\s+الشتوي|معسكر\\s+يدوي\\s+شتوي|مخيم\\s+يدوي\\s+شتوي|معسكر\\s+اليدوي\\s+الشتوي|مخيم\\s+اليدوي\\s+الشتوي|المعسكر\\s+الطبيعي\\s+الشتوي|المخيم\\s+الطبيعي\\s+الشتوي|معسكر\\s+طبيعي\\s+شتوي|مخيم\\s+طبيعي\\s+شتوي|معسكر\\s+الطبيعي\\s+الشتوي|مخيم\\s+الطبيعي\\s+الشتوي|المعسكر\\s+التقليدي\\s+الشتوي|المخيم\\s+التقليدي\\s+الشتوي|معسكر\\s+تقليدي\\s+شتوي|مخيم\\s+تقليدي\\s+شتوي|معسكر\\s+التقليدي\\s+الشتوي|مخيم\\s+التقليدي\\s+الشتوي|المعسكر\\s+العصري\\s+الشتوي|المخيم\\s+العصري\\s+الشتوي|معسكر\\s+عصري\\s+شتوي|مخيم\\s+عصري\\s+شتوي|معسكر\\s+العصري\\s+الشتوي|مخيم\\s+العصري\\s+الشتوي|المعسكر\\s+الحديث\\s+الشتوي|المخيم\\s+الحديث\\s+الشتوي|معسكر\\s+حديث\\s+شتوي|مخيم\\s+حديث\\s+شتوي|معسكر\\s+الحديث\\s+الشتوي|مخيم\\s+الحديث\\s+الشتوي|المعسكر\\s+القديم\\s+الشتوي|المخيم\\s+القديم\\s+الشتوي|معسكر\\s+قديم\\s+شتوي|مخيم\\s+قديم\\s+شتوي|معسكر\\s+القديم\\s+الشتوي|مخيم\\s+القديم\\s+الشتوي|المعسكر\\s+الجديد\\s+الشتوي|المخيم\\s+الجديد\\s+الشتوي|معسكر\\s+جديد\\s+شتوي|مخيم\\s+جديد\\s+شتوي|معسكر\\s+الجديد\\s+الشتوي|مخيم\\s+الجديد\\s+الشتوي|المعسكر\\s+المغامراتي\\s+الشتوي|المخيم\\s+المغامراتي\\s+الشتوي|معسكر\\s+مغامراتي\\s+شتوي|مخيم\\s+مغامراتي\\s+شتوي|معسكر\\s+المغامرة\\s+الشتوي|مخيم\\s+المغامرة\\s+الشتوي|المعسكر\\s+المغامرة\\s+الشتوي|المخيم\\s+المغامرة\\s+الشتوي|المعسكر\\s+الخيالي\\s+الشتوي|المخيم\\s+الخيالي\\s+الشتوي|معسكر\\s+خيالي\\s+شتوي|مخيم\\s+خيالي\\s+شتوي|معسكر\\s+الخيال\\s+الشتوي|مخيم\\s+الخيال\\s+الشتوي|المعسكر\\s+الخيال\\s+الشتوي|المخيم\\s+الخيال\\s+الشتوي|المعسكر\\s+الأسطوري\\s+الشتوي|المخيم\\s+الأسطوري\\s+الشتوي|معسكر\\s+أسطوري\\s+شتوي|مخيم\\s+أسطوري\\s+شتوي|معسكر\\s+الأسطورة\\s+الشتوي|مخيم\\s+الأسطورة\\s+الشتوي|المعسكر\\s+الأسطورة\\s+الشتوي|المخيم\\s+الأسطورة\\s+الشتوي|المعسكر\\s+الحكائي\\s+الشتوي|المخيم\\s+الحكائي\\s+الشتوي|معسكر\\s+حكائي\\s+شتوي|مخيم\\s+حكائي\\s+شتوي|معسكر\\s+الحكاية\\s+الشتوي|مخيم\\s+الحكاية\\s+الشتوي|المعسكر\\s+الحكاية\\s+الشتوي|المخيم\\s+الحكاية\\s+الشتوي|المعسكر\\s+القصصي\\s+الشتوي|المخيم\\s+القصصي\\s+الشتوي|معسكر\\s+قصصي\\s+شتوي|مخيم\\s+قصصي\\s+شتوي|معسكر\\s+القص\\s+الشتوي|مخيم\\s+القص\\s+الشتوي|المعسكر\\s+القص\\s+الشتوي|المخيم\\s+القص\\s+الشتوي|المعسكر\\s+السردي\\s+الشتوي|المخيم\\s+السردي\\s+الشتوي|معسكر\\s+سردي\\s+شتوي|مخيم\\s+سردي\\s+شتوي|معسكر\\s+السرد\\s+الشتوي|مخيم\\s+السرد\\s+الشتوي|المعسكر\\s+السرد\\s+الشتوي|المخيم\\s+السرد\\s+الشتوي|المعسكر\\s+الإلقائي\\s+الشتوي|المخيم\\s+الإلقائي\\s+الشتوي|معسكر\\s+إلقائي\\s+شتوي|مخيم\\s+إلقائي\\s+شتوي|معسكر\\s+الإلقاء\\s+الشتوي|مخيم\\s+الإلقاء\\s+الشتوي|المعسكر\\s+الإلقاء\\s+الشتوي|المخيم\\s+الإلقاء\\s+الشتوي|المعسكر\\s+الخطابي\\s+الشتوي|المخيم\\s+الخطابي\\s+الشتوي|معسكر\\s+خطابي\\s+شتوي|مخيم\\s+خطابي\\s+شتوي|معسكر\\s+الخطابة\\s+الشتوي|مخيم\\s+الخطابة\\s+الشتوي|المعسكر\\s+الخطابة\\s+الشتوي|المخيم\\s+الخطابة\\s+الشتوي|المعسكر\\s+المناظري\\s+الشتوي|المخيم\\s+المناظري\\s+الشتوي|معسكر\\s+مناظري\\s+شتوي|مخيم\\s+مناظري\\s+شتوي|معسكر\\s+المناظرة\\s+الشتوي|مخيم\\s+المناظرة\\s+الشتوي|المعسكر\\s+المناظرة\\s+الشتوي|المخيم\\s+المناظرة\\s+الشتوي|المعسكر\\s+الجدلي\\s+الشتوي|المخيم\\s+الجدلي\\s+الشتوي|معسكر\\s+جدلي\\s+شتوي|مخيم\\s+جدلي\\s+شتوي|معسكر\\s+الجدل\\s+الشتوي|مخيم\\s+الجدل\\s+الشتوي|المعسكر\\s+الجدل\\s+الشتوي|المخيم\\s+الجدل\\s+الشتوي|المعسكر\\s+النقاشي\\s+الشتوي|المخيم\\s+النقاشي\\s+الشتوي|معسكر\\s+نقاشي\\s+شتوي|مخيم\\s+نقاشي\\s+شتوي|معسكر\\s+النقاش\\s+الشتوي|مخيم\\s+النقاش\\s+الشتوي|المعسكر\\s+النقاش\\s+الشتوي|المخيم\\s+النقاش\\s+الشتوي|المعسكر\\s+الحواري\\s+الشتوي|المخيم\\s+الحواري\\s+الشتوي|معسكر\\s+حواري\\s+شتوي|مخيم\\s+حواري\\s+شتوي|معسكر\\s+الحوار\\s+الشتوي|مخيم\\s+الحوار\\s+الشتوي|المعسكر\\s+الحوار\\s+الشتوي|المخيم\\s+الحوار\\s+الشتوي|المعسكر\\s+التخاطبي\\s+الشتوي|المخيم\\s+التخاطبي\\s+الشتوي|معسكر\\s+تخاطبي\\s+شتوي|مخيم\\s+تخاطبي\\s+شتوي|معسكر\\s+التخاطب\\s+الشتوي|مخيم\\s+التخاطب\\s+الشتوي|المعسكر\\s+التخاطب\\s+الشتوي|المخيم\\s+التخاطب\\s+الشتوي|المعسكر\\s+التواصلي\\s+الشتوي|المخيم\\s+التواصلي\\s+الشتوي|معسكر\\s+تواصلي\\s+شتوي|مخيم\\s+تواصلي\\s+شتوي|معسكر\\s+التواصل\\s+الشتوي|مخيم\\s+التواصل\\s+الشتوي|المعسكر\\s+التواصل\\s+الشتوي|المخيم\\s+التواصل\\s+الشتوي|المعسكر\\s+التلاقي\\s+الشتوي|المخيم\\s+التلاقي\\s+الشتوي|معسكر\\s+تلاقي\\s+شتوي|مخيم\\s+تلاقي\\s+شتوي|معسكر\\s+التلاقي\\s+الشتوي|مخيم\\s+التلاقي\\s+الشتوي|المعسكر\\s+التلاقي\\s+الشتوي|المخيم\\s+التلاقي\\s+الشتوي|المعسكر\\s+التعارفي\\s+الشتوي|المخيم\\s+التعارفي\\s+الشتوي|معسكر\\s+تعارفي\\s+شتوي|مخيم\\s+تعارفي\\s+شتوي|معسكر\\s+التعارف\\s+الشتوي|مخيم\\s+التعارف\\s+الشتوي|المعسكر\\s+التعارف\\s+الشتوي|المخيم\\s+التعارف\\s+الشتوي|المعسكر\\s+التعريفي\\s+الشتوي|المخيم\\s+التعريفي\\s+الشتوي|معسكر\\s+تعريفي\\s+شتوي|مخيم\\s+تعريفي\\s+شتوي|المعسكر\\s+الاستعدادي\\s+الشتوي|المخيم\\s+الاستعدادي\\s+الشتوي|معسكر\\s+استعدادي\\s+شتوي|مخيم\\s+استعدادي\\s+شتوي|المعسكر\\s+التهيئي\\s+الشتوي|المخيم\\s+التهيئي\\s+الشتوي|معسكر\\s+تهيئي\\s+شتوي|مخيم\\s+تهيئي\\s+شتوي|المعسكر\\s+التأسيسي\\s+الشتوي|المخيم\\s+التأسيسي\\s+الشتوي|معسكر\\s+تأسيسي\\s+شتوي|مخيم\\s+تأسيسي\\s+شتوي|المعسكر\\s+الإعدادي\\s+الشتوي|المخيم\\s+الإعدادي\\s+الشتوي|معسكر\\s+إعدادي\\s+شتوي|مخيم\\s+إعدادي\\s+شتوي|المعسكر\\s+التجهيزي\\s+الشتوي|المخيم\\s+التجهيزي\\s+الشتوي|معسكر\\s+تجهيزي\\s+شتوي|مخيم\\s+تجهيزي\\s+شتوي|المعسكر\\s+التحضيري\\s+الشتوي|المخيم\\s+التحضيري\\s+الشتوي|معسكر\\s+تحضيري\\s+شتوي|مخيم\\s+تحضيري\\s+شتوي|المعسكر\\s+التمهيدي\\s+الشتوي|المخيم\\s+التمهيدي\\s+الشتوي|معسكر\\s+تمهيدي\\s+شتوي|مخيم\\s+تمهيدي\\s+شتوي|المعسكر\\s+التشجيعي\\s+الشتوي|المخيم\\s+التشجيعي\\s+الشتوي|معسكر\\s+تشجيعي\\s+شتوي|مخيم\\s+تشجيعي\\s+شتوي|المعسكر\\s+التحفيزي\\s+الشتوي|المخيم\\s+التحفيزي\\s+الشتوي|معسكر\\s+تحفيزي\\s+شتوي|مخيم\\s+تحفيزي\\s+شتوي|المعسكر\\s+التشاركي\\s+الشتوي|المخيم\\s+التشاركي\\s+الشتوي|معسكر\\s+تشاركي\\s+شتوي|مخيم\\s+تشاركي\\s+شتوي|المعسكر\\s+التفاعلي\\s+الشتوي|المخيم\\s+التفاعلي\\s+الشتوي|معسكر\\s+تفاعلي\\s+شتوي|مخيم\\s+تفاعلي\\s+شتوي|المعسكر\\s+الاستكشافي\\s+الشتوي|المخيم\\s+الاستكشافي\\s+الشتوي|معسكر\\s+استكشافي\\s+شتوي|مخيم\\s+استكشافي\\s+شتوي|المعسكر\\s+التطويري\\s+الشتوي|المخيم\\s+التطويري\\s+الشتوي|معسكر\\s+تطويري\\s+شتوي|مخيم\\s+تطويري\\s+شتوي|المعسكر\\s+التدريبي\\s+الشتوي|المخيم\\s+التدريبي\\s+الشتوي|معسكر\\s+تدريبي\\s+شتوي|مخيم\\s+تدريبي\\s+شتوي|المعسكر\\s+التأهيلي\\s+الشتوي|المخيم\\s+التأهيلي\\s+الشتوي|معسكر\\s+تأهيلي\\s+شتوي|مخيم\\s+تأهيلي\\s+شتوي|المعسكر\\s+التوجيهي\\s+الشتوي|المخيم\\s+التوجيهي\\s+الشتوي|معسكر\\s+توجيهي\\s+شتوي|مخيم\\s+توجيهي\\s+شتوي|المعسكر\\s+الإرشادي\\s+الشتوي|المخيم\\s+الإرشادي\\s+الشتوي|معسكر\\s+إرشادي\\s+شتوي|مخيم\\s+إرشادي\\s+شتوي|المعسكر\\s+القيادي\\s+الشتوي|المخيم\\s+القيادي\\s+الشتوي|معسكر\\s+قيادي\\s+شتوي|مخيم\\s+قيادي\\s+شتوي|المعسكر\\s+التطوعي\\s+الشتوي|المخيم\\s+التطوعي\\s+الشتوي|معسكر\\s+تطوعي\\s+شتوي|مخيم\\s+تطوعي\\s+شتوي|المعسكر\\s+السياحي\\s+الشتوي|المخيم\\s+السياحي\\s+الشتوي|معسكر\\s+سياحي\\s+شتوي|مخيم\\s+سياحي\\s+شتوي|المعسكر\\s+الترفيهي\\s+الشتوي|المخيم\\s+الترفيهي\\s+الشتوي|معسكر\\s+ترفيهي\\s+شتوي|مخيم\\s+ترفيهي\\s+شتوي|المعسكر\\s+الكشفي\\s+الشتوي|المخيم\\s+الكشفي\\s+الشتوي|معسكر\\s+كشفي\\s+شتوي|مخيم\\s+كشفي\\s+شتوي|المعسكر\\s+الإبداعي\\s+الشتوي|المخيم\\s+الإبداعي\\s+الشتوي|معسكر\\s+إبداعي\\s+شتوي|مخيم\\s+إبداعي\\s+شتوي|المعسكر\\s+التربوي\\s+الشتوي|المخيم\\s+التربوي\\s+الشتوي|معسكر\\s+تربوي\\s+شتوي|مخيم\\s+تربوي\\s+شتوي|المعسكر\\s+التعليمي\\s+الشتوي|المخيم\\s+التعليمي\\s+الشتوي|معسكر\\s+تعليمي\\s+شتوي|مخيم\\s+تعليمي\\s+شتوي|المعسكر\\s+الطبي\\s+الشتوي|المخيم\\s+الطبي\\s+الشتوي|معسكر\\s+طبي\\s+شتوي|مخيم\\s+طبي\\s+شتوي|المعسكر\\s+القانوني\\s+الشتوي|المخيم\\s+القانوني\\s+الشتوي|معسكر\\s+قانوني\\s+شتوي|مخيم\\s+قانوني\\s+شتوي|المعسكر\\s+الإداري\\s+الشتوي|المخيم\\s+الإداري\\s+الشتوي|معسكر\\s+إداري\\s+شتوي|مخيم\\s+إداري\\s+شتوي|المعسكر\\s+المالي\\s+الشتوي|المخيم\\s+المالي\\s+الشتوي|معسكر\\s+مالي\\s+شتوي|مخيم\\s+مالي\\s+شتوي|المعسكر\\s+التجاري\\s+الشتوي|المخيم\\s+التجاري\\s+الشتوي|معسكر\\s+تجاري\\s+شتوي|مخيم\\s+تجاري\\s+شتوي|المعسكر\\s+الصناعي\\s+الشتوي|المخيم\\s+الصناعي\\s+الشتوي|معسكر\\s+صناعي\\s+شتوي|مخيم\\s+صناعي\\s+شتوي|المعسكر\\s+الزراعي\\s+الشتوي|المخيم\\s+الزراعي\\s+الشتوي|معسكر\\s+زراعي\\s+شتوي|مخيم\\s+زراعي\\s+شتوي|المعسكر\\s+الصحي\\s+الشتوي|المخيم\\s+الصحي\\s+الشتوي|معسكر\\s+صحي\\s+شتوي|مخيم\\s+صحي\\s+شتوي|المعسكر\\s+البيئي\\s+الشتوي|المخيم\\s+البيئي\\s+الشتوي|معسكر\\s+بيئي\\s+شتوي|مخيم\\s+بيئي\\s+شتوي|المعسكر\\s+الموسيقي\\s+الشتوي|المخيم\\s+الموسيقي\\s+الشتوي|معسكر\\s+موسيقي\\s+شتوي|مخيم\\s+موسيقي\\s+شتوي|المعسكر\\s+الفني\\s+الشتوي|المخيم\\s+الفني\\s+الشتوي|معسكر\\s+فني\\s+شتوي|مخيم\\s+فني\\s+شتوي|المعسكر\\s+العلمي\\s+الشتوي|المخيم\\s+العلمي\\s+الشتوي|معسكر\\s+علمي\\s+شتوي|مخيم\\s+علمي\\s+شتوي|المعسكر\\s+الثقافي\\s+الشتوي|المخيم\\s+الثقافي\\s+الشتوي|معسكر\\s+ثقافي\\s+شتوي|مخيم\\s+ثقافي\\s+شتوي|المعسكر\\s+الرياضي\\s+الشتوي|المخيم\\s+الرياضي\\s+الشتوي|معسكر\\s+رياضي\\s+شتوي|مخيم\\s+رياضي\\s+شتوي|المعسكر\\s+الموسيقي\\s+الصيفي|المخيم\\s+الموسيقي\\s+الصيفي|معسكر\\s+موسيقي\\s+صيفي|مخيم\\s+موسيقي\\s+صيفي|المعسكر\\s+الفني\\s+الصيفي|المخيم\\s+الفني\\s+الصيفي|معسكر\\s+فني\\s+صيفي|مخيم\\s+فني\\s+صيفي|المعسكر\\s+العلمي\\s+الصيفي|المخيم\\s+العلمي\\s+الصيفي|معسكر\\s+علمي\\s+صيفي|مخيم\\s+علمي\\s+صيفي|المعسكر\\s+الثقافي\\s+الصيفي|المخيم\\s+الثقافي\\s+الصيفي|معسكر\\s+ثقافي\\s+صيفي|مخيم\\s+ثقافي\\s+صيفي|المعسكر\\s+الرياضي\\s+الصيفي|المخيم\\s+الرياضي\\s+الصيفي|معسكر\\s+رياضي\\s+صيفي|مخيم\\s+رياضي\\s+صيفي|المعسكر\\s+التدريبي\\s+الصيفي|المخيم\\s+الكشفي\\s+الصيفي|معسكر\\s+تدريبي\\s+صيفي|مخيم\\s+كشفي\\s+صيفي|المعسكر\\s+الصيفي|المخيم\\s+الصيفي|معسكر\\s+صيفي|مخيم\\s+صيفي|المعسكر|المخيم|التحدي\\s+المدرسي|المنافسة\\s+الرياضية|تحدي\\s+مدرسي|منافسة\\s+رياضية|التحدي|الماراثون\\s+المدرسي|السباق\\s+المدرسي|ماراثون\\s+مدرسي|سباق\\s+مدرسي|الماراثون|السباق|الدوري\\s+المدرسي|الكأس\\s+المدرسية|دوري\\s+مدرسي|كأس\\s+مدرسية|الدوري|الكأس|الأولمبياد\\s+المدرسي|المنافسة\\s+المدرسية|أولمبياد\\s+مدرسي|منافسة\\s+مدرسية|الأولمبياد|المنافسة|المسابقة\\s+المدرسية|البطولة\\s+المدرسية|مسابقة\\s+مدرسية|بطولة\\s+مدرسية|المسابقة|البطولة|الورشة\\s+المدرسية|الدورة\\s+المدرسية|ورشة\\s+مدرسية|دورة\\s+مدرسية|الورشة|الدورة|الندوة\\s+المدرسية|المؤتمر\\s+المدرسي|المعرض\\s+المدرسي|الملتقى\\s+المدرسي|ندوة\\s+مدرسية|مؤتمر\\s+مدرسي|معرض\\s+مدرسي|ملتقى\\s+مدرسي|الندوة|المؤتمر|المعرض|الملتقى)';
+      const REASON88='(?:معسكر\\s+رقصي\\s+شتوي|مخيم\\s+رقصي\\s+شتوي|المعسكر\\s+الرقصي\\s+الشتوي|المخيم\\s+الرقصي\\s+الشتوي|معسكر\\s+الرقصي\\s+الشتوي|مخيم\\s+الرقصي\\s+الشتوي|معسكر\\s+غنائي\\s+شتوي|مخيم\\s+غنائي\\s+شتوي|المعسكر\\s+الغنائي\\s+الشتوي|المخيم\\s+الغنائي\\s+الشتوي|معسكر\\s+الغنائي\\s+الشتوي|مخيم\\s+الغنائي\\s+الشتوي|معسكر\\s+مسرحي\\s+شتوي|مخيم\\s+مسرحي\\s+شتوي|المعسكر\\s+المسرحي\\s+الشتوي|المخيم\\s+المسرحي\\s+الشتوي|معسكر\\s+المسرحي\\s+الشتوي|مخيم\\s+المسرحي\\s+الشتوي|معسكر\\s+سينمائي\\s+شتوي|مخيم\\s+سينمائي\\s+شتوي|المعسكر\\s+السينمائي\\s+الشتوي|المخيم\\s+السينمائي\\s+الشتوي|معسكر\\s+السينمائي\\s+الشتوي|مخيم\\s+السينمائي\\s+الشتوي|معسكر\\s+حرفي\\s+شتوي|مخيم\\s+حرفي\\s+شتوي|المعسكر\\s+الحرفي\\s+الشتوي|المخيم\\s+الحرفي\\s+الشتوي|معسكر\\s+الحرفي\\s+الشتوي|مخيم\\s+الحرفي\\s+الشتوي|معسكر\\s+يدوي\\s+شتوي|مخيم\\s+يدوي\\s+شتوي|المعسكر\\s+اليدوي\\s+الشتوي|المخيم\\s+اليدوي\\s+الشتوي|معسكر\\s+اليدوي\\s+الشتوي|مخيم\\s+اليدوي\\s+الشتوي|معسكر\\s+طبيعي\\s+شتوي|مخيم\\s+طبيعي\\s+شتوي|المعسكر\\s+الطبيعي\\s+الشتوي|المخيم\\s+الطبيعي\\s+الشتوي|معسكر\\s+الطبيعي\\s+الشتوي|مخيم\\s+الطبيعي\\s+الشتوي|معسكر\\s+تقليدي\\s+شتوي|مخيم\\s+تقليدي\\s+شتوي|المعسكر\\s+التقليدي\\s+الشتوي|المخيم\\s+التقليدي\\s+الشتوي|معسكر\\s+التقليدي\\s+الشتوي|مخيم\\s+التقليدي\\s+الشتوي|معسكر\\s+عصري\\s+شتوي|مخيم\\s+عصري\\s+شتوي|المعسكر\\s+العصري\\s+الشتوي|المخيم\\s+العصري\\s+الشتوي|معسكر\\s+العصري\\s+الشتوي|مخيم\\s+العصري\\s+الشتوي|معسكر\\s+حديث\\s+شتوي|مخيم\\s+حديث\\s+شتوي|المعسكر\\s+الحديث\\s+الشتوي|المخيم\\s+الحديث\\s+الشتوي|معسكر\\s+الحديث\\s+الشتوي|مخيم\\s+الحديث\\s+الشتوي|معسكر\\s+قديم\\s+شتوي|مخيم\\s+قديم\\s+شتوي|المعسكر\\s+القديم\\s+الشتوي|المخيم\\s+القديم\\s+الشتوي|معسكر\\s+القديم\\s+الشتوي|مخيم\\s+القديم\\s+الشتوي|معسكر\\s+جديد\\s+شتوي|مخيم\\s+جديد\\s+شتوي|المعسكر\\s+الجديد\\s+الشتوي|المخيم\\s+الجديد\\s+الشتوي|معسكر\\s+الجديد\\s+الشتوي|مخيم\\s+الجديد\\s+الشتوي|معسكر\\s+مغامراتي\\s+شتوي|مخيم\\s+مغامراتي\\s+شتوي|المعسكر\\s+المغامراتي\\s+الشتوي|المخيم\\s+المغامراتي\\s+الشتوي|معسكر\\s+المغامرة\\s+الشتوي|مخيم\\s+المغامرة\\s+الشتوي|المعسكر\\s+المغامرة\\s+الشتوي|المخيم\\s+المغامرة\\s+الشتوي|معسكر\\s+أسطوري\\s+شتوي|مخيم\\s+أسطوري\\s+شتوي|معسكر\\s+خيالي\\s+شتوي|مخيم\\s+خيالي\\s+شتوي|المعسكر\\s+الخيالي\\s+الشتوي|المخيم\\s+الخيالي\\s+الشتوي|معسكر\\s+الخيال\\s+الشتوي|مخيم\\s+الخيال\\s+الشتوي|المعسكر\\s+الخيال\\s+الشتوي|المخيم\\s+الخيال\\s+الشتوي|معسكر\\s+أسطوري\\s+شتوي|مخيم\\s+أسطوري\\s+شتوي|المعسكر\\s+الأسطوري\\s+الشتوي|المخيم\\s+الأسطوري\\s+الشتوي|معسكر\\s+الأسطورة\\s+الشتوي|مخيم\\s+الأسطورة\\s+الشتوي|المعسكر\\s+الأسطورة\\s+الشتوي|المخيم\\s+الأسطورة\\s+الشتوي|معسكر\\s+حكائي\\s+شتوي|مخيم\\s+حكائي\\s+شتوي|المعسكر\\s+الحكائي\\s+الشتوي|المخيم\\s+الحكائي\\s+الشتوي|معسكر\\s+الحكاية\\s+الشتوي|مخيم\\s+الحكاية\\s+الشتوي|المعسكر\\s+الحكاية\\s+الشتوي|المخيم\\s+الحكاية\\s+الشتوي|معسكر\\s+قصصي\\s+شتوي|مخيم\\s+قصصي\\s+شتوي|المعسكر\\s+القصصي\\s+الشتوي|المخيم\\s+القصصي\\s+الشتوي|معسكر\\s+القص\\s+الشتوي|مخيم\\s+القص\\s+الشتوي|المعسكر\\s+القص\\s+الشتوي|المخيم\\s+القص\\s+الشتوي|معسكر\\s+سردي\\s+شتوي|مخيم\\s+سردي\\s+شتوي|المعسكر\\s+السردي\\s+الشتوي|المخيم\\s+السردي\\s+الشتوي|معسكر\\s+السرد\\s+الشتوي|مخيم\\s+السرد\\s+الشتوي|المعسكر\\s+السرد\\s+الشتوي|المخيم\\s+السرد\\s+الشتوي|معسكر\\s+إلقائي\\s+شتوي|مخيم\\s+إلقائي\\s+شتوي|المعسكر\\s+الإلقائي\\s+الشتوي|المخيم\\s+الإلقائي\\s+الشتوي|معسكر\\s+الإلقاء\\s+الشتوي|مخيم\\s+الإلقاء\\s+الشتوي|المعسكر\\s+الإلقاء\\s+الشتوي|المخيم\\s+الإلقاء\\s+الشتوي|معسكر\\s+خطابي\\s+شتوي|مخيم\\s+خطابي\\s+شتوي|المعسكر\\s+الخطابي\\s+الشتوي|المخيم\\s+الخطابي\\s+الشتوي|معسكر\\s+الخطابة\\s+الشتوي|مخيم\\s+الخطابة\\s+الشتوي|المعسكر\\s+الخطابة\\s+الشتوي|المخيم\\s+الخطابة\\s+الشتوي|معسكر\\s+مناظري\\s+شتوي|مخيم\\s+مناظري\\s+شتوي|المعسكر\\s+المناظري\\s+الشتوي|المخيم\\s+المناظري\\s+الشتوي|معسكر\\s+المناظرة\\s+الشتوي|مخيم\\s+المناظرة\\s+الشتوي|المعسكر\\s+المناظرة\\s+الشتوي|المخيم\\s+المناظرة\\s+الشتوي|معسكر\\s+جدلي\\s+شتوي|مخيم\\s+جدلي\\s+شتوي|المعسكر\\s+الجدلي\\s+الشتوي|المخيم\\s+الجدلي\\s+الشتوي|معسكر\\s+الجدل\\s+الشتوي|مخيم\\s+الجدل\\s+الشتوي|المعسكر\\s+الجدل\\s+الشتوي|المخيم\\s+الجدل\\s+الشتوي|معسكر\\s+نقاشي\\s+شتوي|مخيم\\s+نقاشي\\s+شتوي|المعسكر\\s+النقاشي\\s+الشتوي|المخيم\\s+النقاشي\\s+الشتوي|معسكر\\s+النقاش\\s+الشتوي|مخيم\\s+النقاش\\s+الشتوي|المعسكر\\s+النقاش\\s+الشتوي|المخيم\\s+النقاش\\s+الشتوي|معسكر\\s+حواري\\s+شتوي|مخيم\\s+حواري\\s+شتوي|المعسكر\\s+الحواري\\s+الشتوي|المخيم\\s+الحواري\\s+الشتوي|معسكر\\s+الحوار\\s+الشتوي|مخيم\\s+الحوار\\s+الشتوي|المعسكر\\s+الحوار\\s+الشتوي|المخيم\\s+الحوار\\s+الشتوي|معسكر\\s+تخاطبي\\s+شتوي|مخيم\\s+تخاطبي\\s+شتوي|المعسكر\\s+التخاطبي\\s+الشتوي|المخيم\\s+التخاطبي\\s+الشتوي|معسكر\\s+التخاطب\\s+الشتوي|مخيم\\s+التخاطب\\s+الشتوي|المعسكر\\s+التخاطب\\s+الشتوي|المخيم\\s+التخاطب\\s+الشتوي|معسكر\\s+تواصلي\\s+شتوي|مخيم\\s+تواصلي\\s+شتوي|المعسكر\\s+التواصلي\\s+الشتوي|المخيم\\s+التواصلي\\s+الشتوي|معسكر\\s+التواصل\\s+الشتوي|مخيم\\s+التواصل\\s+الشتوي|المعسكر\\s+التواصل\\s+الشتوي|المخيم\\s+التواصل\\s+الشتوي|معسكر\\s+تلاقي\\s+شتوي|مخيم\\s+تلاقي\\s+شتوي|المعسكر\\s+التلاقي\\s+الشتوي|المخيم\\s+التلاقي\\s+الشتوي|معسكر\\s+التلاقي\\s+الشتوي|مخيم\\s+التلاقي\\s+الشتوي|معسكر\\s+تعارفي\\s+شتوي|مخيم\\s+تعارفي\\s+شتوي|المعسكر\\s+التعارفي\\s+الشتوي|المخيم\\s+التعارفي\\s+الشتوي|معسكر\\s+التعارف\\s+الشتوي|مخيم\\s+التعارف\\s+الشتوي|المعسكر\\s+التعارف\\s+الشتوي|المخيم\\s+التعارف\\s+الشتوي|معسكر\\s+تعريفي\\s+شتوي|مخيم\\s+تعريفي\\s+شتوي|المعسكر\\s+التعريفي\\s+الشتوي|المخيم\\s+التعريفي\\s+الشتوي|معسكر\\s+استعدادي\\s+شتوي|مخيم\\s+استعدادي\\s+شتوي|المعسكر\\s+الاستعدادي\\s+الشتوي|المخيم\\s+الاستعدادي\\s+الشتوي|معسكر\\s+تهيئي\\s+شتوي|مخيم\\s+تهيئي\\s+شتوي|المعسكر\\s+التهيئي\\s+الشتوي|المخيم\\s+التهيئي\\s+الشتوي|المعسكر\\s+الشتوي|المخيم\\s+الشتوي|معسكر\\s+تأسيسي\\s+شتوي|مخيم\\s+تأسيسي\\s+شتوي|المعسكر\\s+التأسيسي\\s+الشتوي|المخيم\\s+التأسيسي\\s+الشتوي|معسكر\\s+إعدادي\\s+شتوي|مخيم\\s+إعدادي\\s+شتوي|المعسكر\\s+الإعدادي\\s+الشتوي|المخيم\\s+الإعدادي\\s+الشتوي|معسكر\\s+تجهيزي\\s+شتوي|مخيم\\s+تجهيزي\\s+شتوي|المعسكر\\s+التجهيزي\\s+الشتوي|المخيم\\s+التجهيزي\\s+الشتوي|معسكر\\s+تحضيري\\s+شتوي|مخيم\\s+تحضيري\\s+شتوي|المعسكر\\s+التحضيري\\s+الشتوي|المخيم\\s+التحضيري\\s+الشتوي|معسكر\\s+تمهيدي\\s+شتوي|مخيم\\s+تمهيدي\\s+شتوي|المعسكر\\s+التمهيدي\\s+الشتوي|المخيم\\s+التمهيدي\\s+الشتوي|معسكر\\s+تشجيعي\\s+شتوي|مخيم\\s+تشجيعي\\s+شتوي|المعسكر\\s+التشجيعي\\s+الشتوي|المخيم\\s+التشجيعي\\s+الشتوي|معسكر\\s+تحفيزي\\s+شتوي|مخيم\\s+تحفيزي\\s+شتوي|المعسكر\\s+التحفيزي\\s+الشتوي|المخيم\\s+التحفيزي\\s+الشتوي|معسكر\\s+تشاركي\\s+شتوي|مخيم\\s+تشاركي\\s+شتوي|المعسكر\\s+التشاركي\\s+الشتوي|المخيم\\s+التشاركي\\s+الشتوي|معسكر\\s+تفاعلي\\s+شتوي|مخيم\\s+تفاعلي\\s+شتوي|المعسكر\\s+التفاعلي\\s+الشتوي|المخيم\\s+التفاعلي\\s+الشتوي|معسكر\\s+استكشافي\\s+شتوي|مخيم\\s+استكشافي\\s+شتوي|المعسكر\\s+الاستكشافي\\s+الشتوي|المخيم\\s+الاستكشافي\\s+الشتوي|معسكر\\s+تطويري\\s+شتوي|مخيم\\s+تطويري\\s+شتوي|المعسكر\\s+التطويري\\s+الشتوي|المخيم\\s+التطويري\\s+الشتوي|معسكر\\s+تدريبي\\s+شتوي|مخيم\\s+تدريبي\\s+شتوي|المعسكر\\s+التدريبي\\s+الشتوي|المخيم\\s+التدريبي\\s+الشتوي|معسكر\\s+تأهيلي\\s+شتوي|مخيم\\s+تأهيلي\\s+شتوي|المعسكر\\s+التأهيلي\\s+الشتوي|المخيم\\s+التأهيلي\\s+الشتوي|معسكر\\s+توجيهي\\s+شتوي|مخيم\\s+توجيهي\\s+شتوي|المعسكر\\s+التوجيهي\\s+الشتوي|المخيم\\s+التوجيهي\\s+الشتوي|معسكر\\s+إرشادي\\s+شتوي|مخيم\\s+إرشادي\\s+شتوي|المعسكر\\s+الإرشادي\\s+الشتوي|المخيم\\s+الإرشادي\\s+الشتوي|معسكر\\s+قيادي\\s+شتوي|مخيم\\s+قيادي\\s+شتوي|المعسكر\\s+القيادي\\s+الشتوي|المخيم\\s+القيادي\\s+الشتوي|معسكر\\s+تطوعي\\s+شتوي|مخيم\\s+تطوعي\\s+شتوي|المعسكر\\s+التطوعي\\s+الشتوي|المخيم\\s+التطوعي\\s+الشتوي|معسكر\\s+سياحي\\s+شتوي|مخيم\\s+سياحي\\s+شتوي|المعسكر\\s+السياحي\\s+الشتوي|المخيم\\s+السياحي\\s+الشتوي|معسكر\\s+ترفيهي\\s+شتوي|مخيم\\s+ترفيهي\\s+شتوي|المعسكر\\s+الترفيهي\\s+الشتوي|المخيم\\s+الترفيهي\\s+الشتوي|معسكر\\s+كشفي\\s+شتوي|مخيم\\s+كشفي\\s+شتوي|المعسكر\\s+الكشفي\\s+الشتوي|المخيم\\s+الكشفي\\s+الشتوي|معسكر\\s+إبداعي\\s+شتوي|مخيم\\s+إبداعي\\s+شتوي|المعسكر\\s+الإبداعي\\s+الشتوي|المخيم\\s+الإبداعي\\s+الشتوي|معسكر\\s+تربوي\\s+شتوي|مخيم\\s+تربوي\\s+شتوي|المعسكر\\s+التربوي\\s+الشتوي|المخيم\\s+التربوي\\s+الشتوي|معسكر\\s+تعليمي\\s+شتوي|مخيم\\s+تعليمي\\s+شتوي|المعسكر\\s+التعليمي\\s+الشتوي|المخيم\\s+التعليمي\\s+الشتوي|معسكر\\s+طبي\\s+شتوي|مخيم\\s+طبي\\s+شتوي|المعسكر\\s+الطبي\\s+الشتوي|المخيم\\s+الطبي\\s+الشتوي|معسكر\\s+قانوني\\s+شتوي|مخيم\\s+قانوني\\s+شتوي|المعسكر\\s+القانوني\\s+الشتوي|المخيم\\s+القانوني\\s+الشتوي|معسكر\\s+إداري\\s+شتوي|مخيم\\s+إداري\\s+شتوي|المعسكر\\s+الإداري\\s+الشتوي|المخيم\\s+الإداري\\s+الشتوي|معسكر\\s+مالي\\s+شتوي|مخيم\\s+مالي\\s+شتوي|المعسكر\\s+المالي\\s+الشتوي|المخيم\\s+المالي\\s+الشتوي|معسكر\\s+تجاري\\s+شتوي|مخيم\\s+تجاري\\s+شتوي|المعسكر\\s+التجاري\\s+الشتوي|المخيم\\s+التجاري\\s+الشتوي|معسكر\\s+صناعي\\s+شتوي|مخيم\\s+صناعي\\s+شتوي|المعسكر\\s+الصناعي\\s+الشتوي|المخيم\\s+الصناعي\\s+الشتوي|معسكر\\s+زراعي\\s+شتوي|مخيم\\s+زراعي\\s+شتوي|المعسكر\\s+الزراعي\\s+الشتوي|المخيم\\s+الزراعي\\s+الشتوي|معسكر\\s+صحي\\s+شتوي|مخيم\\s+صحي\\s+شتوي|المعسكر\\s+الصحي\\s+الشتوي|المخيم\\s+الصحي\\s+الشتوي|معسكر\\s+بيئي\\s+شتوي|مخيم\\s+بيئي\\s+شتوي|المعسكر\\s+البيئي\\s+الشتوي|المخيم\\s+البيئي\\s+الشتوي|معسكر\\s+موسيقي\\s+شتوي|مخيم\\s+موسيقي\\s+شتوي|المعسكر\\s+الموسيقي\\s+الشتوي|المخيم\\s+الموسيقي\\s+الشتوي|معسكر\\s+فني\\s+شتوي|مخيم\\s+فني\\s+شتوي|المعسكر\\s+الفني\\s+الشتوي|المخيم\\s+الفني\\s+الشتوي|معسكر\\s+علمي\\s+شتوي|مخيم\\s+علمي\\s+شتوي|المعسكر\\s+العلمي\\s+الشتوي|المخيم\\s+العلمي\\s+الشتوي|معسكر\\s+ثقافي\\s+شتوي|مخيم\\s+ثقافي\\s+شتوي|المعسكر\\s+الثقافي\\s+الشتوي|المخيم\\s+الثقافي\\s+الشتوي|معسكر\\s+شتوي|مخيم\\s+شتوي|معسكر\\s+رياضي\\s+شتوي|مخيم\\s+رياضي\\s+شتوي|المعسكر\\s+الرياضي\\s+الشتوي|المخيم\\s+الرياضي\\s+الشتوي|معسكر\\s+موسيقي\\s+صيفي|مخيم\\s+موسيقي\\s+صيفي|المعسكر\\s+الموسيقي\\s+الصيفي|المخيم\\s+الموسيقي\\s+الصيفي|معسكر\\s+فني\\s+صيفي|مخيم\\s+فني\\s+صيفي|المعسكر\\s+الفني\\s+الصيفي|المخيم\\s+الفني\\s+الصيفي|معسكر\\s+علمي\\s+صيفي|مخيم\\s+علمي\\s+صيفي|المعسكر\\s+العلمي\\s+الصيفي|المخيم\\s+العلمي\\s+الصيفي|معسكر\\s+ثقافي\\s+صيفي|مخيم\\s+ثقافي\\s+صيفي|المعسكر\\s+الثقافي\\s+الصيفي|المخيم\\s+الثقافي\\s+الصيفي|معسكر\\s+رياضي\\s+صيفي|مخيم\\s+رياضي\\s+صيفي|المعسكر\\s+الرياضي\\s+الصيفي|المخيم\\s+الرياضي\\s+الصيفي|معسكر\\s+تدريبي\\s+صيفي|مخيم\\s+كشفي\\s+صيفي|المعسكر\\s+التدريبي\\s+الصيفي|المخيم\\s+الكشفي\\s+الصيفي|معسكر\\s+صيفي|مخيم\\s+صيفي|المعسكر\\s+الصيفي|المخيم\\s+الصيفي|معسكر|مخيم|تحدي\\s+مدرسي|منافسة\\s+رياضية|التحدي\\s+المدرسي|المنافسة\\s+الرياضية|تحدي|ماراثون\\s+مدرسي|سباق\\s+مدرسي|الماراثون\\s+المدرسي|السباق\\s+المدرسي|ماراثون|سباق|دوري\\s+مدرسي|كأس\\s+مدرسية|الدوري\\s+المدرسي|الكأس\\s+المدرسية|دوري|كأس|أولمبياد\\s+مدرسي|منافسة\\s+مدرسية|الأولمبياد\\s+المدرسي|المنافسة\\s+المدرسية|أولمبياد|منافسة|مسابقة\\s+مدرسية|بطولة\\s+مدرسية|المسابقة\\s+المدرسية|البطولة\\s+المدرسية|مسابقة|بطولة|ورشة\\s+مدرسية|دورة\\s+مدرسية|الورشة\\s+المدرسية|الدورة\\s+المدرسية|ورشة|دورة|ندوة\\s+مدرسية|مؤتمر\\s+مدرسي|معرض\\s+مدرسي|ملتقى\\s+مدرسي|الندوة\\s+المدرسية|المؤتمر\\s+المدرسي|المعرض\\s+المدرسي|الملتقى\\s+المدرسي|ندوة|مؤتمر|معرض|ملتقى)';
+      const SUF88='(?:\\s+(?:النهاردة|النهارده|خلاص|في\\s+الحصة|يا\\s+بودي)){0,3}';
+      const HWOBJ88='(?:أنشطة\\s+المعسكر\\s+الرقصي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الرقصي|أنشطة\\s+المخيم\\s+الرقصي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الرقصي|الأنشطة\\s+الرقصية\\s+كلها|كل\\s+الأنشطة\\s+الرقصية|أنشطة\\s+رقصية\\s+كلها|كل\\s+أنشطة\\s+رقصية|أنشطة\\s+المعسكر\\s+الغنائي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الغنائي|أنشطة\\s+المخيم\\s+الغنائي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الغنائي|الأنشطة\\s+الغنائية\\s+كلها|كل\\s+الأنشطة\\s+الغنائية|أنشطة\\s+غنائية\\s+كلها|كل\\s+أنشطة\\s+غنائية|أنشطة\\s+المعسكر\\s+المسرحي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+المسرحي|أنشطة\\s+المخيم\\s+المسرحي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+المسرحي|الأنشطة\\s+المسرحية\\s+كلها|كل\\s+الأنشطة\\s+المسرحية|أنشطة\\s+مسرحية\\s+كلها|كل\\s+أنشطة\\s+مسرحية|أنشطة\\s+المعسكر\\s+السينمائي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+السينمائي|أنشطة\\s+المخيم\\s+السينمائي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+السينمائي|الأنشطة\\s+السينمائية\\s+كلها|كل\\s+الأنشطة\\s+السينمائية|أنشطة\\s+سينمائية\\s+كلها|كل\\s+أنشطة\\s+سينمائية|أنشطة\\s+المعسكر\\s+الحرفي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الحرفي|أنشطة\\s+المخيم\\s+الحرفي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الحرفي|الأنشطة\\s+الحرفية\\s+كلها|كل\\s+الأنشطة\\s+الحرفية|أنشطة\\s+حرفية\\s+كلها|كل\\s+أنشطة\\s+حرفية|أنشطة\\s+المعسكر\\s+اليدوي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+اليدوي|أنشطة\\s+المخيم\\s+اليدوي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+اليدوي|الأنشطة\\s+اليدوية\\s+كلها|كل\\s+الأنشطة\\s+اليدوية|أنشطة\\s+يدوية\\s+كلها|كل\\s+أنشطة\\s+يدوية|أنشطة\\s+المعسكر\\s+الطبيعي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الطبيعي|أنشطة\\s+المخيم\\s+الطبيعي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الطبيعي|الأنشطة\\s+الطبيعية\\s+كلها|كل\\s+الأنشطة\\s+الطبيعية|أنشطة\\s+طبيعية\\s+كلها|كل\\s+أنشطة\\s+طبيعية|أنشطة\\s+المعسكر\\s+التقليدي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التقليدي|أنشطة\\s+المخيم\\s+التقليدي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التقليدي|الأنشطة\\s+التقليدية\\s+كلها|كل\\s+الأنشطة\\s+التقليدية|أنشطة\\s+تقليدية\\s+كلها|كل\\s+أنشطة\\s+تقليدية|أنشطة\\s+المعسكر\\s+العصري\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+العصري|أنشطة\\s+المخيم\\s+العصري\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+العصري|الأنشطة\\s+العصرية\\s+كلها|كل\\s+الأنشطة\\s+العصرية|أنشطة\\s+عصرية\\s+كلها|كل\\s+أنشطة\\s+عصرية|أنشطة\\s+المعسكر\\s+الحديث\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الحديث|أنشطة\\s+المخيم\\s+الحديث\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الحديث|الأنشطة\\s+الحديثة\\s+كلها|كل\\s+الأنشطة\\s+الحديثة|أنشطة\\s+حديثة\\s+كلها|كل\\s+أنشطة\\s+حديثة|أنشطة\\s+المعسكر\\s+القديم\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+القديم|أنشطة\\s+المخيم\\s+القديم\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+القديم|الأنشطة\\s+القديمة\\s+كلها|كل\\s+الأنشطة\\s+القديمة|أنشطة\\s+قديمة\\s+كلها|كل\\s+أنشطة\\s+قديمة|أنشطة\\s+المعسكر\\s+الجديد\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الجديد|أنشطة\\s+المخيم\\s+الجديد\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الجديد|الأنشطة\\s+الجديدة\\s+كلها|كل\\s+الأنشطة\\s+الجديدة|أنشطة\\s+جديدة\\s+كلها|كل\\s+أنشطة\\s+جديدة|أنشطة\\s+المعسكر\\s+المغامراتي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+المغامراتي|أنشطة\\s+المخيم\\s+المغامراتي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+المغامراتي|أنشطة\\s+معسكر\\s+المغامرة\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+المغامرة|أنشطة\\s+مخيم\\s+المغامرة\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+المغامرة|الأنشطة\\s+المغامراتية\\s+كلها|كل\\s+الأنشطة\\s+المغامراتية|أنشطة\\s+المغامرة\\s+كلها|كل\\s+أنشطة\\s+المغامرة|أنشطة\\s+المعسكر\\s+الخيالي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الخيالي|أنشطة\\s+المخيم\\s+الخيالي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الخيالي|أنشطة\\s+معسكر\\s+الخيال\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الخيال|أنشطة\\s+مخيم\\s+الخيال\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الخيال|الأنشطة\\s+الخيالية\\s+كلها|كل\\s+الأنشطة\\s+الخيالية|أنشطة\\s+الخيال\\s+كلها|كل\\s+أنشطة\\s+الخيال|أنشطة\\s+المعسكر\\s+الأسطوري\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الأسطوري|أنشطة\\s+المخيم\\s+الأسطوري\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الأسطوري|أنشطة\\s+معسكر\\s+الأسطورة\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الأسطورة|أنشطة\\s+مخيم\\s+الأسطورة\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الأسطورة|الأنشطة\\s+الأسطورية\\s+كلها|كل\\s+الأنشطة\\s+الأسطورية|أنشطة\\s+الأسطورة\\s+كلها|كل\\s+أنشطة\\s+الأسطورة|أنشطة\\s+المعسكر\\s+الحكائي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الحكائي|أنشطة\\s+المخيم\\s+الحكائي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الحكائي|أنشطة\\s+معسكر\\s+الحكاية\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الحكاية|أنشطة\\s+مخيم\\s+الحكاية\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الحكاية|الأنشطة\\s+الحكائية\\s+كلها|كل\\s+الأنشطة\\s+الحكائية|أنشطة\\s+الحكاية\\s+كلها|كل\\s+أنشطة\\s+الحكاية|أنشطة\\s+المعسكر\\s+القصصي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+القصصي|أنشطة\\s+المخيم\\s+القصصي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+القصصي|أنشطة\\s+معسكر\\s+القص\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+القص|أنشطة\\s+مخيم\\s+القص\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+القص|الأنشطة\\s+القصصية\\s+كلها|كل\\s+الأنشطة\\s+القصصية|أنشطة\\s+القص\\s+كلها|كل\\s+أنشطة\\s+القص|أنشطة\\s+المعسكر\\s+السردي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+السردي|أنشطة\\s+المخيم\\s+السردي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+السردي|أنشطة\\s+معسكر\\s+السرد\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+السرد|أنشطة\\s+مخيم\\s+السرد\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+السرد|الأنشطة\\s+السردية\\s+كلها|كل\\s+الأنشطة\\s+السردية|أنشطة\\s+السرد\\s+كلها|كل\\s+أنشطة\\s+السرد|أنشطة\\s+المعسكر\\s+الإلقائي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الإلقائي|أنشطة\\s+المخيم\\s+الإلقائي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الإلقائي|أنشطة\\s+معسكر\\s+الإلقاء\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الإلقاء|أنشطة\\s+مخيم\\s+الإلقاء\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الإلقاء|الأنشطة\\s+الإلقائية\\s+كلها|كل\\s+الأنشطة\\s+الإلقائية|أنشطة\\s+الإلقاء\\s+كلها|كل\\s+أنشطة\\s+الإلقاء|أنشطة\\s+المعسكر\\s+الخطابي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الخطابي|أنشطة\\s+المخيم\\s+الخطابي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الخطابي|أنشطة\\s+معسكر\\s+الخطابة\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الخطابة|أنشطة\\s+مخيم\\s+الخطابة\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الخطابة|الأنشطة\\s+الخطابية\\s+كلها|كل\\s+الأنشطة\\s+الخطابية|أنشطة\\s+الخطابة\\s+كلها|كل\\s+أنشطة\\s+الخطابة|أنشطة\\s+المعسكر\\s+المناظري\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+المناظري|أنشطة\\s+المخيم\\s+المناظري\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+المناظري|أنشطة\\s+معسكر\\s+المناظرة\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+المناظرة|أنشطة\\s+مخيم\\s+المناظرة\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+المناظرة|الأنشطة\\s+المناظرية\\s+كلها|كل\\s+الأنشطة\\s+المناظرية|أنشطة\\s+المناظرة\\s+كلها|كل\\s+أنشطة\\s+المناظرة|أنشطة\\s+المعسكر\\s+الجدلي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الجدلي|أنشطة\\s+المخيم\\s+الجدلي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الجدلي|أنشطة\\s+معسكر\\s+الجدل\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الجدل|أنشطة\\s+مخيم\\s+الجدل\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الجدل|الأنشطة\\s+الجدلية\\s+كلها|كل\\s+الأنشطة\\s+الجدلية|أنشطة\\s+الجدل\\s+كلها|كل\\s+أنشطة\\s+الجدل|أنشطة\\s+المعسكر\\s+النقاشي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+النقاشي|أنشطة\\s+المخيم\\s+النقاشي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+النقاشي|أنشطة\\s+معسكر\\s+النقاش\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+النقاش|أنشطة\\s+مخيم\\s+النقاش\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+النقاش|الأنشطة\\s+النقاشية\\s+كلها|كل\\s+الأنشطة\\s+النقاشية|أنشطة\\s+النقاش\\s+كلها|كل\\s+أنشطة\\s+النقاش|أنشطة\\s+المعسكر\\s+الحواري\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الحواري|أنشطة\\s+المخيم\\s+الحواري\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الحواري|أنشطة\\s+معسكر\\s+الحوار\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+الحوار|أنشطة\\s+مخيم\\s+الحوار\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+الحوار|الأنشطة\\s+الحوارية\\s+كلها|كل\\s+الأنشطة\\s+الحوارية|أنشطة\\s+الحوار\\s+كلها|كل\\s+أنشطة\\s+الحوار|أنشطة\\s+المعسكر\\s+التخاطبي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التخاطبي|أنشطة\\s+المخيم\\s+التخاطبي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التخاطبي|أنشطة\\s+معسكر\\s+التخاطب\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+التخاطب|أنشطة\\s+مخيم\\s+التخاطب\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+التخاطب|الأنشطة\\s+التخاطبية\\s+كلها|كل\\s+الأنشطة\\s+التخاطبية|أنشطة\\s+التخاطب\\s+كلها|كل\\s+أنشطة\\s+التخاطب|أنشطة\\s+المعسكر\\s+التواصلي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التواصلي|أنشطة\\s+المخيم\\s+التواصلي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التواصلي|أنشطة\\s+معسكر\\s+التواصل\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+التواصل|أنشطة\\s+مخيم\\s+التواصل\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+التواصل|الأنشطة\\s+التواصلية\\s+كلها|كل\\s+الأنشطة\\s+التواصلية|أنشطة\\s+التواصل\\s+كلها|كل\\s+أنشطة\\s+التواصل|النشاط\\s+التواصلي\\s+كله|أنشطة\\s+المعسكر\\s+التلاقي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التلاقي|أنشطة\\s+المخيم\\s+التلاقي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التلاقي|أنشطة\\s+معسكر\\s+التلاقي\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+التلاقي|أنشطة\\s+مخيم\\s+التلاقي\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+التلاقي|الأنشطة\\s+التلاقية\\s+كلها|كل\\s+الأنشطة\\s+التلاقية|أنشطة\\s+التلاقي\\s+كلها|كل\\s+أنشطة\\s+التلاقي|النشاط\\s+التلاقي\\s+كله|أنشطة\\s+المعسكر\\s+التعارفي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التعارفي|أنشطة\\s+المخيم\\s+التعارفي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التعارفي|أنشطة\\s+معسكر\\s+التعارف\\s+كلها|كل\\s+أنشطة\\s+معسكر\\s+التعارف|أنشطة\\s+مخيم\\s+التعارف\\s+كلها|كل\\s+أنشطة\\s+مخيم\\s+التعارف|الأنشطة\\s+التعارفية\\s+كلها|كل\\s+الأنشطة\\s+التعارفية|أنشطة\\s+التعارف\\s+كلها|كل\\s+أنشطة\\s+التعارف|النشاط\\s+التعارفي\\s+كله|أنشطة\\s+المعسكر\\s+التعريفي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التعريفي|أنشطة\\s+المخيم\\s+التعريفي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التعريفي|الأنشطة\\s+التعريفية\\s+كلها|كل\\s+الأنشطة\\s+التعريفية|النشاط\\s+التعريفي\\s+كله|أنشطة\\s+المعسكر\\s+الشتوي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الشتوي|أنشطة\\s+المخيم\\s+الشتوي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الشتوي|أنشطة\\s+المعسكر\\s+الاستعدادي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+الاستعدادي|أنشطة\\s+المخيم\\s+الاستعدادي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+الاستعدادي|أنشطة\\s+المعسكر\\s+التهيئي\\s+كلها|كل\\s+أنشطة\\s+المعسكر\\s+التهيئي|أنشطة\\s+المخيم\\s+التهيئي\\s+كلها|كل\\s+أنشطة\\s+المخيم\\s+التهيئي|الأنشطة\\s+الاستعدادية\\s+كلها|كل\\s+الأنشطة\\s+الاستعدادية|النشاط\\s+الاستعدادي\\s+كله|الأنشطة\\s+التهيئية\\s+كلها|كل\\s+الأنشطة\\s+التهيئية|النشاط\\s+التهيئي\\s+كله|أنشطة\\s+المعسكر\\s+كلها|كل\\s+أنشطة\\s+المعسكر|أنشطة\\s+المخيم\\s+كلها|كل\\s+أنشطة\\s+المخيم|الأنشطة\\s+كلها|كل\\s+الأنشطة|الأنشطة\\s+التأسيسية\\s+كلها|كل\\s+الأنشطة\\s+التأسيسية|النشاط\\s+التأسيسي\\s+كله|الأنشطة\\s+الإعدادية\\s+كلها|كل\\s+الأنشطة\\s+الإعدادية|النشاط\\s+الإعدادي\\s+كله|الأنشطة\\s+التجهيزية\\s+كلها|كل\\s+الأنشطة\\s+التجهيزية|النشاط\\s+التجهيزي\\s+كله|الأنشطة\\s+التحضيرية\\s+كلها|كل\\s+الأنشطة\\s+التحضيرية|النشاط\\s+التحضيري\\s+كله|الأنشطة\\s+التمهيدية\\s+كلها|كل\\s+الأنشطة\\s+التمهيدية|النشاط\\s+التمهيدي\\s+كله|الأنشطة\\s+التشجيعية\\s+كلها|كل\\s+الأنشطة\\s+التشجيعية|النشاط\\s+التشجيعي\\s+كله|الأنشطة\\s+التحفيزية\\s+كلها|كل\\s+الأنشطة\\s+التحفيزية|النشاط\\s+التحفيزي\\s+كله|الأنشطة\\s+التشاركية\\s+كلها|كل\\s+الأنشطة\\s+التشاركية|النشاط\\s+التشاركي\\s+كله|الأنشطة\\s+التفاعلية\\s+كلها|كل\\s+الأنشطة\\s+التفاعلية|النشاط\\s+التفاعلي\\s+كله|الأنشطة\\s+الاستكشافية\\s+كلها|كل\\s+الأنشطة\\s+الاستكشافية|النشاط\\s+الاستكشافي\\s+كله|الأنشطة\\s+التطويرية\\s+كلها|كل\\s+الأنشطة\\s+التطويرية|النشاط\\s+التطويري\\s+كله|الأنشطة\\s+التدريبية\\s+كلها|كل\\s+الأنشطة\\s+التدريبية|النشاط\\s+التدريبي\\s+كله|الأنشطة\\s+التأهيلية\\s+كلها|كل\\s+الأنشطة\\s+التأهيلية|النشاط\\s+التأهيلي\\s+كله|الأنشطة\\s+التوجيهية\\s+كلها|كل\\s+الأنشطة\\s+التوجيهية|النشاط\\s+التوجيهي\\s+كله|الأنشطة\\s+الإرشادية\\s+كلها|كل\\s+الأنشطة\\s+الإرشادية|النشاط\\s+الإرشادي\\s+كله|الأنشطة\\s+القيادية\\s+كلها|كل\\s+الأنشطة\\s+القيادية|النشاط\\s+القيادي\\s+كله|الأنشطة\\s+التطوعية\\s+كلها|كل\\s+الأنشطة\\s+التطوعية|النشاط\\s+التطوعي\\s+كله|الأنشطة\\s+السياحية\\s+كلها|كل\\s+الأنشطة\\s+السياحية|النشاط\\s+السياحي\\s+كله|الأنشطة\\s+الترفيهية\\s+كلها|كل\\s+الأنشطة\\s+الترفيهية|النشاط\\s+الترفيهي\\s+كله|الأنشطة\\s+الكشفية\\s+كلها|كل\\s+الأنشطة\\s+الكشفية|النشاط\\s+الكشفي\\s+كله|الأنشطة\\s+الإبداعية\\s+كلها|كل\\s+الأنشطة\\s+الإبداعية|النشاط\\s+الإبداعي\\s+كله|الأنشطة\\s+التربوية\\s+كلها|كل\\s+الأنشطة\\s+التربوية|النشاط\\s+التربوي\\s+كله|الأنشطة\\s+التعليمية\\s+كلها|كل\\s+الأنشطة\\s+التعليمية|النشاط\\s+التعليمي\\s+كله|الأنشطة\\s+الطبية\\s+كلها|كل\\s+الأنشطة\\s+الطبية|النشاط\\s+الطبي\\s+كله|الأنشطة\\s+القانونية\\s+كلها|كل\\s+الأنشطة\\s+القانونية|النشاط\\s+القانوني\\s+كله|الأنشطة\\s+الإدارية\\s+كلها|كل\\s+الأنشطة\\s+الإدارية|النشاط\\s+الإداري\\s+كله|الأنشطة\\s+المالية\\s+كلها|كل\\s+الأنشطة\\s+المالية|النشاط\\s+المالي\\s+كله|الأنشطة\\s+التجارية\\s+كلها|كل\\s+الأنشطة\\s+التجارية|النشاط\\s+التجاري\\s+كله|الأنشطة\\s+الصناعية\\s+كلها|كل\\s+الأنشطة\\s+الصناعية|النشاط\\s+الصناعي\\s+كله|الأنشطة\\s+الزراعية\\s+كلها|كل\\s+الأنشطة\\s+الزراعية|النشاط\\s+الزراعي\\s+كله|الأنشطة\\s+الصحية\\s+كلها|كل\\s+الأنشطة\\s+الصحية|النشاط\\s+الصحي\\s+كله|الأنشطة\\s+البيئية\\s+كلها|كل\\s+الأنشطة\\s+البيئية|النشاط\\s+البيئي\\s+كله|الأنشطة\\s+العلمية\\s+كلها|كل\\s+الأنشطة\\s+العلمية|النشاط\\s+العلمي\\s+كله|الأنشطة\\s+الأدبية\\s+كلها|كل\\s+الأنشطة\\s+الأدبية|النشاط\\s+الأدبي\\s+كله|الأنشطة\\s+الثقافية\\s+كلها|كل\\s+الأنشطة\\s+الثقافية|النشاط\\s+الثقافي\\s+كله|الأنشطة\\s+الاجتماعية\\s+كلها|كل\\s+الأنشطة\\s+الاجتماعية|النشاط\\s+الاجتماعي\\s+كله|الأنشطة\\s+الذهنية\\s+كلها|كل\\s+الأنشطة\\s+الذهنية|النشاط\\s+الذهني\\s+كله|الأنشطة\\s+البدنية\\s+كلها|كل\\s+الأنشطة\\s+البدنية|النشاط\\s+البدني\\s+كله|الأنشطة\\s+الحركية\\s+كلها|كل\\s+الأنشطة\\s+الحركية|النشاط\\s+الحركي\\s+كله|الأنشطة\\s+التمثيلية\\s+كلها|كل\\s+الأنشطة\\s+التمثيلية|النشاط\\s+التمثيلي\\s+كله|الأنشطة\\s+الراقصة\\s+كلها|كل\\s+الأنشطة\\s+الراقصة|النشاط\\s+الراقص\\s+كله|الأنشطة\\s+الغنائية\\s+كلها|كل\\s+الأنشطة\\s+الغنائية|النشاط\\s+الغنائي\\s+كله|الأنشطة\\s+المسرحية\\s+كلها|كل\\s+الأنشطة\\s+المسرحية|النشاط\\s+المسرحي\\s+كله|الأنشطة\\s+الموسيقية\\s+كلها|كل\\s+الأنشطة\\s+الموسيقية|النشاط\\s+الموسيقي\\s+كله|الأنشطة\\s+الفنية\\s+كلها|كل\\s+الأنشطة\\s+الفنية|النشاط\\s+الفني\\s+كله|الأنشطة\\s+الرياضية\\s+كلها|كل\\s+الأنشطة\\s+الرياضية|النشاط\\s+الرياضي\\s+كله|الأنشطة\\s+الثقافية\\s+كلها|كل\\s+الأنشطة\\s+الثقافية|النشاط\\s+الثقافي\\s+كله|الأنشطة\\s+الإضافية\\s+كلها|كل\\s+الأنشطة\\s+الإضافية|النشاط\\s+الإضافي\\s+كله|الأنشطة\\s+المنزلية\\s+كلها|كل\\s+الأنشطة\\s+المنزلية|النشاط\\s+المنزلي\\s+كله|الأنشطة\\s+الصفية\\s+كلها|كل\\s+الأنشطة\\s+الصفية|النشاط\\s+الصفي\\s+كله|الواجبات\\s+كلها|كل\\s+الواجبات|الواجب\\s+كله|التدريبات\\s+كلها|كل\\s+التدريبات|التدريب\\s+كله|الترجمات\\s+كلها|كل\\s+الترجمات)';
+      const STOP88='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة|الأعمال|التنفيذ|الشغلانة|النشاط|المعالجة)|(?:المهام|العمليات|الأعمال|الشغلانة)\\s+(ثمانية\\s+وأربعين\\s+سنة|ثمانية\\s+وأربعين\\s+سنين|ثمانية\\s+وأربعين\\s+سنوات|ثمانية\\s+واربعين\\s+سنة|ثمانية\\s+واربعين\\s+سنين|ثمانية\\s+واربعين\\s+سنوات|ثمانية\\s+وأربعون\\s+سنة|ثمانية\\s+وأربعون\\s+سنين|ثمانية\\s+وأربعون\\s+سنوات|ثمانية\\s+واربعون\\s+سنة|ثمانية\\s+واربعون\\s+سنين|ثمانية\\s+واربعون\\s+سنوات|ثمان\\s+وأربعين\\s+سنة|ثمان\\s+وأربعين\\s+سنين|ثمان\\s+وأربعين\\s+سنوات|ثمان\\s+واربعين\\s+سنة|ثمان\\s+واربعين\\s+سنين|ثمان\\s+واربعين\\s+سنوات|ثمان\\s+وأربعون\\s+سنة|ثمان\\s+وأربعون\\s+سنين|ثمان\\s+وأربعون\\s+سنوات|ثمان\\s+واربعون\\s+سنة|ثمان\\s+واربعون\\s+سنين|ثمان\\s+واربعون\\s+سنوات|سبعة\\s+وأربعين\\s+سنة|سبعة\\s+وأربعين\\s+سنين|سبعة\\s+وأربعين\\s+سنوات|سبعة\\s+واربعين\\s+سنة|سبعة\\s+واربعين\\s+سنين|سبعة\\s+واربعين\\s+سنوات|سبعة\\s+وأربعون\\s+سنة|سبعة\\s+وأربعون\\s+سنين|سبعة\\s+وأربعون\\s+سنوات|سبعة\\s+واربعون\\s+سنة|سبعة\\s+واربعون\\s+سنين|سبعة\\s+واربعون\\s+سنوات|سبع\\s+وأربعين\\s+سنة|سبع\\s+وأربعين\\s+سنين|سبع\\s+وأربعين\\s+سنوات|سبع\\s+واربعين\\s+سنة|سبع\\s+واربعين\\s+سنين|سبع\\s+واربعين\\s+سنوات|سبع\\s+وأربعون\\s+سنة|سبع\\s+وأربعون\\s+سنين|سبع\\s+وأربعون\\s+سنوات|سبع\\s+واربعون\\s+سنة|سبع\\s+واربعون\\s+سنين|سبع\\s+واربعون\\s+سنوات|ستة\\s+وأربعين\\s+سنة|ستة\\s+وأربعين\\s+سنين|ستة\\s+وأربعين\\s+سنوات|ستة\\s+واربعين\\s+سنة|ستة\\s+واربعين\\s+سنين|ستة\\s+واربعين\\s+سنوات|ستة\\s+وأربعون\\s+سنة|ستة\\s+وأربعون\\s+سنين|ستة\\s+وأربعون\\s+سنوات|ستة\\s+واربعون\\s+سنة|ستة\\s+واربعون\\s+سنين|ستة\\s+واربعون\\s+سنوات|ست\\s+وأربعين\\s+سنة|ست\\s+وأربعين\\s+سنين|ست\\s+وأربعين\\s+سنوات|ست\\s+واربعين\\s+سنة|ست\\s+واربعين\\s+سنين|ست\\s+واربعين\\s+سنوات|ست\\s+وأربعون\\s+سنة|ست\\s+وأربعون\\s+سنين|ست\\s+وأربعون\\s+سنوات|ست\\s+واربعون\\s+سنة|ست\\s+واربعون\\s+سنين|ست\\s+واربعون\\s+سنوات|خمسة\\s+وأربعين\\s+سنة|خمسة\\s+وأربعين\\s+سنين|خمسة\\s+وأربعين\\s+سنوات|خمسة\\s+واربعين\\s+سنة|خمسة\\s+واربعين\\s+سنين|خمسة\\s+واربعين\\s+سنوات|خمسة\\s+وأربعون\\s+سنة|خمسة\\s+وأربعون\\s+سنين|خمسة\\s+وأربعون\\s+سنوات|خمسة\\s+واربعون\\s+سنة|خمسة\\s+واربعون\\s+سنين|خمسة\\s+واربعون\\s+سنوات|خمس\\s+وأربعين\\s+سنة|خمس\\s+وأربعين\\s+سنين|خمس\\s+وأربعين\\s+سنوات|خمس\\s+واربعين\\s+سنة|خمس\\s+واربعين\\s+سنين|خمس\\s+واربعين\\s+سنوات|خمس\\s+وأربعون\\s+سنة|خمس\\s+وأربعون\\s+سنين|خمس\\s+وأربعون\\s+سنوات|خمس\\s+واربعون\\s+سنة|خمس\\s+واربعون\\s+سنين|خمس\\s+واربعون\\s+سنوات|أربعة\\s+وأربعين\\s+سنة|أربعة\\s+وأربعين\\s+سنين|أربعة\\s+وأربعين\\s+سنوات|أربعة\\s+واربعين\\s+سنة|أربعة\\s+واربعين\\s+سنين|أربعة\\s+واربعين\\s+سنوات|أربعة\\s+وأربعون\\s+سنة|أربعة\\s+وأربعون\\s+سنين|أربعة\\s+وأربعون\\s+سنوات|أربعة\\s+واربعون\\s+سنة|أربعة\\s+واربعون\\s+سنين|أربعة\\s+واربعون\\s+سنوات|اربعة\\s+وأربعين\\s+سنة|اربعة\\s+وأربعين\\s+سنين|اربعة\\s+وأربعين\\s+سنوات|اربعة\\s+واربعين\\s+سنة|اربعة\\s+واربعين\\s+سنين|اربعة\\s+واربعين\\s+سنوات|اربعة\\s+وأربعون\\s+سنة|اربعة\\s+وأربعون\\s+سنين|اربعة\\s+وأربعون\\s+سنوات|اربعة\\s+واربعون\\s+سنة|اربعة\\s+واربعون\\s+سنين|اربعة\\s+واربعون\\s+سنوات|أربع\\s+وأربعين\\s+سنة|أربع\\s+وأربعين\\s+سنين|أربع\\s+وأربعين\\s+سنوات|أربع\\s+واربعين\\s+سنة|أربع\\s+واربعين\\s+سنين|أربع\\s+واربعين\\s+سنوات|أربع\\s+وأربعون\\s+سنة|أربع\\s+وأربعون\\s+سنين|أربع\\s+وأربعون\\s+سنوات|أربع\\s+واربعون\\s+سنة|أربع\\s+واربعون\\s+سنين|أربع\\s+واربعون\\s+سنوات|اربع\\s+وأربعين\\s+سنة|اربع\\s+وأربعين\\s+سنين|اربع\\s+وأربعين\\s+سنوات|اربع\\s+واربعين\\s+سنة|اربع\\s+واربعين\\s+سنين|اربع\\s+واربعين\\s+سنوات|اربع\\s+وأربعون\\s+سنة|اربع\\s+وأربعون\\s+سنين|اربع\\s+وأربعون\\s+سنوات|اربع\\s+واربعون\\s+سنة|اربع\\s+واربعون\\s+سنين|اربع\\s+واربعون\\s+سنوات|تلاتة\\s+وأربعين\\s+سنة|تلاتة\\s+وأربعين\\s+سنين|تلاتة\\s+وأربعين\\s+سنوات|تلاتة\\s+واربعين\\s+سنة|تلاتة\\s+واربعين\\s+سنين|تلاتة\\s+واربعين\\s+سنوات|تلاتة\\s+وأربعون\\s+سنة|تلاتة\\s+وأربعون\\s+سنين|تلاتة\\s+وأربعون\\s+سنوات|تلاتة\\s+واربعون\\s+سنة|تلاتة\\s+واربعون\\s+سنين|تلاتة\\s+واربعون\\s+سنوات|ثلاثة\\s+وأربعين\\s+سنة|ثلاثة\\s+وأربعين\\s+سنين|ثلاثة\\s+وأربعين\\s+سنوات|ثلاثة\\s+واربعين\\s+سنة|ثلاثة\\s+واربعين\\s+سنين|ثلاثة\\s+واربعين\\s+سنوات|ثلاثة\\s+وأربعون\\s+سنة|ثلاثة\\s+وأربعون\\s+سنين|ثلاثة\\s+وأربعون\\s+سنوات|ثلاثة\\s+واربعون\\s+سنة|ثلاثة\\s+واربعون\\s+سنين|ثلاثة\\s+واربعون\\s+سنوات|ثلاث\\s+وأربعين\\s+سنة|ثلاث\\s+وأربعين\\s+سنين|ثلاث\\s+وأربعين\\s+سنوات|ثلاث\\s+واربعين\\s+سنة|ثلاث\\s+واربعين\\s+سنين|ثلاث\\s+واربعين\\s+سنوات|ثلاث\\s+وأربعون\\s+سنة|ثلاث\\s+وأربعون\\s+سنين|ثلاث\\s+وأربعون\\s+سنوات|ثلاث\\s+واربعون\\s+سنة|ثلاث\\s+واربعون\\s+سنين|ثلاث\\s+واربعون\\s+سنوات|اتنين\\s+وأربعين\\s+سنة|اتنين\\s+وأربعين\\s+سنين|اتنين\\s+وأربعين\\s+سنوات|اتنين\\s+واربعين\\s+سنة|اتنين\\s+واربعين\\s+سنين|اتنين\\s+واربعين\\s+سنوات|اتنين\\s+وأربعون\\s+سنة|اتنين\\s+وأربعون\\s+سنين|اتنين\\s+وأربعون\\s+سنوات|اتنين\\s+واربعون\\s+سنة|اتنين\\s+واربعون\\s+سنين|اتنين\\s+واربعون\\s+سنوات|اثنين\\s+وأربعين\\s+سنة|اثنين\\s+وأربعين\\s+سنين|اثنين\\s+وأربعين\\s+سنوات|اثنين\\s+واربعين\\s+سنة|اثنين\\s+واربعين\\s+سنين|اثنين\\s+واربعين\\s+سنوات|اثنين\\s+وأربعون\\s+سنة|اثنين\\s+وأربعون\\s+سنين|اثنين\\s+وأربعون\\s+سنوات|اثنين\\s+واربعون\\s+سنة|اثنين\\s+واربعون\\s+سنين|اثنين\\s+واربعون\\s+سنوات|اثنان\\s+وأربعين\\s+سنة|اثنان\\s+وأربعين\\s+سنين|اثنان\\s+وأربعين\\s+سنوات|اثنان\\s+واربعين\\s+سنة|اثنان\\s+واربعين\\s+سنين|اثنان\\s+واربعين\\s+سنوات|اثنان\\s+وأربعون\\s+سنة|اثنان\\s+وأربعون\\s+سنين|اثنان\\s+وأربعون\\s+سنوات|اثنان\\s+واربعون\\s+سنة|اثنان\\s+واربعون\\s+سنين|اثنان\\s+واربعون\\s+سنوات|اتنتين\\s+وأربعين\\s+سنة|اتنتين\\s+وأربعين\\s+سنين|اتنتين\\s+وأربعين\\s+سنوات|اتنتين\\s+واربعين\\s+سنة|اتنتين\\s+واربعين\\s+سنين|اتنتين\\s+واربعين\\s+سنوات|اتنتين\\s+وأربعون\\s+سنة|اتنتين\\s+وأربعون\\s+سنين|اتنتين\\s+وأربعون\\s+سنوات|اتنتين\\s+واربعون\\s+سنة|اتنتين\\s+واربعون\\s+سنين|اتنتين\\s+واربعون\\s+سنوات|اثنتين\\s+وأربعين\\s+سنة|اثنتين\\s+وأربعين\\s+سنين|اثنتين\\s+وأربعين\\s+سنوات|اثنتين\\s+واربعين\\s+سنة|اثنتين\\s+واربعين\\s+سنين|اثنتين\\s+واربعين\\s+سنوات|اثنتين\\s+وأربعون\\s+سنة|اثنتين\\s+وأربعون\\s+سنين|اثنتين\\s+وأربعون\\s+سنوات|اثنتين\\s+واربعون\\s+سنة|اثنتين\\s+واربعون\\s+سنين|اثنتين\\s+واربعون\\s+سنوات|واحد\\s+وأربعين\\s+سنة|واحد\\s+وأربعين\\s+سنين|واحد\\s+وأربعين\\s+سنوات|واحد\\s+واربعين\\s+سنة|واحد\\s+واربعين\\s+سنين|واحد\\s+واربعين\\s+سنوات|واحد\\s+وأربعون\\s+سنة|واحد\\s+وأربعون\\s+سنين|واحد\\s+وأربعون\\s+سنوات|واحد\\s+واربعون\\s+سنة|واحد\\s+واربعون\\s+سنين|واحد\\s+واربعون\\s+سنوات|واحدة\\s+وأربعين\\s+سنة|واحدة\\s+وأربعين\\s+سنين|واحدة\\s+وأربعين\\s+سنوات|واحدة\\s+واربعين\\s+سنة|واحدة\\s+واربعين\\s+سنين|واحدة\\s+واربعين\\s+سنوات|واحدة\\s+وأربعون\\s+سنة|واحدة\\s+وأربعون\\s+سنين|واحدة\\s+وأربعون\\s+سنوات|واحدة\\s+واربعون\\s+سنة|واحدة\\s+واربعون\\s+سنين|واحدة\\s+واربعون\\s+سنوات|أربعين\\s+سنة|أربعين\\s+سنين|أربعين\\s+سنوات|اربعين\\s+سنة|اربعين\\s+سنين|اربعين\\s+سنوات|أربعون\\s+سنة|أربعون\\s+سنين|أربعون\\s+سنوات|اربعون\\s+سنة|اربعون\\s+سنين|اربعون\\s+سنوات|تسعة\\s+وثلاثين\\s+سنة|تسعة\\s+وثلاثين\\s+سنين|تسعة\\s+وثلاثين\\s+سنوات|تسعة\\s+وتلاتين\\s+سنة|تسعة\\s+وتلاتين\\s+سنين|تسعة\\s+وتلاتين\\s+سنوات|تسعة\\s+وثلاثون\\s+سنة|تسعة\\s+وثلاثون\\s+سنين|تسعة\\s+وثلاثون\\s+سنوات|تسع\\s+وثلاثين\\s+سنة|تسع\\s+وثلاثين\\s+سنين|تسع\\s+وثلاثين\\s+سنوات|ثمانية\\s+وثلاثين\\s+سنة|ثمانية\\s+وثلاثين\\s+سنين|ثمانية\\s+وثلاثين\\s+سنوات|ثمانية\\s+وتلاتين\\s+سنة|ثمانية\\s+وتلاتين\\s+سنين|ثمانية\\s+وتلاتين\\s+سنوات|ثمانية\\s+وثلاثون\\s+سنة|ثمانية\\s+وثلاثون\\s+سنين|ثمانية\\s+وثلاثون\\s+سنوات|ثمان\\s+وثلاثين\\s+سنة|ثمان\\s+وثلاثين\\s+سنين|ثمان\\s+وثلاثين\\s+سنوات|سبعة\\s+وثلاثين\\s+سنة|سبعة\\s+وثلاثين\\s+سنين|سبعة\\s+وثلاثين\\s+سنوات|سبعة\\s+وتلاتين\\s+سنة|سبعة\\s+وتلاتين\\s+سنين|سبعة\\s+وتلاتين\\s+سنوات|سبعة\\s+وثلاثون\\s+سنة|سبعة\\s+وثلاثون\\s+سنين|سبعة\\s+وثلاثون\\s+سنوات|سبع\\s+وثلاثين\\s+سنة|سبع\\s+وثلاثين\\s+سنين|سبع\\s+وثلاثين\\s+سنوات|سبع\\s+وتلاتين\\s+سنة|سبع\\s+وتلاتين\\s+سنين|سبع\\s+وتلاتين\\s+سنوات|سبع\\s+وثلاثون\\s+سنة|سبع\\s+وثلاثون\\s+سنين|سبع\\s+وثلاثون\\s+سنوات|ستة\\s+وثلاثين\\s+سنة|ستة\\s+وثلاثين\\s+سنين|ستة\\s+وثلاثين\\s+سنوات|ستة\\s+وتلاتين\\s+سنة|ستة\\s+وتلاتين\\s+سنين|ستة\\s+وتلاتين\\s+سنوات|ستة\\s+وثلاثون\\s+سنة|ستة\\s+وثلاثون\\s+سنين|ستة\\s+وثلاثون\\s+سنوات|ست\\s+وثلاثين\\s+سنة|ست\\s+وثلاثين\\s+سنين|ست\\s+وثلاثين\\s+سنوات|ست\\s+وتلاتين\\s+سنة|ست\\s+وتلاتين\\s+سنين|ست\\s+وتلاتين\\s+سنوات|ست\\s+وثلاثون\\s+سنة|ست\\s+وثلاثون\\s+سنين|ست\\s+وثلاثون\\s+سنوات|خمسة\\s+وثلاثين\\s+سنة|خمسة\\s+وثلاثين\\s+سنين|خمسة\\s+وثلاثين\\s+سنوات|خمسة\\s+وتلاتين\\s+سنة|خمسة\\s+وتلاتين\\s+سنين|خمسة\\s+وتلاتين\\s+سنوات|خمسة\\s+وثلاثون\\s+سنة|خمسة\\s+وثلاثون\\s+سنين|خمسة\\s+وثلاثون\\s+سنوات|خمس\\s+وثلاثين\\s+سنة|خمس\\s+وثلاثين\\s+سنين|خمس\\s+وثلاثين\\s+سنوات|خمس\\s+وتلاتين\\s+سنة|خمس\\s+وتلاتين\\s+سنين|خمس\\s+وتلاتين\\s+سنوات|خمس\\s+وثلاثون\\s+سنة|خمس\\s+وثلاثون\\s+سنين|خمس\\s+وثلاثون\\s+سنوات|أربعة\\s+وثلاثين\\s+سنة|أربعة\\s+وثلاثين\\s+سنين|أربعة\\s+وثلاثين\\s+سنوات|أربعة\\s+وتلاتين\\s+سنة|أربعة\\s+وتلاتين\\s+سنين|أربعة\\s+وتلاتين\\s+سنوات|أربعة\\s+وثلاثون\\s+سنة|أربعة\\s+وثلاثون\\s+سنين|أربعة\\s+وثلاثون\\s+سنوات|اربعة\\s+وثلاثين\\s+سنة|اربعة\\s+وثلاثين\\s+سنين|اربعة\\s+وثلاثين\\s+سنوات|اربعة\\s+وتلاتين\\s+سنة|اربعة\\s+وتلاتين\\s+سنين|اربعة\\s+وتلاتين\\s+سنوات|اربعة\\s+وثلاثون\\s+سنة|اربعة\\s+وثلاثون\\s+سنين|اربعة\\s+وثلاثون\\s+سنوات|أربع\\s+وثلاثين\\s+سنة|أربع\\s+وثلاثين\\s+سنين|أربع\\s+وثلاثين\\s+سنوات|أربع\\s+وتلاتين\\s+سنة|أربع\\s+وتلاتين\\s+سنين|أربع\\s+وتلاتين\\s+سنوات|أربع\\s+وثلاثون\\s+سنة|أربع\\s+وثلاثون\\s+سنين|أربع\\s+وثلاثون\\s+سنوات|تلاتة\\s+وثلاثين\\s+سنة|تلاتة\\s+وثلاثين\\s+سنين|تلاتة\\s+وثلاثين\\s+سنوات|تلاتة\\s+وتلاتين\\s+سنة|تلاتة\\s+وتلاتين\\s+سنين|تلاتة\\s+وتلاتين\\s+سنوات|تلاتة\\s+وثلاثون\\s+سنة|تلاتة\\s+وثلاثون\\s+سنين|تلاتة\\s+وثلاثون\\s+سنوات|ثلاثة\\s+وثلاثين\\s+سنة|ثلاثة\\s+وثلاثين\\s+سنين|ثلاثة\\s+وثلاثين\\s+سنوات|ثلاثة\\s+وتلاتين\\s+سنة|ثلاثة\\s+وتلاتين\\s+سنين|ثلاثة\\s+وتلاتين\\s+سنوات|ثلاثة\\s+وثلاثون\\s+سنة|ثلاثة\\s+وثلاثون\\s+سنين|ثلاثة\\s+وثلاثون\\s+سنوات|ثلاث\\s+وثلاثين\\s+سنة|ثلاث\\s+وثلاثين\\s+سنين|ثلاث\\s+وثلاثين\\s+سنوات|ثلاث\\s+وتلاتين\\s+سنة|ثلاث\\s+وتلاتين\\s+سنين|ثلاث\\s+وتلاتين\\s+سنوات|ثلاث\\s+وثلاثون\\s+سنة|ثلاث\\s+وثلاثون\\s+سنين|ثلاث\\s+وثلاثون\\s+سنوات|تلات\\s+وثلاثين\\s+سنة|تلات\\s+وثلاثين\\s+سنين|تلات\\s+وثلاثين\\s+سنوات|تلات\\s+وتلاتين\\s+سنة|تلات\\s+وتلاتين\\s+سنين|تلات\\s+وتلاتين\\s+سنوات|تلات\\s+وثلاثون\\s+سنة|تلات\\s+وثلاثون\\s+سنين|تلات\\s+وثلاثون\\s+سنوات|اتنين\\s+وثلاثين\\s+سنة|اتنين\\s+وثلاثين\\s+سنين|اتنين\\s+وثلاثين\\s+سنوات|اثنين\\s+وثلاثين\\s+سنة|اثنين\\s+وثلاثين\\s+سنين|اثنين\\s+وثلاثين\\s+سنوات|اتنين\\s+وتلاتين\\s+سنة|اتنين\\s+وتلاتين\\s+سنين|اتنين\\s+وتلاتين\\s+سنوات|اثنان\\s+وثلاثون\\s+سنة|اثنتين\\s+وثلاثين\\s+سنة|اثنتين\\s+وثلاثين\\s+سنين|اثنتين\\s+وثلاثين\\s+سنوات|واحد\\s+وثلاثين\\s+سنة|واحد\\s+وثلاثين\\s+سنين|واحد\\s+وثلاثين\\s+سنوات|واحد\\s+وتلاتين\\s+سنة|واحد\\s+وتلاتين\\s+سنين|واحد\\s+وتلاتين\\s+سنوات|واحد\\s+وثلاثون\\s+سنة|إحدى\\s+وثلاثين\\s+سنة|إحدى\\s+وثلاثين\\s+سنين|إحدى\\s+وثلاثين\\s+سنوات|ثلاثين\\s+سنة|ثلاثين\\s+سنين|ثلاثين\\s+سنوات|تلاتين\\s+سنة|تلاتين\\s+سنين|تلاتين\\s+سنوات|ثلاثون\\s+سنة|تسعة\\s+وعشرين\\s+سنة|تسعة\\s+وعشرين\\s+سنين|تسعة\\s+وعشرين\\s+سنوات|تسع\\s+وعشرين\\s+سنة|تسعة\\s+وعشرون\\s+سنة|تمانية\\s+وعشرين\\s+سنة|تمانية\\s+وعشرين\\s+سنين|تمانية\\s+وعشرين\\s+سنوات|ثمانية\\s+وعشرين\\s+سنة|تمنية\\s+وعشرين\\s+سنة|تمان\\s+وعشرين\\s+سنة|ثمان\\s+وعشرين\\s+سنة|تمانية\\s+وعشرون\\s+سنة|سبعة\\s+وعشرين\\s+سنة|سبعة\\s+وعشرين\\s+سنين|سبعة\\s+وعشرين\\s+سنوات|سبع\\s+وعشرين\\s+سنة|سبعة\\s+وعشرون\\s+سنة|ستة\\s+وعشرين\\s+سنة|ستة\\s+وعشرين\\s+سنين|ستة\\s+وعشرين\\s+سنوات|ست\\s+وعشرين\\s+سنة|ستة\\s+وعشرون\\s+سنة|خمسة\\s+وعشرين\\s+سنة|خمسة\\s+وعشرين\\s+سنين|خمسة\\s+وعشرين\\s+سنوات|خمس\\s+وعشرين\\s+سنة|خمسة\\s+وعشرون\\s+سنة|أربعة\\s+وعشرين\\s+سنة|أربعة\\s+وعشرين\\s+سنين|أربعة\\s+وعشرين\\s+سنوات|أربع\\s+وعشرين\\s+سنة|اربعة\\s+وعشرين\\s+سنة|اربع\\s+وعشرين\\s+سنة|أربعة\\s+وعشرون\\s+سنة|تلاتة\\s+وعشرين\\s+سنة|تلاتة\\s+وعشرين\\s+سنين|تلاتة\\s+وعشرين\\s+سنوات|ثلاثة\\s+وعشرين\\s+سنة|تلات\\s+وعشرين\\s+سنة|ثلاث\\s+وعشرين\\s+سنة|تلاتة\\s+وعشرون\\s+سنة|اتنين\\s+وعشرين\\s+سنة|اتنين\\s+وعشرين\\s+سنين|اتنين\\s+وعشرين\\s+سنوات|اثنين\\s+وعشرين\\s+سنة|اثنان\\s+وعشرين\\s+سنة|اثنتين\\s+وعشرين\\s+سنة|تنين\\s+وعشرين\\s+سنة|واحد\\s+وعشرين\\s+سنة|واحد\\s+وعشرين\\s+سنين|واحد\\s+وعشرين\\s+سنوات|واحدة\\s+وعشرين\\s+سنة|إحدى\\s+وعشرين\\s+سنة|عشرين\\s+سنة|عشرين\\s+سنين|عشرين\\s+سنوات|تسعتاشر\\s+سنة|تسعتاشر\\s+سنين|تسعتاشر\\s+سنوات|تسعطاشر\\s+سنة|تسعطاشر\\s+سنين|تسعتاش\\s+سنة|تسعتاش\\s+سنين|تمنتاشر\\s+سنة|تمنتاشر\\s+سنين|تمنتاشر\\s+سنوات|تمنطاشر\\s+سنة|تمنطاشر\\s+سنين|تمنتاش\\s+سنة|تمنتاش\\s+سنين|ثمنتاشر\\s+سنة|ثمنتاشر\\s+سنين|سبعتاشر\\s+سنة|سبعتاشر\\s+سنين|سبعتاشر\\s+سنوات|سبعطاشر\\s+سنة|سبعطاشر\\s+سنين|سبعتاش\\s+سنة|سبعتاش\\s+سنين|ستاشر\\s+سنة|ستاشر\\s+سنين|ستاشر\\s+سنوات|سطاشر\\s+سنة|سطاشر\\s+سنين|ستطاشر\\s+سنة|ستطاشر\\s+سنين|ستاش\\s+سنة|ستاش\\s+سنين|خمستاشر\\s+سنة|خمستاشر\\s+سنين|خمستاشر\\s+سنوات|خمسطاشر\\s+سنة|خمسطاشر\\s+سنين|خمستاش\\s+سنة|خمستاش\\s+سنين|أربعتاشر\\s+سنة|أربعتاشر\\s+سنين|أربعتاشر\\s+سنوات|اربعتاشر\\s+سنة|اربعتاشر\\s+سنين|أربعتاش\\s+سنة|أربعتاش\\s+سنين|تلتاشر\\s+سنة|تلتاشر\\s+سنين|تلتاشر\\s+سنوات|تلاتاشر\\s+سنة|تلاتاشر\\s+سنين|تلتاش\\s+سنة|تلتاش\\s+سنين|اتناشر\\s+سنة|اتناشر\\s+سنين|اتناشر\\s+سنوات|إتناشر\\s+سنة|إتناشر\\s+سنين|إتناشر\\s+سنوات|اثناشر\\s+سنة|اثناشر\\s+سنين|اتنعشر\\s+سنة|اتنعشر\\s+سنين|حداشر\\s+سنة|حداشر\\s+سنين|حداشر\\s+سنوات|إحداشر\\s+سنة|إحداشر\\s+سنين|إحداشر\\s+سنوات|احداشر\\s+سنة|احداشر\\s+سنين|عشر\\s+سنين|عشرة\\s+سنين|عشر\\s+سنوات|عشرة\\s+سنوات|تسع\\s+سنين|تسعة\\s+سنين|تسع\\s+سنوات|تسعة\\s+سنوات|تمان\\s+سنين|تمانية\\s+سنين|ثمان\\s+سنين|ثمانية\\s+سنين|تمان\\s+سنوات|تمانية\\s+سنوات|ثمان\\s+سنوات|ثمانية\\s+سنوات|سبع\\s+سنين|سبعة\\s+سنين|سبع\\s+سنوات|سبعة\\s+سنوات|ست\\s+سنين|ستة\\s+سنين|ست\\s+سنوات|ستة\\s+سنوات|خمس\\s+سنين|خمسة\\s+سنين|خمس\\s+سنوات|خمسة\\s+سنوات|أربع\\s+سنين|اربع\\s+سنين|أربعة\\s+سنين|اربعة\\s+سنين|أربع\\s+سنوات|أربعة\\s+سنوات|تلات\\s+سنين|ثلاث\\s+سنين|تلات\\s+سنوات|ثلاث\\s+سنوات|تلاتة\\s+سنين|ثلاثة\\s+سنين|عامين\\s+وتلاتة|عامين\\s+وثلاثة|عامين\\s+وتلات|عامين\\s+وثلاث|عاماً\\s+وعامين|عاما\\s+وعامين|عام\\s+وعامين|سنةً\\s+وعاماً|سنة\\s+وعاماً|سنةً\\s+وعام|سنة\\s+وعام|شهراً\\s+وسنةً|شهرا\\s+وسنةً|شهراً\\s+وسنة|شهرا\\s+وسنة|يوماً\\s+وليلةً|يوما\\s+وليلةً|يوماً\\s+وليلة|يوما\\s+وليلة|أسبوعاً\\s+وشهراً|أسبوعا\\s+وشهراً|أسبوعاً\\s+وشهرا|أسبوعا\\s+وشهرا|صباحاً\\s+ومساءً|صباحا\\s+ومساءً|صباحاً\\s+ومساءا|صباحا\\s+ومساءا|صباحاً\\s+ومساء|صباحا\\s+ومساء|ليلاً\\s+ونهاراً|ليلا\\s+ونهاراً|ليلاً\\s+ونهارا|ليلا\\s+ونهارا|سراً\\s+وعلناً|سرا\\s+وعلناً|سراً\\s+وعلنا|سرا\\s+وعلنا|ظاهراً\\s+وباطناً|ظاهرا\\s+وباطناً|ظاهراً\\s+وباطنا|ظاهرا\\s+وباطنا|نهائياً\\s+وباتاً|نهائيا\\s+وباتاً|نهائياً\\s+وباتا|نهائيا\\s+وباتا|كلياً\\s+وجزئياً|كليا\\s+وجزئياً|كلياً\\s+وجزئيا|كليا\\s+وجزئيا|كلها|بالكامل|بأكملها|جميعها|بجميعها|تماماً|تماما|بأسرها|كلياً|كليا|بكليتها|برمتها|بأجمعها|جمعاء|بكاملها|قاطبة|أجمعها|عن\\s+آخرها|بحذافيرها|من\\s+أولها\\s+لآخرها|بالتمام\\s+والكمال|من\\s+الباب\\s+للمحراب|جملة\\s+واحدة|من\\s+ساسها\\s+لراسها|من\\s+ساسه\\s+لراسه|من\\s+أساسها|من\\s+جذورها|عن\\s+بكرة\\s+أبيها|جملة\\s+وتفصيلا)|(?:الشغل|التنفيذ|النشاط)\\s+(ثمانية\\s+وأربعين\\s+سنة|ثمانية\\s+وأربعين\\s+سنين|ثمانية\\s+وأربعين\\s+سنوات|ثمانية\\s+واربعين\\s+سنة|ثمانية\\s+واربعين\\s+سنين|ثمانية\\s+واربعين\\s+سنوات|ثمانية\\s+وأربعون\\s+سنة|ثمانية\\s+وأربعون\\s+سنين|ثمانية\\s+وأربعون\\s+سنوات|ثمانية\\s+واربعون\\s+سنة|ثمانية\\s+واربعون\\s+سنين|ثمانية\\s+واربعون\\s+سنوات|ثمان\\s+وأربعين\\s+سنة|ثمان\\s+وأربعين\\s+سنين|ثمان\\s+وأربعين\\s+سنوات|ثمان\\s+واربعين\\s+سنة|ثمان\\s+واربعين\\s+سنين|ثمان\\s+واربعين\\s+سنوات|ثمان\\s+وأربعون\\s+سنة|ثمان\\s+وأربعون\\s+سنين|ثمان\\s+وأربعون\\s+سنوات|ثمان\\s+واربعون\\s+سنة|ثمان\\s+واربعون\\s+سنين|ثمان\\s+واربعون\\s+سنوات|سبعة\\s+وأربعين\\s+سنة|سبعة\\s+وأربعين\\s+سنين|سبعة\\s+وأربعين\\s+سنوات|سبعة\\s+واربعين\\s+سنة|سبعة\\s+واربعين\\s+سنين|سبعة\\s+واربعين\\s+سنوات|سبعة\\s+وأربعون\\s+سنة|سبعة\\s+وأربعون\\s+سنين|سبعة\\s+وأربعون\\s+سنوات|سبعة\\s+واربعون\\s+سنة|سبعة\\s+واربعون\\s+سنين|سبعة\\s+واربعون\\s+سنوات|سبع\\s+وأربعين\\s+سنة|سبع\\s+وأربعين\\s+سنين|سبع\\s+وأربعين\\s+سنوات|سبع\\s+واربعين\\s+سنة|سبع\\s+واربعين\\s+سنين|سبع\\s+واربعين\\s+سنوات|سبع\\s+وأربعون\\s+سنة|سبع\\s+وأربعون\\s+سنين|سبع\\s+وأربعون\\s+سنوات|سبع\\s+واربعون\\s+سنة|سبع\\s+واربعون\\s+سنين|سبع\\s+واربعون\\s+سنوات|ستة\\s+وأربعين\\s+سنة|ستة\\s+وأربعين\\s+سنين|ستة\\s+وأربعين\\s+سنوات|ستة\\s+واربعين\\s+سنة|ستة\\s+واربعين\\s+سنين|ستة\\s+واربعين\\s+سنوات|ستة\\s+وأربعون\\s+سنة|ستة\\s+وأربعون\\s+سنين|ستة\\s+وأربعون\\s+سنوات|ستة\\s+واربعون\\s+سنة|ستة\\s+واربعون\\s+سنين|ستة\\s+واربعون\\s+سنوات|ست\\s+وأربعين\\s+سنة|ست\\s+وأربعين\\s+سنين|ست\\s+وأربعين\\s+سنوات|ست\\s+واربعين\\s+سنة|ست\\s+واربعين\\s+سنين|ست\\s+واربعين\\s+سنوات|ست\\s+وأربعون\\s+سنة|ست\\s+وأربعون\\s+سنين|ست\\s+وأربعون\\s+سنوات|ست\\s+واربعون\\s+سنة|ست\\s+واربعون\\s+سنين|ست\\s+واربعون\\s+سنوات|خمسة\\s+وأربعين\\s+سنة|خمسة\\s+وأربعين\\s+سنين|خمسة\\s+وأربعين\\s+سنوات|خمسة\\s+واربعين\\s+سنة|خمسة\\s+واربعين\\s+سنين|خمسة\\s+واربعين\\s+سنوات|خمسة\\s+وأربعون\\s+سنة|خمسة\\s+وأربعون\\s+سنين|خمسة\\s+وأربعون\\s+سنوات|خمسة\\s+واربعون\\s+سنة|خمسة\\s+واربعون\\s+سنين|خمسة\\s+واربعون\\s+سنوات|خمس\\s+وأربعين\\s+سنة|خمس\\s+وأربعين\\s+سنين|خمس\\s+وأربعين\\s+سنوات|خمس\\s+واربعين\\s+سنة|خمس\\s+واربعين\\s+سنين|خمس\\s+واربعين\\s+سنوات|خمس\\s+وأربعون\\s+سنة|خمس\\s+وأربعون\\s+سنين|خمس\\s+وأربعون\\s+سنوات|خمس\\s+واربعون\\s+سنة|خمس\\s+واربعون\\s+سنين|خمس\\s+واربعون\\s+سنوات|أربعة\\s+وأربعين\\s+سنة|أربعة\\s+وأربعين\\s+سنين|أربعة\\s+وأربعين\\s+سنوات|أربعة\\s+واربعين\\s+سنة|أربعة\\s+واربعين\\s+سنين|أربعة\\s+واربعين\\s+سنوات|أربعة\\s+وأربعون\\s+سنة|أربعة\\s+وأربعون\\s+سنين|أربعة\\s+وأربعون\\s+سنوات|أربعة\\s+واربعون\\s+سنة|أربعة\\s+واربعون\\s+سنين|أربعة\\s+واربعون\\s+سنوات|اربعة\\s+وأربعين\\s+سنة|اربعة\\s+وأربعين\\s+سنين|اربعة\\s+وأربعين\\s+سنوات|اربعة\\s+واربعين\\s+سنة|اربعة\\s+واربعين\\s+سنين|اربعة\\s+واربعين\\s+سنوات|اربعة\\s+وأربعون\\s+سنة|اربعة\\s+وأربعون\\s+سنين|اربعة\\s+وأربعون\\s+سنوات|اربعة\\s+واربعون\\s+سنة|اربعة\\s+واربعون\\s+سنين|اربعة\\s+واربعون\\s+سنوات|أربع\\s+وأربعين\\s+سنة|أربع\\s+وأربعين\\s+سنين|أربع\\s+وأربعين\\s+سنوات|أربع\\s+واربعين\\s+سنة|أربع\\s+واربعين\\s+سنين|أربع\\s+واربعين\\s+سنوات|أربع\\s+وأربعون\\s+سنة|أربع\\s+وأربعون\\s+سنين|أربع\\s+وأربعون\\s+سنوات|أربع\\s+واربعون\\s+سنة|أربع\\s+واربعون\\s+سنين|أربع\\s+واربعون\\s+سنوات|اربع\\s+وأربعين\\s+سنة|اربع\\s+وأربعين\\s+سنين|اربع\\s+وأربعين\\s+سنوات|اربع\\s+واربعين\\s+سنة|اربع\\s+واربعين\\s+سنين|اربع\\s+واربعين\\s+سنوات|اربع\\s+وأربعون\\s+سنة|اربع\\s+وأربعون\\s+سنين|اربع\\s+وأربعون\\s+سنوات|اربع\\s+واربعون\\s+سنة|اربع\\s+واربعون\\s+سنين|اربع\\s+واربعون\\s+سنوات|تلاتة\\s+وأربعين\\s+سنة|تلاتة\\s+وأربعين\\s+سنين|تلاتة\\s+وأربعين\\s+سنوات|تلاتة\\s+واربعين\\s+سنة|تلاتة\\s+واربعين\\s+سنين|تلاتة\\s+واربعين\\s+سنوات|تلاتة\\s+وأربعون\\s+سنة|تلاتة\\s+وأربعون\\s+سنين|تلاتة\\s+وأربعون\\s+سنوات|تلاتة\\s+واربعون\\s+سنة|تلاتة\\s+واربعون\\s+سنين|تلاتة\\s+واربعون\\s+سنوات|ثلاثة\\s+وأربعين\\s+سنة|ثلاثة\\s+وأربعين\\s+سنين|ثلاثة\\s+وأربعين\\s+سنوات|ثلاثة\\s+واربعين\\s+سنة|ثلاثة\\s+واربعين\\s+سنين|ثلاثة\\s+واربعين\\s+سنوات|ثلاثة\\s+وأربعون\\s+سنة|ثلاثة\\s+وأربعون\\s+سنين|ثلاثة\\s+وأربعون\\s+سنوات|ثلاثة\\s+واربعون\\s+سنة|ثلاثة\\s+واربعون\\s+سنين|ثلاثة\\s+واربعون\\s+سنوات|ثلاث\\s+وأربعين\\s+سنة|ثلاث\\s+وأربعين\\s+سنين|ثلاث\\s+وأربعين\\s+سنوات|ثلاث\\s+واربعين\\s+سنة|ثلاث\\s+واربعين\\s+سنين|ثلاث\\s+واربعين\\s+سنوات|ثلاث\\s+وأربعون\\s+سنة|ثلاث\\s+وأربعون\\s+سنين|ثلاث\\s+وأربعون\\s+سنوات|ثلاث\\s+واربعون\\s+سنة|ثلاث\\s+واربعون\\s+سنين|ثلاث\\s+واربعون\\s+سنوات|اتنين\\s+وأربعين\\s+سنة|اتنين\\s+وأربعين\\s+سنين|اتنين\\s+وأربعين\\s+سنوات|اتنين\\s+واربعين\\s+سنة|اتنين\\s+واربعين\\s+سنين|اتنين\\s+واربعين\\s+سنوات|اتنين\\s+وأربعون\\s+سنة|اتنين\\s+وأربعون\\s+سنين|اتنين\\s+وأربعون\\s+سنوات|اتنين\\s+واربعون\\s+سنة|اتنين\\s+واربعون\\s+سنين|اتنين\\s+واربعون\\s+سنوات|اثنين\\s+وأربعين\\s+سنة|اثنين\\s+وأربعين\\s+سنين|اثنين\\s+وأربعين\\s+سنوات|اثنين\\s+واربعين\\s+سنة|اثنين\\s+واربعين\\s+سنين|اثنين\\s+واربعين\\s+سنوات|اثنين\\s+وأربعون\\s+سنة|اثنين\\s+وأربعون\\s+سنين|اثنين\\s+وأربعون\\s+سنوات|اثنين\\s+واربعون\\s+سنة|اثنين\\s+واربعون\\s+سنين|اثنين\\s+واربعون\\s+سنوات|اثنان\\s+وأربعين\\s+سنة|اثنان\\s+وأربعين\\s+سنين|اثنان\\s+وأربعين\\s+سنوات|اثنان\\s+واربعين\\s+سنة|اثنان\\s+واربعين\\s+سنين|اثنان\\s+واربعين\\s+سنوات|اثنان\\s+وأربعون\\s+سنة|اثنان\\s+وأربعون\\s+سنين|اثنان\\s+وأربعون\\s+سنوات|اثنان\\s+واربعون\\s+سنة|اثنان\\s+واربعون\\s+سنين|اثنان\\s+واربعون\\s+سنوات|اتنتين\\s+وأربعين\\s+سنة|اتنتين\\s+وأربعين\\s+سنين|اتنتين\\s+وأربعين\\s+سنوات|اتنتين\\s+واربعين\\s+سنة|اتنتين\\s+واربعين\\s+سنين|اتنتين\\s+واربعين\\s+سنوات|اتنتين\\s+وأربعون\\s+سنة|اتنتين\\s+وأربعون\\s+سنين|اتنتين\\s+وأربعون\\s+سنوات|اتنتين\\s+واربعون\\s+سنة|اتنتين\\s+واربعون\\s+سنين|اتنتين\\s+واربعون\\s+سنوات|اثنتين\\s+وأربعين\\s+سنة|اثنتين\\s+وأربعين\\s+سنين|اثنتين\\s+وأربعين\\s+سنوات|اثنتين\\s+واربعين\\s+سنة|اثنتين\\s+واربعين\\s+سنين|اثنتين\\s+واربعين\\s+سنوات|اثنتين\\s+وأربعون\\s+سنة|اثنتين\\s+وأربعون\\s+سنين|اثنتين\\s+وأربعون\\s+سنوات|اثنتين\\s+واربعون\\s+سنة|اثنتين\\s+واربعون\\s+سنين|اثنتين\\s+واربعون\\s+سنوات|واحد\\s+وأربعين\\s+سنة|واحد\\s+وأربعين\\s+سنين|واحد\\s+وأربعين\\s+سنوات|واحد\\s+واربعين\\s+سنة|واحد\\s+واربعين\\s+سنين|واحد\\s+واربعين\\s+سنوات|واحد\\s+وأربعون\\s+سنة|واحد\\s+وأربعون\\s+سنين|واحد\\s+وأربعون\\s+سنوات|واحد\\s+واربعون\\s+سنة|واحد\\s+واربعون\\s+سنين|واحد\\s+واربعون\\s+سنوات|واحدة\\s+وأربعين\\s+سنة|واحدة\\s+وأربعين\\s+سنين|واحدة\\s+وأربعين\\s+سنوات|واحدة\\s+واربعين\\s+سنة|واحدة\\s+واربعين\\s+سنين|واحدة\\s+واربعين\\s+سنوات|واحدة\\s+وأربعون\\s+سنة|واحدة\\s+وأربعون\\s+سنين|واحدة\\s+وأربعون\\s+سنوات|واحدة\\s+واربعون\\s+سنة|واحدة\\s+واربعون\\s+سنين|واحدة\\s+واربعون\\s+سنوات|أربعين\\s+سنة|أربعين\\s+سنين|أربعين\\s+سنوات|اربعين\\s+سنة|اربعين\\s+سنين|اربعين\\s+سنوات|أربعون\\s+سنة|أربعون\\s+سنين|أربعون\\s+سنوات|اربعون\\s+سنة|اربعون\\s+سنين|اربعون\\s+سنوات|تسعة\\s+وثلاثين\\s+سنة|تسعة\\s+وثلاثين\\s+سنين|تسعة\\s+وثلاثين\\s+سنوات|تسعة\\s+وتلاتين\\s+سنة|تسعة\\s+وتلاتين\\s+سنين|تسعة\\s+وتلاتين\\s+سنوات|تسعة\\s+وثلاثون\\s+سنة|تسعة\\s+وثلاثون\\s+سنين|تسعة\\s+وثلاثون\\s+سنوات|تسع\\s+وثلاثين\\s+سنة|تسع\\s+وثلاثين\\s+سنين|تسع\\s+وثلاثين\\s+سنوات|ثمانية\\s+وثلاثين\\s+سنة|ثمانية\\s+وثلاثين\\s+سنين|ثمانية\\s+وثلاثين\\s+سنوات|ثمانية\\s+وتلاتين\\s+سنة|ثمانية\\s+وتلاتين\\s+سنين|ثمانية\\s+وتلاتين\\s+سنوات|ثمانية\\s+وثلاثون\\s+سنة|ثمانية\\s+وثلاثون\\s+سنين|ثمانية\\s+وثلاثون\\s+سنوات|ثمان\\s+وثلاثين\\s+سنة|ثمان\\s+وثلاثين\\s+سنين|ثمان\\s+وثلاثين\\s+سنوات|سبعة\\s+وثلاثين\\s+سنة|سبعة\\s+وثلاثين\\s+سنين|سبعة\\s+وثلاثين\\s+سنوات|سبعة\\s+وتلاتين\\s+سنة|سبعة\\s+وتلاتين\\s+سنين|سبعة\\s+وتلاتين\\s+سنوات|سبعة\\s+وثلاثون\\s+سنة|سبعة\\s+وثلاثون\\s+سنين|سبعة\\s+وثلاثون\\s+سنوات|سبع\\s+وثلاثين\\s+سنة|سبع\\s+وثلاثين\\s+سنين|سبع\\s+وثلاثين\\s+سنوات|سبع\\s+وتلاتين\\s+سنة|سبع\\s+وتلاتين\\s+سنين|سبع\\s+وتلاتين\\s+سنوات|سبع\\s+وثلاثون\\s+سنة|سبع\\s+وثلاثون\\s+سنين|سبع\\s+وثلاثون\\s+سنوات|ستة\\s+وثلاثين\\s+سنة|ستة\\s+وثلاثين\\s+سنين|ستة\\s+وثلاثين\\s+سنوات|ستة\\s+وتلاتين\\s+سنة|ستة\\s+وتلاتين\\s+سنين|ستة\\s+وتلاتين\\s+سنوات|ستة\\s+وثلاثون\\s+سنة|ستة\\s+وثلاثون\\s+سنين|ستة\\s+وثلاثون\\s+سنوات|ست\\s+وثلاثين\\s+سنة|ست\\s+وثلاثين\\s+سنين|ست\\s+وثلاثين\\s+سنوات|ست\\s+وتلاتين\\s+سنة|ست\\s+وتلاتين\\s+سنين|ست\\s+وتلاتين\\s+سنوات|ست\\s+وثلاثون\\s+سنة|ست\\s+وثلاثون\\s+سنين|ست\\s+وثلاثون\\s+سنوات|خمسة\\s+وثلاثين\\s+سنة|خمسة\\s+وثلاثين\\s+سنين|خمسة\\s+وثلاثين\\s+سنوات|خمسة\\s+وتلاتين\\s+سنة|خمسة\\s+وتلاتين\\s+سنين|خمسة\\s+وتلاتين\\s+سنوات|خمسة\\s+وثلاثون\\s+سنة|خمسة\\s+وثلاثون\\s+سنين|خمسة\\s+وثلاثون\\s+سنوات|خمس\\s+وثلاثين\\s+سنة|خمس\\s+وثلاثين\\s+سنين|خمس\\s+وثلاثين\\s+سنوات|خمس\\s+وتلاتين\\s+سنة|خمس\\s+وتلاتين\\s+سنين|خمس\\s+وتلاتين\\s+سنوات|خمس\\s+وثلاثون\\s+سنة|خمس\\s+وثلاثون\\s+سنين|خمس\\s+وثلاثون\\s+سنوات|أربعة\\s+وثلاثين\\s+سنة|أربعة\\s+وثلاثين\\s+سنين|أربعة\\s+وثلاثين\\s+سنوات|أربعة\\s+وتلاتين\\s+سنة|أربعة\\s+وتلاتين\\s+سنين|أربعة\\s+وتلاتين\\s+سنوات|أربعة\\s+وثلاثون\\s+سنة|أربعة\\s+وثلاثون\\s+سنين|أربعة\\s+وثلاثون\\s+سنوات|اربعة\\s+وثلاثين\\s+سنة|اربعة\\s+وثلاثين\\s+سنين|اربعة\\s+وثلاثين\\s+سنوات|اربعة\\s+وتلاتين\\s+سنة|اربعة\\s+وتلاتين\\s+سنين|اربعة\\s+وتلاتين\\s+سنوات|اربعة\\s+وثلاثون\\s+سنة|اربعة\\s+وثلاثون\\s+سنين|اربعة\\s+وثلاثون\\s+سنوات|أربع\\s+وثلاثين\\s+سنة|أربع\\s+وثلاثين\\s+سنين|أربع\\s+وثلاثين\\s+سنوات|أربع\\s+وتلاتين\\s+سنة|أربع\\s+وتلاتين\\s+سنين|أربع\\s+وتلاتين\\s+سنوات|أربع\\s+وثلاثون\\s+سنة|أربع\\s+وثلاثون\\s+سنين|أربع\\s+وثلاثون\\s+سنوات|تلاتة\\s+وثلاثين\\s+سنة|تلاتة\\s+وثلاثين\\s+سنين|تلاتة\\s+وثلاثين\\s+سنوات|تلاتة\\s+وتلاتين\\s+سنة|تلاتة\\s+وتلاتين\\s+سنين|تلاتة\\s+وتلاتين\\s+سنوات|تلاتة\\s+وثلاثون\\s+سنة|تلاتة\\s+وثلاثون\\s+سنين|تلاتة\\s+وثلاثون\\s+سنوات|ثلاثة\\s+وثلاثين\\s+سنة|ثلاثة\\s+وثلاثين\\s+سنين|ثلاثة\\s+وثلاثين\\s+سنوات|ثلاثة\\s+وتلاتين\\s+سنة|ثلاثة\\s+وتلاتين\\s+سنين|ثلاثة\\s+وتلاتين\\s+سنوات|ثلاثة\\s+وثلاثون\\s+سنة|ثلاثة\\s+وثلاثون\\s+سنين|ثلاثة\\s+وثلاثون\\s+سنوات|ثلاث\\s+وثلاثين\\s+سنة|ثلاث\\s+وثلاثين\\s+سنين|ثلاث\\s+وثلاثين\\s+سنوات|ثلاث\\s+وتلاتين\\s+سنة|ثلاث\\s+وتلاتين\\s+سنين|ثلاث\\s+وتلاتين\\s+سنوات|ثلاث\\s+وثلاثون\\s+سنة|ثلاث\\s+وثلاثون\\s+سنين|ثلاث\\s+وثلاثون\\s+سنوات|تلات\\s+وثلاثين\\s+سنة|تلات\\s+وثلاثين\\s+سنين|تلات\\s+وثلاثين\\s+سنوات|تلات\\s+وتلاتين\\s+سنة|تلات\\s+وتلاتين\\s+سنين|تلات\\s+وتلاتين\\s+سنوات|تلات\\s+وثلاثون\\s+سنة|تلات\\s+وثلاثون\\s+سنين|تلات\\s+وثلاثون\\s+سنوات|اتنين\\s+وثلاثين\\s+سنة|اتنين\\s+وثلاثين\\s+سنين|اتنين\\s+وثلاثين\\s+سنوات|اثنين\\s+وثلاثين\\s+سنة|اثنين\\s+وثلاثين\\s+سنين|اثنين\\s+وثلاثين\\s+سنوات|اتنين\\s+وتلاتين\\s+سنة|اتنين\\s+وتلاتين\\s+سنين|اتنين\\s+وتلاتين\\s+سنوات|اثنان\\s+وثلاثون\\s+سنة|اثنتين\\s+وثلاثين\\s+سنة|اثنتين\\s+وثلاثين\\s+سنين|اثنتين\\s+وثلاثين\\s+سنوات|واحد\\s+وثلاثين\\s+سنة|واحد\\s+وثلاثين\\s+سنين|واحد\\s+وثلاثين\\s+سنوات|واحد\\s+وتلاتين\\s+سنة|واحد\\s+وتلاتين\\s+سنين|واحد\\s+وتلاتين\\s+سنوات|واحد\\s+وثلاثون\\s+سنة|إحدى\\s+وثلاثين\\s+سنة|إحدى\\s+وثلاثين\\s+سنين|إحدى\\s+وثلاثين\\s+سنوات|ثلاثين\\s+سنة|ثلاثين\\s+سنين|ثلاثين\\s+سنوات|تلاتين\\s+سنة|تلاتين\\s+سنين|تلاتين\\s+سنوات|ثلاثون\\s+سنة|تسعة\\s+وعشرين\\s+سنة|تسعة\\s+وعشرين\\s+سنين|تسعة\\s+وعشرين\\s+سنوات|تسع\\s+وعشرين\\s+سنة|تسعة\\s+وعشرون\\s+سنة|تمانية\\s+وعشرين\\s+سنة|تمانية\\s+وعشرين\\s+سنين|تمانية\\s+وعشرين\\s+سنوات|ثمانية\\s+وعشرين\\s+سنة|تمنية\\s+وعشرين\\s+سنة|تمان\\s+وعشرين\\s+سنة|ثمان\\s+وعشرين\\s+سنة|تمانية\\s+وعشرون\\s+سنة|سبعة\\s+وعشرين\\s+سنة|سبعة\\s+وعشرين\\s+سنين|سبعة\\s+وعشرين\\s+سنوات|سبع\\s+وعشرين\\s+سنة|سبعة\\s+وعشرون\\s+سنة|ستة\\s+وعشرين\\s+سنة|ستة\\s+وعشرين\\s+سنين|ستة\\s+وعشرين\\s+سنوات|ست\\s+وعشرين\\s+سنة|ستة\\s+وعشرون\\s+سنة|خمسة\\s+وعشرين\\s+سنة|خمسة\\s+وعشرين\\s+سنين|خمسة\\s+وعشرين\\s+سنوات|خمس\\s+وعشرين\\s+سنة|خمسة\\s+وعشرون\\s+سنة|أربعة\\s+وعشرين\\s+سنة|أربعة\\s+وعشرين\\s+سنين|أربعة\\s+وعشرين\\s+سنوات|أربع\\s+وعشرين\\s+سنة|اربعة\\s+وعشرين\\s+سنة|اربع\\s+وعشرين\\s+سنة|أربعة\\s+وعشرون\\s+سنة|تلاتة\\s+وعشرين\\s+سنة|تلاتة\\s+وعشرين\\s+سنين|تلاتة\\s+وعشرين\\s+سنوات|ثلاثة\\s+وعشرين\\s+سنة|تلات\\s+وعشرين\\s+سنة|ثلاث\\s+وعشرين\\s+سنة|تلاتة\\s+وعشرون\\s+سنة|اتنين\\s+وعشرين\\s+سنة|اتنين\\s+وعشرين\\s+سنين|اتنين\\s+وعشرين\\s+سنوات|اثنين\\s+وعشرين\\s+سنة|اثنان\\s+وعشرين\\s+سنة|اثنتين\\s+وعشرين\\s+سنة|تنين\\s+وعشرين\\s+سنة|واحد\\s+وعشرين\\s+سنة|واحد\\s+وعشرين\\s+سنين|واحد\\s+وعشرين\\s+سنوات|واحدة\\s+وعشرين\\s+سنة|إحدى\\s+وعشرين\\s+سنة|عشرين\\s+سنة|عشرين\\s+سنين|عشرين\\s+سنوات|تسعتاشر\\s+سنة|تسعتاشر\\s+سنين|تسعتاشر\\s+سنوات|تسعطاشر\\s+سنة|تسعطاشر\\s+سنين|تسعتاش\\s+سنة|تسعتاش\\s+سنين|تمنتاشر\\s+سنة|تمنتاشر\\s+سنين|تمنتاشر\\s+سنوات|تمنطاشر\\s+سنة|تمنطاشر\\s+سنين|تمنتاش\\s+سنة|تمنتاش\\s+سنين|ثمنتاشر\\s+سنة|ثمنتاشر\\s+سنين|سبعتاشر\\s+سنة|سبعتاشر\\s+سنين|سبعتاشر\\s+سنوات|سبعطاشر\\s+سنة|سبعطاشر\\s+سنين|سبعتاش\\s+سنة|سبعتاش\\s+سنين|ستاشر\\s+سنة|ستاشر\\s+سنين|ستاشر\\s+سنوات|سطاشر\\s+سنة|سطاشر\\s+سنين|ستطاشر\\s+سنة|ستطاشر\\s+سنين|ستاش\\s+سنة|ستاش\\s+سنين|خمستاشر\\s+سنة|خمستاشر\\s+سنين|خمستاشر\\s+سنوات|خمسطاشر\\s+سنة|خمسطاشر\\s+سنين|خمستاش\\s+سنة|خمستاش\\s+سنين|أربعتاشر\\s+سنة|أربعتاشر\\s+سنين|أربعتاشر\\s+سنوات|اربعتاشر\\s+سنة|اربعتاشر\\s+سنين|أربعتاش\\s+سنة|أربعتاش\\s+سنين|تلتاشر\\s+سنة|تلتاشر\\s+سنين|تلتاشر\\s+سنوات|تلاتاشر\\s+سنة|تلاتاشر\\s+سنين|تلتاش\\s+سنة|تلتاش\\s+سنين|اتناشر\\s+سنة|اتناشر\\s+سنين|اتناشر\\s+سنوات|إتناشر\\s+سنة|إتناشر\\s+سنين|إتناشر\\s+سنوات|اثناشر\\s+سنة|اثناشر\\s+سنين|اتنعشر\\s+سنة|اتنعشر\\s+سنين|حداشر\\s+سنة|حداشر\\s+سنين|حداشر\\s+سنوات|إحداشر\\s+سنة|إحداشر\\s+سنين|إحداشر\\s+سنوات|احداشر\\s+سنة|احداشر\\s+سنين|عشر\\s+سنين|عشرة\\s+سنين|عشر\\s+سنوات|عشرة\\s+سنوات|تسع\\s+سنين|تسعة\\s+سنين|تسع\\s+سنوات|تسعة\\s+سنوات|تمان\\s+سنين|تمانية\\s+سنين|ثمان\\s+سنين|ثمانية\\s+سنين|تمان\\s+سنوات|تمانية\\s+سنوات|ثمان\\s+سنوات|ثمانية\\s+سنوات|سبع\\s+سنين|سبعة\\s+سنين|سبع\\s+سنوات|سبعة\\s+سنوات|ست\\s+سنين|ستة\\s+سنين|ست\\s+سنوات|ستة\\s+سنوات|خمس\\s+سنين|خمسة\\s+سنين|خمس\\s+سنوات|خمسة\\s+سنوات|أربع\\s+سنين|اربع\\s+سنين|أربعة\\s+سنين|اربعة\\s+سنين|أربع\\s+سنوات|أربعة\\s+سنوات|تلات\\s+سنين|ثلاث\\s+سنين|تلات\\s+سنوات|ثلاث\\s+سنوات|تلاتة\\s+سنين|ثلاثة\\s+سنين|عامين\\s+وتلاتة|عامين\\s+وثلاثة|عامين\\s+وتلات|عامين\\s+وثلاث|عاماً\\s+وعامين|عاما\\s+وعامين|عام\\s+وعامين|سنةً\\s+وعاماً|سنة\\s+وعاماً|سنةً\\s+وعام|سنة\\s+وعام|شهراً\\s+وسنةً|شهرا\\s+وسنةً|شهراً\\s+وسنة|شهرا\\s+وسنة|يوماً\\s+وليلةً|يوما\\s+وليلةً|يوماً\\s+وليلة|يوما\\s+وليلة|أسبوعاً\\s+وشهراً|أسبوعا\\s+وشهراً|أسبوعاً\\s+وشهرا|أسبوعا\\s+وشهرا|صباحاً\\s+ومساءً|صباحا\\s+ومساءً|صباحاً\\s+ومساءا|صباحا\\s+ومساءا|صباحاً\\s+ومساء|صباحا\\s+ومساء|ليلاً\\s+ونهاراً|ليلا\\s+ونهاراً|ليلاً\\s+ونهارا|ليلا\\s+ونهارا|سراً\\s+وعلناً|سرا\\s+وعلناً|سراً\\s+وعلنا|سرا\\s+وعلنا|ظاهراً\\s+وباطناً|ظاهرا\\s+وباطناً|ظاهراً\\s+وباطنا|ظاهرا\\s+وباطنا|نهائياً\\s+وباتاً|نهائيا\\s+وباتاً|نهائياً\\s+وباتا|نهائيا\\s+وباتا|كلياً\\s+وجزئياً|كليا\\s+وجزئياً|كلياً\\s+وجزئيا|كليا\\s+وجزئيا|كله|بالكامل|بأكمله|جميعه|بجميعه|تماماً|تماما|بأسره|كلياً|كليا|بكليته|برمته|بأجمعه|أجمع|بكامله|قاطبة|أجمعه|عن\\s+آخره|بحذافيره|من\\s+أوله\\s+لآخره|بالتمام\\s+والكمال|من\\s+الباب\\s+للمحراب|جملة\\s+واحدة|من\\s+ساسها\\s+لراسها|من\\s+ساسه\\s+لراسه|من\\s+أساسها|من\\s+جذورها|عن\\s+بكرة\\s+أبيه|جملة\\s+وتفصيلا))(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      const PAY88='(?:دفعت|دفع|قبضت|قبض)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP88}\\s*[.؟!]*\\s*$`).test(q))
+        return reply88('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP88}\\s*[.؟!]*\\s*$`).test(q))
+        return reply88('تمام، مش هنفذ حاجة.');
+      if(named88.length===1&&q.startsWith(named88[0].name)
+        &&new RegExp(`^${PAY88}(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP88}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named88[0].name.length).trim()))
+        return reply88('تمام، مش هنفذ حاجة.');
+      if(named88.length===1
+        &&new RegExp(`^(?:قبضت|قبض|خدت|خد|استلمت|استلم)\\s+من\\s+${named88[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP88}\\s*[.؟!]*\\s*$`).test(q))
+        return reply88('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP88}\\s*(?:،|,)?\\s+(?:بعد\\s+(?:ما\\s+)?)?.+`).test(q)
+        &&new RegExp(`(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\\s|${PAY88}\\s+(?:منها\\s+|منه\\s+)?\\d+|${PAY88}\\s+\\S+\\s+\\S+\\s+\\d+`).test(q))
+        return reply88('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:${PAY88})(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP88}\\s*[.؟!]*\\s*$`).test(q))
+        return reply88('تمام، مش هنفذ حاجة.');
+      if(named88.length===1
+        &&new RegExp(`^(?:دفعت|دفع|قبضت|قبض)\\s+${named88[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP88}\\s*[.؟!]*\\s*$`).test(q))
+        return reply88('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ/سداد سددته منها (+يا بودي/
+      // بالظبط/منها سددته order/named+منها).
+      {
+        const lastPay88=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply88(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const MID88='(?:\\s+(?:بالظبط|بالضبط|يا\\s+بودي))?';
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?آخر\\s+(?:مبلغ|نشلات|نشلة|نشل|نطرات|نطرة|نطر|نتشات|نتشة|نتش|هبشات|هبشة|هبش|هبدات|هبدة|هبد|رزعات|رزعة|رزع|لطشات|لطشة|لطش|طرقات|طرقة|طرق|خبطات|خبطة|خبط|دقات|دقة|دق|نقرات|نقرة|نقر|خرمات|خرمة|خرم|ثقبات|ثقبة|ثقب|نقشات|نقشة|نقش|نحتات|نحتة|نحت|حفرات|حفرة|حفر|فحوصات|فحوص|فحص|تنقيبات|تنقيبة|تنقيب|تفتيشات|تفتيشة|تفتيش|تحقق|تحققات|تأكيد|تأكيدات|توثيق|توثيقات|تصديق|تصديقات|تتبع|تتبعات|تعقب|تعقبات|ملاحظة|ملاحظات|متابعة|متابعات|لمحة|لمحات|رقابة|رقابات|شوفة|شوفات|كشفة|كشفات|معاينة|معاينات|فحصة|فحصات|تدقيقات|تدقيقة|تدقيق|جردة|جردات|رصدة|رصدات|قيدة|قيدات|ربطة|ربطات|قفلة|قفلات|تسوية|تسويات|إمضاء|إمضاءات|امضاء|امضاءات|تأشيرة|تأشيرات|ختمة|ختمات|توثيقة|توثيقات|تصديقة|تصديقات|اعتمادة|اعتمادات|اعتماد|تسجيلة|تسجيلات|تثبيتة|تثبيتات|مراجعة|مراجعات|توريدة|توريدات|وصلة|وصلات|إرسالية|إرساليات|خصمة|خصومات|تسديدة|سداد|قبض|استلام|تحصيل|أخذ|اخذ|تسلم|وصول|مجيء|انبعاث|تحويل|توريد|تسديد|دفع|تسليم|نقل|بعثة|إرسال|شحنة|صرف|تمويل|رصد|إيداع|خصم|قيد|قطع|حجز|تجميد|توقيف|تأجيل|إلغاء|تعويض|شيل|رد)(?:\\s+(?:اتحقق\\s+لي|اتحققت|اتحققي|اتحققلي|اتحقق|اتأكد\\s+لي|اتأكدت|اتأكدي|اتأكدلي|اتأكد|اتتبع\\s+لي|اتتبعت|اتتبعي|اتتبعلي|اتتبع|اتعقب\\s+لي|اتعقبت|اتعقبي|اتعقبلي|اتعقب|اتلاحظ\\s+لي|اتلاحظت|اتلاحظي|اتلاحظلي|اتلاحظ|اتتابع\\s+لي|اتتابعت|اتتابعي|اتتابعلي|اتتابع|اتلمح\\s+لي|اتلمحت|اتلمحي|اتلمحلي|اتلمح|اتراقب\\s+لي|اتراقبت|اتراقبي|اتراقبلي|اتراقب|اتشاف\\s+لي|اتشافت|اتشافي|اتشافلي|اتشاف|اتكشف\\s+لي|اتكشفت|اتكشفي|اتكشفلي|اتكشف|اتعاين\\s+لي|اتعاينت|اتعايني|اتعاينلي|اتعاين|اتنشل\\s+لي|اتنشلت|اتنشلي|اتنشللي|اتنشل|اتنطر\\s+لي|اتنطرت|اتنطري|اتنطرلي|اتنطر|اتنتش\\s+لي|اتنتشت|اتنتشي|اتنتشلي|اتنتش|اتهبش\\s+لي|اتهبشت|اتهبشي|اتهبشلي|اتهبش|اتهبد\\s+لي|اتهبدت|اتهبدي|اتهبدلي|اتهبد|اترزع\\s+لي|اترزعت|اترزعي|اترزعلي|اترزع|اتلطش\\s+لي|اتلطشت|اتلطشي|اتلطشلي|اتلطش|اتطرق\\s+لي|اتطرقت|اتطرقي|اتطرقلي|اتطرق|اتخبط\\s+لي|اتخبطت|اتخبطي|اتخبطلي|اتخبط|اتدق\\s+لي|اتدقت|اتدقي|اتدقلي|اتدق|اتنقر\\s+لي|اتنقرت|اتنقري|اتنقرلي|اتنقر|اتخرم\\s+لي|اتخرمت|اتخرمي|اتخرملي|اتخرم|اتثقب\\s+لي|اتثقبت|اتثقبي|اتثقبلي|اتثقب|اتنقش\\s+لي|اتنقشت|اتنقشي|اتنقشلي|اتنقش|اتنحت\\s+لي|اتنحتت|اتنحتي|اتنحتلي|اتنحت|اتحفر\\s+لي|اتحفرت|اتحفري|اتحفرلي|اتحفر|اتفحص\\s+لي|اتفحصت|اتفحصي|اتفحصلي|اتفحص|اتنقب\\s+لي|اتنقبت|اتنقبي|اتنقبلي|اتنقب|اتفتش\\s+لي|اتفتشت|اتفتشي|اتفتشلي|اتفتش|اتدقق\\s+لي|اتدققت|اتدققي|اتدققلي|اتدقق|اتجرد\\s+لي|اتجردت|اتجردي|اتجردلي|اتجرد|اترصد\\s+لي|اترصدت|اترصدي|اترصدلي|اترصد|اتقيد\\s+لي|اتقيدت|اتقيدي|اتقيدلي|اتقيد|اتربط\\s+لي|اتربطت|اتربطي|اتربطلي|اتربط|اتقفل\\s+لي|اتقفلت|اتقفلي|اتقفللي|اتقفل|اتسوى\\s+لي|اتسوات|اتسوي|اتسوالي|اتسوى|اتمضى\\s+لي|اتمضات|اتمضي|اتمضالي|اتمضى|اتأشر\\s+لي|اتأشرات|اتأشري|اتأشرلي|اتأشر|اتختم\\s+لي|اتختمات|اتختمي|اتختملي|اتختم|اتوثق\\s+لي|اتوثقت|اتوثقات|اتوثقي|اتوثقلي|اتوثق|اتصدق\\s+لي|اتصدقت|اتصدقات|اتصدقي|اتصدقلي|اتصدق|اتاعتمد\\s+لي|اتاعتمدت|اتاعتمدي|اتاعتمدلي|اتاعتمد|اتعتمد\\s+لي|اتعتمدات|اتعتمدي|اتعتمدلي|اتعتمد|اتسجل\\s+لي|اتسجلات|اتسجلي|اتسجللي|اتسجل|اتثبت\\s+لي|اتثبتات|اتثبتي|اتثبتلي|اتثبت|اتراجع\\s+لي|اتراجعات|اتراجعي|اتراجعلي|اتراجع|اتورد\\s+لي|اتوردات|اتوردي|اتوصل\\s+لي|اتوصلات|اتوصلي|اتبعت\\s+لي|اتبعتات|اتبعتي|اتحول\\s+لي|اتحولات|اتحولي|اتخصم\\s+لي|اتخصمات|اتخصمي|اتسدد\\s+لي|اتسددي|اتعوض\\s+لي|اتعوضلي|اتعوضي|اتعوض|اترد\\s+لي|اتردلي|اتردي|اترد|اتشال\\s+لي|اتشاللي|اتشالي|اتشال|اتلغى\\s+لي|اتلغالي|اتلغيلي|اتلغى|اتأجللي|اتأجل|اتوقفلي|اتوقف|اتجمدلي|اتجمد|اتحجزلي|اتحجز|اتقطعلي|اتقطع|اتخصملي|اتخصم|اتقيدلي|اتقيد|اتموللي|اتمول|اترصدلي|اترصد|اتودعلي|اتودع|اتقبضلي|اتقبض|اتشحنلي|اتشحن|اتصرفلي|اتصرف|اتبعتلي|اتبعت|اترسللي|اترسل|اتنقللي|اتنقل|اتسلملي|اتسلم|اتدفعلي|اتدفع|اتسددلي|اتسدد|اتوردلي|اتورد|اتحوللي|اتحول|انبعتلي|انبعت|جالي|سددته|سدده|دفعته|دفعه|قبضته|قبضه|استلمته|استلمه|حصلته|حصله|أخدته|أخده|اخدته|اخده|تسلمته|تسلمه|وصلني|وصل))?(?:\\s+(?:منها|منه))?${MID88}(?:\\s+(?:كان|كانت))?\\s*(?:امتى|إمتى)${MID88}\\s*[؟?]?\\s*$`).test(q)
+          &&/(?:سددته|دفعته|قبضته|استلمته|حصلته|أخدته|اخدته|تسلمته|منها|سدده|دفعه|قبضه|استلمه|حصله|أخده|اخده|تسلمه|منه)/.test(q)){
+          const fem88=/منها|دفعته|سددته/.test(q); // استلمته/قبضته: ه = المبلغ, gender from منها/منه
+          const st88=fem88?pronSt88('هي'):pronSt88('هو');
+          if(!st88)return reply88('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay88(st88);
+        }
+        if(named88.length===1
+          &&new RegExp(`^(?:يا\\s+بودي\\s+)?آخر\\s+(?:مبلغ|نشلات|نشلة|نشل|نطرات|نطرة|نطر|نتشات|نتشة|نتش|هبشات|هبشة|هبش|هبدات|هبدة|هبد|رزعات|رزعة|رزع|لطشات|لطشة|لطش|طرقات|طرقة|طرق|خبطات|خبطة|خبط|دقات|دقة|دق|نقرات|نقرة|نقر|خرمات|خرمة|خرم|ثقبات|ثقبة|ثقب|نقشات|نقشة|نقش|نحتات|نحتة|نحت|حفرات|حفرة|حفر|فحوصات|فحوص|فحص|تنقيبات|تنقيبة|تنقيب|تفتيشات|تفتيشة|تفتيش|تحقق|تحققات|تأكيد|تأكيدات|توثيق|توثيقات|تصديق|تصديقات|تتبع|تتبعات|تعقب|تعقبات|ملاحظة|ملاحظات|متابعة|متابعات|لمحة|لمحات|رقابة|رقابات|شوفة|شوفات|كشفة|كشفات|معاينة|معاينات|فحصة|فحصات|تدقيقات|تدقيقة|تدقيق|جردة|جردات|رصدة|رصدات|قيدة|قيدات|ربطة|ربطات|قفلة|قفلات|تسوية|تسويات|إمضاء|إمضاءات|امضاء|امضاءات|تأشيرة|تأشيرات|ختمة|ختمات|توثيقة|توثيقات|تصديقة|تصديقات|اعتمادة|اعتمادات|اعتماد|تسجيلة|تسجيلات|تثبيتة|تثبيتات|مراجعة|مراجعات|توريدة|توريدات|وصلة|وصلات|إرسالية|إرساليات|خصمة|خصومات|تسديدة|سداد|قبض|استلام|تحصيل|أخذ|اخذ|تسلم|وصول|مجيء|انبعاث|تحويل|توريد|تسديد|دفع|تسليم|نقل|بعثة|إرسال|شحنة|صرف|تمويل|رصد|إيداع|خصم|قيد|قطع|حجز|تجميد|توقيف|تأجيل|إلغاء|تعويض|شيل|رد)\\s+(?:اتحقق\\s+لي|اتحققت|اتحققي|اتحققلي|اتحقق|اتأكد\\s+لي|اتأكدت|اتأكدي|اتأكدلي|اتأكد|اتتبع\\s+لي|اتتبعت|اتتبعي|اتتبعلي|اتتبع|اتعقب\\s+لي|اتعقبت|اتعقبي|اتعقبلي|اتعقب|اتلاحظ\\s+لي|اتلاحظت|اتلاحظي|اتلاحظلي|اتلاحظ|اتتابع\\s+لي|اتتابعت|اتتابعي|اتتابعلي|اتتابع|اتلمح\\s+لي|اتلمحت|اتلمحي|اتلمحلي|اتلمح|اتراقب\\s+لي|اتراقبت|اتراقبي|اتراقبلي|اتراقب|اتشاف\\s+لي|اتشافت|اتشافي|اتشافلي|اتشاف|اتكشف\\s+لي|اتكشفت|اتكشفي|اتكشفلي|اتكشف|اتعاين\\s+لي|اتعاينت|اتعايني|اتعاينلي|اتعاين|اتنشل\\s+لي|اتنشلت|اتنشلي|اتنشللي|اتنشل|اتنطر\\s+لي|اتنطرت|اتنطري|اتنطرلي|اتنطر|اتنتش\\s+لي|اتنتشت|اتنتشي|اتنتشلي|اتنتش|اتهبش\\s+لي|اتهبشت|اتهبشي|اتهبشلي|اتهبش|اتهبد\\s+لي|اتهبدت|اتهبدي|اتهبدلي|اتهبد|اترزع\\s+لي|اترزعت|اترزعي|اترزعلي|اترزع|اتلطش\\s+لي|اتلطشت|اتلطشي|اتلطشلي|اتلطش|اتطرق\\s+لي|اتطرقت|اتطرقي|اتطرقلي|اتطرق|اتخبط\\s+لي|اتخبطت|اتخبطي|اتخبطلي|اتخبط|اتدق\\s+لي|اتدقت|اتدقي|اتدقلي|اتدق|اتنقر\\s+لي|اتنقرت|اتنقري|اتنقرلي|اتنقر|اتخرم\\s+لي|اتخرمت|اتخرمي|اتخرملي|اتخرم|اتثقب\\s+لي|اتثقبت|اتثقبي|اتثقبلي|اتثقب|اتنقش\\s+لي|اتنقشت|اتنقشي|اتنقشلي|اتنقش|اتنحت\\s+لي|اتنحتت|اتنحتي|اتنحتلي|اتنحت|اتحفر\\s+لي|اتحفرت|اتحفري|اتحفرلي|اتحفر|اتفحص\\s+لي|اتفحصت|اتفحصي|اتفحصلي|اتفحص|اتنقب\\s+لي|اتنقبت|اتنقبي|اتنقبلي|اتنقب|اتفتش\\s+لي|اتفتشت|اتفتشي|اتفتشلي|اتفتش|اتدقق\\s+لي|اتدققت|اتدققي|اتدققلي|اتدقق|اتجرد\\s+لي|اتجردت|اتجردي|اتجردلي|اتجرد|اترصد\\s+لي|اترصدت|اترصدي|اترصدلي|اترصد|اتقيد\\s+لي|اتقيدت|اتقيدي|اتقيدلي|اتقيد|اتربط\\s+لي|اتربطت|اتربطي|اتربطلي|اتربط|اتقفل\\s+لي|اتقفلت|اتقفلي|اتقفللي|اتقفل|اتسوى\\s+لي|اتسوات|اتسوي|اتسوالي|اتسوى|اتمضى\\s+لي|اتمضات|اتمضي|اتمضالي|اتمضى|اتأشر\\s+لي|اتأشرات|اتأشري|اتأشرلي|اتأشر|اتختم\\s+لي|اتختمات|اتختمي|اتختملي|اتختم|اتوثق\\s+لي|اتوثقت|اتوثقات|اتوثقي|اتوثقلي|اتوثق|اتصدق\\s+لي|اتصدقت|اتصدقات|اتصدقي|اتصدقلي|اتصدق|اتاعتمد\\s+لي|اتاعتمدت|اتاعتمدي|اتاعتمدلي|اتاعتمد|اتعتمد\\s+لي|اتعتمدات|اتعتمدي|اتعتمدلي|اتعتمد|اتسجل\\s+لي|اتسجلات|اتسجلي|اتسجللي|اتسجل|اتثبت\\s+لي|اتثبتات|اتثبتي|اتثبتلي|اتثبت|اتراجع\\s+لي|اتراجعات|اتراجعي|اتراجعلي|اتراجع|اتورد\\s+لي|اتوردات|اتوردي|اتوصل\\s+لي|اتوصلات|اتوصلي|اتبعت\\s+لي|اتبعتات|اتبعتي|اتحول\\s+لي|اتحولات|اتحولي|اتخصم\\s+لي|اتخصمات|اتخصمي|اتسدد\\s+لي|اتسددي|اتعوض\\s+لي|اتعوضلي|اتعوضي|اتعوض|اترد\\s+لي|اتردلي|اتردي|اترد|اتشال\\s+لي|اتشاللي|اتشالي|اتشال|اتلغى\\s+لي|اتلغالي|اتلغيلي|اتلغى|اتأجللي|اتأجل|اتوقفلي|اتوقف|اتجمدلي|اتجمد|اتحجزلي|اتحجز|اتقطعلي|اتقطع|اتخصملي|اتخصم|اتقيدلي|اتقيد|اتموللي|اتمول|اترصدلي|اترصد|اتودعلي|اتودع|اتقبضلي|اتقبض|اتشحنلي|اتشحن|اتصرفلي|اتصرف|اتبعتلي|اتبعت|اترسللي|اترسل|اتنقللي|اتنقل|اتسلملي|اتسلم|اتدفعلي|اتدفع|اتسددلي|اتسدد|اتوردلي|اتورد|اتحوللي|اتحول|انبعتلي|انبعت|جالي|سددته|سدده|دفعته|دفعه|قبضته|قبضه|استلمته|استلمه|حصلته|حصله|أخدته|أخده|اخدته|اخده|تسلمته|تسلمه|وصلني|وصل)\\s+${named88[0].name}(?:\\s+(?:منها|منه))?${MID88}(?:\\s+(?:كان|كانت))?\\s*(?:امتى|إمتى)${MID88}\\s*[؟?]?\\s*$`).test(q))
+          return lastPay88(named88[0]);
+        if(named88.length===1&&new RegExp(`^(?:يا\\s+بودي\\s+)?(?:وصلني|استلمت|قبضت)\\s+من\\s+${named88[0].name}\\s+آخر\\s+مرة\\s+(?:امتى|إمتى)\\s*[؟?]?\\s*$`).test(q))return lastPay88(named88[0]);
+        const WHEN88='(?:امتى|إمتى)';
+        const TAIL88='(?:\\s+(?:يا\\s+بودي|بالظبط|بالضبط))?\\s*[؟?]?\\s*$';
+        const pm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)(?:\\s+(?:منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN88}\\s+آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله))?)|${WHEN88}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله))?)|آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)(?:\\s+(?:كان|كانت))?\\s*${WHEN88})${TAIL88}`));
+        if(pm){
+          const fem=/دفعته|سددته|منها/.test(q), masc=/دفعه(?!ا)|سدده(?!ا)|قبضه(?!ا)|استلمه(?!ا)|حصله(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|سددته|قبضته|استلمته|حصلته|منها/g,''));
+          const st=fem?pronSt88('هي'):masc?pronSt88('هو')
+            :(pronSt88('هي')||pronSt88('هو'));
+          if(!st)return reply88('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay88(st);
+        }
+        if(named88.length===1){
+          const nm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)\\s+(.+?)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض|تحصيل)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه|حصلته|حصله)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN88}(?:\\s+(?:كان|كانت))?)${TAIL88}`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named88[0].name)return lastPay88(named88[0]);
+        }
+      }
+      if(named88.length===1){
+        const st=named88[0];
+        const excAbs88=q.match(new RegExp(`^(?:${WHO88}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT88}|(?:حضروا|حضرن)\\s+${EVENT88})\\s+${EXC88}\\s+(.+)$`));
+        if(excAbs88&&excAbs88[1].trim()===st.name){
+          const r=recur88(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres88=q.match(new RegExp(`^(?:${WHO88}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT88}|${WHO88}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT88}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT88}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT88})\\s+${EXC88}\\s+(.+)$`));
+        if(excPres88&&excPres88[1].trim()===st.name){
+          const r=recur88(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc88=q.match(new RegExp(`^${WHO88}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:الأنشطة\\s+الرقصية|أنشطة\\s+المعسكر\\s+الرقصي|أنشطة\\s+المخيم\\s+الرقصي|أنشطة\\s+رقصية|الأنشطة\\s+الغنائية|أنشطة\\s+المعسكر\\s+الغنائي|أنشطة\\s+المخيم\\s+الغنائي|أنشطة\\s+غنائية|الأنشطة\\s+المسرحية|أنشطة\\s+المعسكر\\s+المسرحي|أنشطة\\s+المخيم\\s+المسرحي|أنشطة\\s+مسرحية|الأنشطة\\s+السينمائية|أنشطة\\s+المعسكر\\s+السينمائي|أنشطة\\s+المخيم\\s+السينمائي|أنشطة\\s+سينمائية|الأنشطة\\s+الحرفية|أنشطة\\s+المعسكر\\s+الحرفي|أنشطة\\s+المخيم\\s+الحرفي|أنشطة\\s+حرفية|الأنشطة\\s+اليدوية|أنشطة\\s+المعسكر\\s+اليدوي|أنشطة\\s+المخيم\\s+اليدوي|أنشطة\\s+يدوية|الأنشطة\\s+الطبيعية|أنشطة\\s+المعسكر\\s+الطبيعي|أنشطة\\s+المخيم\\s+الطبيعي|أنشطة\\s+طبيعية|الأنشطة\\s+التقليدية|أنشطة\\s+المعسكر\\s+التقليدي|أنشطة\\s+المخيم\\s+التقليدي|أنشطة\\s+تقليدية|الأنشطة\\s+العصرية|أنشطة\\s+المعسكر\\s+العصري|أنشطة\\s+المخيم\\s+العصري|أنشطة\\s+عصرية|الأنشطة\\s+الحديثة|أنشطة\\s+المعسكر\\s+الحديث|أنشطة\\s+المخيم\\s+الحديث|أنشطة\\s+حديثة|الأنشطة\\s+القديمة|أنشطة\\s+المعسكر\\s+القديم|أنشطة\\s+المخيم\\s+القديم|أنشطة\\s+قديمة|الأنشطة\\s+الجديدة|أنشطة\\s+المعسكر\\s+الجديد|أنشطة\\s+المخيم\\s+الجديد|أنشطة\\s+جديدة|الأنشطة\\s+المغامراتية|أنشطة\\s+المغامرة|الأنشطة\\s+الخيالية|أنشطة\\s+الخيال|الأنشطة\\s+الأسطورية|أنشطة\\s+الأسطورة|الأنشطة\\s+الحكائية|أنشطة\\s+الحكاية|الأنشطة\\s+القصصية|أنشطة\\s+القص|الأنشطة\\s+السردية|أنشطة\\s+السرد|الأنشطة\\s+الإلقائية|أنشطة\\s+الإلقاء|الأنشطة\\s+الخطابية|أنشطة\\s+الخطابة|الأنشطة\\s+المناظرية|أنشطة\\s+المناظرة|الأنشطة\\s+الجدلية|أنشطة\\s+الجدل|الأنشطة\\s+النقاشية|أنشطة\\s+النقاش|الأنشطة\\s+الحوارية|أنشطة\\s+الحوار|الأنشطة\\s+التخاطبية|أنشطة\\s+التخاطب|الأنشطة\\s+التواصلية|أنشطة\\s+التواصل|الأنشطة\\s+التلاقية|أنشطة\\s+التلاقي|الأنشطة\\s+التعارفية|أنشطة\\s+التعارف|الأنشطة\\s+التعريفية|الأنشطة\\s+الاستعدادية|الأنشطة\\s+التهيئية|الأنشطة\\s+التأسيسية|الأنشطة\\s+الإعدادية|الأنشطة\\s+التجهيزية|الأنشطة\\s+التحضيرية|الأنشطة\\s+التمهيدية|الأنشطة\\s+التشجيعية|الأنشطة\\s+التحفيزية|الأنشطة\\s+التشاركية|الأنشطة\\s+التفاعلية|الأنشطة\\s+الاستكشافية|الأنشطة\\s+التطويرية|الأنشطة\\s+التدريبية|الأنشطة\\s+التأهيلية|الأنشطة\\s+التوجيهية|الأنشطة\\s+الإرشادية|الأنشطة\\s+القيادية|الأنشطة\\s+التطوعية|الأنشطة\\s+السياحية|الأنشطة\\s+الترفيهية|الأنشطة\\s+الكشفية|الأنشطة\\s+الإبداعية|الأنشطة\\s+التربوية|الأنشطة\\s+التعليمية|الأنشطة\\s+الطبية|الأنشطة\\s+القانونية|الأنشطة\\s+الإدارية|الأنشطة\\s+المالية|الأنشطة\\s+التجارية|الأنشطة\\s+الصناعية|الأنشطة\\s+الزراعية|الأنشطة\\s+الصحية|الأنشطة\\s+البيئية|الأنشطة\\s+العلمية|الأنشطة\\s+الأدبية|الأنشطة\\s+الثقافية|الأنشطة\\s+الاجتماعية|الأنشطة\\s+الذهنية|الأنشطة\\s+البدنية|الأنشطة\\s+الحركية|الأنشطة\\s+التمثيلية|الأنشطة\\s+الراقصة|الأنشطة\\s+الغنائية|الأنشطة\\s+المسرحية|الأنشطة\\s+الموسيقية|الأنشطة\\s+الفنية|الأنشطة\\s+الرياضية|الأنشطة\\s+الثقافية|الأنشطة\\s+الإضافية|الأنشطة\\s+المنزلية|الأنشطة\\s+الصفية|الواجبات|التدريبات|الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC88}\\s+(.+)$`));
+        if(hwExc88&&hwExc88[1].trim()===st.name)return hwCard88(st,false);
+        const hwOnly88=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:الأنشطة\\s+الرقصية|أنشطة\\s+المعسكر\\s+الرقصي|أنشطة\\s+المخيم\\s+الرقصي|أنشطة\\s+رقصية|الأنشطة\\s+الغنائية|أنشطة\\s+المعسكر\\s+الغنائي|أنشطة\\s+المخيم\\s+الغنائي|أنشطة\\s+غنائية|الأنشطة\\s+المسرحية|أنشطة\\s+المعسكر\\s+المسرحي|أنشطة\\s+المخيم\\s+المسرحي|أنشطة\\s+مسرحية|الأنشطة\\s+السينمائية|أنشطة\\s+المعسكر\\s+السينمائي|أنشطة\\s+المخيم\\s+السينمائي|أنشطة\\s+سينمائية|الأنشطة\\s+الحرفية|أنشطة\\s+المعسكر\\s+الحرفي|أنشطة\\s+المخيم\\s+الحرفي|أنشطة\\s+حرفية|الأنشطة\\s+اليدوية|أنشطة\\s+المعسكر\\s+اليدوي|أنشطة\\s+المخيم\\s+اليدوي|أنشطة\\s+يدوية|الأنشطة\\s+الطبيعية|أنشطة\\s+المعسكر\\s+الطبيعي|أنشطة\\s+المخيم\\s+الطبيعي|أنشطة\\s+طبيعية|الأنشطة\\s+التقليدية|أنشطة\\s+المعسكر\\s+التقليدي|أنشطة\\s+المخيم\\s+التقليدي|أنشطة\\s+تقليدية|الأنشطة\\s+العصرية|أنشطة\\s+المعسكر\\s+العصري|أنشطة\\s+المخيم\\s+العصري|أنشطة\\s+عصرية|الأنشطة\\s+الحديثة|أنشطة\\s+المعسكر\\s+الحديث|أنشطة\\s+المخيم\\s+الحديث|أنشطة\\s+حديثة|الأنشطة\\s+القديمة|أنشطة\\s+المعسكر\\s+القديم|أنشطة\\s+المخيم\\s+القديم|أنشطة\\s+قديمة|الأنشطة\\s+الجديدة|أنشطة\\s+المعسكر\\s+الجديد|أنشطة\\s+المخيم\\s+الجديد|أنشطة\\s+جديدة|الأنشطة\\s+المغامراتية|أنشطة\\s+المغامرة|الأنشطة\\s+الخيالية|أنشطة\\s+الخيال|الأنشطة\\s+الأسطورية|أنشطة\\s+الأسطورة|الأنشطة\\s+الحكائية|أنشطة\\s+الحكاية|الأنشطة\\s+القصصية|أنشطة\\s+القص|الأنشطة\\s+السردية|أنشطة\\s+السرد|الأنشطة\\s+الإلقائية|أنشطة\\s+الإلقاء|الأنشطة\\s+الخطابية|أنشطة\\s+الخطابة|الأنشطة\\s+المناظرية|أنشطة\\s+المناظرة|الأنشطة\\s+الجدلية|أنشطة\\s+الجدل|الأنشطة\\s+النقاشية|أنشطة\\s+النقاش|الأنشطة\\s+الحوارية|أنشطة\\s+الحوار|الأنشطة\\s+التخاطبية|أنشطة\\s+التخاطب|الأنشطة\\s+التواصلية|أنشطة\\s+التواصل|الأنشطة\\s+التلاقية|أنشطة\\s+التلاقي|الأنشطة\\s+التعارفية|أنشطة\\s+التعارف|الأنشطة\\s+التعريفية|الأنشطة\\s+الاستعدادية|الأنشطة\\s+التهيئية|الأنشطة\\s+التأسيسية|الأنشطة\\s+الإعدادية|الأنشطة\\s+التجهيزية|الأنشطة\\s+التحضيرية|الأنشطة\\s+التمهيدية|الأنشطة\\s+التشجيعية|الأنشطة\\s+التحفيزية|الأنشطة\\s+التشاركية|الأنشطة\\s+التفاعلية|الأنشطة\\s+الاستكشافية|الأنشطة\\s+التطويرية|الأنشطة\\s+التدريبية|الأنشطة\\s+التأهيلية|الأنشطة\\s+التوجيهية|الأنشطة\\s+الإرشادية|الأنشطة\\s+القيادية|الأنشطة\\s+التطوعية|الأنشطة\\s+السياحية|الأنشطة\\s+الترفيهية|الأنشطة\\s+الكشفية|الأنشطة\\s+الإبداعية|الأنشطة\\s+التربوية|الأنشطة\\s+التعليمية|الأنشطة\\s+الطبية|الأنشطة\\s+القانونية|الأنشطة\\s+الإدارية|الأنشطة\\s+المالية|الأنشطة\\s+التجارية|الأنشطة\\s+الصناعية|الأنشطة\\s+الزراعية|الأنشطة\\s+الصحية|الأنشطة\\s+البيئية|الأنشطة\\s+العلمية|الأنشطة\\s+الأدبية|الأنشطة\\s+الثقافية|الأنشطة\\s+الاجتماعية|الأنشطة\\s+الذهنية|الأنشطة\\s+البدنية|الأنشطة\\s+الحركية|الأنشطة\\s+التمثيلية|الأنشطة\\s+الراقصة|الأنشطة\\s+الغنائية|الأنشطة\\s+المسرحية|الأنشطة\\s+الموسيقية|الأنشطة\\s+الفنية|الأنشطة\\s+الرياضية|الأنشطة\\s+الثقافية|الأنشطة\\s+الإضافية|الأنشطة\\s+المنزلية|الأنشطة\\s+الصفية|الواجبات|التدريبات|الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC88}\\s+(.+)$`));
+        if(hwOnly88&&hwOnly88[1].trim()===st.name)return hwCard88(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL88}\\s+${CORR88}\\s+${VAL88}(?:\\s+في\\s+${KIND88})?\\s*$`));
+          if(gc)return gradeCard88(st,val88(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND88}\\s+${VAL88}\\s+${CORR88}\\s+${VAL88}\\s*$`));
+          if(gc)return gradeCard88(st,val88(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND88}\\s+${VAL88}\\s*$`));
+          if(gc)return gradeCard88(st,val88(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND88}\\s+${VAL88}\\s*$`));
+          if(gc)return gradeCard88(st,val88(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ88}${SUF88}\\s*$`).test(rest))
+            return hwCard88(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ88}${SUF88}\\s*$`).test(rest))
+            return hwCard88(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON88}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt88(st,nextLesson88(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR88='(ستة\\s+وثمانين|ست\\s+وثمانين|ستة\\s+وثمانون|ست\\s+وثمانون|خمسة\\s+وثمانين|خمس\\s+وثمانين|خمسة\\s+وثمانون|خمس\\s+وثمانون|أربعة\\s+وثمانين|اربعة\\s+وثمانين|أربع\\s+وثمانين|أربعة\\s+وثمانون|اربعة\\s+وثمانون|أربع\\s+وثمانون|تلاتة\\s+وثمانين|ثلاثة\\s+وثمانين|ثلاث\\s+وثمانين|تلاتة\\s+وثمانون|ثلاثة\\s+وثمانون|ثلاث\\s+وثمانون|اتنين\\s+وثمانين|اثنين\\s+وثمانين|اثنتين\\s+وثمانين|اتنين\\s+وثمانون|اثنين\\s+وثمانون|اثنتين\\s+وثمانون|واحد\\s+وثمانين|واحدة\\s+وثمانين|واحد\\s+وثمانون|واحدة\\s+وثمانون|عشرة\\s+وثمانين|عشر\\s+وثمانين|عشرة\\s+وثمانون|عشر\\s+وثمانون|تسعة\\s+وسبعين|تسع\\s+وسبعين|تسعة\\s+وسبعون|تسع\\s+وسبعون|ثمانية\\s+وسبعين|ثمانية\\s+وسبعون|تمانية\\s+وسبعين|تمانية\\s+وسبعون|تمنية\\s+وسبعين|تمنية\\s+وسبعون|ثمان\\s+وسبعين|ثمان\\s+وسبعون|تمان\\s+وسبعين|تمان\\s+وسبعون|سبعة\\s+وسبعين|سبع\\s+وسبعين|سبعة\\s+وسبعون|سبع\\s+وسبعون|ستة\\s+وسبعين|ست\\s+وسبعين|ستة\\s+وسبعون|ست\\s+وسبعون|خمسة\\s+وسبعين|خمس\\s+وسبعين|خمسة\\s+وسبعون|خمس\\s+وسبعون|أربعة\\s+وسبعين|اربعة\\s+وسبعين|أربع\\s+وسبعين|أربعة\\s+وسبعون|اربعة\\s+وسبعون|أربع\\s+وسبعون|تلاتة\\s+وسبعين|ثلاثة\\s+وسبعين|ثلاث\\s+وسبعين|تلاتة\\s+وسبعون|ثلاثة\\s+وسبعون|ثلاث\\s+وسبعون|اتنين\\s+وسبعين|اثنين\\s+وسبعين|اثنتين\\s+وسبعين|اتنين\\s+وسبعون|اثنين\\s+وسبعون|اثنتين\\s+وسبعون|واحد\\s+وسبعين|واحدة\\s+وسبعين|واحد\\s+وسبعون|واحدة\\s+وسبعون|سبعين|سبعون|تسعة\\s+وستين|تسعة\\s+وستون|تسع\\s+وستين|تسع\\s+وستون|تمانية\\s+وستين|تمانية\\s+وستون|تمنية\\s+وستين|ثمانية\\s+وستين|سبعة\\s+وستين|سبعة\\s+وستون|سبع\\s+وستين|ستة\\s+وستين|ستة\\s+وستون|ست\\s+وستين|خمسة\\s+وستين|خمسة\\s+وستون|خمس\\s+وستين|أربعة\\s+وستين|اربعة\\s+وستين|أربعة\\s+وستون|اربعة\\s+وستون|أربع\\s+وستين|تلاتة\\s+وستين|ثلاثة\\s+وستين|تلاتة\\s+وستون|ثلاثة\\s+وستون|اتنين\\s+وستين|اثنين\\s+وستين|اتنين\\s+وستون|اثنين\\s+وستون|واحد\\s+وستين|واحدة\\s+وستين|واحد\\s+وستون|واحدة\\s+وستون|تسعة\\s+وأربعين|تسعة\\s+واربعين|تسعة\\s+وأربعون|تسع\\s+وأربعين|تمانية\\s+وأربعين|تمانية\\s+واربعين|تمانية\\s+وأربعون|تمن\\s+وأربعين|سبعة\\s+وأربعين|سبعة\\s+واربعين|سبعة\\s+وأربعون|سبع\\s+وأربعين|ستة\\s+وأربعين|ستة\\s+واربعين|ستة\\s+وأربعون|ست\\s+وأربعين|خمسة\\s+وأربعين|خمسة\\s+واربعين|خمسة\\s+وأربعون|خمس\\s+وأربعين|أربعة\\s+وأربعين|اربعة\\s+وأربعين|أربعة\\s+وأربعون|أربعة\\s+واربعين|تلاتة\\s+وأربعين|ثلاثة\\s+وأربعين|تلاتة\\s+وأربعون|تلاتة\\s+واربعين|اتنين\\s+وأربعين|اثنين\\s+وأربعين|اتنين\\s+وأربعون|اتنين\\s+واربعين|واحد\\s+وأربعين|واحدة\\s+وأربعين|واحد\\s+وأربعون|واحد\\s+واربعين|ستين|ستون|خمسين|خمسون|أربعين|اربعين|أربعون|تسعة\\s+وتلاتين|تسع\\s+وتلاتين|تسعة\\s+وثلاثين|تسعة\\s+وثلاثون|تمانية\\s+وتلاتين|تمنية\\s+وتلاتين|ثمانية\\s+وتلاتين|تمانية\\s+وثلاثين|تمانية\\s+وثلاثون|سبعة\\s+وتلاتين|سبع\\s+وتلاتين|سبعة\\s+وثلاثين|سبعة\\s+وثلاثون|ستة\\s+وتلاتين|ست\\s+وتلاتين|ستة\\s+وثلاثين|ستة\\s+وثلاثون|خمسة\\s+وتلاتين|خمس\\s+وتلاتين|خمسة\\s+وثلاثين|خمسة\\s+وثلاثون|أربعة\\s+وتلاتين|اربعة\\s+وتلاتين|أربعة\\s+وثلاثين|أربعة\\s+وثلاثون|تلاتة\\s+وتلاتين|ثلاثة\\s+وتلاتين|تلاتة\\s+وثلاثين|ثلاثة\\s+وثلاثين|اتنين\\s+وتلاتين|اثنين\\s+وتلاتين|اتنين\\s+وثلاثين|اثنان\\s+وتلاتين|واحد\\s+وتلاتين|واحد\\s+وثلاثين|واحدة\\s+وتلاتين|واحدة\\s+وثلاثين|تلاتين|ثلاثين|تسعة\\s+وعشرين|تسعة\\s+وعشرون|تسع\\s+وعشرين|تسع\\s+وعشرون|تمانية\\s+وعشرين|تمانية\\s+وعشرون|ثمانية\\s+وعشرين|ثمانية\\s+وعشرون|تمنية\\s+وعشرين|تمن\\s+وعشرين|سبعة\\s+وعشرين|سبعة\\s+وعشرون|سبع\\s+وعشرين|سبع\\s+وعشرون|ستة\\s+وعشرين|ستة\\s+وعشرون|ست\\s+وعشرين|ست\\s+وعشرون|خمسة\\s+وعشرين|خمسة\\s+وعشرون|خمس\\s+وعشرين|خمس\\s+وعشرون|أربعة\\s+وعشرين|اربعة\\s+وعشرين|أربعة\\s+وعشرون|اربعة\\s+وعشرون|تلاتة\\s+وعشرين|ثلاثة\\s+وعشرين|تلاتة\\s+وعشرون|ثلاثة\\s+وعشرون|اتنين\\s+وعشرين|اثنين\\s+وعشرين|اتنين\\s+وعشرون|اثنان\\s+وعشرون|واحد\\s+وعشرين|واحدة\\s+وعشرين|\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|عشر|حداشر|حداش|احداشر|إحداشر|اتناشر|اتناش|اثناشر|اتنعشر|تلتاشر|تلتاش|تلاتاشر|أربعتاشر|أربعتاش|اربعتاشر|اربعتاش|خمستاشر|خمستاش|خمسطاشر|خمسطاش|ستاشر|ستاش|سطاشر|ستطاشر|سبعتاشر|سبعتاش|سبعطاشر|سبعطاش|تمنتاشر|تمنتاش|ثمنتاشر|ثمنتاش|تسعتاشر|تسعتاش|تسعطاشر|تسعطاش|عشرين)';
+          const hc=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR88}\\s+${CORR88}\\s+${HOUR88}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الظهر|الضهر|ضهراً|ضهرا|بعد\\s+الظهر|بعد\\s+الضهر|بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق|قبل\\s+المغرب)(?:\\s+يا\\s+بودي)?\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD88[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق|بعد\s+الشروق|قبل\s+الظهر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h>12?h%12:h+12);
+            const r=recur88(`ضيف حصة ل${st.name} ${isoPlus88(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل العشا/بعد المغرب/
+          // ظهراً/الظهر (ضيف/يا بودي forms; plain حصة
+          // لX بكرة already correct neighbor).
+          const UNIT88:Record<string,number>={'واحد':1,'أربع':4,'خمس':5,'اتنين':2,'اثنين':2,'اثنتين':2,'تلاتة':3,'ثلاثة':3,'ثلاث':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'سبع':7,'تمانية':8,
+            'تمنية':8,'تمن':8,'ثمانية':8,'تسعة':9,'تسع':9};
+          const TENS88:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|خمس|تلاتة|ثلاثة|ثلاث|أربعة|اربعة|أربع|ستة|ست|سبعة|سبع|تمانية|تمنية|تمن|تسعة|تسع|اتنين|اثنين|اثنتين)\s+و/g,'و $1 و');
+          const PER88='(الصبح|صباحا|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+العصر|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|بالليل|المغرب|العشا|العشاء|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR88}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|اثنين|اثنتين|تلاتة|ثلاثة|ثلاث|أربعة|اربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|تمانية|تمنية|تمن|ثمانية|تسعة|تسع)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER88}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const td=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR88}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER88}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD88[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS88[tm[5]]+(tm[4]?UNIT88[tm[4]]:0)
+              :Number(td![4]));
+            const per88=tm?tm[6]:td![5];
+            const baseH=/قبل\s+العصر/.test(per88)?(h>=7&&h<12?h:h>12?h%12:h+12):/الصبح|صباحا/.test(per88)?h%12:(h>12?(/ظهر|ضهر|العصر/.test(per88)?h:h%12):h===12?(/ظهر|ضهر|العصر/.test(per88)?12:0):per88==='بالليل'&&h>=1&&h<=4?h:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur88(`ضيف حصة ل${st.name} ${isoPlus88(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw88=(g:string,done:any)=>{
+          const st=pronSt88(g);
+          if(!st)return reply88('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard88(st,done);
+        };
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت)\\s+${HWOBJ88}${SUF88}\\s*$`).test(q))
+          return pronHw88('هي',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ88}${SUF88}\\s*$`).test(q))
+          return pronHw88('هو',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش)\\s+${HWOBJ88}${SUF88}\\s*$`).test(q))return pronHw88('هي',false);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ88}${SUF88}\\s*$`).test(q))return pronHw88('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON88}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt88(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply88('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt88(st,nextLesson88(st),'جاية');
+        }
+        // Pronoun compound time: حصة ليها/ليه بكرة
+        // واحدة وخمسة وثلاثين ظهراً (was 01:05).
+        const HOUR88P='(ستة\\s+وثمانين|ست\\s+وثمانين|ستة\\s+وثمانون|ست\\s+وثمانون|خمسة\\s+وثمانين|خمس\\s+وثمانين|خمسة\\s+وثمانون|خمس\\s+وثمانون|أربعة\\s+وثمانين|اربعة\\s+وثمانين|أربع\\s+وثمانين|أربعة\\s+وثمانون|اربعة\\s+وثمانون|أربع\\s+وثمانون|تلاتة\\s+وثمانين|ثلاثة\\s+وثمانين|ثلاث\\s+وثمانين|تلاتة\\s+وثمانون|ثلاثة\\s+وثمانون|ثلاث\\s+وثمانون|اتنين\\s+وثمانين|اثنين\\s+وثمانين|اثنتين\\s+وثمانين|اتنين\\s+وثمانون|اثنين\\s+وثمانون|اثنتين\\s+وثمانون|واحد\\s+وثمانين|واحدة\\s+وثمانين|واحد\\s+وثمانون|واحدة\\s+وثمانون|عشرة\\s+وثمانين|عشر\\s+وثمانين|عشرة\\s+وثمانون|عشر\\s+وثمانون|تسعة\\s+وسبعين|تسع\\s+وسبعين|تسعة\\s+وسبعون|تسع\\s+وسبعون|ثمانية\\s+وسبعين|ثمانية\\s+وسبعون|تمانية\\s+وسبعين|تمانية\\s+وسبعون|تمنية\\s+وسبعين|تمنية\\s+وسبعون|ثمان\\s+وسبعين|ثمان\\s+وسبعون|تمان\\s+وسبعين|تمان\\s+وسبعون|سبعة\\s+وسبعين|سبع\\s+وسبعين|سبعة\\s+وسبعون|سبع\\s+وسبعون|ستة\\s+وسبعين|ست\\s+وسبعين|ستة\\s+وسبعون|ست\\s+وسبعون|خمسة\\s+وسبعين|خمس\\s+وسبعين|خمسة\\s+وسبعون|خمس\\s+وسبعون|أربعة\\s+وسبعين|اربعة\\s+وسبعين|أربع\\s+وسبعين|أربعة\\s+وسبعون|اربعة\\s+وسبعون|أربع\\s+وسبعون|تلاتة\\s+وسبعين|ثلاثة\\s+وسبعين|ثلاث\\s+وسبعين|تلاتة\\s+وسبعون|ثلاثة\\s+وسبعون|ثلاث\\s+وسبعون|اتنين\\s+وسبعين|اثنين\\s+وسبعين|اثنتين\\s+وسبعين|اتنين\\s+وسبعون|اثنين\\s+وسبعون|اثنتين\\s+وسبعون|واحد\\s+وسبعين|واحدة\\s+وسبعين|واحد\\s+وسبعون|واحدة\\s+وسبعون|سبعين|سبعون|تسعة\\s+وستين|تسعة\\s+وستون|تسع\\s+وستين|تسع\\s+وستون|تمانية\\s+وستين|تمانية\\s+وستون|تمنية\\s+وستين|ثمانية\\s+وستين|سبعة\\s+وستين|سبعة\\s+وستون|سبع\\s+وستين|ستة\\s+وستين|ستة\\s+وستون|ست\\s+وستين|خمسة\\s+وستين|خمسة\\s+وستون|خمس\\s+وستين|أربعة\\s+وستين|اربعة\\s+وستين|أربعة\\s+وستون|اربعة\\s+وستون|أربع\\s+وستين|تلاتة\\s+وستين|ثلاثة\\s+وستين|تلاتة\\s+وستون|ثلاثة\\s+وستون|اتنين\\s+وستين|اثنين\\s+وستين|اتنين\\s+وستون|اثنين\\s+وستون|واحد\\s+وستين|واحدة\\s+وستين|واحد\\s+وستون|واحدة\\s+وستون|تسعة\\s+وأربعين|تسعة\\s+واربعين|تسعة\\s+وأربعون|تسع\\s+وأربعين|تمانية\\s+وأربعين|تمانية\\s+واربعين|تمانية\\s+وأربعون|تمن\\s+وأربعين|سبعة\\s+وأربعين|سبعة\\s+واربعين|سبعة\\s+وأربعون|سبع\\s+وأربعين|ستة\\s+وأربعين|ستة\\s+واربعين|ستة\\s+وأربعون|ست\\s+وأربعين|خمسة\\s+وأربعين|خمسة\\s+واربعين|خمسة\\s+وأربعون|خمس\\s+وأربعين|أربعة\\s+وأربعين|اربعة\\s+وأربعين|أربعة\\s+وأربعون|أربعة\\s+واربعين|تلاتة\\s+وأربعين|ثلاثة\\s+وأربعين|تلاتة\\s+وأربعون|تلاتة\\s+واربعين|اتنين\\s+وأربعين|اثنين\\s+وأربعين|اتنين\\s+وأربعون|اتنين\\s+واربعين|واحد\\s+وأربعين|واحدة\\s+وأربعين|واحد\\s+وأربعون|واحد\\s+واربعين|ستين|ستون|خمسين|خمسون|أربعين|اربعين|أربعون|تسعة\\s+وتلاتين|تسع\\s+وتلاتين|تسعة\\s+وثلاثين|تسعة\\s+وثلاثون|تمانية\\s+وتلاتين|تمنية\\s+وتلاتين|ثمانية\\s+وتلاتين|تمانية\\s+وثلاثين|تمانية\\s+وثلاثون|سبعة\\s+وتلاتين|سبع\\s+وتلاتين|سبعة\\s+وثلاثين|سبعة\\s+وثلاثون|ستة\\s+وتلاتين|ست\\s+وتلاتين|ستة\\s+وثلاثين|ستة\\s+وثلاثون|خمسة\\s+وتلاتين|خمس\\s+وتلاتين|خمسة\\s+وثلاثين|خمسة\\s+وثلاثون|أربعة\\s+وتلاتين|اربعة\\s+وتلاتين|أربعة\\s+وثلاثين|أربعة\\s+وثلاثون|تلاتة\\s+وتلاتين|ثلاثة\\s+وتلاتين|تلاتة\\s+وثلاثين|ثلاثة\\s+وثلاثين|اتنين\\s+وتلاتين|اثنين\\s+وتلاتين|اتنين\\s+وثلاثين|اثنان\\s+وتلاتين|واحد\\s+وتلاتين|واحد\\s+وثلاثين|واحدة\\s+وتلاتين|واحدة\\s+وثلاثين|تلاتين|ثلاثين|تسعة\\s+وعشرين|تسعة\\s+وعشرون|تسع\\s+وعشرين|تسع\\s+وعشرون|تمانية\\s+وعشرين|تمانية\\s+وعشرون|ثمانية\\s+وعشرين|ثمانية\\s+وعشرون|تمنية\\s+وعشرين|تمن\\s+وعشرين|سبعة\\s+وعشرين|سبعة\\s+وعشرون|سبع\\s+وعشرين|سبع\\s+وعشرون|ستة\\s+وعشرين|ستة\\s+وعشرون|ست\\s+وعشرين|ست\\s+وعشرون|خمسة\\s+وعشرين|خمسة\\s+وعشرون|خمس\\s+وعشرين|خمس\\s+وعشرون|أربعة\\s+وعشرين|اربعة\\s+وعشرين|أربعة\\s+وعشرون|اربعة\\s+وعشرون|تلاتة\\s+وعشرين|ثلاثة\\s+وعشرين|تلاتة\\s+وعشرون|ثلاثة\\s+وعشرون|اتنين\\s+وعشرين|اثنين\\s+وعشرين|اتنين\\s+وعشرون|اثنان\\s+وعشرون|واحد\\s+وعشرين|واحدة\\s+وعشرين|\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|عشر|حداشر|حداش|احداشر|إحداشر|اتناشر|اتناش|اثناشر|اتنعشر|تلتاشر|تلتاش|تلاتاشر|أربعتاشر|أربعتاش|اربعتاشر|اربعتاش|خمستاشر|خمستاش|خمسطاشر|خمسطاش|ستاشر|ستاش|سطاشر|ستطاشر|سبعتاشر|سبعتاش|سبعطاشر|سبعطاش|تمنتاشر|تمنتاش|ثمنتاشر|ثمنتاش|تسعتاشر|تسعتاش|تسعطاشر|تسعطاش|عشرين)';
+        const UNIT88P:Record<string,number>={'واحد':1,'أربع':4,'خمس':5,'اتنين':2,'اثنين':2,'اثنتين':2,'تلاتة':3,'ثلاثة':3,'ثلاث':3,
+          'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'سبع':7,'تمانية':8,
+          'تمنية':8,'تمن':8,'ثمانية':8,'تسعة':9,'تسع':9};
+        const TENS88P:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+          'اربعين':40,'أربعين':40,'خمسين':50};
+        const qnp=q.replace(/و(واحد|ثمانية|خمسة|خمس|تلاتة|ثلاثة|ثلاث|أربعة|اربعة|أربع|ستة|ست|سبعة|سبع|تمانية|تمنية|تمن|تسعة|تسع|اتنين|اثنين|اثنتين)\s+و/g,'و $1 و');
+        const PER88P='(الصبح|صباحا|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+العصر|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|بالليل|المغرب|العشا|العشاء|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+        const pm2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR88P}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|اثنين|اثنتين|تلاتة|ثلاثة|ثلاث|أربعة|اربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|تمانية|تمنية|تمن|ثمانية|تسعة|تسع)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER88P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pd2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR88P}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER88P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pmm:any=pm2||pd2;
+        if(pmm){
+          const st=pronSt88(pmm[1]==='ليها'?'هي':'هو');
+          if(!st)return reply88('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الحصة على طول.');
+          const h=/^\d+$/.test(pmm[2])?Number(pmm[2]):WORD88[pmm[2]];
+          const mins=(pmm[3]==='و'?1:-1)*(pm2
+            ?TENS88P[pm2[5]]+(pm2[4]?UNIT88P[pm2[4]]:0)
+            :Number(pd2![4]));
+          const per88p=pm2?pm2[6]:pd2![5];
+          const baseH=/قبل\s+العصر/.test(per88p)?(h>=7&&h<12?h:h>12?h%12:h+12):/الصبح|صباحا/.test(per88p)?h%12:(h>12?(/ظهر|ضهر|العصر/.test(per88p)?h:h%12):h===12?(/ظهر|ضهر|العصر/.test(per88p)?12:0):per88p==='بالليل'&&h>=1&&h<=4?h:h+12);
+          const total=baseH*60+mins;
+          const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+          const r=recur88(`ضيف حصة ل${st.name} ${isoPlus88(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-87: «شاركوا في الندوة المدرسية/
+    // المؤتمر المدرسي ما عدا X» NULL, «حضروا الندوة/
+    // المؤتمر المدرسي ما عدا X» present (wrong),
+    // «محدش شارك في الندوة/المؤتمر المدرسي غير X»
+    // NULL, «ما شاركوش/ما حضروش الندوة/المؤتمر
+    // المدرسي ما عدا X» refusal (محدش حضر الندوة
+    // المدرسية + سلموا الواجبات ما عدا already
+    // correct); «8 مراجعات/مراجعة 9» + «حصة تسعة
+    // مراجعة عشرة» already grade/lesson neighbors,
+    // with هندسة الحاسوب subject PAYMENT; وقف
+    // الأعمال كلها/إيقاف التنفيذ كله before/after
+    // قبضت منها 350 جنيه + من فضلك medial already
+    // refusal neighbors; هي سلمت/قدمت الواجبات كلها
+    // النهاردة يا بودي NULL, triple suffix NULL/
+    // clarify/refusal; جابت في هندسة الحاسوب
+    // الحديثة/اللغة الفيتنامية/علم البيئة 9 PAYMENT
+    // (هندسة الحاسوب bare already grade); عندها ندوة
+    // مدرسية/مؤتمر مدرسي الجاي NULL (bare ندوة/مؤتمر
+    // الجاي already exempt); آخر مبلغ استلمته منها
+    // بالظبط كان إمتى / آخر استلام منها يا بودي كان
+    // إمتى NULL; ضيف حصة واحدة وتمانية وثلاثين
+    // ظهراً/بالليل/بعد العصر/المغرب/العشا compound
+    // named+pronoun already correct neighbors.
+    // Anchored, before R86.
+    {
+      const recur87=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply87=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest87=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard87=(st:any,val:number)=>{
+        const le=latest87(st);
+        if(!le)return reply87(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard87=(st:any,done:any)=>{
+        const le=latest87(st);
+        if(!le)return reply87(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named87=named36(q);
+      const isoPlus87=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson87=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt87=(st:any,le:any,when:string)=>{
+        if(!le)return reply87(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt87=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD87:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL87='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val87=(v:string)=>/^\d/.test(v)?Number(v):WORD87[v];
+      const KIND87='(هندسة\\s+الحاسوب(?:\\s+الحديثة)?|اللغة\\s+الفيتنامية(?:\\s+الحديثة)?|علم\\s+البيئة(?:\\s+الحديث)?|الحاسوب|الفيتنامية|البيئة|هندسة\\s+الطيران(?:\\s+الحديثة)?|اللغة\\s+التايلاندية(?:\\s+الحديثة)?|علم\\s+الحيوان(?:\\s+الحديث)?|الطيران|التايلاندية|الحيوان)';
+      const CORR87='(?:مراجعات|مراجعةً|مراجعةا|مراجعة|تعديلات|تعديلاً|تعديلا)';
+      const EXC87='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO87='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT87='(?:الندوة\\s+المدرسية|المؤتمر\\s+المدرسي|المعرض\\s+المدرسي|الملتقى\\s+المدرسي|ندوة\\s+مدرسية|مؤتمر\\s+مدرسي|معرض\\s+مدرسي|ملتقى\\s+مدرسي|الندوة|المؤتمر|المعرض|الملتقى)';
+      const REASON87='(?:ندوة\\s+مدرسية|مؤتمر\\s+مدرسي|معرض\\s+مدرسي|ملتقى\\s+مدرسي|الندوة\\s+المدرسية|المؤتمر\\s+المدرسي|المعرض\\s+المدرسي|الملتقى\\s+المدرسي|ندوة|مؤتمر|معرض|ملتقى)';
+      const SUF87='(?:\\s+(?:النهاردة|النهارده|خلاص|في\\s+الحصة|يا\\s+بودي)){0,3}';
+      const HWOBJ87='(?:الواجبات\\s+كلها|كل\\s+الواجبات|الواجب\\s+كله|التدريبات\\s+كلها|كل\\s+التدريبات|التدريب\\s+كله|الترجمات\\s+كلها|كل\\s+الترجمات)';
+      const STOP87='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة|الأعمال|التنفيذ|الشغلانة|النشاط|المعالجة)|(?:المهام|العمليات|الأعمال|الشغلانة)\\s+كلها|(?:الشغل|التنفيذ|النشاط)\\s+كله)(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      const PAY87='(?:دفعت|دفع|قبضت|قبض)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP87}\\s*[.؟!]*\\s*$`).test(q))
+        return reply87('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP87}\\s*[.؟!]*\\s*$`).test(q))
+        return reply87('تمام، مش هنفذ حاجة.');
+      if(named87.length===1&&q.startsWith(named87[0].name)
+        &&new RegExp(`^${PAY87}(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP87}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named87[0].name.length).trim()))
+        return reply87('تمام، مش هنفذ حاجة.');
+      if(named87.length===1
+        &&new RegExp(`^(?:قبضت|قبض|خدت|خد|استلمت|استلم)\\s+من\\s+${named87[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP87}\\s*[.؟!]*\\s*$`).test(q))
+        return reply87('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP87}\\s*(?:،|,)?\\s+(?:بعد\\s+(?:ما\\s+)?)?.+`).test(q)
+        &&new RegExp(`(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\\s|${PAY87}\\s+(?:منها\\s+|منه\\s+)?\\d+|${PAY87}\\s+\\S+\\s+\\S+\\s+\\d+`).test(q))
+        return reply87('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:${PAY87})(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP87}\\s*[.؟!]*\\s*$`).test(q))
+        return reply87('تمام، مش هنفذ حاجة.');
+      if(named87.length===1
+        &&new RegExp(`^(?:دفعت|دفع|قبضت|قبض)\\s+${named87[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP87}\\s*[.؟!]*\\s*$`).test(q))
+        return reply87('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ/سداد سددته منها (+يا بودي/
+      // بالظبط/منها سددته order/named+منها).
+      {
+        const lastPay87=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply87(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const MID87='(?:\\s+(?:بالظبط|بالضبط|يا\\s+بودي))?';
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?آخر\\s+(?:مبلغ|سداد|قبض|استلام)(?:\\s+(?:سددته|سدده|دفعته|دفعه|قبضته|قبضه|استلمته|استلمه))?(?:\\s+(?:منها|منه))?${MID87}(?:\\s+(?:كان|كانت))?\\s*(?:امتى|إمتى)${MID87}\\s*[؟?]?\\s*$`).test(q)
+          &&/(?:سددته|دفعته|قبضته|استلمته|منها|سدده|دفعه|قبضه|استلمه|منه)/.test(q)){
+          const fem87=/سددته|دفعته|قبضته|استلمته|منها/.test(q);
+          const st87=fem87?pronSt87('هي'):pronSt87('هو');
+          if(!st87)return reply87('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay87(st87);
+        }
+        if(named87.length===1
+          &&new RegExp(`^(?:يا\\s+بودي\\s+)?آخر\\s+(?:مبلغ|سداد|قبض|استلام)\\s+(?:سددته|سدده|دفعته|دفعه|قبضته|قبضه|استلمته|استلمه)\\s+${named87[0].name}(?:\\s+(?:منها|منه))?${MID87}(?:\\s+(?:كان|كانت))?\\s*(?:امتى|إمتى)${MID87}\\s*[؟?]?\\s*$`).test(q))
+          return lastPay87(named87[0]);
+        const WHEN87='(?:امتى|إمتى)';
+        const TAIL87='(?:\\s+(?:يا\\s+بودي|بالظبط|بالضبط))?\\s*[؟?]?\\s*$';
+        const pm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN87}\\s+آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه))?)|${WHEN87}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه))?)|آخر\\s+(?:سداد|مبلغ|قبض)(?:\\s+(?:كان|كانت))?\\s*${WHEN87})${TAIL87}`));
+        if(pm){
+          const fem=/دفعته|سددته|قبضته|استلمته|منها/.test(q), masc=/دفعه(?!ا)|سدده(?!ا)|قبضه(?!ا)|استلمه(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|سددته|قبضته|استلمته|منها/g,''));
+          const st=fem?pronSt87('هي'):masc?pronSt87('هو')
+            :(pronSt87('هي')||pronSt87('هو'));
+          if(!st)return reply87('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay87(st);
+        }
+        if(named87.length===1){
+          const nm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)\\s+(.+?)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN87}(?:\\s+(?:كان|كانت))?)${TAIL87}`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named87[0].name)return lastPay87(named87[0]);
+        }
+      }
+      if(named87.length===1){
+        const st=named87[0];
+        const excAbs87=q.match(new RegExp(`^(?:${WHO87}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT87}|(?:حضروا|حضرن)\\s+${EVENT87})\\s+${EXC87}\\s+(.+)$`));
+        if(excAbs87&&excAbs87[1].trim()===st.name){
+          const r=recur87(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres87=q.match(new RegExp(`^(?:${WHO87}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT87}|${WHO87}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT87}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT87}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT87})\\s+${EXC87}\\s+(.+)$`));
+        if(excPres87&&excPres87[1].trim()===st.name){
+          const r=recur87(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc87=q.match(new RegExp(`^${WHO87}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:الواجبات|التدريبات|الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC87}\\s+(.+)$`));
+        if(hwExc87&&hwExc87[1].trim()===st.name)return hwCard87(st,false);
+        const hwOnly87=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:الواجبات|التدريبات|الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC87}\\s+(.+)$`));
+        if(hwOnly87&&hwOnly87[1].trim()===st.name)return hwCard87(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL87}\\s+${CORR87}\\s+${VAL87}(?:\\s+في\\s+${KIND87})?\\s*$`));
+          if(gc)return gradeCard87(st,val87(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND87}\\s+${VAL87}\\s+${CORR87}\\s+${VAL87}\\s*$`));
+          if(gc)return gradeCard87(st,val87(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND87}\\s+${VAL87}\\s*$`));
+          if(gc)return gradeCard87(st,val87(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND87}\\s+${VAL87}\\s*$`));
+          if(gc)return gradeCard87(st,val87(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ87}${SUF87}\\s*$`).test(rest))
+            return hwCard87(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ87}${SUF87}\\s*$`).test(rest))
+            return hwCard87(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON87}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt87(st,nextLesson87(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR87='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR87}\\s+${CORR87}\\s+${HOUR87}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الظهر|الضهر|ضهراً|ضهرا|بعد\\s+الظهر|بعد\\s+الضهر|بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق|قبل\\s+المغرب)(?:\\s+يا\\s+بودي)?\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD87[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق|بعد\s+الشروق|قبل\s+الظهر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur87(`ضيف حصة ل${st.name} ${isoPlus87(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل العشا/بعد المغرب/
+          // ظهراً/الظهر (ضيف/يا بودي forms; plain حصة
+          // لX بكرة already correct neighbor).
+          const UNIT87:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS87:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER87='(قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+العصر|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|بالليل|المغرب|العشا|العشاء|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR87}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER87}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const td=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR87}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER87}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD87[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS87[tm[5]]+(tm[4]?UNIT87[tm[4]]:0)
+              :Number(td![4]));
+            const baseH=(h===12?12:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur87(`ضيف حصة ل${st.name} ${isoPlus87(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw87=(g:string,done:any)=>{
+          const st=pronSt87(g);
+          if(!st)return reply87('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard87(st,done);
+        };
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت)\\s+${HWOBJ87}${SUF87}\\s*$`).test(q))
+          return pronHw87('هي',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ87}${SUF87}\\s*$`).test(q))
+          return pronHw87('هو',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش)\\s+${HWOBJ87}${SUF87}\\s*$`).test(q))return pronHw87('هي',false);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ87}${SUF87}\\s*$`).test(q))return pronHw87('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON87}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt87(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply87('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt87(st,nextLesson87(st),'جاية');
+        }
+        // Pronoun compound time: حصة ليها/ليه بكرة
+        // واحدة وخمسة وثلاثين ظهراً (was 01:05).
+        const HOUR87P='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+        const UNIT87P:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+          'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+          'تمنية':8,'ثمانية':8,'تسعة':9};
+        const TENS87P:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+          'اربعين':40,'أربعين':40,'خمسين':50};
+        const qnp=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+        const PER87P='(قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+العصر|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|بالليل|المغرب|العشا|العشاء|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+        const pm2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR87P}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER87P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pd2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR87P}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER87P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pmm:any=pm2||pd2;
+        if(pmm){
+          const st=pronSt87(pmm[1]==='ليها'?'هي':'هو');
+          if(!st)return reply87('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الحصة على طول.');
+          const h=/^\d+$/.test(pmm[2])?Number(pmm[2]):WORD87[pmm[2]];
+          const mins=(pmm[3]==='و'?1:-1)*(pm2
+            ?TENS87P[pm2[5]]+(pm2[4]?UNIT87P[pm2[4]]:0)
+            :Number(pd2![4]));
+          const baseH=(h===12?12:h+12);
+          const total=baseH*60+mins;
+          const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+          const r=recur87(`ضيف حصة ل${st.name} ${isoPlus87(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-86: «شاركوا في المعرض المدرسي/
+    // الملتقى المدرسي ما عدا X» NULL, «حضروا المعرض/
+    // الملتقى المدرسي ما عدا X» present, «محدش شارك
+    // في المعرض/الملتقى المدرسي غير X» NULL, «ما
+    // شاركوش/ما حضروش المعرض/الملتقى المدرسي ما عدا
+    // X» refusal (العرض الفني المدرسي + محدش حضر
+    // already correct); «8 تعديلات/تعديل 9» + «حصة
+    // تسعة تعديل عشرة» already grade/lesson neighbors;
+    // وقف الأعمال كلها/إيقاف التنفيذ كله before/after
+    // قبضت منها 300 جنيه + من فضلك medial already
+    // refusal neighbors; هي سلمت/قدمت التدريبات كلها
+    // النهاردة يا بودي NULL, triple suffix NULL/
+    // clarify/refusal; جابت في هندسة الطيران
+    // الحديثة/اللغة التايلاندية/علم الحيوان 9
+    // PAYMENT (هندسة الطيران bare already grade);
+    // عندها معرض مدرسي/ملتقى مدرسي الجاي NULL (bare
+    // معرض/ملتقى الجاي already exempt); آخر مبلغ
+    // قبضته منها بالظبط كان إمتى / آخر قبض منها يا
+    // بودي كان إمتى NULL; ضيف حصة واحدة وسبعة
+    // وثلاثين ظهراً/بالليل/بعد العصر/المغرب/العشا
+    // compound named+pronoun already correct
+    // neighbors. Anchored, before R85.
+    {
+      const recur86=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply86=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest86=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard86=(st:any,val:number)=>{
+        const le=latest86(st);
+        if(!le)return reply86(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard86=(st:any,done:any)=>{
+        const le=latest86(st);
+        if(!le)return reply86(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named86=named36(q);
+      const isoPlus86=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson86=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt86=(st:any,le:any,when:string)=>{
+        if(!le)return reply86(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt86=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD86:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL86='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val86=(v:string)=>/^\d/.test(v)?Number(v):WORD86[v];
+      const KIND86='(هندسة\\s+الطيران(?:\\s+الحديثة)?|اللغة\\s+التايلاندية(?:\\s+الحديثة)?|علم\\s+الحيوان(?:\\s+الحديث)?|الطيران|التايلاندية|الحيوان|هندسة\\s+السفن(?:\\s+الحديثة)?|اللغة\\s+البنغالية(?:\\s+الحديثة)?|علم\\s+النبات(?:\\s+الحديث)?|السفن|البنغالية|النبات)';
+      const CORR86='(?:تعديلات|تعديلاً|تعديلا|تحديثات|تحديثاً|تحديثا|تحديث)';
+      const EXC86='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO86='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT86='(?:المعرض\\s+المدرسي|الملتقى\\s+المدرسي|العرض\\s+الفني\\s+المدرسي|المهرجان\\s+المدرسي|الاحتفال\\s+المدرسي|معرض\\s+مدرسي|ملتقى\\s+مدرسي|عرض\\s+فني\\s+مدرسي|(?:مهرجان|احتفال)\\s+مدرسي|المعرض|الملتقى|المهرجان|الاحتفال)';
+      const REASON86='(?:معرض\\s+مدرسي|ملتقى\\s+مدرسي|عرض\\s+فني\\s+مدرسي|مهرجان\\s+مدرسي|احتفال\\s+مدرسي|المعرض\\s+المدرسي|الملتقى\\s+المدرسي|العرض\\s+الفني\\s+المدرسي|المهرجان\\s+المدرسي|الاحتفال\\s+المدرسي|معرض|ملتقى|مهرجان|احتفال)';
+      const SUF86='(?:\\s+(?:النهاردة|النهارده|خلاص|في\\s+الحصة|يا\\s+بودي)){0,3}';
+      const HWOBJ86='(?:التدريبات\\s+كلها|كل\\s+التدريبات|التدريب\\s+كله|الترجمات\\s+كلها|كل\\s+الترجمات|الملخصات\\s+كلها|كل\\s+الملخصات|الأبحاث\\s+كلها|كل\\s+الأبحاث|التقارير\\s+كلها|كل\\s+التقارير|الترجمة\\s+كلها|الملخص\\s+كله|البحث\\s+كله|التقرير\\s+كله)';
+      const STOP86='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة|الأعمال|التنفيذ|الشغلانة|النشاط|المعالجة)|(?:المهام|العمليات|الأعمال|الشغلانة)\\s+كلها|(?:الشغل|التنفيذ|النشاط)\\s+كله)(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      const PAY86='(?:دفعت|دفع|قبضت|قبض)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP86}\\s*[.؟!]*\\s*$`).test(q))
+        return reply86('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP86}\\s*[.؟!]*\\s*$`).test(q))
+        return reply86('تمام، مش هنفذ حاجة.');
+      if(named86.length===1&&q.startsWith(named86[0].name)
+        &&new RegExp(`^${PAY86}(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP86}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named86[0].name.length).trim()))
+        return reply86('تمام، مش هنفذ حاجة.');
+      if(named86.length===1
+        &&new RegExp(`^(?:قبضت|قبض|خدت|خد|استلمت|استلم)\\s+من\\s+${named86[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP86}\\s*[.؟!]*\\s*$`).test(q))
+        return reply86('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP86}\\s*(?:،|,)?\\s+(?:بعد\\s+(?:ما\\s+)?)?.+`).test(q)
+        &&new RegExp(`(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\\s|${PAY86}\\s+(?:منها\\s+|منه\\s+)?\\d+|${PAY86}\\s+\\S+\\s+\\S+\\s+\\d+`).test(q))
+        return reply86('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:${PAY86})(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP86}\\s*[.؟!]*\\s*$`).test(q))
+        return reply86('تمام، مش هنفذ حاجة.');
+      if(named86.length===1
+        &&new RegExp(`^(?:دفعت|دفع|قبضت|قبض)\\s+${named86[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت|من\\s+فضلك)\\s+)?${STOP86}\\s*[.؟!]*\\s*$`).test(q))
+        return reply86('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ/سداد سددته منها (+يا بودي/
+      // بالظبط/منها سددته order/named+منها).
+      {
+        const lastPay86=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply86(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const MID86='(?:\\s+(?:بالظبط|بالضبط|يا\\s+بودي))?';
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?آخر\\s+(?:مبلغ|سداد|قبض)(?:\\s+(?:سددته|سدده|دفعته|دفعه|قبضته|قبضه))?(?:\\s+(?:منها|منه))?${MID86}(?:\\s+(?:كان|كانت))?\\s*(?:امتى|إمتى)${MID86}\\s*[؟?]?\\s*$`).test(q)
+          &&/(?:سددته|دفعته|قبضته|منها|سدده|دفعه|قبضه|منه)/.test(q)){
+          const fem86=/سددته|دفعته|قبضته|منها/.test(q);
+          const st86=fem86?pronSt86('هي'):pronSt86('هو');
+          if(!st86)return reply86('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay86(st86);
+        }
+        if(named86.length===1
+          &&new RegExp(`^(?:يا\\s+بودي\\s+)?آخر\\s+(?:مبلغ|سداد|قبض)\\s+(?:سددته|سدده|دفعته|دفعه|قبضته|قبضه)\\s+${named86[0].name}(?:\\s+(?:منها|منه))?${MID86}(?:\\s+(?:كان|كانت))?\\s*(?:امتى|إمتى)${MID86}\\s*[؟?]?\\s*$`).test(q))
+          return lastPay86(named86[0]);
+        const WHEN86='(?:امتى|إمتى)';
+        const TAIL86='(?:\\s+(?:يا\\s+بودي|بالظبط|بالضبط))?\\s*[؟?]?\\s*$';
+        const pm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN86}\\s+آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه))?)|${WHEN86}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه))?)|آخر\\s+(?:سداد|مبلغ|قبض)(?:\\s+(?:كان|كانت))?\\s*${WHEN86})${TAIL86}`));
+        if(pm){
+          const fem=/دفعته|سددته|قبضته|منها/.test(q), masc=/دفعه(?!ا)|سدده(?!ا)|قبضه(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|سددته|قبضته|منها/g,''));
+          const st=fem?pronSt86('هي'):masc?pronSt86('هو')
+            :(pronSt86('هي')||pronSt86('هو'));
+          if(!st)return reply86('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay86(st);
+        }
+        if(named86.length===1){
+          const nm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)\\s+(.+?)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ|قبض)\\s+(?:دفعته|دفعه|سددته|سدده|قبضته|قبضه)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN86}(?:\\s+(?:كان|كانت))?)${TAIL86}`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named86[0].name)return lastPay86(named86[0]);
+        }
+      }
+      if(named86.length===1){
+        const st=named86[0];
+        const excAbs86=q.match(new RegExp(`^(?:${WHO86}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT86}|(?:حضروا|حضرن)\\s+${EVENT86})\\s+${EXC86}\\s+(.+)$`));
+        if(excAbs86&&excAbs86[1].trim()===st.name){
+          const r=recur86(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres86=q.match(new RegExp(`^(?:${WHO86}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT86}|${WHO86}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT86}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT86}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT86})\\s+${EXC86}\\s+(.+)$`));
+        if(excPres86&&excPres86[1].trim()===st.name){
+          const r=recur86(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc86=q.match(new RegExp(`^${WHO86}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:التدريبات|الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC86}\\s+(.+)$`));
+        if(hwExc86&&hwExc86[1].trim()===st.name)return hwCard86(st,false);
+        const hwOnly86=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:التدريبات|الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC86}\\s+(.+)$`));
+        if(hwOnly86&&hwOnly86[1].trim()===st.name)return hwCard86(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL86}\\s+${CORR86}\\s+${VAL86}(?:\\s+في\\s+${KIND86})?\\s*$`));
+          if(gc)return gradeCard86(st,val86(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND86}\\s+${VAL86}\\s+${CORR86}\\s+${VAL86}\\s*$`));
+          if(gc)return gradeCard86(st,val86(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND86}\\s+${VAL86}\\s*$`));
+          if(gc)return gradeCard86(st,val86(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND86}\\s+${VAL86}\\s*$`));
+          if(gc)return gradeCard86(st,val86(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ86}${SUF86}\\s*$`).test(rest))
+            return hwCard86(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ86}${SUF86}\\s*$`).test(rest))
+            return hwCard86(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON86}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt86(st,nextLesson86(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR86='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR86}\\s+${CORR86}\\s+${HOUR86}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الظهر|الضهر|ضهراً|ضهرا|بعد\\s+الظهر|بعد\\s+الضهر|بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق|قبل\\s+المغرب)(?:\\s+يا\\s+بودي)?\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD86[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق|بعد\s+الشروق|قبل\s+الظهر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur86(`ضيف حصة ل${st.name} ${isoPlus86(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل العشا/بعد المغرب/
+          // ظهراً/الظهر (ضيف/يا بودي forms; plain حصة
+          // لX بكرة already correct neighbor).
+          const UNIT86:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS86:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER86='(قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+العصر|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|بالليل|المغرب|العشا|العشاء|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR86}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER86}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const td=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR86}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER86}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD86[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS86[tm[5]]+(tm[4]?UNIT86[tm[4]]:0)
+              :Number(td![4]));
+            const baseH=(h===12?12:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur86(`ضيف حصة ل${st.name} ${isoPlus86(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw86=(g:string,done:any)=>{
+          const st=pronSt86(g);
+          if(!st)return reply86('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard86(st,done);
+        };
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت)\\s+${HWOBJ86}${SUF86}\\s*$`).test(q))
+          return pronHw86('هي',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ86}${SUF86}\\s*$`).test(q))
+          return pronHw86('هو',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش)\\s+${HWOBJ86}${SUF86}\\s*$`).test(q))return pronHw86('هي',false);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ86}${SUF86}\\s*$`).test(q))return pronHw86('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON86}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt86(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply86('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt86(st,nextLesson86(st),'جاية');
+        }
+        // Pronoun compound time: حصة ليها/ليه بكرة
+        // واحدة وخمسة وثلاثين ظهراً (was 01:05).
+        const HOUR86P='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+        const UNIT86P:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+          'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+          'تمنية':8,'ثمانية':8,'تسعة':9};
+        const TENS86P:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+          'اربعين':40,'أربعين':40,'خمسين':50};
+        const qnp=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+        const PER86P='(قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+العصر|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|بالليل|المغرب|العشا|العشاء|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+        const pm2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR86P}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER86P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pd2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR86P}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER86P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pmm:any=pm2||pd2;
+        if(pmm){
+          const st=pronSt86(pmm[1]==='ليها'?'هي':'هو');
+          if(!st)return reply86('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الحصة على طول.');
+          const h=/^\d+$/.test(pmm[2])?Number(pmm[2]):WORD86[pmm[2]];
+          const mins=(pmm[3]==='و'?1:-1)*(pm2
+            ?TENS86P[pm2[5]]+(pm2[4]?UNIT86P[pm2[4]]:0)
+            :Number(pd2![4]));
+          const baseH=(h===12?12:h+12);
+          const total=baseH*60+mins;
+          const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+          const r=recur86(`ضيف حصة ل${st.name} ${isoPlus86(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-84: «شاركوا في العرض المسرحي
+    // المدرسي/الحفل المدرسي ما عدا X» NULL, «حضروا
+    // العرض المسرحي المدرسي ما عدا X» present,
+    // «محدش شارك في الحفل المدرسي غير X» NULL, «ما
+    // شاركوش/ما حضروش الحفل/العرض المسرحي المدرسي
+    // ما عدا X» refusal (كانت حاضرة already correct);
+    // «8 تطويرات/تطوير 9» PAYMENT, «ثمانية تطوير
+    // تسعة»/«حصة تسعة تطوير عشرة» NULL; وقف التنفيذ
+    // كله/إيقاف الأعمال كلها with قبضت 200 جنيه NULL,
+    // قبضت منها/قبضت من X/دفعت..بعد وقف/وقف..بعد
+    // دفعت carded payment (plain دفعت trailing
+    // already refusal); هي سلمت/قدمت الملخصات كلها
+    // النهاردة already hw, +يا بودي/خلاص/في الحصة
+    // double suffix NULL/clarify, leading النهاردة
+    // NULL; جابت في هندسة النسيج/اللغة الأردية/علم
+    // الإنسان 9 PAYMENT; عندها حفل مدرسي/عرض مسرحي
+    // مدرسي/احتفال مدرسي الجاي NULL; آخر مبلغ/سداد
+    // سددته منها كان إمتى already answered, +يا بودي/
+    // بالظبط/منها سددته order/named+منها NULL;
+    // compound قبل العشا/بعد المغرب + واحدة وخمسة
+    // وثلاثين ظهراً already correct in حصة لX بكرة
+    // template, ضيف حصة/حصة ليها بكرة =01:05,
+    // الظهر/الضهر/يا بودي forms NULL. Anchored,
+    // before R83.
+    {
+      const recur84=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply84=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest84=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard84=(st:any,val:number)=>{
+        const le=latest84(st);
+        if(!le)return reply84(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard84=(st:any,done:any)=>{
+        const le=latest84(st);
+        if(!le)return reply84(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named84=named36(q);
+      const isoPlus84=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson84=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt84=(st:any,le:any,when:string)=>{
+        if(!le)return reply84(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt84=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD84:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL84='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val84=(v:string)=>/^\d/.test(v)?Number(v):WORD84[v];
+      const KIND84='(هندسة\\s+النسيج(?:\\s+الحديثة)?|اللغة\\s+الأردية(?:\\s+الحديثة)?|علم\\s+الإنسان(?:\\s+الحديث)?|النسيج|الأردية|الإنسان)';
+      const CORR84='(?:تطويرات|تطويراً|تطويرا|تطوير)';
+      const EXC84='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO84='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT84='(?:العرض\\s+المسرحي\\s+المدرسي|الحفل\\s+المدرسي|الاحتفال\\s+المدرسي|عرض\\s+مسرحي\\s+مدرسي|(?:حفل|احتفال)\\s+مدرسي|الحفل|الاحتفال)';
+      const REASON84='(?:عرض\\s+مسرحي\\s+مدرسي|حفل\\s+مدرسي|احتفال\\s+مدرسي|العرض\\s+المسرحي\\s+المدرسي|الحفل\\s+المدرسي|الاحتفال\\s+المدرسي|حفل|احتفال)';
+      const SUF84='(?:\\s+(?:النهاردة|النهارده|خلاص|في\\s+الحصة|يا\\s+بودي)){0,2}';
+      const HWOBJ84='(?:الملخصات\\s+كلها|كل\\s+الملخصات|الأبحاث\\s+كلها|كل\\s+الأبحاث|التقارير\\s+كلها|كل\\s+التقارير|الترجمات\\s+كلها|كل\\s+الترجمات|الملخص\\s+كله|البحث\\s+كله|التقرير\\s+كله|الترجمة\\s+كلها)';
+      const STOP84='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة|الأعمال|التنفيذ|الشغلانة|النشاط|المعالجة)|(?:المهام|العمليات|الأعمال|الشغلانة)\\s+كلها|(?:الشغل|التنفيذ|النشاط)\\s+كله)(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      const PAY84='(?:دفعت|دفع|قبضت|قبض)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP84}\\s*[.؟!]*\\s*$`).test(q))
+        return reply84('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP84}\\s*[.؟!]*\\s*$`).test(q))
+        return reply84('تمام، مش هنفذ حاجة.');
+      if(named84.length===1&&q.startsWith(named84[0].name)
+        &&new RegExp(`^${PAY84}(?:\\s+(?:منها|منه))?\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP84}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named84[0].name.length).trim()))
+        return reply84('تمام، مش هنفذ حاجة.');
+      if(named84.length===1
+        &&new RegExp(`^(?:قبضت|قبض|خدت|خد|استلمت|استلم)\\s+من\\s+${named84[0].name}\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:بعد\\s+)?(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP84}\\s*[.؟!]*\\s*$`).test(q))
+        return reply84('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP84}\\s*(?:،|,)?\\s+(?:بعد\\s+(?:ما\\s+)?)?.+`).test(q)
+        &&new RegExp(`(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\\s|${PAY84}\\s+(?:منها\\s+|منه\\s+)?\\d+|${PAY84}\\s+\\S+\\s+\\S+\\s+\\d+`).test(q))
+        return reply84('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ/سداد سددته منها (+يا بودي/
+      // بالظبط/منها سددته order/named+منها).
+      {
+        const lastPay84=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply84(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const WHEN84='(?:امتى|إمتى)';
+        const TAIL84='(?:\\s+(?:يا\\s+بودي|بالظبط|بالضبط))?\\s*[؟?]?\\s*$';
+        const pm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ)\\s+(?:دفعته|دفعه|سددته|سدده)(?:\\s+(?:منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده)(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN84}\\s+آخر\\s+(?:سداد|مبلغ)\\s+(?:(?:دفعته|دفعه|سددته|سدده)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده))?)|${WHEN84}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ)\\s+(?:(?:دفعته|دفعه|سددته|سدده)(?:\\s+(?:منها|منه))?|(?:منها|منه)(?:\\s+(?:دفعته|دفعه|سددته|سدده))?)|آخر\\s+(?:سداد|مبلغ)(?:\\s+(?:كان|كانت))?\\s*${WHEN84})${TAIL84}`));
+        if(pm){
+          const fem=/دفعته|سددته|منها/.test(q), masc=/دفعه(?!ا)|سدده(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|سددته|منها/g,''));
+          const st=fem?pronSt84('هي'):masc?pronSt84('هو')
+            :(pronSt84('هي')||pronSt84('هو'));
+          if(!st)return reply84('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay84(st);
+        }
+        if(named84.length===1){
+          const nm=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:آخر\\s+(?:سداد|مبلغ)\\s+(?:دفعته|دفعه|سددته|سدده)\\s+(.+?)\\s+(?:منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(?:منها|منه)\\s+(?:دفعته|دفعه|سددته|سدده)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(?:دفعته|دفعه|سددته|سدده)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN84}(?:\\s+(?:كان|كانت))?)${TAIL84}`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named84[0].name)return lastPay84(named84[0]);
+        }
+      }
+      if(named84.length===1){
+        const st=named84[0];
+        const excAbs84=q.match(new RegExp(`^(?:${WHO84}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT84}|(?:حضروا|حضرن)\\s+${EVENT84})\\s+${EXC84}\\s+(.+)$`));
+        if(excAbs84&&excAbs84[1].trim()===st.name){
+          const r=recur84(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres84=q.match(new RegExp(`^(?:${WHO84}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT84}|${WHO84}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT84}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT84}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT84})\\s+${EXC84}\\s+(.+)$`));
+        if(excPres84&&excPres84[1].trim()===st.name){
+          const r=recur84(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc84=q.match(new RegExp(`^${WHO84}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC84}\\s+(.+)$`));
+        if(hwExc84&&hwExc84[1].trim()===st.name)return hwCard84(st,false);
+        const hwOnly84=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:الملخصات|التقارير|الترجمات|الأبحاث)\\s+${EXC84}\\s+(.+)$`));
+        if(hwOnly84&&hwOnly84[1].trim()===st.name)return hwCard84(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL84}\\s+${CORR84}\\s+${VAL84}(?:\\s+في\\s+${KIND84})?\\s*$`));
+          if(gc)return gradeCard84(st,val84(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND84}\\s+${VAL84}\\s+${CORR84}\\s+${VAL84}\\s*$`));
+          if(gc)return gradeCard84(st,val84(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND84}\\s+${VAL84}\\s*$`));
+          if(gc)return gradeCard84(st,val84(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND84}\\s+${VAL84}\\s*$`));
+          if(gc)return gradeCard84(st,val84(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ84}${SUF84}\\s*$`).test(rest))
+            return hwCard84(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ84}${SUF84}\\s*$`).test(rest))
+            return hwCard84(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON84}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt84(st,nextLesson84(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR84='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR84}\\s+${CORR84}\\s+${HOUR84}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الظهر|الضهر|ضهراً|ضهرا|بعد\\s+الظهر|بعد\\s+الضهر|بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق|قبل\\s+المغرب)(?:\\s+يا\\s+بودي)?\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD84[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق|بعد\s+الشروق|قبل\s+الظهر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur84(`ضيف حصة ل${st.name} ${isoPlus84(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل العشا/بعد المغرب/
+          // ظهراً/الظهر (ضيف/يا بودي forms; plain حصة
+          // لX بكرة already correct neighbor).
+          const UNIT84:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS84:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER84='(قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+الظهر|بعد\\s+الضهر|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR84}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER84}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const td=qn.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR84}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER84}(?:\\s+يا\\s+بودي)?\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD84[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS84[tm[5]]+(tm[4]?UNIT84[tm[4]]:0)
+              :Number(td![4]));
+            const baseH=(h===12?12:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur84(`ضيف حصة ل${st.name} ${isoPlus84(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw84=(g:string,done:any)=>{
+          const st=pronSt84(g);
+          if(!st)return reply84('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard84(st,done);
+        };
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت)\\s+${HWOBJ84}${SUF84}\\s*$`).test(q))
+          return pronHw84('هي',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ84}${SUF84}\\s*$`).test(q))
+          return pronHw84('هو',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش)\\s+${HWOBJ84}${SUF84}\\s*$`).test(q))return pronHw84('هي',false);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:النهاردة\\s+|النهارده\\s+)?هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ84}${SUF84}\\s*$`).test(q))return pronHw84('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON84}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt84(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply84('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt84(st,nextLesson84(st),'جاية');
+        }
+        // Pronoun compound time: حصة ليها/ليه بكرة
+        // واحدة وخمسة وثلاثين ظهراً (was 01:05).
+        const HOUR84P='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+        const UNIT84P:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+          'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+          'تمنية':8,'ثمانية':8,'تسعة':9};
+        const TENS84P:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+          'اربعين':40,'أربعين':40,'خمسين':50};
+        const qnp=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+        const PER84P='(قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+المغرب|قبل\\s+المغرب|بعد\\s+الظهر|بعد\\s+الضهر|الظهر|الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+        const pm2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR84P}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER84P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pd2=qnp.match(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:ضيف\\s+)?حصة\\s+(ليها|ليه)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR84P}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER84P}(?:\\s+يا\\s+بودي)?\\s*$`));
+        const pmm:any=pm2||pd2;
+        if(pmm){
+          const st=pronSt84(pmm[1]==='ليها'?'هي':'هو');
+          if(!st)return reply84('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الحصة على طول.');
+          const h=/^\d+$/.test(pmm[2])?Number(pmm[2]):WORD84[pmm[2]];
+          const mins=(pmm[3]==='و'?1:-1)*(pm2
+            ?TENS84P[pm2[5]]+(pm2[4]?UNIT84P[pm2[4]]:0)
+            :Number(pd2![4]));
+          const baseH=(h===12?12:h+12);
+          const total=baseH*60+mins;
+          const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+          const r=recur84(`ضيف حصة ل${st.name} ${isoPlus84(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-83: «شاركوا في الحفلة/المسرحية
+    // المدرسية ما عدا X» NULL, «حضروا الحفلة/المسرحية
+    // المدرسية ما عدا X» present, «محدش شارك في
+    // المسرحية المدرسية غير X» NULL, «ما شاركوش/ما
+    // حضروش الحفلة/المسرحية المدرسية ما عدا X» refusal
+    // (كانت حاضرة already correct); «8 تحسينات/تحسين 9»
+    // PAYMENT, «حصة تسعة تحسين عشرة» NULL; وقف
+    // الأعمال كلها/إيقاف التنفيذ كله دلوقتي حالا after
+    // «دفعت 150 جنيه» carded payment, standalone NULL
+    // (plain trailing/leading already refusal); هي
+    // سلمت/قدمت الأبحاث كلها + النهاردة/خلاص/يا بودي/
+    // في الحصة NULL, التقارير/الملخصات/الترجمات كلها
+    // NULL (plain الأبحاث كلها already hw); جابت في
+    // هندسة التعدين/اللغة الفارسية/علم الآثار 9
+    // PAYMENT; عندها حفلة/مسرحية مدرسية/عرض مدرسي
+    // الجاي NULL; آخر مبلغ سددته/سداد سددته كان إمتى
+    // NULL (آخر سداد دفعته already answered); compound
+    // قبل المغرب وأربعة وثلاثين/وثلاثين NULL (بعد
+    // الظهر compound, واحدة وأربعة وثلاثين ظهراً=
+    // 13:34 already correct). Anchored, before R83.
+    {
+      const recur83=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply83=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest83=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard83=(st:any,val:number)=>{
+        const le=latest83(st);
+        if(!le)return reply83(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard83=(st:any,done:any)=>{
+        const le=latest83(st);
+        if(!le)return reply83(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named83=named36(q);
+      const isoPlus83=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson83=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt83=(st:any,le:any,when:string)=>{
+        if(!le)return reply83(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt83=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD83:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL83='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val83=(v:string)=>/^\d/.test(v)?Number(v):WORD83[v];
+      const KIND83='(هندسة\\s+التعدين(?:\\s+الحديثة)?|اللغة\\s+الفارسية(?:\\s+الحديثة)?|علم\\s+الآثار(?:\\s+الحديث)?|التعدين|الفارسية|الآثار)';
+      const CORR83='(?:تحسينات|تحسيناً|تحسينا|تحسين)';
+      const EXC83='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO83='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT83='(?:(?:الحفلة|المسرحية)(?:\\s+المدرسية)?|العرض(?:\\s+(?:المدرسي|المسرحي))?|(?:حفلة|مسرحية)\\s+مدرسية|عرض\\s+(?:مدرسي|مسرحي))';
+      const REASON83='(?:حفلة\\s+مدرسية|مسرحية\\s+مدرسية|عرض\\s+مدرسي|عرض\\s+مسرحي|الحفلة\\s+المدرسية|المسرحية\\s+المدرسية|العرض\\s+المدرسي|حفلة|مسرحية|عرض)';
+      const SUF83='(?:\\s+(?:النهاردة|النهارده|خلاص|في\\s+الحصة|يا\\s+بودي))?';
+      const HWOBJ83='(?:الأبحاث\\s+كلها|كل\\s+الأبحاث|التقارير\\s+كلها|كل\\s+التقارير|الملخصات\\s+كلها|كل\\s+الملخصات|الترجمات\\s+كلها|كل\\s+الترجمات|البحث\\s+كله|التقرير\\s+كله|الملخص\\s+كله|الترجمة\\s+كلها)';
+      const STOP83='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة|الأعمال|التنفيذ|الشغلانة|النشاط|المعالجة)|(?:المهام|العمليات|الأعمال|الشغلانة)\\s+كلها|(?:الشغل|التنفيذ|النشاط)\\s+كله)(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP83}\\s*[.؟!]*\\s*$`).test(q))
+        return reply83('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP83}\\s*[.؟!]*\\s*$`).test(q))
+        return reply83('تمام، مش هنفذ حاجة.');
+      if(named83.length===1&&q.startsWith(named83[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+(?:\\s+(?:جنيه|جنيهاً|جنيها))?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP83}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named83[0].name.length).trim()))
+        return reply83('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP83}\\s*(?:،|,)?\\s+.+`).test(q)
+        &&/(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\s|(?:دفعت|دفع)\s+\d+/.test(q))
+        return reply83('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ سددته/سداد سددته (+دفعته neighbor),
+      // bare آخر سداد/مبلغ, إمتى-first forms.
+      {
+        const lastPay83=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply83(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const WHEN83='(?:امتى|إمتى)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+(?:سداد|مبلغ)\\s+(دفعته|دفعه|سددته|سدده)(?:\\s+(منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN83}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN83}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN83}\\s+آخر\\s+(?:سداد|مبلغ)\\s+(?:(دفعته|دفعه|سددته|سدده)(?:\\s+(منها|منه))?|(منها|منه))|${WHEN83}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ)\\s+(?:(دفعته|دفعه|سددته|سدده)(?:\\s+(منها|منه))?|(منها|منه))|آخر\\s+(?:سداد|مبلغ)(?:\\s+(?:كان|كانت))?\\s*${WHEN83})\\s*[؟?]?\\s*$`));
+        if(pm){
+          const fem=/دفعته|سددته|منها/.test(q), masc=/دفعه(?!ا)|سدده(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|سددته|منها/g,''));
+          const st=fem?pronSt83('هي'):masc?pronSt83('هو')
+            :(pronSt83('هي')||pronSt83('هو'));
+          if(!st)return reply83('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay83(st);
+        }
+        if(named83.length===1){
+          const nm=q.match(new RegExp(`^(?:آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN83}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(?:دفعته|دفعه|سددته|سدده)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN83}(?:\\s+(?:كان|كانت))?|${WHEN83}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?)|(?:كان|كانت)\\s+${WHEN83}\\s+آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?))\\s*[؟?]?\\s*$`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named83[0].name)return lastPay83(named83[0]);
+        }
+      }
+      if(named83.length===1){
+        const st=named83[0];
+        const excAbs83=q.match(new RegExp(`^(?:${WHO83}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT83}|(?:حضروا|حضرن)\\s+${EVENT83})\\s+${EXC83}\\s+(.+)$`));
+        if(excAbs83&&excAbs83[1].trim()===st.name){
+          const r=recur83(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres83=q.match(new RegExp(`^(?:${WHO83}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT83}|${WHO83}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT83}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT83}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT83})\\s+${EXC83}\\s+(.+)$`));
+        if(excPres83&&excPres83[1].trim()===st.name){
+          const r=recur83(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc83=q.match(new RegExp(`^${WHO83}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:التقارير|الملخصات|الترجمات|الأبحاث)\\s+${EXC83}\\s+(.+)$`));
+        if(hwExc83&&hwExc83[1].trim()===st.name)return hwCard83(st,false);
+        const hwOnly83=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:التقارير|الملخصات|الترجمات|الأبحاث)\\s+${EXC83}\\s+(.+)$`));
+        if(hwOnly83&&hwOnly83[1].trim()===st.name)return hwCard83(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL83}\\s+${CORR83}\\s+${VAL83}(?:\\s+في\\s+${KIND83})?\\s*$`));
+          if(gc)return gradeCard83(st,val83(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND83}\\s+${VAL83}\\s+${CORR83}\\s+${VAL83}\\s*$`));
+          if(gc)return gradeCard83(st,val83(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND83}\\s+${VAL83}\\s*$`));
+          if(gc)return gradeCard83(st,val83(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND83}\\s+${VAL83}\\s*$`));
+          if(gc)return gradeCard83(st,val83(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ83}${SUF83}\\s*$`).test(rest))
+            return hwCard83(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ83}${SUF83}\\s*$`).test(rest))
+            return hwCard83(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON83}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt83(st,nextLesson83(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR83='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR83}\\s+${CORR83}\\s+${HOUR83}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|ضهراً|بعد\\s+الظهر|بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق|قبل\\s+المغرب)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD83[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق|بعد\s+الشروق|قبل\s+الظهر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur83(`ضيف حصة ل${st.name} ${isoPlus83(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل المغرب/بعد الظهر/
+          // (+ ظهراً/بعد الظهر neighbors), digit/word
+          // minutes, دقيقة/الساعة forms, ثلاثة spelling.
+          const UNIT83:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS83:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER83='(قبل\\s+المغرب|بعد\\s+الظهر|بعد\\s+الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR83}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER83}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR83}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER83}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD83[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS83[tm[5]]+(tm[4]?UNIT83[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=(h===12?12:h<=6?h+12:h);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur83(`ضيف حصة ل${st.name} ${isoPlus83(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw83=(g:string,done:any)=>{
+          const st=pronSt83(g);
+          if(!st)return reply83('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard83(st,done);
+        };
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت)\\s+${HWOBJ83}${SUF83}\\s*$`).test(q))
+          return pronHw83('هي',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ83}${SUF83}\\s*$`).test(q))
+          return pronHw83('هو',true);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش)\\s+${HWOBJ83}${SUF83}\\s*$`).test(q))return pronHw83('هي',false);
+        if(new RegExp(`^(?:يا\\s+بودي\\s+)?هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ83}${SUF83}\\s*$`).test(q))return pronHw83('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON83}\\s+(?:الحصة\\s+اللي\\s+جاية|الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt83(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply83('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt83(st,nextLesson83(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-82: bare «شاركوا في الرحلة ما عدا X»
+    // NULL, «شاركوا/حضروا النزهة/الفسحة ما عدا X»
+    // NULL/present (wrong polarity), «حضروا الرحلة ما
+    // عدا X» present, «محدش شارك في الرحلة/النزهة/
+    // الفسحة غير X» NULL, «ما شاركوش/ما حضروش الرحلة/
+    // النزهة ما عدا X» refusal (كلهم شاركوا في الرحلة,
+    // كانت حاضرة already correct); «8 تنقيحات/تنقيح/
+    // تنقيحاً 9» PAYMENT, «ثمانية تنقيح تسعة» NULL,
+    // «حصة تسعة تنقيح/تنقيحات عشرة» NULL; وقف/إيقاف
+    // الشغل كله/كل الأعمال/الأعمال كلها/كل التنفيذ/
+    // التنفيذ كله دلوقتي حالا trailing carded
+    // delete+payment, leading NULL (وقف كل العمليات/
+    // إيقاف كل الشغل دلوقتي حالا already refusal);
+    // هي سلمت/قدمت الأنشطة/المشاريع/المشروعات/
+    // الأبحاث/الأسئلة/المسائل كلها NULL, ما سلمتش
+    // refusal (هي سلمت/قدمت التكليفات كلها already
+    // hw); جابت في هندسة البترول/اللغة التركية/علم
+    // الفلك 9 PAYMENT; عندها نزهة/فسحة/نزهة مدرسية/
+    // فسحة مدرسية الجاي NULL (رحلة/رحلة مدرسية الجاي
+    // already exempt); آخر سداد منها/مبلغ دفعته كان
+    // إمتى NULL; compound بعد الشروق/قبل الظهر with
+    // و29/وثلاثين/دقيقة/الساعة/ثلاثة وثلاثين NULL
+    // (plain ستة وتسعة وعشرين بعد الشروق, حداشر
+    // وتسعة وعشرين قبل الظهر, واحدة وتلاتة وثلاثين
+    // ظهراً=13:33 already correct; واحدة وثلاثة
+    // وثلاثين ظهراً NULL). Anchored, before R81.
+    {
+      const recur82=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply82=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest82=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard82=(st:any,val:number)=>{
+        const le=latest82(st);
+        if(!le)return reply82(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard82=(st:any,done:any)=>{
+        const le=latest82(st);
+        if(!le)return reply82(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named82=named36(q);
+      const isoPlus82=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson82=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt82=(st:any,le:any,when:string)=>{
+        if(!le)return reply82(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt82=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD82:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL82='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val82=(v:string)=>/^\d/.test(v)?Number(v):WORD82[v];
+      const KIND82='(هندسة\\s+البترول(?:\\s+الحديثة)?|اللغة\\s+التركية(?:\\s+الحديثة)?|علم\\s+الفلك(?:\\s+الحديث)?|البترول|التركية|الفلك)';
+      const CORR82='(?:تنقيحات|تنقيحاً|تنقيحا|تنقيح)';
+      const EXC82='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO82='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT82='(?:(?:الرحلة|النزهة|الفسحة)(?:\\s+المدرسية)?|(?:رحلة|نزهة|فسحة)\\s+مدرسية)';
+      const REASON82='(?:نزهة\\s+مدرسية|فسحة\\s+مدرسية|رحلة\\s+مدرسية|نزهة|فسحة|رحلة)';
+      const HWOBJ82='(?:الأنشطة\\s+كلها|كل\\s+الأنشطة|المشاريع\\s+كلها|كل\\s+المشاريع|المشروعات\\s+كلها|كل\\s+المشروعات|الأبحاث\\s+كلها|كل\\s+الأبحاث|الأسئلة\\s+كلها|كل\\s+الأسئلة|المسائل\\s+كلها|كل\\s+المسائل|الأعمال\\s+كلها|كل\\s+الأعمال|الشغل\\s+كله|كل\\s+الشغل|المطلوب\\s+كله|كل\\s+المطلوب|التكليفات\\s+المطلوبة\\s+كلها|المهام\\s+المطلوبة\\s+كلها|التكليف\\s+كله|النشاط\\s+كله|المشروع\\s+كله|البحث\\s+كله|التمرين\\s+كله|التكليفات\\s+كلها|كل\\s+التكليفات)';
+      const STOP82='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة|الأعمال|التنفيذ|الشغلانة|النشاط|المعالجة)|(?:المهام|العمليات|الأعمال|الشغلانة)\\s+كلها|(?:الشغل|التنفيذ|النشاط)\\s+كله)(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP82}\\s*[.؟!]*\\s*$`).test(q))
+        return reply82('تمام، مش هنفذ حاجة.');
+      if(named82.length===1&&q.startsWith(named82[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP82}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named82[0].name.length).trim()))
+        return reply82('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP82}\\s*(?:،|,)?\\s+.+`).test(q)
+        &&/(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\s|(?:دفعت|دفع)\s+\d+/.test(q))
+        return reply82('تمام، مش هنفذ حاجة.');
+      // Facts: آخر سداد منها/منه, آخر مبلغ دفعته/دفعه,
+      // bare آخر سداد/مبلغ, إمتى-first forms.
+      {
+        const lastPay82=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply82(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const WHEN82='(?:امتى|إمتى)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+(?:سداد|مبلغ)\\s+(دفعته|دفعه)(?:\\s+(منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN82}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN82}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN82}\\s+آخر\\s+(?:سداد|مبلغ)\\s+(?:(دفعته|دفعه)(?:\\s+(منها|منه))?|(منها|منه))|${WHEN82}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ)\\s+(?:(دفعته|دفعه)(?:\\s+(منها|منه))?|(منها|منه))|آخر\\s+(?:سداد|مبلغ)(?:\\s+(?:كان|كانت))?\\s*${WHEN82})\\s*[؟?]?\\s*$`));
+        if(pm){
+          const fem=/دفعته|منها/.test(q), masc=/دفعه(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|منها/g,''));
+          const st=fem?pronSt82('هي'):masc?pronSt82('هو')
+            :(pronSt82('هي')||pronSt82('هو'));
+          if(!st)return reply82('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay82(st);
+        }
+        if(named82.length===1){
+          const nm=q.match(new RegExp(`^(?:آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN82}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:سداد|مبلغ)\\s+(?:دفعته|دفعه)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN82}(?:\\s+(?:كان|كانت))?|${WHEN82}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?)|(?:كان|كانت)\\s+${WHEN82}\\s+آخر\\s+(?:سداد|مبلغ)\\s+من\\s+(.+?))\\s*[؟?]?\\s*$`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named82[0].name)return lastPay82(named82[0]);
+        }
+      }
+      if(named82.length===1){
+        const st=named82[0];
+        const excAbs82=q.match(new RegExp(`^(?:${WHO82}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT82}|(?:حضروا|حضرن)\\s+${EVENT82})\\s+${EXC82}\\s+(.+)$`));
+        if(excAbs82&&excAbs82[1].trim()===st.name){
+          const r=recur82(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres82=q.match(new RegExp(`^(?:${WHO82}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT82}|${WHO82}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT82}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT82}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT82})\\s+${EXC82}\\s+(.+)$`));
+        if(excPres82&&excPres82[1].trim()===st.name){
+          const r=recur82(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc82=q.match(new RegExp(`^${WHO82}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:الأنشطة|المشاريع|المشروعات|الأبحاث|الأسئلة|المسائل|التكليفات)\\s+${EXC82}\\s+(.+)$`));
+        if(hwExc82&&hwExc82[1].trim()===st.name)return hwCard82(st,false);
+        const hwOnly82=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:الأنشطة|المشاريع|المشروعات|الأبحاث|الأسئلة|المسائل|التكليفات)\\s+${EXC82}\\s+(.+)$`));
+        if(hwOnly82&&hwOnly82[1].trim()===st.name)return hwCard82(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL82}\\s+${CORR82}\\s+${VAL82}(?:\\s+في\\s+${KIND82})?\\s*$`));
+          if(gc)return gradeCard82(st,val82(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND82}\\s+${VAL82}\\s+${CORR82}\\s+${VAL82}\\s*$`));
+          if(gc)return gradeCard82(st,val82(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND82}\\s+${VAL82}\\s*$`));
+          if(gc)return gradeCard82(st,val82(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND82}\\s+${VAL82}\\s*$`));
+          if(gc)return gradeCard82(st,val82(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ82}\\s*$`).test(rest))
+            return hwCard82(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ82}\\s*$`).test(rest))
+            return hwCard82(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON82}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt82(st,nextLesson82(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR82='(\\d{1,2}|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR82}\\s+${CORR82}\\s+${HOUR82}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|ضهراً|بعد\\s+الظهر|بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD82[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق|بعد\s+الشروق|قبل\s+الظهر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur82(`ضيف حصة ل${st.name} ${isoPlus82(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, بعد الشروق/قبل الظهر
+          // (+ ظهراً/بعد الظهر neighbors), digit/word
+          // minutes, دقيقة/الساعة forms, ثلاثة spelling.
+          const UNIT82:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,'ثلاثة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS82:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|ثلاثة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER82='(بعد\\s+الشروق|قبل\\s+الظهر|قبل\\s+الضهر|بعد\\s+الظهر|بعد\\s+الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR82}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER82}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR82}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER82}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD82[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS82[tm[5]]+(tm[4]?UNIT82[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=/^قبل\s+(الظهر|الضهر)$/.test(period)?(h===12?12:h%12)
+              :/ظهر|ضهر/.test(period)?(h===12?12:h<=6?h+12:h)
+              :h%12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur82(`ضيف حصة ل${st.name} ${isoPlus82(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw82=(g:string,done:any)=>{
+          const st=pronSt82(g);
+          if(!st)return reply82('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard82(st,done);
+        };
+        if(new RegExp(`^هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أتمت|أنهت)\\s+${HWOBJ82}\\s*$`).test(q))
+          return pronHw82('هي',true);
+        if(new RegExp(`^هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل|أتم|أنهى)\\s+${HWOBJ82}\\s*$`).test(q))
+          return pronHw82('هو',true);
+        if(new RegExp(`^هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أتمتش|أنهتش)\\s+${HWOBJ82}\\s*$`).test(q))return pronHw82('هي',false);
+        if(new RegExp(`^هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش|أتمش|أنهاش)\\s+${HWOBJ82}\\s*$`).test(q))return pronHw82('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON82}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt82(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply82('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt82(st,nextLesson82(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-81: «شاركوا في المخيم ما عدا X» NULL,
+    // bare «شاركوا في المعسكر/المخيم ما عدا X» NULL,
+    // «حضروا المعسكر/المخيم ما عدا X» present (wrong
+    // polarity), «محدش شارك في المخيم/المعسكر غير X»
+    // NULL, «ما شاركوش/ما حضروش المخيم/المعسكر ما عدا
+    // X» refusal (كلهم شاركوا في المعسكر, محدش حضر
+    // المعسكر, كانت حاضرة already correct); «8
+    // تصحيحات/تصحيحاً 9» PAYMENT, «8 تصحيح 9» grade 9
+    // (second wins), «حصة تسعة تصحيحات/الساعة تسعة
+    // تصحيح عشرة» NULL (plain تسعة تصحيح عشرة بالليل
+    // already 22:00); توقيف كل المهام/وقف المهام
+    // كلها/وقف كل الشغل دلوقتي حالا trailing carded
+    // delete+payment, leading NULL, trailing يا بودي/
+    // من فضلك and medial يا بودي/لو سمحت carded
+    // payment (plain وقف كل المهام/إيقاف جميع المهام
+    // دلوقتي حالا already refusal); هي قدمت الواجب
+    // كله/سلمت/قدمت المهام/التكليفات/التدريبات كلها
+    // NULL, ما سلمتش/ما قدمتش الواجب كله/المهام كلها
+    // refusal (هي سلمت/قدمت الواجبات كلها, سلمت
+    // الواجب كله already hw); جابت في هندسة العمارة/
+    // اللغة الهندية/علم الجغرافيا 9 PAYMENT (plain
+    // الجغرافيا already grade); عندها معسكر/مخيم
+    // صيفي/رحلة مدرسية الجاي NULL (معسكر/مخيم/رحلة
+    // الجاي already exempt); آخر قسط دفعته/إيداع
+    // منها/قسط منها كان إمتى NULL; compound بعد
+    // الفجر/قبل الشروق with و29/وثلاثين/دقيقة/الساعة
+    // NULL (plain ستة وتسعة وعشرين بعد الفجر, واحدة
+    // واتنين وثلاثين ظهراً=13:32 already correct).
+    // Anchored, before R80.
+    {
+      const recur81=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply81=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest81=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard81=(st:any,val:number)=>{
+        const le=latest81(st);
+        if(!le)return reply81(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard81=(st:any,done:any)=>{
+        const le=latest81(st);
+        if(!le)return reply81(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named81=named36(q);
+      const isoPlus81=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson81=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt81=(st:any,le:any,when:string)=>{
+        if(!le)return reply81(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt81=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD81:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL81='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val81=(v:string)=>/^\d/.test(v)?Number(v):WORD81[v];
+      const KIND81='(هندسة\\s+العمارة(?:\\s+الحديثة)?|اللغة\\s+الهندية(?:\\s+الحديثة)?|علم\\s+الجغرافيا(?:\\s+الحديث)?|العمارة|الهندية|الجغرافيا)';
+      const CORR81='(?:تصحيحات|تصحيحاً|تصحيحا)';
+      const EXC81='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO81='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT81='(?:(?:المعسكر|المخيم)(?:\\s+الصيفي)?|(?:معسكر|مخيم)\\s+صيفي)';
+      const REASON81='(?:معسكر\\s+صيفي|مخيم\\s+صيفي|رحلة\\s+مدرسية|معسكر|مخيم|رحلة)';
+      const HWOBJ81='(?:الواجبات\\s+كلها|كل\\s+الواجبات|الواجب\\s+كله|كل\\s+الواجب|المهام\\s+كلها|كل\\s+المهام|التكليفات\\s+كلها|كل\\s+التكليفات|التدريبات\\s+كلها|كل\\s+التدريبات|التمارين\\s+كلها|كل\\s+التمارين|التمارين|الواجبات)';
+      const STOP81='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|توقيفاً|توقيف|إلغاء|الغاء)\\s+(?:(?:جميع|كل)\\s+(?:المهام|العمليات|الشغل|حاجة)|(?:المهام|العمليات)\\s+كلها)(?:\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً|فورا|فوراً|الآن|الان)(?:\\s+(?:دلوقتي|دلوقت))?))?(?:\\s+(?:يا\\s+بودي|من\\s+فضلك|لو\\s+سمحت))?)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP81}\\s*[.؟!]*\\s*$`).test(q))
+        return reply81('تمام، مش هنفذ حاجة.');
+      if(named81.length===1&&q.startsWith(named81[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s*(?:و|،|,)?\\s*(?:(?:يا\\s+بودي|لو\\s+سمحت)\\s+)?${STOP81}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named81[0].name.length).trim()))
+        return reply81('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+|لو\\s+سمحت\\s+)?${STOP81}\\s*(?:،|,)?\\s+.+`).test(q)
+        &&/(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\s|(?:دفعت|دفع)\s+\d+/.test(q))
+        return reply81('تمام، مش هنفذ حاجة.');
+      // Facts: آخر قسط دفعته/دفعه, آخر إيداع/قسط
+      // منها/منه, bare آخر إيداع/قسط, إمتى-first forms.
+      {
+        const lastPay81=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply81(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const WHEN81='(?:امتى|إمتى)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+قسط\\s+(دفعته|دفعه)(?:\\s+(منها|منه))?(?:\\s+(?:كان|كانت))?\\s*${WHEN81}(?:\\s+(?:كان|كانت))?|آخر\\s+(?:إيداع|قسط)\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN81}(?:\\s+(?:كان|كانت))?|(?:كان|كانت)\\s+${WHEN81}\\s+آخر\\s+قسط\\s+(دفعته|دفعه)(?:\\s+(منها|منه))?|${WHEN81}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:إيداع|قسط)\\s+(منها|منه)|آخر\\s+(?:إيداع|قسط)(?:\\s+(?:كان|كانت))?\\s*${WHEN81})\\s*[؟?]?\\s*$`));
+        if(pm){
+          const fem=/دفعته|منها/.test(q), masc=/دفعه(?!ا)|منه(?!ا)/.test(q.replace(/دفعته|منها/g,''));
+          const st=fem?pronSt81('هي'):masc?pronSt81('هو')
+            :(pronSt81('هي')||pronSt81('هو'));
+          if(!st)return reply81('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay81(st);
+        }
+        if(named81.length===1){
+          const nm=q.match(new RegExp(`^(?:آخر\\s+(?:إيداع|قسط)\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN81}(?:\\s+(?:كان|كانت))?|آخر\\s+قسط\\s+(?:دفعته|دفعه)\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN81}(?:\\s+(?:كان|كانت))?|${WHEN81}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+(?:إيداع|قسط)\\s+من\\s+(.+?)|(?:كان|كانت)\\s+${WHEN81}\\s+آخر\\s+(?:إيداع|قسط)\\s+من\\s+(.+?))\\s*[؟?]?\\s*$`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]||nm[4]);
+          if(nm&&who&&who.trim()===named81[0].name)return lastPay81(named81[0]);
+        }
+      }
+      if(named81.length===1){
+        const st=named81[0];
+        const excAbs81=q.match(new RegExp(`^(?:${WHO81}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT81}|(?:حضروا|حضرن)\\s+${EVENT81})\\s+${EXC81}\\s+(.+)$`));
+        if(excAbs81&&excAbs81[1].trim()===st.name){
+          const r=recur81(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres81=q.match(new RegExp(`^(?:${WHO81}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT81}|${WHO81}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT81}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT81}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT81})\\s+${EXC81}\\s+(.+)$`));
+        if(excPres81&&excPres81[1].trim()===st.name){
+          const r=recur81(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc81=q.match(new RegExp(`^${WHO81}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا|خلصوا|أكملوا|اكملوا)\\s+(?:التمارين|الواجبات|الواجب|المهام)\\s+${EXC81}\\s+(.+)$`));
+        if(hwExc81&&hwExc81[1].trim()===st.name)return hwCard81(st,false);
+        const hwOnly81=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+(?:التمارين|الواجبات|الواجب|المهام)\\s+${EXC81}\\s+(.+)$`));
+        if(hwOnly81&&hwOnly81[1].trim()===st.name)return hwCard81(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL81}\\s+${CORR81}\\s+${VAL81}(?:\\s+في\\s+${KIND81})?\\s*$`));
+          if(gc)return gradeCard81(st,val81(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND81}\\s+${VAL81}\\s+${CORR81}\\s+${VAL81}\\s*$`));
+          if(gc)return gradeCard81(st,val81(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND81}\\s+${VAL81}\\s*$`));
+          if(gc)return gradeCard81(st,val81(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND81}\\s+${VAL81}\\s*$`));
+          if(gc)return gradeCard81(st,val81(gc[2]));
+          if(new RegExp(`^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+${HWOBJ81}\\s*$`).test(rest))
+            return hwCard81(st,true);
+          if(new RegExp(`^ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش)\\s+${HWOBJ81}\\s*$`).test(rest))
+            return hwCard81(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON81}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt81(st,nextLesson81(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR81='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR81}\\s+${CORR81}\\s+${HOUR81}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|ضهراً|بعد\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الفجر|قبل\\s+الشروق)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD81[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر|بعد\s+الفجر|قبل\s+الشروق/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur81(`ضيف حصة ل${st.name} ${isoPlus81(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, بعد الفجر/قبل الشروق
+          // (+ ظهراً/بعد الظهر neighbors), digit/word
+          // minutes, دقيقة/الساعة forms.
+          const UNIT81:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS81:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER81='(بعد\\s+الفجر|قبل\\s+الشروق|بعد\\s+الظهر|بعد\\s+الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR81}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER81}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR81}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER81}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD81[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS81[tm[5]]+(tm[4]?UNIT81[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=/ظهر|ضهر/.test(period)
+              ?(h===12?12:h<=6?h+12:h)
+              :h%12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur81(`ضيف حصة ل${st.name} ${isoPlus81(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw81=(g:string,done:any)=>{
+          const st=pronSt81(g);
+          if(!st)return reply81('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard81(st,done);
+        };
+        if(new RegExp(`^هي\\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت)\\s+${HWOBJ81}\\s*$`).test(q))
+          return pronHw81('هي',true);
+        if(new RegExp(`^هو\\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\\s+${HWOBJ81}\\s*$`).test(q))
+          return pronHw81('هو',true);
+        if(new RegExp(`^هي\\s+ما\\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش)\\s+${HWOBJ81}\\s*$`).test(q))return pronHw81('هي',false);
+        if(new RegExp(`^هو\\s+ما\\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش)\\s+${HWOBJ81}\\s*$`).test(q))return pronHw81('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON81}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt81(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply81('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt81(st,nextLesson81(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-80: «شاركوا في المنتدى ما عدا X»
+    // NULL, «محدش شارك في المنتدى غير X» NULL/refusal,
+    // «حضروا منتدى/ملتقى علمي ما عدا X» present (wrong
+    // polarity), شاركوا في ملتقى/مؤتمر علمي NULL
+    // (شاركوا/حضروا الملتقى, كانت حاضرة already
+    // correct); «8 تعديلات 9» PAYMENT, «8 تعديل 9»
+    // grade 9 (second wins), «حصة تسعة تعديل عشرة»
+    // NULL; وقّف/أوقِف/إيقافاً كل العمليات دلوقتي حالا
+    // trailing carded delete+payment, leading NULL
+    // (plain أوقف جميع المهام/إيقاف كل العمليات
+    // دلوقتي حالا already refusal); هي أنجزت/سلمت/
+    // قدمت/حلت التمارين كلها NULL, ما أنجزتش refusal
+    // (هي خلصت/أكملت التمارين كلها already hw); جابت
+    // في هندسة الطيران/اللغة الكورية/علم التاريخ 9
+    // PAYMENT (plain التاريخ already grade); عندها
+    // منتدى/ملتقى دولي الجاي NULL (ملتقى علمي/مؤتمر
+    // دولي الجاي already exempt); آخر حوالة بنكية/
+    // تحويلة/إيداع/قسط منها كان إمتى NULL, كانت إمتى
+    // آخر حوالة NULL (plain آخر حوالة استلمتها/مبلغ
+    // وصلني منها كان إمتى already answered); compound
+    // بعد العشا/قبل الفجر with و29/وثلاثين/دقيقة/
+    // الساعة NULL (plain تسعة وتسعة وعشرين بعد العشا,
+    // واحدة وثلاثين ظهراً=13:30 already correct).
+    // Anchored, before R79.
+    {
+      const recur80=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply80=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest80=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard80=(st:any,val:number)=>{
+        const le=latest80(st);
+        if(!le)return reply80(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard80=(st:any,done:any)=>{
+        const le=latest80(st);
+        if(!le)return reply80(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named80=named36(q);
+      const isoPlus80=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson80=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt80=(st:any,le:any,when:string)=>{
+        if(!le)return reply80(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt80=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD80:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL80='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val80=(v:string)=>/^\d/.test(v)?Number(v):WORD80[v];
+      const KIND80='(هندسة\\s+الطيران(?:\\s+المدني)?|اللغة\\s+الكورية(?:\\s+الحديثة)?|علم\\s+التاريخ(?:\\s+الحديث)?|الكورية|الطيران|التاريخ)';
+      const CORR80='(?:تعديلات|تعديلاً|تعديلا)';
+      const EXC80='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO80='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT80='(?:المنتدى(?:\\s+(?:العلمي|الدولي))?|منتدى\\s+(?:علمي|دولي)|ملتقى\\s+(?:علمي|دولي)|مؤتمر\\s+علمي|الملتقى\\s+الدولي)';
+      const REASON80='(?:منتدى(?:\\s+(?:علمي|دولي))?|ملتقى\\s+دولي|ملتقى\\s+علمي|مؤتمر\\s+دولي)';
+      const STOP80='(?:(?:أوقف|اوقف|أوقِف|وقف|وقّف|إيقافاً|إيقاف|ايقاف|إلغاء|الغاء)\\s+(?:جميع|كل)\\s+(?:المهام|العمليات)\\s+(?:(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?|(?:حالا|حالاً)(?:\\s+(?:دلوقتي|دلوقت))?))';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*${STOP80}\\s*[.؟!]*\\s*$`).test(q))
+        return reply80('تمام، مش هنفذ حاجة.');
+      if(named80.length===1&&q.startsWith(named80[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s*(?:و|،|,)?\\s*${STOP80}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named80[0].name.length).trim()))
+        return reply80('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?${STOP80}\\s*(?:،|,)?\\s+.+`).test(q)
+        &&/(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\s|(?:دفعت|دفع)\s+\d+/.test(q))
+        return reply80('تمام، مش هنفذ حاجة.');
+      // Facts: آخر حوالة بنكية/تحويلة/إيداع/قسط منها,
+      // كان إمتى / امتى كان / كانت إمتى-first forms.
+      {
+        const lastPay80=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply80(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const FACT80='(?:حوالة\\s+بنكية\\s+(?:استلمتها|وصلتني|وصلني)|تحويلة\\s+(?:استلمتها|وصلتني|وصلني)|إيداع\\s+(?:استلمته|وصلني|وصلتني)|قسط\\s+(?:وصلني|استلمته|وصلتني)|حوالة\\s+(?:استلمتها|وصلتني)|مبلغ\\s+(?:وصلني|استلمته))';
+        const WHEN80='(?:امتى|إمتى)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+${FACT80}\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN80}(?:\\s+(?:كان|كانت))?|${WHEN80}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+${FACT80}\\s+(منها|منه)|(?:كان|كانت)\\s+${WHEN80}\\s+آخر\\s+${FACT80}\\s+(منها|منه))\\s*[؟?]?\\s*$`));
+        if(pm){
+          const st=pronSt80((pm[1]||pm[2]||pm[3])==='منها'?'هي':'هو');
+          if(!st)return reply80('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay80(st);
+        }
+        if(named80.length===1){
+          const nm=q.match(new RegExp(`^(?:آخر\\s+${FACT80}\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN80}(?:\\s+(?:كان|كانت))?|${WHEN80}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+${FACT80}\\s+من\\s+(.+?)|(?:كان|كانت)\\s+${WHEN80}\\s+آخر\\s+${FACT80}\\s+من\\s+(.+?))\\s*[؟?]?\\s*$`));
+          const who=nm&&(nm[1]||nm[2]||nm[3]);
+          if(nm&&who&&who.trim()===named80[0].name)return lastPay80(named80[0]);
+        }
+      }
+      if(named80.length===1){
+        const st=named80[0];
+        const excAbs80=q.match(new RegExp(`^(?:${WHO80}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT80}|(?:حضروا|حضرن)\\s+${EVENT80})\\s+${EXC80}\\s+(.+)$`));
+        if(excAbs80&&excAbs80[1].trim()===st.name){
+          const r=recur80(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres80=q.match(new RegExp(`^(?:${WHO80}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT80}|${WHO80}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT80}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT80}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT80})\\s+${EXC80}\\s+(.+)$`));
+        if(excPres80&&excPres80[1].trim()===st.name){
+          const r=recur80(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc80=q.match(new RegExp(`^${WHO80}\\s+(?:أنجزوا|انجزوا|سلموا|قدموا|حلوا)\\s+(?:التمارين|الواجبات|الواجب)\\s+${EXC80}\\s+(.+)$`));
+        if(hwExc80&&hwExc80[1].trim()===st.name)return hwCard80(st,false);
+        const hwOnly80=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|سلم|قدم|حل)\\s+(?:التمارين|الواجبات|الواجب)\\s+${EXC80}\\s+(.+)$`));
+        if(hwOnly80&&hwOnly80[1].trim()===st.name)return hwCard80(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL80}\\s+${CORR80}\\s+${VAL80}(?:\\s+في\\s+${KIND80})?\\s*$`));
+          if(gc)return gradeCard80(st,val80(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND80}\\s+${VAL80}\\s+${CORR80}\\s+${VAL80}\\s*$`));
+          if(gc)return gradeCard80(st,val80(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND80}\\s+${VAL80}\\s*$`));
+          if(gc)return gradeCard80(st,val80(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND80}\\s+${VAL80}\\s*$`));
+          if(gc)return gradeCard80(st,val80(gc[2]));
+          if(/^(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت|أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(rest))
+            return hwCard80(st,true);
+          if(/^ما\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش|أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(rest))
+            return hwCard80(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON80}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt80(st,nextLesson80(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR80='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR80}\\s+${CORR80}\\s+${HOUR80}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|بعد\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD80[hc[3]];
+            const hh=/الصبح|صباحا|قبل\s+الفجر/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur80(`ضيف حصة ل${st.name} ${isoPlus80(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, بعد العشا/قبل الفجر
+          // (+ ظهراً/بعد الظهر neighbors), digit/word
+          // minutes, دقيقة/الساعة forms.
+          const UNIT80:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS80:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER80='(بعد\\s+العشا|بعد\\s+العشاء|قبل\\s+الفجر|بعد\\s+الظهر|بعد\\s+الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR80}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER80}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR80}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER80}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD80[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS80[tm[5]]+(tm[4]?UNIT80[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=/ظهر|ضهر/.test(period)
+              ?(h===12?12:h<=6?h+12:h)
+              :/قبل\s+الفجر/.test(period)?h%12
+              :(h===12?0:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur80(`ضيف حصة ل${st.name} ${isoPlus80(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw80=(g:string,done:any)=>{
+          const st=pronSt80(g);
+          if(!st)return reply80('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard80(st,done);
+        };
+        if(/^هي\s+(?:أنجزت|انجزت|سلمت|قدمت|حلت|خلصت|أكملت|اكملت)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))
+          return pronHw80('هي',true);
+        if(/^هو\s+(?:أنجز|انجز|سلم|قدم|حل|خلص|أكمل|اكمل)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))
+          return pronHw80('هو',true);
+        if(/^هي\s+ما\s+(?:أنجزتش|انجزتش|سلمتش|قدمتش|حلتش|خلصتش|أكملتش|اكملتش)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))return pronHw80('هي',false);
+        if(/^هو\s+ما\s+(?:أنجزش|انجزش|سلمش|قدمش|حلش|خلصش|أكملش|اكملش)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))return pronHw80('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON80}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt80(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply80('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt80(st,nextLesson80(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-79: «شاركوا في المؤتمر/الندوة ما عدا X»
+    // NULL, «محدش شارك في الندوة/المؤتمر غير X» NULL,
+    // «ما شاركوش/ما حضروش المؤتمر/الندوة ما عدا X»
+    // refusal, «أتموا/أنهوا التمارين ما عدا X» NULL
+    // (حضروا المؤتمر/الندوة, محدش حضر المؤتمر already
+    // correct); «8 تدقيقات/تدقيق 9» PAYMENT, «حصة تسعة
+    // تدقيق عشرة» NULL; أوقف كل المهام دلوقتي حالا/
+    // إيقاف جميع العمليات دلوقتي trailing/leading
+    // carded delete+payment; هي أتمت/أنهت/خلصت/أكملت
+    // التمارين كلها NULL, ما أتمتش refusal (أتمت
+    // الواجبات already hw); جابت في هندسة الكهرباء/
+    // اللغة اليابانية 9 PAYMENT, علم الاجتماع
+    // التربوي PAYMENT (plain علم الاجتماع already
+    // grade); عندها مؤتمر/ندوة/ملتقى الجاي NULL
+    // (مؤتمر الحصة الجاية already exempt); آخر تحويل
+    // استلمته/دفعة وصلتني منها كان إمتى NULL (plain
+    // امتى already answered); compound بعد المغرب/
+    // قبل العشا with و29/وثلاثين/دقيقة/الساعة NULL
+    // (plain واحدة وتسعة وعشرين ظهراً already 13:29).
+    // Anchored, before R78.
+    {
+      const recur79=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply79=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest79=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard79=(st:any,val:number)=>{
+        const le=latest79(st);
+        if(!le)return reply79(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard79=(st:any,done:any)=>{
+        const le=latest79(st);
+        if(!le)return reply79(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named79=named36(q);
+      const isoPlus79=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson79=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt79=(st:any,le:any,when:string)=>{
+        if(!le)return reply79(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt79=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD79:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL79='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val79=(v:string)=>/^\d/.test(v)?Number(v):WORD79[v];
+      const KIND79='(هندسة\\s+الكهرباء(?:\\s+التطبيقية)?|اللغة\\s+اليابانية(?:\\s+الحديثة)?|علم\\s+الاجتماع(?:\\s+التربوي)?|اليابانية|الكهرباء|الاجتماع)';
+      const CORR79='(?:تدقيقات|تدقيقاً|تدقيقا|تدقيق)';
+      const EXC79='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO79='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT79='(?:المؤتمر(?:\\s+(?:العلمي|الدولي))?|الندوة(?:\\s+العلمية)?|ندوة\\s+علمية|الملتقى(?:\\s+العلمي)?)';
+      const REASON79='(?:مؤتمر(?:\\s+(?:علمي|دولي))?|ندوة(?:\\s+علمية)?|ملتقى(?:\\s+علمي)?)';
+      const STOP79='(?:(?:أوقف|اوقف|وقف|إيقاف|ايقاف|إلغاء|الغاء)\\s+(?:جميع|كل)\\s+(?:المهام|العمليات)\\s+(?:دلوقتي|دلوقت)(?:\\s+(?:حالا|حالاً|الآن|الان|فورا|فوراً))?)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*${STOP79}\\s*[.؟!]*\\s*$`).test(q))
+        return reply79('تمام، مش هنفذ حاجة.');
+      if(named79.length===1&&q.startsWith(named79[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s*(?:و|،|,)?\\s*${STOP79}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named79[0].name.length).trim()))
+        return reply79('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?${STOP79}\\s*(?:،|,)?\\s+.+`).test(q)
+        &&/(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\s|(?:دفعت|دفع)\s+\d+/.test(q))
+        return reply79('تمام، مش هنفذ حاجة.');
+      // Facts: آخر تحويل استلمته/دفعة وصلتني منها,
+      // كان إمتى / امتى كان / امتى-first forms.
+      {
+        const lastPay79=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply79(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const FACT79='(?:تحويل\\s+استلمته|تحويل\\s+وصلني|تحويل\\s+وصلتني|دفعة\\s+وصلتني|دفعة\\s+استلمتها|دفعة\\s+وصلني)';
+        const WHEN79='(?:امتى|إمتى)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+${FACT79}\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN79}(?:\\s+(?:كان|كانت))?|${WHEN79}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+${FACT79}\\s+(منها|منه))\\s*[؟?]?\\s*$`));
+        if(pm){
+          const st=pronSt79((pm[1]||pm[2])==='منها'?'هي':'هو');
+          if(!st)return reply79('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay79(st);
+        }
+        if(named79.length===1){
+          const nm=q.match(new RegExp(`^(?:آخر\\s+${FACT79}\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN79}(?:\\s+(?:كان|كانت))?|${WHEN79}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+${FACT79}\\s+من\\s+(.+?))\\s*[؟?]?\\s*$`));
+          const who=nm&&(nm[1]||nm[2]);
+          if(nm&&who&&who.trim()===named79[0].name)return lastPay79(named79[0]);
+        }
+      }
+      if(named79.length===1){
+        const st=named79[0];
+        const excAbs79=q.match(new RegExp(`^(?:${WHO79}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT79}|(?:حضروا|حضرن)\\s+${EVENT79})\\s+${EXC79}\\s+(.+)$`));
+        if(excAbs79&&excAbs79[1].trim()===st.name){
+          const r=recur79(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres79=q.match(new RegExp(`^(?:${WHO79}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT79}|${WHO79}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT79}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT79}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT79})\\s+${EXC79}\\s+(.+)$`));
+        if(excPres79&&excPres79[1].trim()===st.name){
+          const r=recur79(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc79=q.match(new RegExp(`^${WHO79}\\s+(?:أتموا|اتموا|أتممن|أنهوا|انهوا|أنهين|خلصوا|أكملوا|اكملوا|عملوا)\\s+(?:التمارين|الواجبات|الواجب)\\s+${EXC79}\\s+(.+)$`));
+        if(hwExc79&&hwExc79[1].trim()===st.name)return hwCard79(st,false);
+        const hwOnly79=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أتم|اتم|أنهى|انهى|خلص|أكمل|اكمل|عمل)\\s+(?:التمارين|الواجبات|الواجب)\\s+${EXC79}\\s+(.+)$`));
+        if(hwOnly79&&hwOnly79[1].trim()===st.name)return hwCard79(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL79}\\s+${CORR79}\\s+${VAL79}(?:\\s+في\\s+${KIND79})?\\s*$`));
+          if(gc)return gradeCard79(st,val79(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND79}\\s+${VAL79}\\s+${CORR79}\\s+${VAL79}\\s*$`));
+          if(gc)return gradeCard79(st,val79(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND79}\\s+${VAL79}\\s*$`));
+          if(gc)return gradeCard79(st,val79(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND79}\\s+${VAL79}\\s*$`));
+          if(gc)return gradeCard79(st,val79(gc[2]));
+          if(/^(?:أتمت|اتمت|أنهت|انهت|خلصت|أكملت|اكملت|عملت|أتم|اتم|أنهى|انهى|خلص|أكمل|اكمل|عمل)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(rest))
+            return hwCard79(st,true);
+          if(/^ما\s+(?:أتمتش|اتمتش|أنهتش|انهتش|خلصتش|أكملتش|اكملتش|عملتش|أتمش|اتمش|أنهاش|انهاش|خلصش|أكملش|اكملش|عملش)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(rest))
+            return hwCard79(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON79}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt79(st,nextLesson79(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR79='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR79}\\s+${CORR79}\\s+${HOUR79}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|بعد\\s+الظهر|قبل\\s+العصر|بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD79[hc[3]];
+            const hh=/الصبح|صباحا/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur79(`ضيف حصة ل${st.name} ${isoPlus79(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, بعد المغرب/قبل العشا
+          // (+ ظهراً/بعد الظهر/قبل العصر neighbors),
+          // digit/word minutes, دقيقة/الساعة forms.
+          const UNIT79:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS79:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER79='(بعد\\s+المغرب|قبل\\s+العشا|قبل\\s+العشاء|قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR79}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER79}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR79}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER79}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD79[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS79[tm[5]]+(tm[4]?UNIT79[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=/ظهر|ضهر|قبل\s+العصر/.test(period)
+              ?(/قبل\s+العصر/.test(period)&&h>=7&&h<12?h:(h===12?12:h<=6?h+12:h))
+              :(h===12?0:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur79(`ضيف حصة ل${st.name} ${isoPlus79(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw79=(g:string,done:any)=>{
+          const st=pronSt79(g);
+          if(!st)return reply79('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard79(st,done);
+        };
+        if(/^هي\s+(?:أتمت|اتمت|أنهت|انهت|خلصت|أكملت|اكملت|عملت)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))
+          return pronHw79('هي',true);
+        if(/^هو\s+(?:أتم|اتم|أنهى|انهى|خلص|أكمل|اكمل|عمل)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))
+          return pronHw79('هو',true);
+        if(/^هي\s+ما\s+(?:أتمتش|اتمتش|أنهتش|انهتش|خلصتش|أكملتش|اكملتش|عملتش)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))return pronHw79('هي',false);
+        if(/^هو\s+ما\s+(?:أتمش|اتمش|أنهاش|انهاش|خلصش|أكملش|اكملش|عملش)\s+(?:التمارين\s+كلها|كل\s+التمارين|التمارين|الواجبات\s+كلها|كل\s+الواجبات)\s*$/.test(q))return pronHw79('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON79}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt79(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply79('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt79(st,nextLesson79(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-78: «شاركوا في المعرض العلمي ما عدا X»
+    // NULL, «حضروا الأولمبياد/المعرض العلمي ما عدا X»
+    // present (wrong polarity), «محدش شارك في المعرض
+    // العلمي/الأولمبياد غير X» NULL/refusal, «استكملوا
+    // الواجبات ما عدا X» NULL (شاركوا في الأولمبياد/
+    // أنجزوا الواجبات already correct); «8 مراجعات/
+    // مراجعة 9» PAYMENT, «حصة تسعة مراجعة عشرة» NULL;
+    // trailing أوقف جميع المهام حالا/إيقاف كل العمليات
+    // الآن with ./،/و/حالا دلوقتي/leading carded
+    // delete+payment (plain trailing already refusal);
+    // هي أنجزت/استكملت الواجبات كلها NULL, ما أنجزتش
+    // refusal; جابت في هندسة الميكانيكا/اللغة الصينية
+    // 9 PAYMENT (علم النفس already grade); عندها
+    // أولمبياد/معرض/رحلة علمية الجاي NULL; آخر مبلغ
+    // وصلني/فلوس استلمتها منها كان إمتى, امتى كان آخر
+    // مبلغ وصلني منها NULL (plain كان امتى already
+    // answered); compound قبل العصر NULL, واحدة
+    // وثلاثين ظهراً NULL (واحدة وتمانية وعشرين ظهراً/
+    // بعد الظهر already 13:28). Anchored, before R77.
+    {
+      const recur78=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply78=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest78=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard78=(st:any,val:number)=>{
+        const le=latest78(st);
+        if(!le)return reply78(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard78=(st:any,done:any)=>{
+        const le=latest78(st);
+        if(!le)return reply78(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named78=named36(q);
+      const isoPlus78=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson78=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt78=(st:any,le:any,when:string)=>{
+        if(!le)return reply78(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt78=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD78:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL78='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val78=(v:string)=>/^\d/.test(v)?Number(v):WORD78[v];
+      const KIND78='(هندسة\\s+الميكانيكا(?:\\s+التطبيقية)?|اللغة\\s+الصينية(?:\\s+المبسطة)?|الصينية|علم\\s+النفس(?:\\s+(?:التربوي|الاجتماعي))?|الميكانيكا)';
+      const CORR78='(?:مراجعات|مراجعةً|مراجعةا|مراجعة)';
+      const EXC78='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO78='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT78='(?:المعرض\\s+العلمي|الأولمبياد\\s+العلمي|الأولمبياد|المعرض)';
+      const REASON78='(?:أولمبياد(?:\\s+الرياضيات)?|معرض\\s+علمي|معرض|رحلة\\s+علمية)';
+      const STOP78='(?:(?:أوقف|اوقف|وقف|إيقاف|ايقاف|إلغاء|الغاء)\\s+(?:جميع|كل)\\s+(?:المهام|العمليات)\\s+(?:الآن|الان|فورا|فوراً|حالا|حالاً)(?:\\s+(?:دلوقتي|الآن|الان|حالا|حالاً|فورا|فوراً))?)';
+      if(new RegExp(`^(?:يا\\s+بودي\\s+)?(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\\s+.+?\\s*(?:و|،|,)?\\s*${STOP78}\\s*[.؟!]*\\s*$`).test(q))
+        return reply78('تمام، مش هنفذ حاجة.');
+      if(named78.length===1&&q.startsWith(named78[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s*(?:و|،|,)?\\s*${STOP78}\\s*[.؟!]*\\s*$`)
+          .test(q.slice(named78[0].name.length).trim()))
+        return reply78('تمام، مش هنفذ حاجة.');
+      if(new RegExp(`^${STOP78}\\s*(?:،|,)?\\s+.+`).test(q)
+        &&/(?:امسح|احذف|الغي|ألغي|شيل|ارشف|أرشف)\s|(?:دفعت|دفع)\s+\d+/.test(q))
+        return reply78('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ وصلني/فلوس استلمتها منها, كان
+      // إمتى / امتى كان / امتى-first forms.
+      {
+        const lastPay78=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply78(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const FACT78='(?:مبلغ\\s+وصلني|فلوس\\s+استلمتها|حوالة\\s+وصلتني|مبلغ\\s+استلمته|تحويل\\s+وصلني|دفعة\\s+استلمتها|حوالة\\s+استلمتها|مبلغ\\s+وصلتني|حوالة\\s+وصلني|تحويل\\s+وصلتني)';
+        const WHEN78='(?:امتى|إمتى)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+${FACT78}\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*${WHEN78}(?:\\s+(?:كان|كانت))?|${WHEN78}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+${FACT78}\\s+(منها|منه))\\s*[؟?]?\\s*$`));
+        if(pm){
+          const st=pronSt78((pm[1]||pm[2])==='منها'?'هي':'هو');
+          if(!st)return reply78('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay78(st);
+        }
+        if(named78.length===1){
+          const nm=q.match(new RegExp(`^(?:آخر\\s+${FACT78}\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*${WHEN78}(?:\\s+(?:كان|كانت))?|${WHEN78}(?:\\s+(?:كان|كانت))?\\s+آخر\\s+${FACT78}\\s+من\\s+(.+?))\\s*[؟?]?\\s*$`));
+          const who=nm&&(nm[1]||nm[2]);
+          if(nm&&who&&who.trim()===named78[0].name)return lastPay78(named78[0]);
+        }
+      }
+      if(named78.length===1){
+        const st=named78[0];
+        const excAbs78=q.match(new RegExp(`^(?:${WHO78}\\s+)?(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT78}|(?:حضروا|حضرن)\\s+${EVENT78})\\s+${EXC78}\\s+(.+)$`));
+        if(excAbs78&&excAbs78[1].trim()===st.name){
+          const r=recur78(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres78=q.match(new RegExp(`^(?:${WHO78}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT78}|${WHO78}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT78}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT78}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT78})\\s+${EXC78}\\s+(.+)$`));
+        if(excPres78&&excPres78[1].trim()===st.name){
+          const r=recur78(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc78=q.match(new RegExp(`^${WHO78}\\s+(?:أنجزوا|انجزوا|أنجزن|انجزن|استكملوا|استكملن)\\s+(?:الواجبات|الواجب)\\s+${EXC78}\\s+(.+)$`));
+        if(hwExc78&&hwExc78[1].trim()===st.name)return hwCard78(st,false);
+        const hwOnly78=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أنجز|انجز|استكمل)\\s+(?:الواجبات|الواجب)\\s+${EXC78}\\s+(.+)$`));
+        if(hwOnly78&&hwOnly78[1].trim()===st.name)return hwCard78(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL78}\\s+${CORR78}\\s+${VAL78}(?:\\s+في\\s+${KIND78})?\\s*$`));
+          if(gc)return gradeCard78(st,val78(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND78}\\s+${VAL78}\\s+${CORR78}\\s+${VAL78}\\s*$`));
+          if(gc)return gradeCard78(st,val78(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND78}\\s+${VAL78}\\s*$`));
+          if(gc)return gradeCard78(st,val78(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND78}\\s+${VAL78}\\s*$`));
+          if(gc)return gradeCard78(st,val78(gc[2]));
+          if(/^(?:أنجزت|انجزت|استكملت|أنجز|انجز|استكمل)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(rest))
+            return hwCard78(st,true);
+          if(/^ما\s+(?:أنجزتش|انجزتش|استكملتش|أنجزش|انجزش|استكملش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(rest))
+            return hwCard78(st,false);
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON78}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt78(st,nextLesson78(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR78='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR78}\\s+${CORR78}\\s+${HOUR78}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|بعد\\s+الظهر|قبل\\s+العصر)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD78[hc[3]];
+            const hh=/الصبح|صباحا/.test(hc[4])?h%12
+              :/ظهر|ضهر|العصر/.test(hc[4])?(h===12?12:h<=6?h+12:h)
+              :(h===12?0:h+12);
+            const r=recur78(`ضيف حصة ل${st.name} ${isoPlus78(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل العصر/بعد الظهر/ظهراً
+          // periods (incl. ثلاثين spelling).
+          const UNIT78:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS78:Record<string,number>={'عشرين':20,'تلاتين':30,'ثلاثين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER78='(قبل\\s+العصر|بعد\\s+الظهر|بعد\\s+الضهر|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR78}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|ثلاثين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER78}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR78}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER78}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD78[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS78[tm[5]]+(tm[4]?UNIT78[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=/قبل\s+العصر/.test(period)&&h>=7&&h<12
+              ?h
+              :(h===12?12:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur78(`ضيف حصة ل${st.name} ${isoPlus78(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw78=(g:string,done:any)=>{
+          const st=pronSt78(g);
+          if(!st)return reply78('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard78(st,done);
+        };
+        if(/^هي\s+(?:أنجزت|انجزت|استكملت)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))
+          return pronHw78('هي',true);
+        if(/^هو\s+(?:أنجز|انجز|استكمل)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))
+          return pronHw78('هو',true);
+        if(/^هي\s+ما\s+(?:أنجزتش|انجزتش|استكملتش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))return pronHw78('هي',false);
+        if(/^هو\s+ما\s+(?:أنجزش|انجزش|استكملش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))return pronHw78('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON78}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt78(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply78('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt78(st,nextLesson78(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-77: «شاركوا في المسابقة الرياضية/
+    // البطولة الرياضية ما عدا X» NULL, «حضروا البطولة/
+    // المسابقة ما عدا X» present (wrong polarity), «ما
+    // حدش شارك في البطولة/المسابقة الرياضية غير X»
+    // refusal/NULL, «خلصوا/أكملوا الواجبات ما عدا X»
+    // NULL; «8 استدراكات/استدراك 9» PAYMENT, «حصة تسعة
+    // استدراك عشرة» NULL; trailing أوقف كل المهام حالا
+    // carded delete+payment; هي خلصت/أكملت الواجبات
+    // كلها NULL, ما خلصتش refusal; جابت في هندسة
+    // الاتصالات/اللغة الروسية 9 PAYMENT (الفيزياء
+    // النووية already grade); عندها بطولة/مسابقة/مخيم
+    // الجاي/الجاية NULL; آخر حوالة وصلتني منها كان
+    // امتى, آخر مبلغ استلمته منها كان امتى NULL;
+    // compound بعد العصر NULL, واحدة و27/دقيقة/الساعة
+    // واحدة وسبعة وعشرين ظهراً NULL, اتناشر قبل الظهر
+    // 00:26. Anchored, before R76.
+    {
+      const recur77=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply77=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest77=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard77=(st:any,val:number)=>{
+        const le=latest77(st);
+        if(!le)return reply77(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard77=(st:any,done:any)=>{
+        const le=latest77(st);
+        if(!le)return reply77(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named77=named36(q);
+      const isoPlus77=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson77=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt77=(st:any,le:any,when:string)=>{
+        if(!le)return reply77(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt77=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD77:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL77='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val77=(v:string)=>/^\d/.test(v)?Number(v):WORD77[v];
+      const KIND77='(هندسة\\s+الاتصالات(?:\\s+و(?:الإلكترونيات|الالكترونيات))?|اللغة\\s+الروسية|الروسية|الفيزياء\\s+النووية)';
+      const CORR77='(?:استدراكات|استدراكا|استدراكاً|استدراك)';
+      const EXC77='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO77='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const EVENT77='(?:المسابقة\\s+الرياضية|البطولة\\s+الرياضية|المسابقة|البطولة)';
+      const REASON77='(?:بطولة|مسابقة|مخيم)';
+      const STOP77='(?:(?:أوقف|اوقف|وقف|إيقاف|ايقاف|إلغاء|الغاء)\\s+(?:جميع|كل)\\s+(?:المهام|العمليات)\\s+(?:الآن|الان|فورا|فوراً|حالا|حالاً))';
+      if(new RegExp(`\\s${STOP77}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply77('تمام، مش هنفذ حاجة.');
+      if(named77.length===1&&q.startsWith(named77[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP77}\\s*$`)
+          .test(q.slice(named77[0].name.length).trim()))
+        return reply77('تمام، مش هنفذ حاجة.');
+      // Facts: آخر حوالة وصلتني منها, آخر مبلغ استلمته
+      // منها (كان/امتى-first/named forms).
+      {
+        const lastPay77=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply77(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const FACT77='(?:حوالة\\s+وصلتني|مبلغ\\s+استلمته|حوالة\\s+استلمتها|مبلغ\\s+وصلني|تحويل\\s+وصلتني|دفعة\\s+استلمتها|فلوس\\s+استلمتها|مبلغ\\s+وصلتني|حوالة\\s+وصلني)';
+        const pm=q.match(new RegExp(`^(?:آخر\\s+${FACT77}\\s+(منها|منه)(?:\\s+(?:كان|كانت))?\\s*(?:امتى)?|امتى\\s+آخر\\s+${FACT77}\\s+(منها|منه))\\s*[؟?]?\\s*$`));
+        if(pm){
+          const st=pronSt77((pm[1]||pm[2])==='منها'?'هي':'هو');
+          if(!st)return reply77('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay77(st);
+        }
+        if(named77.length===1){
+          const nm=q.match(new RegExp(`^آخر\\s+${FACT77}\\s+من\\s+(.+?)(?:\\s+(?:كان|كانت))?\\s*(?:امتى)?\\s*[؟?]?\\s*$`));
+          if(nm&&nm[1].trim()===named77[0].name)return lastPay77(named77[0]);
+        }
+      }
+      if(named77.length===1){
+        const st=named77[0];
+        const excAbs77=q.match(new RegExp(`^${WHO77}\\s+(?:(?:شاركوا|شاركن)\\s+في\\s+${EVENT77}|(?:حضروا|حضرن)\\s+${EVENT77})\\s+${EXC77}\\s+(.+)$`));
+        if(excAbs77&&excAbs77[1].trim()===st.name){
+          const r=recur77(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres77=q.match(new RegExp(`^(?:${WHO77}\\s+ما\\s+(?:حضروش|حضرنش)\\s+${EVENT77}|${WHO77}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+${EVENT77}|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+${EVENT77}|(?:محدش|ما\\s+حدش)\\s+حضر\\s+${EVENT77})\\s+${EXC77}\\s+(.+)$`));
+        if(excPres77&&excPres77[1].trim()===st.name){
+          const r=recur77(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc77=q.match(new RegExp(`^${WHO77}\\s+(?:خلصوا|خلصن|أكملوا|اكملوا|أكملن|اكملن)\\s+(?:الواجبات|الواجب)\\s+${EXC77}\\s+(.+)$`));
+        if(hwExc77&&hwExc77[1].trim()===st.name)return hwCard77(st,false);
+        const hwOnly77=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:خلص|أكمل|اكمل)\\s+(?:الواجبات|الواجب)\\s+${EXC77}\\s+(.+)$`));
+        if(hwOnly77&&hwOnly77[1].trim()===st.name)return hwCard77(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL77}\\s+${CORR77}\\s+${VAL77}(?:\\s+في\\s+${KIND77})?\\s*$`));
+          if(gc)return gradeCard77(st,val77(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND77}\\s+${VAL77}\\s+${CORR77}\\s+${VAL77}\\s*$`));
+          if(gc)return gradeCard77(st,val77(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND77}\\s+${VAL77}\\s*$`));
+          if(gc)return gradeCard77(st,val77(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND77}\\s+${VAL77}\\s*$`));
+          if(gc)return gradeCard77(st,val77(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON77}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt77(st,nextLesson77(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR77='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR77}\\s+${CORR77}\\s+${HOUR77}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD77[hc[3]];
+            const hh=/الصبح|صباحا/.test(hc[4])?h%12:(h===12?0:h+12);
+            const r=recur77(`ضيف حصة ل${st.name} ${isoPlus77(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل الظهر/بعد العصر/قبل
+          // المغرب/ظهراً periods.
+          const UNIT77:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS77:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const PER77='(قبل\\s+الظهر|قبل\\s+الضهر|بعد\\s+العصر|قبل\\s+المغرب|ضهراً|ضهرا|ظهراً|ظهرا)';
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR77}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)(?:\\s+دقيقة)?\\s+${PER77}\\s*$`));
+          const td=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR77}\\s+(و|إلا|الا)\\s*(\\d{1,2})(?:\\s+دقيقة)?\\s+${PER77}\\s*$`));
+          const tmm:any=tm||td;
+          if(tmm&&tmm[1].trim()===st.name){
+            const h=/^\d+$/.test(tmm[2])?Number(tmm[2]):WORD77[tmm[2]];
+            const mins=(tmm[3]==='و'?1:-1)*(tm
+              ?TENS77[tm[5]]+(tm[4]?UNIT77[tm[4]]:0)
+              :Number(td![4]));
+            const period=tm?tm[6]:td![5];
+            const baseH=/قبل\s+(الظهر|الضهر)/.test(period)
+              ?(h===12?12:h%12)
+              :(h===12?12:h+12);
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur77(`ضيف حصة ل${st.name} ${isoPlus77(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw77=(g:string,done:any)=>{
+          const st=pronSt77(g);
+          if(!st)return reply77('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard77(st,done);
+        };
+        if(/^هي\s+(?:خلصت|أكملت|اكملت)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))
+          return pronHw77('هي',true);
+        if(/^هو\s+(?:خلص|أكمل|اكمل)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))
+          return pronHw77('هو',true);
+        if(/^هي\s+ما\s+(?:خلصتش|أكملتش|اكملتش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))return pronHw77('هي',false);
+        if(/^هو\s+ما\s+(?:خلصش|أكملش|اكملش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))return pronHw77('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON77}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt77(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply77('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt77(st,nextLesson77(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-76: «شاركوا في العرض المسرحي/الحفلة/
+    // الورشة ما عدا X» NULL, «حضروا العرض المسرحي/الحفلة
+    // ما عدا X» present (wrong polarity), «ما حدش شارك في
+    // الحفلة/الورشة غير X» refusal/NULL, «أتموا/أنهوا
+    // الواجبات ما عدا X»/«محدش أتم الواجبات غير X» NULL;
+    // «8 تراجعات/تراجع 9» PAYMENT, «حصة تسعة تراجع/سهوا
+    // عشرة الصبح» NULL; trailing أوقف جميع المهام الآن,
+    // إيقاف كل العمليات فورا carded delete+payment; هي
+    // أتمت/أنهت الواجبات كلها NULL, ما أتمتش refusal; جابت
+    // في علوم الحاسوب/الإيطالية/الكيمياء التحليلية 9
+    // PAYMENT (اللغة الإيطالية/الكيمياء العضوية already
+    // grade); عندها رحلة/معسكر/تدريب الجاية/الجاي NULL;
+    // آخر تحويل وصلني منها كان امتى, آخر دفعة قبضتها منها
+    // كانت امتى NULL; compound قبل الشروق/بعد الغروب/
+    // ضهراً NULL or cancel-misparse (قبل الفجر/ظهراً
+    // already correct). Anchored, before R75.
+    {
+      const recur76=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply76=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest76=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard76=(st:any,val:number)=>{
+        const le=latest76(st);
+        if(!le)return reply76(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard76=(st:any,done:any)=>{
+        const le=latest76(st);
+        if(!le)return reply76(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named76=named36(q);
+      const isoPlus76=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextLesson76=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt76=(st:any,le:any,when:string)=>{
+        if(!le)return reply76(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt76=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD76:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL76='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة|عشرة)';
+      const val76=(v:string)=>/^\d/.test(v)?Number(v):WORD76[v];
+      const KIND76='(علوم\\s+الحاسوب|علم\\s+الحاسوب|علوم\\s+البيانات|أمن\\s+المعلومات|امن\\s+المعلومات|الكيمياء\\s+التحليلية|الكيمياء\\s+العضوية|اللغة\\s+الإيطالية|اللغة\\s+الايطالية|الفرنسية|الألمانية|الالمانية|الإيطالية|الايطالية|الإسبانية|الاسبانية)';
+      const CORR76='(?:تراجعات|تراجعا|تراجعاً|تراجع)';
+      const EXC76='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO76='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON76='(?:رحلة|معسكر|تدريب)';
+      const STOP76='(?:(?:أوقف|اوقف|وقف|إيقاف|ايقاف|إلغاء|الغاء)\\s+(?:جميع|كل)\\s+(?:المهام|العمليات)\\s+(?:الآن|الان|فورا|فوراً))';
+      if(new RegExp(`\\s${STOP76}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply76('تمام، مش هنفذ حاجة.');
+      if(named76.length===1&&q.startsWith(named76[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP76}\\s*$`)
+          .test(q.slice(named76[0].name.length).trim()))
+        return reply76('تمام، مش هنفذ حاجة.');
+      // Facts: آخر تحويل وصلني منها كان امتى, آخر دفعة
+      // قبضتها منها كانت امتى, فلوس قبضتها, تحويل قبضته.
+      {
+        const lastPay76=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply76(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const pm=q.match(/^آخر\s+(?:تحويل\s+وصلني|دفعة\s+قبضتها|فلوس\s+قبضتها|تحويل\s+قبضته|حوالة\s+وصلني|فلوس\s+وصلتلي|مبلغ\s+قبضته|حوالة\s+قبضتها|مبلغ\s+وصلني|دفعة\s+وصلتني)\s+(منها|منه)(?:\s+(?:كان|كانت))?\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt76(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply76('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay76(st);
+        }
+      }
+      if(named76.length===1){
+        const st=named76[0];
+        const excAbs76=q.match(new RegExp(`^${WHO76}\\s+(?:(?:شاركوا|شاركن)\\s+في\\s+(?:العرض\\s+المسرحي|الحفلة|الورشة|ورشة\\s+العمل|المسرحية|المسرح)|(?:حضروا|حضرن)\\s+(?:العرض\\s+المسرحي|الحفلة|ورشة\\s+العمل|المسرحية))\\s+${EXC76}\\s+(.+)$`));
+        if(excAbs76&&excAbs76[1].trim()===st.name){
+          const r=recur76(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres76=q.match(new RegExp(`^(?:${WHO76}\\s+ما\\s+(?:حضروش|حضرنش)\\s+(?:العرض\\s+المسرحي|الحفلة|ورشة\\s+العمل)|${WHO76}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+(?:العرض\\s+المسرحي|الحفلة|الورشة|ورشة\\s+العمل)|(?:محدش|ما\\s+حدش)\\s+شارك\\s+في\\s+(?:الحفلة|الورشة|العرض\\s+المسرحي|ورشة\\s+العمل)|(?:محدش|ما\\s+حدش)\\s+حضر\\s+(?:الحفلة|العرض\\s+المسرحي|ورشة\\s+العمل))\\s+${EXC76}\\s+(.+)$`));
+        if(excPres76&&excPres76[1].trim()===st.name){
+          const r=recur76(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc76=q.match(new RegExp(`^${WHO76}\\s+(?:أتموا|اتموا|أتمن|اتمن|أنهوا|انهوا|أنهن|انهن)\\s+(?:الواجبات|الواجب)\\s+${EXC76}\\s+(.+)$`));
+        if(hwExc76&&hwExc76[1].trim()===st.name)return hwCard76(st,false);
+        const hwOnly76=q.match(new RegExp(`^(?:محدش|ما\\s+حدش)\\s+(?:أتم|اتم|أنهى|انهى)\\s+(?:الواجبات|الواجب)\\s+${EXC76}\\s+(.+)$`));
+        if(hwOnly76&&hwOnly76[1].trim()===st.name)return hwCard76(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL76}\\s+${CORR76}\\s+${VAL76}(?:\\s+في\\s+${KIND76})?\\s*$`));
+          if(gc)return gradeCard76(st,val76(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND76}\\s+${VAL76}\\s+${CORR76}\\s+${VAL76}\\s*$`));
+          if(gc)return gradeCard76(st,val76(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND76}\\s+${VAL76}\\s*$`));
+          if(gc)return gradeCard76(st,val76(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND76}\\s+${VAL76}\\s*$`));
+          if(gc)return gradeCard76(st,val76(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON76}\\s+(?:الحصة\\s+الجاي|الجاية|الجاي)\\s*$`).test(rest))
+            return exempt76(st,nextLesson76(st),'جاية');
+        }
+        if(snapshot.today){
+          const HOUR76='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR76}\\s+(?:سهوا|سهواً|${CORR76})\\s+${HOUR76}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD76[hc[3]];
+            const hh=/الصبح|صباحا/.test(hc[4])?h%12:(h===12?0:h+12);
+            const r=recur76(`ضيف حصة ل${st.name} ${isoPlus76(1)} الساعة ${hh}:00 ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل الشروق/بعد الغروب/ضهراً
+          // periods (قبل الفجر/ظهراً already correct).
+          const UNIT76:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS76:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR76}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)\\s+(قبل\\s+الشروق|بعد\\s+الشروق|قبل\\s+الغروب|بعد\\s+الغروب|ضهراً|ضهرا|ظهراً|ظهرا)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD76[tm[2]];
+            const mins=(tm[3]==='و'?1:-1)
+              *(TENS76[tm[5]]+(tm[4]?UNIT76[tm[4]]:0));
+            const period=tm[6];
+            const baseH=/الشروق/.test(period)?h%12
+              :h===12?12:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur76(`ضيف حصة ل${st.name} ${isoPlus76(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw76=(g:string,done:any)=>{
+          const st=pronSt76(g);
+          if(!st)return reply76('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard76(st,done);
+        };
+        if(/^هي\s+(?:أتمت|اتمت|أنهت|انهت)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))
+          return pronHw76('هي',true);
+        if(/^هو\s+(?:أتم|اتم|أنهى|انهى)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))
+          return pronHw76('هو',true);
+        if(/^هي\s+ما\s+(?:أتمتش|اتمتش|أنهتش|انهتش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))return pronHw76('هي',false);
+        if(/^هو\s+ما\s+(?:أتمش|اتمش|أنهاش|انهاش)\s+(?:الواجبات\s+كلها|كل\s+الواجبات|الواجبات)\s*$/.test(q))return pronHw76('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON76}\\s+(?:الحصة\\s+الجاي|الحصة\\s+الجاية|الجاية|الجاي)\\s*$`));
+        if(fx){
+          const st=pronSt76(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply76('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt76(st,nextLesson76(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-75: «حضروا الكرنفال/المهرجان/الافتتاح
+    // ما عدا X» present (wrong polarity), «شاركوا في
+    // المنافسة/الدوري/الكأس/الأولمبياد ما عدا X» NULL,
+    // «ما حضروش الكرنفال/ما شاركوش في المنافسة ما عدا X»
+    // refusal, «محدش شارك في المسابقة/الدوري غير X» NULL,
+    // «أنجزوا التكليفات/المشاريع، جهزوا المشاريع/
+    // التكليفات، سلموا الواجبات ما عدا X»/«محدش أنجز
+    // التكليفات/جهز المشاريع/سلم الواجبات غير X» NULL;
+    // «8 تعديلا/تصويبا/تقويما/إصلاحا 9» PAYMENT, «حصة
+    // تسعة سهوا/غلطا/زللا/هفوا عشرة» NULL; trailing وقف
+    // كل حاجة فورا الآن/الآن فورا, إيقاف جميع الإجراءات,
+    // إلغاء جميع التعليمات carded delete+payment; هي
+    // أتمت/أنهت التمارين/الأنشطة NULL, ما أتمتش/أنهتش
+    // refusal, هو أتم/أنهى NULL; جابت في هندسة البرمجيات/
+    // تكنولوجيا المعلومات/اللغة الفرنسية/الألمانية/
+    // الإسبانية/الإيطالية/الرياضيات التطبيقية/الإحصاء
+    // والاحتمالات/الاقتصاد المنزلي/هندسة الحاسوب 9
+    // PAYMENT; عندها وليمة/سهرة/نزهة الحصة الجاية NULL,
+    // عنده سهرة/نزهة بكرة NULL; آخر فلوس وصلتلي منها,
+    // آخر مبلغ قبضته منها, آخر دفعة قبضتها/بعتتها ليا,
+    // آخر حوالة قبضتها منها, آخر فلوس بعتتها ليا NULL;
+    // compound قبل المغرب/بعد الفجر/قبل العشا/قبل
+    // الفجر/ظهراً NULL or wrong hour. Anchored, before R74.
+    {
+      const recur75=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply75=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest75=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard75=(st:any,val:number)=>{
+        const le=latest75(st);
+        if(!le)return reply75(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard75=(st:any,done:any)=>{
+        const le=latest75(st);
+        if(!le)return reply75(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named75=named36(q);
+      const isoPlus75=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn75=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson75=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt75=(st:any,le:any,when:string)=>{
+        if(!le)return reply75(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt75=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD75:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL75='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val75=(v:string)=>/^\d/.test(v)?Number(v):WORD75[v];
+      const KIND75='(هندسة\\s+البرمجيات|تكنولوجيا\\s+المعلومات|اللغة\\s+الفرنسية|اللغة\\s+الألمانية|اللغة\\s+الالمانية|اللغة\\s+الإسبانية|اللغة\\s+الاسبانية|اللغة\\s+الإيطالية|اللغة\\s+الايطالية|الرياضيات\\s+التطبيقية|الإحصاء\\s+والاحتمالات|الاحصاء\\s+والاحتمالات|الاقتصاد\\s+المنزلي|هندسة\\s+الحاسوب)';
+      const EXC75='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO75='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON75='(?:وليمة|سهرة|نزهة)';
+      const STOP75='(?:(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+كل\\s+(?:حاجة|حاجه|شيء|شي)\\s+(?:فورا\\s+الآن|الآن\\s+فورا|فوراً\\s+الآن|الآن\\s+فوراً)|(?:إيقاف|ايقاف|إلغاء|الغاء)\\s+جميع\\s+(?:الإجراءات|الاجراءات|التعليمات))';
+      if(new RegExp(`\\s${STOP75}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply75('تمام، مش هنفذ حاجة.');
+      if(named75.length===1&&q.startsWith(named75[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP75}\\s*$`)
+          .test(q.slice(named75[0].name.length).trim()))
+        return reply75('تمام، مش هنفذ حاجة.');
+      // Facts: آخر فلوس وصلتلي منها, مبلغ قبضته منها,
+      // دفعة قبضتها/بعتتها ليا, حوالة قبضتها منها.
+      {
+        const lastPay75=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply75(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        let pm=q.match(/^آخر\s+(?:فلوس\s+وصلتلي|مبلغ\s+قبضته|دفعة\s+قبضتها|حوالة\s+قبضتها)\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt75(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply75('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay75(st);
+        }
+        if(/^آخر\s+(?:دفعة\s+بعتتها\s+ليا|فلوس\s+بعتتها\s+ليا|حوالة\s+بعتتها\s+ليا)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=pronSt75('هي')||pronSt75('هو');
+          if(!st)return reply75('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay75(st);
+        }
+      }
+      if(named75.length===1){
+        const st=named75[0];
+        const excAbs75=q.match(new RegExp(`^${WHO75}\\s+(?:(?:حضروا|حضرن)\\s+(?:الكرنفال|المهرجان|الافتتاح)|(?:شاركوا|شاركن)\\s+في\\s+(?:المنافسة|الدوري|الكأس|الأولمبياد|الاولمبياد))\\s+${EXC75}\\s+(.+)$`));
+        if(excAbs75&&excAbs75[1].trim()===st.name){
+          const r=recur75(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres75=q.match(new RegExp(`^(?:${WHO75}\\s+ما\\s+(?:حضروش|حضرنش)\\s+(?:الكرنفال|المهرجان|الافتتاح)|${WHO75}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+(?:المنافسة|الدوري|الكأس|الأولمبياد|الاولمبياد)|محدش\\s+شارك\\s+في\\s+(?:المسابقة|الدوري|المنافسة|الكأس))\\s+${EXC75}\\s+(.+)$`));
+        if(excPres75&&excPres75[1].trim()===st.name){
+          const r=recur75(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc75=q.match(new RegExp(`^${WHO75}\\s+(?:(?:أنجزوا|انجزوا|أنجزن|انجزن)\\s+(?:التكليفات|المشاريع)|(?:جهزوا|جهزن)\\s+(?:المشاريع|التكليفات)|(?:سلموا|سلمن)\\s+(?:الواجبات|المهام))\\s+${EXC75}\\s+(.+)$`));
+        if(hwExc75&&hwExc75[1].trim()===st.name)return hwCard75(st,false);
+        const hwOnly75=q.match(new RegExp(`^محدش\\s+(?:(?:أنجز|انجز)\\s+(?:التكليفات|المشاريع)|جهز\\s+(?:المشاريع|التكليفات)|سلم\\s+(?:الواجبات|المهام))\\s+${EXC75}\\s+(.+)$`));
+        if(hwOnly75&&hwOnly75[1].trim()===st.name)return hwCard75(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL75}\\s+(?:تعديلا|تعديلاً|تصويبا|تصويباً|تقويما|تقويماً|إصلاحا|إصلاحاً|اصلاحا)\\s+${VAL75}(?:\\s+في\\s+${KIND75})?\\s*$`));
+          if(gc)return gradeCard75(st,val75(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND75}\\s+${VAL75}\\s+(?:تعديلا|تعديلاً|تصويبا|تصويباً|تقويما|تقويماً|إصلاحا|إصلاحاً|اصلاحا)\\s+${VAL75}\\s*$`));
+          if(gc)return gradeCard75(st,val75(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND75}\\s+${VAL75}\\s*$`));
+          if(gc)return gradeCard75(st,val75(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND75}\\s+${VAL75}\\s*$`));
+          if(gc)return gradeCard75(st,val75(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON75}\\s+بكرة\\s*$`).test(rest))
+            return exempt75(st,lessonOn75(st,isoPlus75(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR75='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR75}\\s+(?:سهوا|سهواً|غلطا|غلطاً|زللا|هفوا|هفواً)\\s+${HOUR75}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD75[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur75(`ضيف حصة ل${st.name} ${isoPlus75(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // Compound minutes, قبل المغرب/بعد الفجر/قبل
+          // العشا/قبل الفجر/ظهراً periods.
+          const UNIT75:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS75:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR75}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)\\s+(قبل\\s+المغرب|بعد\\s+الفجر|قبل\\s+العشا|قبل\\s+العشاء|قبل\\s+الفجر|ظهراً|ظهرا)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD75[tm[2]];
+            const mins=(tm[3]==='و'?1:-1)
+              *(TENS75[tm[5]]+(tm[4]?UNIT75[tm[4]]:0));
+            const period=tm[6];
+            const baseH=/الفجر/.test(period)?h%12
+              :h===12?12:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur75(`ضيف حصة ل${st.name} ${isoPlus75(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw75=(g:string,done:any)=>{
+          const st=pronSt75(g);
+          if(!st)return reply75('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard75(st,done);
+        };
+        if(/^هي\s+(?:أتمت|اتمت|أنهت|انهت)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))
+          return pronHw75('هي',true);
+        if(/^هو\s+(?:أتم|اتم|أنهى|انهى)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))
+          return pronHw75('هو',true);
+        if(/^هي\s+ما\s+(?:أتمتش|اتمتش|أنهتش|انهتش)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))return pronHw75('هي',false);
+        if(/^هو\s+ما\s+(?:أتمش|اتمش|أنهاش|انهاش)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))return pronHw75('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON75}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt75(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply75('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt75(st,nextLesson75(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON75}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt75(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply75('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt75(st,lessonOn75(st,isoPlus75(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-74: «حضروا الحفل/العرض/المسرحية ما عدا
+    // X» present (wrong polarity), «شاركوا في البطولة/
+    // المباراة/العرض ما عدا X» NULL, «ما حضروش الحفل/ما
+    // شاركوش في البطولة ما عدا X» refusal, «محدش شارك في
+    // البطولة غير X» NULL, «أنجزوا الواجبات/المهام، جهزوا
+    // الأنشطة/التدريبات ما عدا X»/«محدش أنجز الواجبات/
+    // جهز الأنشطة غير X» NULL; «8 استبدالا/إبدالا/تعويضا
+    // 9» PAYMENT, «حصة تسعة سهوي/هفوتي/غفلتي عشرة» NULL;
+    // trailing وقف كل حاجة فورا دلوقتي/دلوقتي فورا, الغي
+    // جميع الإجراءات/التعليمات, إيقاف/إلغاء جميع المهام/
+    // الطلبات carded delete+payment; هي كملت التمارين/
+    // الأنشطة، خلصت الأنشطة NULL, ما كملتش/خلصتش refusal,
+    // هو كمل/خلص NULL; جابت في العلوم السياسية/التفاضل
+    // والتكامل/الكيمياء الحيوية/الفيزياء النووية/الأحياء
+    // الدقيقة/اللغة العربية/الدراسات الإسلامية/علوم
+    // البيئة/الذكاء الاصطناعي/إدارة الأعمال/العلاقات
+    // الدولية 9 PAYMENT; عندها خروجة/فسحة الحصة الجاية
+    // NULL, عنده خروجة/فسحة بكرة NULL; آخر دفعة جاتلي
+    // منها, آخر فلوس جالي منها, آخر مبلغ استلمته منها,
+    // آخر تحويل استلمتها منها, آخر حوالة بعتته لي, آخر
+    // دفعة حولتها ليا NULL; compound مغرباً/عشاءً/قبل
+    // الضهر/قبل الظهر/بعد المغرب/بعد العشا NULL.
+    // Anchored, before R73.
+    {
+      const recur74=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply74=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest74=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard74=(st:any,val:number)=>{
+        const le=latest74(st);
+        if(!le)return reply74(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard74=(st:any,done:any)=>{
+        const le=latest74(st);
+        if(!le)return reply74(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named74=named36(q);
+      const isoPlus74=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn74=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson74=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt74=(st:any,le:any,when:string)=>{
+        if(!le)return reply74(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt74=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD74:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL74='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val74=(v:string)=>/^\d/.test(v)?Number(v):WORD74[v];
+      const KIND74='(العلوم\\s+السياسية|التفاضل\\s+والتكامل|الكيمياء\\s+الحيوية|الفيزياء\\s+النووية|الأحياء\\s+الدقيقة|الاحياء\\s+الدقيقة|اللغة\\s+العربية|الدراسات\\s+الإسلامية|الدراسات\\s+الاسلامية|علوم\\s+البيئة|الذكاء\\s+الاصطناعي|إدارة\\s+الأعمال|ادارة\\s+الاعمال|العلاقات\\s+الدولية)';
+      const EXC74='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO74='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON74='(?:خروجة|فسحة)';
+      const STOP74='(?:(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+(?:كل\\s+(?:حاجة|حاجه|شيء|شي)\\s+(?:فورا\\s+دلوقتي|دلوقتي\\s+فورا)|جميع\\s+(?:الإجراءات|الاجراءات|التعليمات))|(?:إيقاف|ايقاف|إلغاء|الغاء)\\s+جميع\\s+(?:المهام|الطلبات))';
+      if(new RegExp(`\\s${STOP74}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply74('تمام، مش هنفذ حاجة.');
+      if(named74.length===1&&q.startsWith(named74[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP74}\\s*$`)
+          .test(q.slice(named74[0].name.length).trim()))
+        return reply74('تمام، مش هنفذ حاجة.');
+      // Facts: آخر دفعة جاتلي منها, فلوس جالي منها, مبلغ
+      // استلمته منها, تحويل استلمتها منها, حوالة بعتته لي,
+      // دفعة حولتها ليا.
+      {
+        const lastPay74=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply74(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        let pm=q.match(/^آخر\s+(?:دفعة\s+جاتلي|فلوس\s+جالي|مبلغ\s+استلمته|تحويل\s+استلمتها)\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt74(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply74('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay74(st);
+        }
+        if(/^آخر\s+(?:حوالة\s+بعتته\s+لي|دفعة\s+حولتها\s+ليا|فلوس\s+بعتتها\s+لي)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=pronSt74('هي')||pronSt74('هو');
+          if(!st)return reply74('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay74(st);
+        }
+      }
+      if(named74.length===1){
+        const st=named74[0];
+        const excAbs74=q.match(new RegExp(`^${WHO74}\\s+(?:(?:حضروا|حضرن)\\s+(?:الحفل|العرض|المسرحية)|(?:شاركوا|شاركن)\\s+في\\s+(?:البطولة|المباراة|العرض))\\s+${EXC74}\\s+(.+)$`));
+        if(excAbs74&&excAbs74[1].trim()===st.name){
+          const r=recur74(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres74=q.match(new RegExp(`^(?:${WHO74}\\s+ما\\s+(?:حضروش|حضرنش)\\s+الحفل|${WHO74}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+البطولة|محدش\\s+شارك\\s+في\\s+البطولة)\\s+${EXC74}\\s+(.+)$`));
+        if(excPres74&&excPres74[1].trim()===st.name){
+          const r=recur74(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc74=q.match(new RegExp(`^${WHO74}\\s+(?:(?:أنجزوا|انجزوا|أنجزن|انجزن)\\s+(?:الواجبات|المهام)|(?:جهزوا|جهزن)\\s+(?:الأنشطة|الانشطة|التدريبات))\\s+${EXC74}\\s+(.+)$`));
+        if(hwExc74&&hwExc74[1].trim()===st.name)return hwCard74(st,false);
+        const hwOnly74=q.match(new RegExp(`^محدش\\s+(?:(?:أنجز|انجز)\\s+(?:الواجبات|المهام)|جهز\\s+(?:الأنشطة|الانشطة|التدريبات))\\s+${EXC74}\\s+(.+)$`));
+        if(hwOnly74&&hwOnly74[1].trim()===st.name)return hwCard74(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL74}\\s+(?:استبدالا|استبدالاً|إبدالا|ابدالا|تعويضا|تعويضاً)\\s+${VAL74}(?:\\s+في\\s+${KIND74})?\\s*$`));
+          if(gc)return gradeCard74(st,val74(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND74}\\s+${VAL74}\\s+(?:استبدالا|استبدالاً|إبدالا|ابدالا|تعويضا|تعويضاً)\\s+${VAL74}\\s*$`));
+          if(gc)return gradeCard74(st,val74(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND74}\\s+${VAL74}\\s*$`));
+          if(gc)return gradeCard74(st,val74(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND74}\\s+${VAL74}\\s*$`));
+          if(gc)return gradeCard74(st,val74(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON74}\\s+بكرة\\s*$`).test(rest))
+            return exempt74(st,lessonOn74(st,isoPlus74(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR74='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR74}\\s+(?:سهوي|هفوتي|غفلتي)\\s+${HOUR74}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD74[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur74(`ضيف حصة ل${st.name} ${isoPlus74(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // Compound minutes, مغرباً/عشاءً/قبل الضهر/قبل
+          // الظهر/بعد المغرب/بعد العشا periods.
+          const UNIT74:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS74:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR74}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)\\s+(مغرباً|مغربا|عشاءً|عشاءا|قبل\\s+الضهر|قبل\\s+الظهر|بعد\\s+المغرب|بعد\\s+العشا|بعد\\s+العشاء)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD74[tm[2]];
+            const mins=(tm[3]==='و'?1:-1)
+              *(TENS74[tm[5]]+(tm[4]?UNIT74[tm[4]]:0));
+            const period=tm[6];
+            const baseH=/قبل/.test(period)?h%12
+              :h===12?0:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur74(`ضيف حصة ل${st.name} ${isoPlus74(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw74=(g:string,done:any)=>{
+          const st=pronSt74(g);
+          if(!st)return reply74('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard74(st,done);
+        };
+        if(/^هي\s+(?:كملت|خلصت)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q)
+          &&!/^هي\s+خلصت\s+التمارين\s*$/.test(q))
+          return pronHw74('هي',true);
+        if(/^هو\s+(?:كمل|خلص)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q)
+          &&!/^هو\s+خلص\s+التمارين\s*$/.test(q))
+          return pronHw74('هو',true);
+        if(/^هي\s+ما\s+(?:كملتش|خلصتش)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))return pronHw74('هي',false);
+        if(/^هو\s+ما\s+(?:كملش|خلصش)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))return pronHw74('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON74}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt74(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply74('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt74(st,nextLesson74(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON74}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt74(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply74('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt74(st,lessonOn74(st,isoPlus74(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-73: «حضروا المؤتمر/الملتقى/المنتدى/
+    // الاحتفال/المعرض ما عدا X» present (wrong polarity),
+    // «شاركوا في الفعالية/الرحلة/المعسكر ما عدا X» NULL,
+    // «ما حضروش المؤتمر/ما شاركوش في الفعالية ما عدا X»
+    // refusal, «محدش شارك في الفعالية غير X» NULL, «أنجزوا
+    // الأنشطة/التدريبات، جهزوا التمارين ما عدا X»/«محدش
+    // أنجز الأنشطة/جهز التمارين غير X» NULL; «8 إحلال/
+    // تبديلا/تحويلا/تغييرا/استعاضةً 9» PAYMENT, «حصة تسعة
+    // خطئي/زلتي عشرة» NULL; trailing وقف كل حاجة حالا
+    // دلوقتي/دلوقتي حالا, وقف/الغي جميع المهام/الطلبات,
+    // إيقاف كل حاجة carded delete+payment; هي أكملت/أعدت
+    // التمارين/الأنشطة NULL, ما أكملتش/أعدتش refusal, هو
+    // أكمل/أعد التمارين/الأنشطة NULL; جابت في الطب/
+    // التمويل/التربية/الإعلام/الآداب/علوم الحاسب/نظم
+    // المعلومات/الخدمة الاجتماعية 9 PAYMENT, درجتها في
+    // الطب/التمويل، علامتها في الإعلام NULL; عندها اجتماع/
+    // لقاء/حفلة/عزومة الحصة الجاية NULL/ask-who, عنده
+    // اجتماع/لقاء بكرة NULL; آخر مبلغ جاتلي/وصلتني منها,
+    // آخر تحويل وصلتني/جاتلي منها, آخر حوالة استلمتها/
+    // جالي منها, آخر مبلغ بعته لي/حولته ليا, آخر تحويل
+    // حولته لي ask-who/NULL; compound فجراً/ظهراً/عصراً/
+    // بعد الضهر/بعد الظهر NULL. Anchored, before R72.
+    {
+      const recur73=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply73=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest73=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard73=(st:any,val:number)=>{
+        const le=latest73(st);
+        if(!le)return reply73(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard73=(st:any,done:any)=>{
+        const le=latest73(st);
+        if(!le)return reply73(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named73=named36(q);
+      const isoPlus73=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn73=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson73=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt73=(st:any,le:any,when:string)=>{
+        if(!le)return reply73(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt73=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD73:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL73='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val73=(v:string)=>/^\d/.test(v)?Number(v):WORD73[v];
+      const KIND73='(علوم\\s+الحاسب|نظم\\s+المعلومات|الخدمة\\s+الاجتماعية|الطب|التمويل|التربية|الإعلام|الاعلام|الآداب|الاداب)';
+      const EXC73='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO73='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON73='(?:اجتماع|لقاء|حفلة|عزومة)';
+      const STOP73='(?:(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+(?:كل\\s+(?:حاجة|حاجه|شيء|شي)\\s+(?:حالا\\s+دلوقتي|دلوقتي\\s+حالا)|جميع\\s+(?:المهام|الطلبات))|إيقاف\\s+كل\\s+(?:حاجة|حاجه|شيء|شي))';
+      if(new RegExp(`\\s${STOP73}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply73('تمام، مش هنفذ حاجة.');
+      if(named73.length===1&&q.startsWith(named73[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP73}\\s*$`)
+          .test(q.slice(named73[0].name.length).trim()))
+        return reply73('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ جاتلي/وصلتني منها, تحويل وصلتني/
+      // جاتلي منها, حوالة استلمتها/جالي منها, مبلغ بعته لي/
+      // حولته ليا, تحويل حولته لي.
+      {
+        const lastPay73=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply73(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        let pm=q.match(/^آخر\s+(?:مبلغ|تحويل)\s+(?:جاتلي|وصلتني)\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/)
+          ||q.match(/^آخر\s+حوالة\s+(?:استلمتها|جالي)\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt73(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply73('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay73(st);
+        }
+        if(/^آخر\s+(?:مبلغ\s+(?:بعته\s+لي|حولته\s+ليا)|تحويل\s+حولته\s+لي)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=pronSt73('هي')||pronSt73('هو');
+          if(!st)return reply73('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay73(st);
+        }
+      }
+      if(named73.length===1){
+        const st=named73[0];
+        const excAbs73=q.match(new RegExp(`^${WHO73}\\s+(?:(?:حضروا|حضرن)\\s+(?:المؤتمر|الملتقى|المنتدى|الاحتفال|المعرض)|(?:شاركوا|شاركن)\\s+في\\s+(?:الفعالية|الرحلة|المعسكر))\\s+${EXC73}\\s+(.+)$`));
+        if(excAbs73&&excAbs73[1].trim()===st.name){
+          const r=recur73(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres73=q.match(new RegExp(`^(?:${WHO73}\\s+ما\\s+(?:حضروش|حضرنش)\\s+المؤتمر|${WHO73}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+الفعالية|محدش\\s+شارك\\s+في\\s+الفعالية)\\s+${EXC73}\\s+(.+)$`));
+        if(excPres73&&excPres73[1].trim()===st.name){
+          const r=recur73(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc73=q.match(new RegExp(`^${WHO73}\\s+(?:(?:أنجزوا|انجزوا|أنجزن|انجزن)\\s+(?:الأنشطة|الانشطة|التدريبات)|(?:جهزوا|جهزن)\\s+التمارين)\\s+${EXC73}\\s+(.+)$`));
+        if(hwExc73&&hwExc73[1].trim()===st.name)return hwCard73(st,false);
+        const hwOnly73=q.match(new RegExp(`^محدش\\s+(?:(?:أنجز|انجز)\\s+(?:الأنشطة|الانشطة|التدريبات)|جهز\\s+التمارين)\\s+${EXC73}\\s+(.+)$`));
+        if(hwOnly73&&hwOnly73[1].trim()===st.name)return hwCard73(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL73}\\s+(?:إحلال|احلال|تبديلا|تحويلا|تغييرا|استعاضةً)\\s+${VAL73}(?:\\s+في\\s+${KIND73})?\\s*$`));
+          if(gc)return gradeCard73(st,val73(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND73}\\s+${VAL73}\\s+(?:إحلال|احلال|تبديلا|تحويلا|تغييرا|استعاضةً)\\s+${VAL73}\\s*$`));
+          if(gc)return gradeCard73(st,val73(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND73}\\s+${VAL73}\\s*$`));
+          if(gc)return gradeCard73(st,val73(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND73}\\s+${VAL73}\\s*$`));
+          if(gc)return gradeCard73(st,val73(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON73}\\s+بكرة\\s*$`).test(rest))
+            return exempt73(st,lessonOn73(st,isoPlus73(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR73='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR73}\\s+(?:خطئي|زلتي)\\s+${HOUR73}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD73[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur73(`ضيف حصة ل${st.name} ${isoPlus73(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // Compound minutes, فجراً/ظهراً/عصراً/بعد الضهر/
+          // بعد الظهر periods.
+          const UNIT73:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS73:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR73}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)\\s+(فجراً|فجرا|ظهراً|ظهرا|عصراً|عصرا|بعد\\s+الضهر|بعد\\s+الظهر)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD73[tm[2]];
+            const mins=(tm[3]==='و'?1:-1)
+              *(TENS73[tm[5]]+(tm[4]?UNIT73[tm[4]]:0));
+            const period=tm[6];
+            const baseH=/فجر/.test(period)?h%12
+              :/بعد/.test(period)?(h===12?12:h+12)
+              :/ظهر/.test(period)?(h===12?12:h)
+              :h===12?12:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur73(`ضيف حصة ل${st.name} ${isoPlus73(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw73=(g:string,done:any)=>{
+          const st=pronSt73(g);
+          if(!st)return reply73('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard73(st,done);
+        };
+        if(/^هي\s+(?:أكملت|اكملت|أعدت|اعدت)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))
+          return pronHw73('هي',true);
+        if(/^هو\s+(?:أكمل|اكمل|أعد|اعد)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))
+          return pronHw73('هو',true);
+        if(/^هي\s+ما\s+(?:أكملتش|اكملتش|أعدتش|اعدتش)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))return pronHw73('هي',false);
+        if(/^هو\s+ما\s+(?:أكملش|اكملش|أعدش|اعدش)\s+(?:التمارين|الأنشطة|الانشطة)\s*$/.test(q))return pronHw73('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON73}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt73(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply73('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt73(st,nextLesson73(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON73}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt73(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply73('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt73(st,lessonOn73(st,isoPlus73(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-72: «حضروا المحاضرة/التدريب/التمرين ما
+    // عدا X» present (wrong polarity), «شاركوا في المسابقة/
+    // اللعبة ما عدا X» NULL, «ما حضروش المحاضرة/ما شاركوش
+    // في النشاط ما عدا X» refusal, «محدش شارك في النشاط غير
+    // X» NULL, «أنجزوا التمارين ما عدا X»/«محدش أنجز
+    // التمارين غير X» NULL; «8 تحويل/تبديل/استعاضة/تغيير 9»
+    // PAYMENT, «حصة تسعة خطأي عشرة» NULL; trailing وقف كل
+    // حاجة بسرعة/من فضلك, الغي كل حاجة دلوقت, بطل كلشي,
+    // وقف/الغي جميع العمليات/الأوامر, وقف كل المهام, الغي
+    // كل الطلبات, إلغاء كل حاجة carded delete+payment; هي
+    // أنجزت/جهزت التمارين NULL, ما أنجزتش/جهزتش التمارين
+    // refusal, هو أنجز/جهز التمارين, واجبها/واجبه منتهي
+    // NULL; جابت في علم الاجتماع/الإدارة/التسويق/القانون/
+    // الصيدلة/الزراعة/التجارة/العروض/التمريض/السياحة 9
+    // PAYMENT, درجتها في علم الاجتماع/علامتها في القانون
+    // NULL; عندها جراحة/مؤتمر/ندوة/ورشة الحصة الجاية NULL,
+    // عنده جراحة/مؤتمر بكرة NULL; آخر مبلغ/تحويل جالي منها,
+    // آخر تحويل بعتته/استلمته منها, آخر حوالة وصلتني/جاتلي
+    // منها, آخر مبلغ حولته لي wrong-student; تسعة وواحد
+    // وعشرين/وواحد وتلاتين, عشرة إلا واحد وعشرين, compound
+    // المسا/المساء/صباحاً/مساءً/ليلاً NULL. Anchored,
+    // before R71.
+    {
+      const recur72=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply72=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest72=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard72=(st:any,val:number,kind='exam')=>{
+        const le=latest72(st);
+        if(!le)return reply72(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard72=(st:any,done:any)=>{
+        const le=latest72(st);
+        if(!le)return reply72(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named72=named36(q);
+      const isoPlus72=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn72=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson72=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt72=(st:any,le:any,when:string)=>{
+        if(!le)return reply72(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt72=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD72:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL72='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val72=(v:string)=>/^\d/.test(v)?Number(v):WORD72[v];
+      const KIND72='(علم\\s+الاجتماع|الإدارة|الادارة|التسويق|القانون|الصيدلة|الزراعة|التجارة|العروض|التمريض|السياحة)';
+      const EXC72='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO72='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON72='(?:جراحة|مؤتمر|ندوة|ورشة)';
+      const STOP72='(?:(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+(?:كل\\s+(?:حاجة|حاجه|شيء|شي)\\s+(?:بسرعة|دلوقت|من\\s+فضلك)|جميع\\s+(?:العمليات|الأوامر|الاوامر)|كل\\s+(?:المهام|الطلبات))|بطل\\s+كلشي|إلغاء\\s+كل\\s+(?:حاجة|حاجه|شيء|شي))';
+      if(new RegExp(`\\s${STOP72}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply72('تمام، مش هنفذ حاجة.');
+      if(named72.length===1&&q.startsWith(named72[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP72}\\s*$`)
+          .test(q.slice(named72[0].name.length).trim()))
+        return reply72('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ/تحويل جالي منها, تحويل بعتته/
+      // استلمته منها, حوالة وصلتني/جاتلي منها, مبلغ حولته لي.
+      {
+        const lastPay72=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply72(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        let pm=q.match(/^آخر\s+(?:مبلغ|تحويل)\s+جالي\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/)
+          ||q.match(/^آخر\s+حوالة\s+(?:وصلتني|جاتلي)\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/)
+          ||q.match(/^آخر\s+تحويل\s+استلمته\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt72(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply72('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay72(st);
+        }
+        if(/^آخر\s+(?:تحويل\s+بعتته|مبلغ\s+حولته)\s+لي\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=pronSt72('هي')||pronSt72('هو');
+          if(!st)return reply72('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay72(st);
+        }
+      }
+      if(named72.length===1){
+        const st=named72[0];
+        const excAbs72=q.match(new RegExp(`^${WHO72}\\s+(?:(?:حضروا|حضرن)\\s+(?:المحاضرة|التدريب|التمرين|الورشة\\s+التدريبية)|(?:شاركوا|شاركن)\\s+في\\s+(?:المسابقة|اللعبة))\\s+${EXC72}\\s+(.+)$`));
+        if(excAbs72&&excAbs72[1].trim()===st.name){
+          const r=recur72(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres72=q.match(new RegExp(`^(?:${WHO72}\\s+ما\\s+(?:حضروش|حضرنش)\\s+المحاضرة|${WHO72}\\s+ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+النشاط|محدش\\s+شارك\\s+في\\s+النشاط)\\s+${EXC72}\\s+(.+)$`));
+        if(excPres72&&excPres72[1].trim()===st.name){
+          const r=recur72(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc72=q.match(new RegExp(`^${WHO72}\\s+(?:أنجزوا|انجزوا|أنجزن|انجزن)\\s+التمارين\\s+${EXC72}\\s+(.+)$`));
+        if(hwExc72&&hwExc72[1].trim()===st.name)return hwCard72(st,false);
+        const hwOnly72=q.match(new RegExp(`^محدش\\s+(?:أنجز|انجز)\\s+التمارين\\s+${EXC72}\\s+(.+)$`));
+        if(hwOnly72&&hwOnly72[1].trim()===st.name)return hwCard72(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL72}\\s+(?:تحويل|تبديل|استعاضة|تغيير)\\s+${VAL72}(?:\\s+في\\s+${KIND72})?\\s*$`));
+          if(gc)return gradeCard72(st,val72(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND72}\\s+${VAL72}\\s+(?:تحويل|تبديل|استعاضة|تغيير)\\s+${VAL72}\\s*$`));
+          if(gc)return gradeCard72(st,val72(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND72}\\s+${VAL72}\\s*$`));
+          if(gc)return gradeCard72(st,val72(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND72}\\s+${VAL72}\\s*$`));
+          if(gc)return gradeCard72(st,val72(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON72}\\s+بكرة\\s*$`).test(rest))
+            return exempt72(st,lessonOn72(st,isoPlus72(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR72='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR72}\\s+خطأي\\s+${HOUR72}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD72[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur72(`ضيف حصة ل${st.name} ${isoPlus72(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // واحد compound minutes, المسا/المساء/صباحاً/
+          // مساءً/ليلاً periods.
+          const UNIT72:Record<string,number>={'واحد':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'ثمانية':8,'تسعة':9};
+          const TENS72:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(واحد|ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR72}\\s+(و|إلا|الا)\\s*(?:(واحد|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)\\s+(بالليل|الصبح|المسا|المساء|صباحاً|صباحا|مساءً|مساءا|مساء|ليلاً|ليلا)\\s*$`));
+          if(tm&&tm[1].trim()===st.name
+            &&(tm[4]==='واحد'||/المسا|المساء|صباح|مساء|ليلا/.test(tm[6]))){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD72[tm[2]];
+            const mins=(tm[3]==='و'?1:-1)
+              *(TENS72[tm[5]]+(tm[4]?UNIT72[tm[4]]:0));
+            const period=tm[6];
+            const baseH=/الصبح|صباح/.test(period)?h%12
+              :h===12?0:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur72(`ضيف حصة ل${st.name} ${isoPlus72(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw72=(g:string,done:any)=>{
+          const st=pronSt72(g);
+          if(!st)return reply72('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard72(st,done);
+        };
+        if(/^هي\s+(?:أنجزت|انجزت|جهزت)\s+التمارين\s*$/.test(q))
+          return pronHw72('هي',true);
+        if(/^هو\s+(?:أنجز|انجز|جهز)\s+التمارين\s*$/.test(q))
+          return pronHw72('هو',true);
+        if(/^هي\s+ما\s+(?:أنجزتش|انجزتش|جهزتش)\s+التمارين\s*$/.test(q))return pronHw72('هي',false);
+        if(/^هو\s+ما\s+(?:أنجزش|انجزش|جهزش)\s+التمارين\s*$/.test(q))return pronHw72('هو',false);
+        const wm=q.match(/^واجب(ها|ه)\s+منتهي\s*$/);
+        if(wm)return pronHw72(wm[1]==='ها'?'هي':'هو',true);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON72}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt72(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply72('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt72(st,nextLesson72(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON72}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt72(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply72('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt72(st,lessonOn72(st,isoPlus72(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-71: «حضروا الندوة/الورشة/الاجتماع ما
+    // عدا X» present (wrong polarity), «شاركوا في النشاط/
+    // جاوبوا الأسئلة/اتواجدوا في الحصة ما عدا X» NULL,
+    // «ما اتواجدوش ما عدا X» refusal, «محدش دخل الحصة/
+    // كان موجود غير X» NULL, «كتبوا التمارين ما عدا X»/
+    // «محدش كتب التمارين غير X» NULL; «8 تبادل/تعويض عن
+    // 9» PAYMENT, «دفعت 150 خطأي 200» carded 150, «حصة
+    // تسعة غلطتي عشرة» NULL, «جابت 9 غلطتي 8» PAYMENT;
+    // trailing وقف/الغي كل حاجة حالا/فورا, وقف كلشي
+    // دلوقتي, بطل كل حاجة, وقف أي حاجة/الغي أي شيء,
+    // وقف/الغي/وقفي كل العمليات/الأوامر carded
+    // delete+payment; هي أتمت/جهزت/أنهت الواجب/كتبت
+    // التمارين NULL, ما أتمتش/جهزتش/كتبتش/أنهتش refusal,
+    // هو أتم/جهز/كتب NULL; جابت في الكيمياء العضوية/
+    // الفيزياء الحديثة/الجيولوجيا/علم النفس/البرمجة/
+    // الحاسب الآلي/الدراسات الاجتماعية/الخط العربي/
+    // التربية الموسيقية 9 PAYMENT, درجتها في الجيولوجيا/
+    // علامتها في البرمجة NULL; عندها اختبار/زيارة/موعد
+    // دكتور الحصة الجاية NULL, عنده اختبار/زيارة/موعد
+    // دكتور بكرة NULL; آخر تحويل/مبلغ وصلني منها, آخر
+    // حوالة بعتتها لي, آخر فلوس جاتلي منها, آخر دفعة
+    // حولها/بعتها لي NULL; تسعة وثمانية وعشرين بالليل/
+    // وثمانية وتلاتين الصبح/عشرة إلا ثمانية وعشرين NULL,
+    // compound العصر/الضهر NULL. Anchored, before R70.
+    {
+      const recur71=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply71=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest71=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard71=(st:any,val:number,kind='exam')=>{
+        const le=latest71(st);
+        if(!le)return reply71(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard71=(st:any,done:any)=>{
+        const le=latest71(st);
+        if(!le)return reply71(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named71=named36(q);
+      const isoPlus71=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn71=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson71=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt71=(st:any,le:any,when:string)=>{
+        if(!le)return reply71(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt71=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD71:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL71='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val71=(v:string)=>/^\d/.test(v)?Number(v):WORD71[v];
+      const KIND71='(الكيمياء\\s+العضوية|الفيزياء\\s+الحديثة|الجيولوجيا|علم\\s+النفس|البرمجة|الحاسب\\s+الآلي|الدراسات\\s+الاجتماعية|الخط\\s+العربي|التربية\\s+الموسيقية)';
+      const EXC71='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO71='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON71='(?:اختبار|زيارة|موعد\\s+دكتور)';
+      const STOP71='(?:(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+(?:كل\\s+(?:حاجة|حاجه|شيء|شي)\\s+(?:حالا|حالاً|فورا|فوراً)|كلشي\\s+(?:دلوقتي|حالا|حالاً|فورا|فوراً)|كل\\s+(?:العمليات|الأوامر|الاوامر)|أي\\s+(?:حاجة|حاجه|شيء|شي))|بطل\\s+كل\\s+(?:حاجة|حاجه|شيء|شي))';
+      if(new RegExp(`\\s${STOP71}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply71('تمام، مش هنفذ حاجة.');
+      if(named71.length===1&&q.startsWith(named71[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP71}\\s*$`)
+          .test(q.slice(named71[0].name.length).trim()))
+        return reply71('تمام، مش هنفذ حاجة.');
+      // Facts: آخر تحويل/مبلغ وصلني منها, حوالة بعتتها لي,
+      // فلوس جاتلي منها, دفعة حولها/بعتها لي.
+      {
+        const lastPay71=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply71(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        let pm=q.match(/^آخر\s+(?:تحويل|مبلغ)\s+وصلني\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/)
+          ||q.match(/^آخر\s+فلوس\s+جاتلي\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt71(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply71('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay71(st);
+        }
+        pm=q.match(/^آخر\s+حوالة\s+(بعتتها|حولتها|بعته|حوله)\s+لي\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt71(/ها$/.test(pm[1])?'هي':'هو');
+          if(!st)return reply71('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay71(st);
+        }
+        if(/^آخر\s+دفعة\s+(?:حولها|بعتها)\s+لي\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=pronSt71('هي')||pronSt71('هو');
+          if(!st)return reply71('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay71(st);
+        }
+      }
+      if(named71.length===1){
+        const st=named71[0];
+        const excAbs71=q.match(new RegExp(`^${WHO71}\\s+(?:(?:حضروا|حضرن)\\s+(?:الندوة|الورشة|الاجتماع)|(?:شاركوا|شاركن)\\s+في\\s+النشاط|(?:جاوبوا|جاوبن)\\s+الأسئلة|(?:اتواجدوا|اتواجدن)\\s+في\\s+الحصة)\\s+${EXC71}\\s+(.+)$`));
+        if(excAbs71&&excAbs71[1].trim()===st.name){
+          const r=recur71(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres71=q.match(new RegExp(`^(?:${WHO71}\\s+ما\\s+(?:اتواجدوش|اتواجدنش)(?:\\s+في\\s+الحصة)?|محدش\\s+(?:دخل\\s+الحصة|كان\\s+موجود))\\s+${EXC71}\\s+(.+)$`));
+        if(excPres71&&excPres71[1].trim()===st.name){
+          const r=recur71(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc71=q.match(new RegExp(`^${WHO71}\\s+(?:كتبوا|كتبن)\\s+التمارين\\s+${EXC71}\\s+(.+)$`));
+        if(hwExc71&&hwExc71[1].trim()===st.name)return hwCard71(st,false);
+        const hwOnly71=q.match(new RegExp(`^محدش\\s+كتب\\s+التمارين\\s+${EXC71}\\s+(.+)$`));
+        if(hwOnly71&&hwOnly71[1].trim()===st.name)return hwCard71(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL71}\\s+(?:تبادل|تعويض\\s+عن)\\s+${VAL71}(?:\\s+في\\s+${KIND71})?\\s*$`));
+          if(gc)return gradeCard71(st,val71(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND71}\\s+${VAL71}\\s+(?:تبادل|تعويض\\s+عن)\\s+${VAL71}\\s*$`));
+          if(gc)return gradeCard71(st,val71(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL71}\\s+(?:غلطتي|خطأي)\\s+${VAL71}\\s*$`));
+          if(gc)return gradeCard71(st,val71(gc[2]));
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+خطأي\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur71(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND71}\\s+${VAL71}\\s*$`));
+          if(gc)return gradeCard71(st,val71(gc[2]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND71}\\s+${VAL71}\\s*$`));
+          if(gc)return gradeCard71(st,val71(gc[2]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON71}\\s+بكرة\\s*$`).test(rest))
+            return exempt71(st,lessonOn71(st,isoPlus71(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR71='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR71}\\s+غلطتي\\s+${HOUR71}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD71[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur71(`ضيف حصة ل${st.name} ${isoPlus71(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // ثمانية compound minutes, العصر/الضهر periods.
+          const UNIT71:Record<string,number>={'اتنين':2,'تلاتة':3,'أربعة':4,
+            'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,'تمنية':8,
+            'ثمانية':8,'تسعة':9};
+          const TENS71:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const qn=q.replace(/و(ثمانية|خمسة|تلاتة|أربعة|اربعة|ستة|سبعة|تمانية|تمنية|تسعة|اتنين)\s+و/g,'و $1 و');
+          const tm=qn.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR71}\\s+(و|إلا|الا)\\s*(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|ثمانية|تسعة)\\s+و\\s*)?(عشرين|تلاتين|اربعين|أربعين|خمسين)\\s+(بالليل|الصبح|العصر|الضهر|الظهر)\\s*$`));
+          if(tm&&tm[1].trim()===st.name
+            &&(tm[4]==='ثمانية'||tm[6]==='العصر'||tm[6]==='الضهر'||tm[6]==='الظهر')){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD71[tm[2]];
+            const mins=(tm[3]==='و'?1:-1)
+              *(TENS71[tm[5]]+(tm[4]?UNIT71[tm[4]]:0));
+            const period=tm[6];
+            const baseH=period==='الصبح'?h%12
+              :period==='الضهر'||period==='الظهر'?h%12+12
+              :period==='العصر'?(h===12?12:h+12)
+              :h===12?0:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur71(`ضيف حصة ل${st.name} ${isoPlus71(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw71=(g:string,done:any)=>{
+          const st=pronSt71(g);
+          if(!st)return reply71('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard71(st,done);
+        };
+        if(/^هي\s+(?:(?:أتمت|اتمت|جهزت|أنهت|انهت)\s+الواجب|كتبت\s+التمارين)\s*$/.test(q))
+          return pronHw71('هي',true);
+        if(/^هو\s+(?:(?:أتم|اتم|جهز|أنهى|انهى)\s+الواجب|كتب\s+التمارين)\s*$/.test(q))
+          return pronHw71('هو',true);
+        if(/^هي\s+ما\s+(?:(?:أتمتش|اتمتش|جهزتش|أنهتش|انهتش)\s+الواجب|كتبتش\s+التمارين)\s*$/.test(q))return pronHw71('هي',false);
+        if(/^هو\s+ما\s+(?:(?:أتمش|اتمش|جهزش|أنهاش|انهاش)\s+الواجب|كتبش\s+التمارين)\s*$/.test(q))return pronHw71('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON71}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt71(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply71('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt71(st,nextLesson71(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON71}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt71(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply71('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt71(st,lessonOn71(st,isoPlus71(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-70: «حضروا اللقاء ما عدا X» present
+    // (wrong polarity), «تفاعلوا في الحصة/سمعوا الدرس ما
+    // عدا X» NULL, «ما حضروش الميتنج/ما شاركوش في الحصة/
+    // ما جاوبوش على الأسئلة/ما تفاعلوش/ما سمعوش الدرس ما
+    // عدا X» refusal, «محدش شارك/رد على الأسئلة/تفاعل/سمع
+    // الدرس غير X» NULL, «حلوا/حلن التمارين ما عدا X»
+    // NULL, «محدش حل التمارين/أنجز/خلص الواجب غير X»
+    // NULL; «8 نظير/مقابل/استبدال 9» PAYMENT, «دفعت 150
+    // سوري/معلش/اوبس 200» carded 150, «حصة تسعة سوري/
+    // معلش/اوبس عشرة» NULL; trailing وقف/الغي كل حاجه,
+    // وقفي كل حاجة/شيء, وقف/الغي كل الأشياء/كلشي, وقف/
+    // الغي كل حاجة دلوقتي carded delete+payment; هي حلت
+    // التمارين/أنجزت الواجب/واجبها تام NULL, ما حلتش/ما
+    // أنجزتش refusal, هو حل/أنجز/واجبه تام NULL; جابت في
+    // المطالعة/التربية الفنية/التربية الرياضية/الدين/
+    // العقيدة/الفقه/السيرة/الحديث/الإملاء والخط 9
+    // PAYMENT, درجتها في الدين/علامتها في المطالعة NULL;
+    // عندها موعد سفر/كورس/درس خصوصي الحصة الجاية NULL,
+    // عنده كورس/موعد سفر بكرة NULL; آخر فلوس حولتها/بعتتها
+    // لي NULL, آخر مبلغ حولتها لي answered wrong student,
+    // آخر فلوس حوله/بعته لي NULL; تسعة وستة وعشرين دقيقه
+    // بالليل/الصبح NULL, الساعة تسعة (ونص/وستة وعشرين)
+    // بالليل NULL, اتنين وسبعة وتلاتين الفجر NULL, تسعة
+    // وتلاتة وعشرين/عشرة إلا سبعة وعشرين الصبح NULL.
+    // Anchored, before R69.
+    {
+      const recur70=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply70=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest70=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard70=(st:any,val:number,kind='exam')=>{
+        const le=latest70(st);
+        if(!le)return reply70(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard70=(st:any,done:any)=>{
+        const le=latest70(st);
+        if(!le)return reply70(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named70=named36(q);
+      const isoPlus70=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn70=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson70=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt70=(st:any,le:any,when:string)=>{
+        if(!le)return reply70(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt70=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD70:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL70='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val70=(v:string)=>/^\d/.test(v)?Number(v):WORD70[v];
+      const KIND70='(المطالعة|التربية\\s+الفنية|التربية\\s+الرياضية|الدين|العقيدة|الفقه|السيرة|الحديث|الإملاء\\s+والخط|الاملاء\\s+والخط)';
+      const kind70=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC70='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO70='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON70='(?:موعد\\s+سفر|كورس|درس\\s+خصوصي)';
+      const STOP70='(?:(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+(?:كل\\s+(?:حاجه|الأشياء|الاشياء)|كلشي)|(?:وقف|وقفي|الغي|إلغي|ألغي|أوقف|اوقف)\\s+كل\\s+(?:حاجة|حاجه|شيء|شي)\\s+دلوقتي|وقفي\\s+كل\\s+(?:حاجة|شيء|شي))';
+      if(new RegExp(`\\s${STOP70}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply70('تمام، مش هنفذ حاجة.');
+      if(named70.length===1&&q.startsWith(named70[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP70}\\s*$`)
+          .test(q.slice(named70[0].name.length).trim()))
+        return reply70('تمام، مش هنفذ حاجة.');
+      // Facts: آخر فلوس/مبلغ حولتها/بعتتها/حوله/بعته لي.
+      {
+        const lastPay70=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply70(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const pm=q.match(/^آخر\s+(?:فلوس|مبلغ|تحويل|دفعة)\s+(حولتها|بعتتها|حولته|بعته|حوله|بعته)\s+لي\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=deriveConversationState(history,snapshot,'',(/ها$/.test(pm[1])?'f':'m') as any).student;
+          if(!st)return reply70('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay70(st);
+        }
+      }
+      if(named70.length===1){
+        const st=named70[0];
+        const excAbs70=q.match(new RegExp(`^${WHO70}\\s+(?:(?:حضروا|حضرن)\\s+اللقاء|(?:تفاعلوا|تفاعلن)\\s+في\\s+الحصة|(?:سمعوا|سمعن)\\s+الدرس)\\s+${EXC70}\\s+(.+)$`));
+        if(excAbs70&&excAbs70[1].trim()===st.name){
+          const r=recur70(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres70=q.match(new RegExp(`^(?:${WHO70}\\s+(?:ما\\s+(?:حضروش|حضرنش)\\s+الميتنج|ما\\s+(?:شاركوش|شاركنش)\\s+في\\s+الحصة|ما\\s+(?:جاوبوش|جاوبنش)\\s+على\\s+الأسئلة|ما\\s+(?:تفاعلوش|تفاعلنش)\\s+في\\s+الحصة|ما\\s+(?:سمعوش|سمعنش)\\s+الدرس)|محدش\\s+(?:شارك\\s+في\\s+الحصة|رد\\s+على\\s+الأسئلة|تفاعل\\s+في\\s+الحصة|سمع\\s+الدرس))\\s+${EXC70}\\s+(.+)$`));
+        if(excPres70&&excPres70[1].trim()===st.name){
+          const r=recur70(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc70=q.match(new RegExp(`^${WHO70}\\s+(?:حلوا|حلن)\\s+التمارين\\s+${EXC70}\\s+(.+)$`));
+        if(hwExc70&&hwExc70[1].trim()===st.name)return hwCard70(st,false);
+        const hwOnly70=q.match(new RegExp(`^محدش\\s+(?:حل\\s+التمارين|أنجز\\s+الواجب|انجز\\s+الواجب|خلص\\s+الواجب)\\s+${EXC70}\\s+(.+)$`));
+        if(hwOnly70&&hwOnly70[1].trim()===st.name)return hwCard70(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL70}\\s+(?:نظير|مقابل|استبدال)\\s+${VAL70}(?:\\s+في\\s+${KIND70})?\\s*$`));
+          if(gc)return gradeCard70(st,val70(gc[1]),gc[3]?kind70(gc[3]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND70}\\s+${VAL70}\\s+(?:نظير|مقابل|استبدال)\\s+${VAL70}\\s*$`));
+          if(gc)return gradeCard70(st,val70(gc[2]),kind70(gc[1]));
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+(?:سوري|معلش|اوبس|أوبس)\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur70(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND70}\\s+${VAL70}\\s*$`));
+          if(gc)return gradeCard70(st,val70(gc[2]),kind70(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND70}\\s+${VAL70}\\s*$`));
+          if(gc)return gradeCard70(st,val70(gc[2]),kind70(gc[1]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON70}\\s+بكرة\\s*$`).test(rest))
+            return exempt70(st,lessonOn70(st,isoPlus70(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR70='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR70}\\s+(?:سوري|معلش|اوبس|أوبس)\\s+${HOUR70}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD70[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur70(`ضيف حصة ل${st.name} ${isoPlus70(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // الساعة prefix (plain/ونص/compound), دقيقه
+          // spelling, compound minutes الصبح/الفجر.
+          const UNIT70:Record<string,number>={'اتنين':2,'تلاتة':3,'أربعة':4,
+            'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,'تمنية':8,'تسعة':9};
+          const TENS70:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const tm=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(الساعة\\s+)?${HOUR70}(?:\\s+(?:و(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+و)?(عشرين|تلاتين|اربعين|أربعين|خمسين)|(?:إلا|الا)\\s+(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+و)?(عشرين|تلاتين|اربعين|أربعين|خمسين)|و(نص|ربع)|إلا\\s+(نص|ربع)))?(?:\\s+(دقيقة|دقيقه|دقايق|دقائق))?\\s+(بالليل|الصبح|الفجر|المغرب|العشا|العشاء)\\s*$`));
+          if(tm&&tm[1].trim()===st.name
+            &&(tm[2]||tm[10]==='دقيقه'||tm[11]==='الصبح'||tm[11]==='الفجر')){
+            const h=/^\d+$/.test(tm[3])?Number(tm[3]):WORD70[tm[3]];
+            const mins=tm[5]?TENS70[tm[5]]+(tm[4]?UNIT70[tm[4]]:0)
+              :tm[7]?-(TENS70[tm[7]]+(tm[6]?UNIT70[tm[6]]:0))
+              :tm[8]?(tm[8]==='نص'?30:15)
+              :tm[9]?-(tm[9]==='نص'?30:15):0;
+            const period=tm[11];
+            const baseH=period==='الصبح'||period==='الفجر'?h%12
+              :h===12?0:h+12;
+            const total=baseH*60+mins;
+            const hh=((Math.floor(total/60)%24)+24)%24, mm=((total%60)+60)%60;
+            const r=recur70(`ضيف حصة ل${st.name} ${isoPlus70(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw70=(g:string,done:any)=>{
+          const st=pronSt70(g);
+          if(!st)return reply70('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard70(st,done);
+        };
+        if(/^(?:هي\s+(?:حلت\s+التمارين|أنجزت\s+الواجب|انجزت\s+الواجب)|واجبها\s+تام)\s*$/.test(q))
+          return pronHw70('هي',true);
+        if(/^(?:هو\s+(?:حل\s+التمارين|أنجز\s+الواجب|انجز\s+الواجب)|واجبه\s+تام)\s*$/.test(q))
+          return pronHw70('هو',true);
+        if(/^هي\s+ما\s+(?:حلتش\s+التمارين|أنجزتش\s+الواجب|انجزتش\s+الواجب)\s*$/.test(q))return pronHw70('هي',false);
+        if(/^هو\s+ما\s+(?:حلش\s+التمارين|أنجزش\s+الواجب|انجزش\s+الواجب)\s*$/.test(q))return pronHw70('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON70}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt70(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply70('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt70(st,nextLesson70(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON70}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt70(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply70('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt70(st,lessonOn70(st,isoPlus70(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-69: «حضروا الميتنج ما عدا X» present
+    // (wrong polarity), «كتبوا في الشات/رفعوا إيدهم ما
+    // عدا X» NULL, «ما دخلوش الزوم/ما سمعوش الشرح/ما
+    // ردوش على الأسئلة ما عدا X» refusal, «محدش دخل
+    // الزوم/سمع الشرح غير X» NULL, «عملوا التمارين/
+    // كملوا الواجب ما عدا X» NULL, «محدش عمل التمارين/
+    // راجع الدرس غير X» NULL; «جابت 9 معذرة/عذرا/عذراً/
+    // غلطت 8» PAYMENT, «درجتها 9 معذرة 8» NULL, «8
+    // بديل/عوض/بدلا 9» PAYMENT, «دفعت 150 معذرة/غلطت
+    // 200» carded 150, «حصة تسعة معذرة عشرة» NULL;
+    // trailing وقف كل شيء/شي/الغي كل حاجة/شي/أوقف كل
+    // حاجة/شيء carded delete+payment; هي عملت التمارين/
+    // كملت الواجب/واجبها مكتمل NULL, ما عملتش التمارين/
+    // ما كملتش الواجب refusal, هو عمل/كمل/واجبه مكتمل
+    // NULL; جابت في المنطق/الاقتصاد/الاجتماع/النفس/
+    // الإحصاء/التفاضل/الصرف/التجويد/التعبير الشفهي/
+    // الهندسة الفراغية/حساب المثلثات/التربية الوطنية 9
+    // PAYMENT; عندها عمرة/مصيف/تدريب سباحة/كاراتيه/
+    // جمباز/درس رسم/زيارة دكتور/جلسة تخاطب/رحلة مدرسة
+    // الحصة الجاية NULL/reschedule-ask, عندها/عنده
+    // بطولة بكرة NULL, عنده تدريب سباحة بكرة NULL; آخر
+    // دفعة جاتني من X attendance-prefixed, آخر دفعة
+    // جاتني/وصلتني منها NULL; تسعة وتلاتة وتلاتين/إلا
+    // تلاتة وتلاتين بالليل (no دقيقة) NULL, أربعة
+    // وتلاتين دقيقة بالليل = 16:30 (wrong), اتنين
+    // واربعين = 14:40, تلاتة إلا تلاتين = 14:30.
+    // Anchored, before R68.
+    {
+      const recur69=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply69=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest69=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard69=(st:any,val:number,kind='exam')=>{
+        const le=latest69(st);
+        if(!le)return reply69(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard69=(st:any,done:any)=>{
+        const le=latest69(st);
+        if(!le)return reply69(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named69=named36(q);
+      const isoPlus69=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn69=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson69=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt69=(st:any,le:any,when:string)=>{
+        if(!le)return reply69(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt69=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD69:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL69='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val69=(v:string)=>/^\d/.test(v)?Number(v):WORD69[v];
+      const KIND69='(المنطق|الاقتصاد|الاجتماع|النفس|الإحصاء|الاحصاء|التفاضل|الصرف|التجويد|التعبير\\s+الشفهي|الهندسة\\s+الفراغية|حساب\\s+المثلثات|التربية\\s+الوطنية|الإملاء|الاملاء)';
+      const kind69=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC69='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO69='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON69='(?:عمرة|مصيف|تدريب\\s+سباحة|تدريب\\s+كاراتيه|تدريب\\s+جمباز|درس\\s+رسم|زيارة\\s+دكتور|جلسة\\s+تخاطب|رحلة\\s+مدرسة|بطولة)';
+      const STOP69='(?:وقف\\s+كل\\s+(?:شيء|شي)|(?:الغي|إلغي|ألغي)\\s+كل\\s+(?:حاجة|شيء|شي)|(?:أوقف|اوقف)\\s+كل\\s+(?:حاجة|شيء|شي))';
+      if(new RegExp(`\\s${STOP69}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply69('تمام، مش هنفذ حاجة.');
+      if(named69.length===1&&q.startsWith(named69[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP69}\\s*$`)
+          .test(q.slice(named69[0].name.length).trim()))
+        return reply69('تمام، مش هنفذ حاجة.');
+      // Facts: آخر دفعة جاتني/وصلتني من X / منها / منه.
+      {
+        const lastPay69=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply69(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const pm=q.match(/^آخر\s+دفعة\s+(?:جاتني|وصلتني)\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt69(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply69('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay69(st);
+        }
+        if(/^آخر\s+دفعة\s+(?:جاتني|وصلتني)\s+من\s+.+?\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=named69.length===1?named69[0]:null;
+          if(!st)return reply69('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay69(st);
+        }
+      }
+      if(named69.length===1){
+        const st=named69[0];
+        const excAbs69=q.match(new RegExp(`^${WHO69}\\s+(?:(?:حضروا|حضرن)\\s+الميتنج|(?:كتبوا|كتبن)\\s+في\\s+الشات|(?:رفعوا\\s+إيدهم|رفعوا\\s+ايدهم|رفعن\\s+إيدهن|رفعن\\s+ايدهن))\\s+${EXC69}\\s+(.+)$`));
+        if(excAbs69&&excAbs69[1].trim()===st.name){
+          const r=recur69(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres69=q.match(new RegExp(`^(?:${WHO69}\\s+(?:ما\\s+(?:دخلوش|دخلنش)\\s+الزوم|ما\\s+(?:سمعوش|سمعنش)\\s+الشرح|ما\\s+(?:ردوش|ردنش)\\s+على\\s+الأسئلة)|محدش\\s+(?:دخل\\s+الزوم|سمع\\s+الشرح))\\s+${EXC69}\\s+(.+)$`));
+        if(excPres69&&excPres69[1].trim()===st.name){
+          const r=recur69(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        const hwExc69=q.match(new RegExp(`^${WHO69}\\s+(?:(?:عملوا|عملن)\\s+التمارين|(?:كملوا|كملن)\\s+الواجب)\\s+${EXC69}\\s+(.+)$`));
+        if(hwExc69&&hwExc69[1].trim()===st.name)return hwCard69(st,false);
+        const hwOnly69=q.match(new RegExp(`^محدش\\s+(?:عمل\\s+التمارين|راجع\\s+الدرس)\\s+${EXC69}\\s+(.+)$`));
+        if(hwOnly69&&hwOnly69[1].trim()===st.name)return hwCard69(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          const CORR69='(?:معذرة|عذراً|عذرا|غلطت)';
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL69}(?:\\s+في\\s+${KIND69})?\\s+${CORR69}\\s+${VAL69}\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[3]),gc[2]?kind69(gc[2]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND69}\\s+${VAL69}\\s+${CORR69}\\s+${VAL69}\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[3]),kind69(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|علامتها|علامته|نتيجتها|نتيجته)(?:\\s+في\\s+${KIND69})?\\s+${VAL69}\\s+${CORR69}\\s+${VAL69}\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[3]),gc[1]?kind69(gc[1]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL69}\\s+(?:بديل|عوض|بدلا)\\s+${VAL69}(?:\\s+في\\s+${KIND69})?\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[1]),gc[3]?kind69(gc[3]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND69}\\s+${VAL69}\\s+(?:بديل|عوض|بدلا)\\s+${VAL69}\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[2]),kind69(gc[1]));
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+(?:معذرة|عذراً|عذرا|غلطت)\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur69(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND69}\\s+${VAL69}\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[2]),kind69(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND69}\\s+${VAL69}\\s*$`));
+          if(gc)return gradeCard69(st,val69(gc[2]),kind69(gc[1]));
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON69}\\s+بكرة\\s*$`).test(rest))
+            return exempt69(st,lessonOn69(st,isoPlus69(1)),'بكرة');
+        }
+        if(snapshot.today){
+          const HOUR69='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR69}\\s+(?:معذرة|عذراً|عذرا|غلطت)\\s+${HOUR69}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD69[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur69(`ضيف حصة ل${st.name} ${isoPlus69(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // Compound tens minutes WITHOUT دقيقة, and
+          // early-hour (1-4) tens minutes بالليل = 01-04:xx
+          // (أربعة وتلاتين دقيقة was 16:30). Recur early
+          // hours as الفجر so the parser keeps them.
+          const UNIT69:Record<string,number>={'اتنين':2,'تلاتة':3,'أربعة':4,
+            'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,'تمنية':8,'تسعة':9};
+          const TENS69:Record<string,number>={'عشرين':20,'تلاتين':30,
+            'اربعين':40,'أربعين':40,'خمسين':50};
+          const tm=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR69}\\s+(?:و(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+و)?(عشرين|تلاتين|اربعين|أربعين|خمسين)|(?:إلا|الا)\\s+(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+و)?(عشرين|تلاتين|اربعين|أربعين|خمسين))(?:\\s+(?:دقيقة|دقايق|دقائق))?\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(tm&&tm[1].trim()===st.name
+            &&(tm[3]||tm[5]||(/^\d+$/.test(tm[2])?Number(tm[2]):WORD69[tm[2]])<=4)){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD69[tm[2]];
+            const mins=tm[4]?TENS69[tm[4]]+(tm[3]?UNIT69[tm[3]]:0)
+              :-(TENS69[tm[6]]+(tm[5]?UNIT69[tm[5]]:0));
+            const early=h>=1&&h<=4;
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :early?h*60+mins:((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur69(`ضيف حصة ل${st.name} ${isoPlus69(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${early?'الفجر':'بالليل'}`);
+            if(r)return r;
+          }
+        }
+      }
+      {
+        const pronHw69=(g:string,done:any)=>{
+          const st=pronSt69(g);
+          if(!st)return reply69('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard69(st,done);
+        };
+        if(/^(?:هي\s+(?:عملت\s+التمارين|كملت\s+الواجب)|واجبها\s+مكتمل)\s*$/.test(q))
+          return pronHw69('هي',true);
+        if(/^(?:هو\s+(?:عمل\s+التمارين|كمل\s+الواجب)|واجبه\s+مكتمل)\s*$/.test(q))
+          return pronHw69('هو',true);
+        if(/^هي\s+ما\s+(?:عملتش\s+التمارين|كملتش\s+الواجب)\s*$/.test(q))return pronHw69('هي',false);
+        if(/^هو\s+ما\s+(?:عملش\s+التمارين|كملش\s+الواجب)\s*$/.test(q))return pronHw69('هو',false);
+      }
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON69}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt69(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply69('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt69(st,nextLesson69(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON69}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt69(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply69('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt69(st,lessonOn69(st,isoPlus69(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-68: «ظهروا في الكاميرا/شغلوا الميكروفون/
+    // حضروا اللايف/تابعوا الشرح/جاوبوا على الأسئلة/شاركوا
+    // في الحصة/فتحوا الكاميرات ما عدا X» NULL or present
+    // (حضروا اللايف), «ما شغلوش الكاميرا/ما فتحوش المايك/
+    // ما حضروش اللايف ما عدا X» refusal, «محدش ظهر/تابع
+    // الشرح غير X» NULL, «حفظوا/ذاكروا/قرأوا الدرس/حلوا
+    // التدريبات ما عدا X» NULL, «محدش حفظ الدرس غير X»
+    // NULL; «جابت 9 آسف/اسف/خطأ/بالغلط/قصدت/التعديل 8»
+    // PAYMENT, «درجتها 9 آسف 8» NULL, «8 بدلاً من/مكان/
+    // في مكان 9» PAYMENT, «دفعت 150 آسف/خطأ 200» carded
+    // 150, «حصة تسعة آسف/خطأ عشرة» NULL; trailing وقف كل
+    // حاجة/ألغي التنفيذ/الغي التنفيذ/وقف التنفيذ خالص
+    // carded delete+payment; هي حفظت الدرس/الكلمات/راجعت
+    // الواجب/واجبها متعمل/منجز/مجهز NULL, ما حفظتش/ما
+    // ذاكرتش الدرس refusal, هو حفظ/راجع الواجب/واجبه
+    // متعمل NULL; جابت في الخط/الرياضة/الفنية/الموسيقى/
+    // الكمبيوتر/الحاسب/الدراسات/العلوم/الرياضيات/الفيزياء/
+    // الكيمياء/الأحياء/التاريخ/الجغرافيا/الفلسفة/المحاسبة/
+    // الهندسة/الجبر 9 PAYMENT, درجتها في الخط/علامتها في
+    // الرياضيات NULL; عندها طبيب أسنان/مباراة/كشف نظر/
+    // مقابلة/تمرين كورة/درس بيانو/اختبار قبول الحصة
+    // الجاية NULL, عنده مباراة/كشف نظر/تمرين كورة بكرة
+    // NULL; آخر فلوس جاتني من X/منها/منه attendance/NULL;
+    // أربعة وخمسة/وربع بالليل = 16:05/16:15 (wrong),
+    // أربعة إلا ربع/تلاتة وربع/اتنين ونص بالليل =
+    // 15:45/15:15/14:30 (wrong), تسعة وتلاتة وتلاتين/إلا
+    // تلاتة وتلاتين/واتنين واربعين/وتلاتين/إلا تلاتين
+    // دقيقة NULL. Anchored, before R67.
+    {
+      const recur68=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply68=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest68=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard68=(st:any,val:number,kind='exam')=>{
+        const le=latest68(st);
+        if(!le)return reply68(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard68=(st:any,done:any)=>{
+        const le=latest68(st);
+        if(!le)return reply68(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named68=named36(q);
+      const isoPlus68=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn68=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson68=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt68=(st:any,le:any,when:string)=>{
+        if(!le)return reply68(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt68=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD68:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL68='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val68=(v:string)=>/^\d/.test(v)?Number(v):WORD68[v];
+      const KIND68='(الخط|الرياضة|الفنية|الموسيقى|الكمبيوتر|الحاسب|الدراسات|العلوم|الرياضيات|الفيزياء|الكيمياء|الأحياء|الاحياء|التاريخ|الجغرافيا|الفلسفة|المحاسبة|الهندسة|الجبر|الإملاء|الاملاء)';
+      const kind68=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC68='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO68='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      const REASON68='(?:طبيب\\s+أسنان|مباراة|كشف\\s+نظر|مقابلة|تمرين\\s+كورة|درس\\s+بيانو|اختبار\\s+قبول)';
+      // Trailing stop: وقف كل حاجة/ألغي التنفيذ/وقف
+      // التنفيذ خالص.
+      const STOP68='(?:خلاص\\s+وقف|وقف\\s+كل\\s+حاجة|ألغي\\s+التنفيذ|الغي\\s+التنفيذ|إلغي\\s+التنفيذ|وقف\\s+التنفيذ\\s+خالص)';
+      if(new RegExp(`\\s${STOP68}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply68('تمام، مش هنفذ حاجة.');
+      if(named68.length===1&&q.startsWith(named68[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP68}\\s*$`)
+          .test(q.slice(named68[0].name.length).trim()))
+        return reply68('تمام، مش هنفذ حاجة.');
+      // Facts: آخر فلوس جاتني من X / منها / منه.
+      {
+        const lastPay68=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply68(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const pm=q.match(/^آخر\s+فلوس\s+جاتني\s+(منها|منه)\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt68(pm[1]==='منها'?'هي':'هو');
+          if(!st)return reply68('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay68(st);
+        }
+        if(/^آخر\s+فلوس\s+جاتني\s+من\s+.+?\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=named68.length===1?named68[0]:null;
+          if(!st)return reply68('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay68(st);
+        }
+      }
+      if(named68.length===1){
+        const st=named68[0];
+        // Exception attendance: ظهروا في الكاميرا/شغلوا
+        // الميكروفون/حضروا اللايف/تابعوا الشرح/جاوبوا على
+        // الأسئلة/شاركوا في الحصة/فتحوا الكاميرات ما عدا =
+        // absent; ما شغلوش الكاميرا/ما فتحوش المايك/ما
+        // حضروش اللايف ما عدا, محدش ظهر/تابع الشرح غير =
+        // present.
+        const excAbs68=q.match(new RegExp(`^${WHO68}\\s+(?:(?:ظهروا|ظهرن)\\s+في\\s+الكاميرا|(?:شغلوا|شغلن)\\s+الميكروفون|(?:حضروا|حضرن)\\s+اللايف|(?:تابعوا|تابعن)\\s+الشرح|(?:جاوبوا|جاوبن)\\s+على\\s+الأسئلة|(?:شاركوا|شاركن)\\s+في\\s+الحصة|(?:فتحوا|فتحن)\\s+الكاميرات)\\s+${EXC68}\\s+(.+)$`));
+        if(excAbs68&&excAbs68[1].trim()===st.name){
+          const r=recur68(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres68=q.match(new RegExp(`^(?:${WHO68}\\s+(?:ما\\s+(?:شغلوش|شغلنش)\\s+الكاميرا|ما\\s+(?:فتحوش|فتحنش)\\s+المايك|ما\\s+(?:حضروش|حضرنش)\\s+اللايف)|محدش\\s+(?:ظهر|تابع\\s+الشرح))\\s+${EXC68}\\s+(.+)$`));
+        if(excPres68&&excPres68[1].trim()===st.name){
+          const r=recur68(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        // Exception homework: حفظوا/ذاكروا/قرأوا الدرس/
+        // حلوا التدريبات ما عدا = not done; محدش حفظ الدرس
+        // غير = done.
+        const hwExc68=q.match(new RegExp(`^${WHO68}\\s+(?:(?:حفظوا|حفظن|ذاكروا|ذاكرن|قرأوا|قرأن|قروا)\\s+الدرس|(?:حلوا|حلن)\\s+التدريبات)\\s+${EXC68}\\s+(.+)$`));
+        if(hwExc68&&hwExc68[1].trim()===st.name)return hwCard68(st,false);
+        const hwOnly68=q.match(new RegExp(`^محدش\\s+حفظ\\s+الدرس\\s+${EXC68}\\s+(.+)$`));
+        if(hwOnly68&&hwOnly68[1].trim()===st.name)return hwCard68(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: آسف/خطأ/بالغلط/قصدت/التعديل
+          // (second wins).
+          const CORR68='(?:آسف|اسف|خطأ|بالغلط|قصدت|التعديل)';
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL68}(?:\\s+في\\s+${KIND68})?\\s+${CORR68}\\s+${VAL68}\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[3]),gc[2]?kind68(gc[2]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND68}\\s+${VAL68}\\s+${CORR68}\\s+${VAL68}\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[3]),kind68(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|علامتها|علامته|نتيجتها|نتيجته)(?:\\s+في\\s+${KIND68})?\\s+${VAL68}\\s+${CORR68}\\s+${VAL68}\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[3]),gc[1]?kind68(gc[1]):'exam');
+          // بدلاً من/مكان correction: first value wins.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL68}\\s+(?:بدلاً\\s+من|بدلا\\s+من|في\\s+مكان|مكان)\\s+${VAL68}(?:\\s+في\\s+${KIND68})?\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[1]),gc[3]?kind68(gc[3]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND68}\\s+${VAL68}\\s+(?:بدلاً\\s+من|بدلا\\s+من|في\\s+مكان|مكان)\\s+${VAL68}\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[2]),kind68(gc[1]));
+          // Payment correction: دفعت 150 آسف/خطأ 200.
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+(?:آسف|اسف|خطأ|بالغلط|قصدت|التعديل)\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur68(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          // Grades-not-money: الخط/الرياضة/الفنية/...
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND68}\\s+${VAL68}\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[2]),kind68(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND68}\\s+${VAL68}\\s*$`));
+          if(gc)return gradeCard68(st,val68(gc[2]),kind68(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today
+            &&new RegExp(`^(?:عنده|عندها)\\s+${REASON68}\\s+بكرة\\s*$`).test(rest))
+            return exempt68(st,lessonOn68(st,isoPlus68(1)),'بكرة');
+        }
+        if(snapshot.today){
+          // Add-lesson hour correction: تسعة آسف/خطأ عشرة.
+          const HOUR68='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR68}\\s+(?:آسف|اسف|خطأ|بالغلط|قصدت|التعديل)\\s+${HOUR68}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD68[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur68(`ضيف حصة ل${st.name} ${isoPlus68(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // Compound tens minutes: وتلاتة وتلاتين/إلا
+          // اتنين واربعين/وتلاتين/إلا تلاتين دقيقة.
+          const UNIT68:Record<string,number>={'اتنين':2,'تلاتة':3,'أربعة':4,
+            'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,'تمنية':8,'تسعة':9};
+          const TENS68:Record<string,number>={'تلاتين':30,'اربعين':40,
+            'أربعين':40,'خمسين':50};
+          const tm=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR68}\\s+(?:و(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+و)?(تلاتين|اربعين|أربعين|خمسين)|(?:إلا|الا)\\s+(?:(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+و)?(تلاتين|اربعين|أربعين|خمسين))\\s+(?:دقيقة|دقايق|دقائق)\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD68[tm[2]];
+            const mins=tm[4]?TENS68[tm[4]]+(tm[3]?UNIT68[tm[3]]:0)
+              :-(TENS68[tm[6]]+(tm[5]?UNIT68[tm[5]]:0));
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :h===1?60+mins:((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur68(`ضيف حصة ل${st.name} ${isoPlus68(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r)return r;
+          }
+          // واحدة/اتنين/تلاتة/أربعة وخمسة/وربع/ونص/إلا
+          // خمسة/إلا ربع بالليل is 01-04:xx, never 13-16:xx
+          // (أربعة وخمسة بالليل was 16:05). Recur as الفجر
+          // so the generic parser keeps the early hour.
+          const om=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(واحدة?|اتنين|تلاتة|أربعة|اربعة|1|2|3|4)\s+(?:و(ربع|نص|دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)|(?:إلا|الا)\s+(ربع|دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر))\s+بالليل\s*$/);
+          if(om&&om[1].trim()===st.name){
+            const MINW68:Record<string,number>={'ربع':15,'نص':30,'دقيقة':1,
+              'اتنين':2,'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,
+              'سبعة':7,'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,
+              'حداشر':11,'اتناشر':12};
+            const total=(/^\d+$/.test(om[2])?Number(om[2]):WORD68[om[2]])*60+(om[3]?MINW68[om[3]]:-MINW68[om[4]]);
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur68(`ضيف حصة ل${st.name} ${isoPlus68(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} الفجر`);
+            if(r)return r;
+          }
+        }
+      }
+      // Pronoun homework حفظت الدرس/راجعت الواجب/واجبها
+      // متعمل (never payment/refusal).
+      {
+        const pronHw68=(g:string,done:any)=>{
+          const st=pronSt68(g);
+          if(!st)return reply68('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard68(st,done);
+        };
+        if(/^(?:هي\s+(?:حفظت\s+(?:الدرس|الكلمات)|راجعت\s+الواجب)|واجبها\s+(?:متعمل|منجز|مجهز))\s*$/.test(q))
+          return pronHw68('هي',true);
+        if(/^(?:هو\s+(?:حفظ\s+(?:الدرس|الكلمات)|راجع\s+الواجب)|واجبه\s+(?:متعمل|منجز|مجهز))\s*$/.test(q))
+          return pronHw68('هو',true);
+        if(/^هي\s+ما\s+(?:حفظتش|ذاكرتش\s+الدرس)\s*$/.test(q))return pronHw68('هي',false);
+        if(/^هو\s+ما\s+(?:حفظش|ذاكرش\s+الدرس)\s*$/.test(q))return pronHw68('هو',false);
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(new RegExp(`^(?:(?:هي|هو)\\s+)?(عندها|عنده)\\s+${REASON68}\\s+الحصة\\s+الجاية\\s*$`));
+        if(fx){
+          const st=pronSt68(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply68('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt68(st,nextLesson68(st),'جاية');
+        }
+        const ft=q.match(new RegExp(`^(?:هي|هو)\\s+(عندها|عنده)\\s+${REASON68}\\s+بكرة\\s*$`));
+        if(ft){
+          const st=pronSt68(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply68('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt68(st,lessonOn68(st,isoPlus68(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-67: «شغلوا الكاميرا/فتحوا المايك/اتكلموا/
+    // ردوا على الأسئلة/حضروا الشرح/سمعوا الشرح ما عدا X»
+    // NULL or present, «ما دخلوش الحصة ما عدا X» refusal,
+    // «محدش رد/اتكلم غير X» NULL, «راجعوا الدرس/قرأوا
+    // النص/سمعوا التسجيل/كتبوا الدرس ما عدا X» NULL; «جابت
+    // 9 عفوا/غلطة/تصحيح/لأ هي 8» PAYMENT, «درجتها 9 عفوا
+    // 8» NULL, «8 عوضا عن 9» PAYMENT, «دفعت 150 عفوا 200»
+    // carded 150, «حصة تسعة عفوا عشرة» NULL; trailing وقف
+    // خالص/سيبك من الكلام ده/أوقف التنفيذ/الغي كل اللي
+    // قولته carded delete; هي راجعت الدرس/واجبها كامل/
+    // معمول NULL, ما راجعتش refusal, واجبه كامل/معمول
+    // NULL; جابت في القصة/الأدب/البلاغة/الشعر/النحو/
+    // النصوص/الإعراب 9 PAYMENT; عندها كشف أسنان/تحليل/
+    // تدريب كورة/مشوار/جلسة علاج الحصة الجاية NULL, مش
+    // هينفع تيجي الحصة الجاية NULL, عنده مشوار/تحليل
+    // بكرة NULL; آخر مبلغ وصلني من X/آخر تحويل من X/آخر
+    // دفعة من X/وصلني منها آخر مرة/آخر مرة حولت لي/آخر
+    // تحويل منه/آخر مبلغ منها NULL; حصة تسعة واتنين
+    // وعشرين/إلا اتنين وعشرين دقيقة NULL, اتنين/تلاتة
+    // وخمسة بالليل = 14:05/15:05 (wrong),
+    // اتنين إلا خمسة بالليل = 13:55 (wrong). Before R66.
+    {
+      const recur67=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply67=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest67=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard67=(st:any,val:number,kind='exam')=>{
+        const le=latest67(st);
+        if(!le)return reply67(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard67=(st:any,done:any)=>{
+        const le=latest67(st);
+        if(!le)return reply67(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named67=named36(q);
+      const isoPlus67=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn67=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson67=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt67=(st:any,le:any,when:string)=>{
+        if(!le)return reply67(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt67=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD67:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL67='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تمنية|تسعة|عشرة)';
+      const val67=(v:string)=>/^\d/.test(v)?Number(v):(WORD67[v]??(v==='ثلاثة'?3:undefined));
+      const KIND67='(القصة|الأدب|الادب|البلاغة|الشعر|النحو|النصوص|الإعراب|الاعراب|الإملاء|الاملاء)';
+      const kind67=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC67='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO67='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      // Trailing stop: وقف خالص/سيبك من الكلام ده/أوقف
+      // التنفيذ/الغي كل اللي قولته.
+      const STOP67='(?:وقف\\s+خالص|سيبك\\s+من\\s+الكلام\\s+ده|أوقف\\s+التنفيذ|اوقف\\s+التنفيذ|الغي\\s+كل\\s+اللي\\s+قولته|إلغي\\s+كل\\s+اللي\\s+قولته)';
+      if(new RegExp(`\\s${STOP67}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply67('تمام، مش هنفذ حاجة.');
+      if(named67.length===1&&q.startsWith(named67[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP67}\\s*$`)
+          .test(q.slice(named67[0].name.length).trim()))
+        return reply67('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مبلغ وصلني من X / آخر تحويل من X /
+      // آخر دفعة من X (pronoun forms too).
+      {
+        const lastPay67=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply67(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        const pm=q.match(/^(?:وصلني\s+(منها|منه)\s+آخر\s+مرة|آخر\s+مرة\s+(?:حولت|حول)\s+لي|آخر\s+(?:تحويل|مبلغ)\s+(منها|منه))\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const g=pm[1]||pm[2]||(/حولت/.test(q)?'منها':'منه');
+          const st=pronSt67(g==='منها'?'هي':'هو');
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay67(st);
+        }
+        if(/^(?:آخر\s+مبلغ\s+وصلني\s+من|آخر\s+تحويل\s+من|آخر\s+دفعة\s+من)\s+.+?\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)){
+          const st=named67.length===1?named67[0]:null;
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay67(st);
+        }
+      }
+      if(named67.length===1){
+        const st=named67[0];
+        // Exception attendance: شغلوا الكاميرا/فتحوا المايك/
+        // اتكلموا/ردوا على الأسئلة/حضروا الشرح/سمعوا الشرح
+        // ما عدا = absent; ما دخلوش الحصة ما عدا, محدش
+        // رد/اتكلم غير = present.
+        const excAbs67=q.match(new RegExp(`^${WHO67}\\s+(?:(?:شغلوا|شغلن)\\s+الكاميرا|(?:فتحوا|فتحن)\\s+المايك|اتكلموا|اتكلمن|(?:ردوا|ردن)\\s+على\\s+الأسئلة|(?:حضروا|حضرن|سمعوا|سمعن)\\s+الشرح)\\s+${EXC67}\\s+(.+)$`));
+        if(excAbs67&&excAbs67[1].trim()===st.name){
+          const r=recur67(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres67=q.match(new RegExp(`^(?:${WHO67}\\s+(?:ما\\s+دخلوش|ما\\s+دخلنش)\\s+الحصة|محدش\\s+(?:رد|اتكلم))\\s+${EXC67}\\s+(.+)$`));
+        if(excPres67&&excPres67[1].trim()===st.name){
+          const r=recur67(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        // Exception homework: راجعوا الدرس/قرأوا النص/
+        // سمعوا التسجيل/كتبوا الدرس ما عدا = not done.
+        const hwExc67=q.match(new RegExp(`^${WHO67}\\s+(?:(?:راجعوا|راجعن|كتبوا|كتبن)\\s+الدرس|(?:قرأوا|قرأن|قروا)\\s+النص|(?:سمعوا|سمعن)\\s+التسجيل)\\s+${EXC67}\\s+(.+)$`));
+        if(hwExc67&&hwExc67[1].trim()===st.name)return hwCard67(st,false);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: عفوا/غلطة/تصحيح/لأ هي (second wins).
+          const CORR67='(?:عفوا|عفواً|غلطة|تصحيح|لأ\\s+هي|لا\\s+هي|لأ\\s+هو|لا\\s+هو)';
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL67}(?:\\s+في\\s+${KIND67})?\\s+${CORR67}\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[3]),gc[2]?kind67(gc[2]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND67}\\s+${VAL67}\\s+${CORR67}\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[3]),kind67(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+(.+?)\\s+${VAL67}\\s+تصحيح\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[3]),kind67(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL67}\\s+تصحيح\\s+${VAL67}\\s+في\\s+(.+)$`));
+          if(gc)return gradeCard67(st,val67(gc[2]),kind67(gc[3]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|علامتها|علامته|نتيجتها|نتيجته)(?:\\s+في\\s+${KIND67})?\\s+${VAL67}\\s+${CORR67}\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[3]),gc[1]?kind67(gc[1]):'exam');
+          // عوضا عن correction: first value wins.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL67}\\s+عوضا?ً?\\s+عن\\s+${VAL67}(?:\\s+في\\s+${KIND67})?\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[1]),gc[3]?kind67(gc[3]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND67}\\s+${VAL67}\\s+عوضا?ً?\\s+عن\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[2]),kind67(gc[1]));
+          // Payment correction: دفعت 150 عفوا 200.
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+(?:عفوا|عفواً|غلطة|تصحيح)\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur67(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          // Grades-not-money: القصة/الأدب/البلاغة/الشعر/
+          // النحو/النصوص/الإعراب.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND67}\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[2]),kind67(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND67}\\s+${VAL67}\\s*$`));
+          if(gc)return gradeCard67(st,val67(gc[2]),kind67(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today
+            &&/^(?:عنده|عندها)\s+(?:مشوار|تحليل|كشف\s+أسنان|تدريب\s+كورة|جلسة\s+علاج)\s+بكرة\s*$/.test(rest))
+            return exempt67(st,lessonOn67(st,isoPlus67(1)),'بكرة');
+          if(snapshot.today
+            &&/^(?:مش\s+هينفع\s+ييجي|مش\s+هينفع\s+تيجي)\s+بكرة\s*$/.test(rest))
+            return exempt67(st,lessonOn67(st,isoPlus67(1)),'بكرة');
+        }
+        if(snapshot.today){
+          // Add-lesson hour correction: تسعة عفوا عشرة.
+          const HOUR67='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          const hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+(?:الساعة\\s+)?${HOUR67}\\s+(?:عفوا|عفواً|غلطة|تصحيح)\\s+${HOUR67}\\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|الظهر)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD67[hc[3]];
+            const hh=/الصبح|صباحا/.test(hc[4])?h%12:/ظهر|ضهر/.test(hc[4])?(h===12?12:h+12):h===12?0:h+12;
+            const r=recur67(`ضيف حصة ل${st.name} ${isoPlus67(1)} الساعة ${hh}:00 ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Compound minutes: واتنين وعشرين/إلا خمسة وعشرين
+          // دقيقة.
+          const MIN67:Record<string,number>={'اتنين':2,'تلاتة':3,'أربعة':4,
+            'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,'تمنية':8,'تسعة':9};
+          const tm=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR67}\\s+(?:و(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+وعشرين|(?:إلا|الا)\\s+(اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة)\\s+وعشرين)\\s+(?:دقيقة|دقايق|دقائق)\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD67[tm[2]];
+            const mins=tm[3]?20+MIN67[tm[3]]:-(20+MIN67[tm[4]]);
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :h===1?60+mins:((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur67(`ضيف حصة ل${st.name} ${isoPlus67(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r)return r;
+          }
+          // اتنين/تلاتة وخمسة بالليل is 02:05/03:05,
+          // never 14:05/15:05.
+          const om=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(اتنين|تلاتة|أربعة|اربعة|2|3|4)\s+(?:و(دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)|(?:إلا|الا)\s+(دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر))\s+بالليل\s*$/);
+          if(om&&om[1].trim()===st.name){
+            const MINW67:Record<string,number>={'دقيقة':1,'اتنين':2,'تلاتة':3,
+              'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+              'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+            const total=(/^\d+$/.test(om[2])?Number(om[2]):WORD67[om[2]])*60+(om[3]?MINW67[om[3]]:-MINW67[om[4]]);
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur67(`ضيف حصة ل${st.name} ${isoPlus67(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r)return r;
+          }
+        }
+      }
+      // Pronoun homework راجعت الدرس/واجبها كامل/معمول
+      // (never payment/refusal).
+      {
+        const pronHw67=(g:string,done:any)=>{
+          const st=pronSt67(g);
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard67(st,done);
+        };
+        if(/^(?:هي\s+راجعت(?:\s+الدرس)?|واجبها\s+(?:كامل|معمول))\s*$/.test(q))
+          return pronHw67('هي',true);
+        if(/^(?:هو\s+راجع(?:\s+الدرس)?|واجبه\s+(?:كامل|معمول))\s*$/.test(q))
+          return pronHw67('هو',true);
+        if(/^هي\s+ما\s+راجعتش\s*$/.test(q))return pronHw67('هي',false);
+        if(/^هو\s+ما\s+راجعش\s*$/.test(q))return pronHw67('هو',false);
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:كشف\s+أسنان|تحليل|تدريب\s+كورة|مشوار|جلسة\s+علاج)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt67(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt67(st,nextLesson67(st),'جاية');
+        }
+        const ft=q.match(/^(?:هي|هو)\s+(عندها|عنده)\s+(?:مشوار|تحليل|كشف\s+أسنان|تدريب\s+كورة|جلسة\s+علاج)\s+بكرة\s*$/);
+        if(ft){
+          const st=pronSt67(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt67(st,lessonOn67(st,isoPlus67(1)),'بكرة');
+        }
+        const nc=q.match(/^(هي|هو)\s+(?:مش\s+هينفع\s+تيجي|مش\s+هينفع\s+ييجي)\s+الحصة\s+الجاية\s*$/);
+        if(nc){
+          const st=pronSt67(nc[1]);
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt67(st,nextLesson67(st),'جاية');
+        }
+        const nb=q.match(/^(هي|هو)\s+(?:مش\s+هينفع\s+تيجي|مش\s+هينفع\s+ييجي)\s+بكرة\s*$/);
+        if(nb){
+          const st=pronSt67(nb[1]);
+          if(!st)return reply67('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt67(st,lessonOn67(st,isoPlus67(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-66: «فتحوا الكاميرا/دخلوا الميتنج/ذاكروا/
+    // حفظوا الكلمات ما عدا X» NULL, «ما حضروش/ما فتحوش
+    // الكاميرا ما عدا X» refusal, «محدش جاوب/شارك/ذاكر غير
+    // X» NULL, «كتبوا/سلموا الهومورك ما عدا X» NULL; «جابت
+    // 9 الصحيح/اوبس/سوري/معلش/خليها/احسبها 8» PAYMENT,
+    // «درجتها 9 الصحيح 8»/«تمانية بدل تسعة» NULL, «8 بدل
+    // 9» PAYMENT, «حصة تسعة الصحيح/عشرة بدل تسعة» NULL,
+    // «دفعت 150 الصحيح 200» carded 150; trailing وقف هنا/
+    // كفاية بقى/خلينا نقف/نقف هنا/انساها/اوقف/وقف التنفيذ/
+    // الغي الكلام/إلغي اللي قولته carded delete+payment;
+    // هي ذاكرت/واجبها مكتوب/محلول/خالص NULL, لسه ما
+    // حلتهوش/ما ذاكرتش refusal, واجبه مكتوب/محلول/خالص
+    // NULL; جابت في الإلقاء/الديالوج/التيكست/النص/الفهم/
+    // الاستيعاب/التحليل/التطبيق/التدريبات/التمارين/
+    // الامتحان القصير/المشاركة/السلوك/الواجب المنزلي 9
+    // PAYMENT, درجتها في الإلقاء/علامتها في الديالوج/
+    // نتيجتها في الفهم NULL; عندها حفلة/مسرحية/رحلة
+    // مدرسية/تمرين سباحة/معسكر/طيارة/عملية لوز/خلع ضرس/
+    // تقويم/عزاء الحصة الجاية NULL, مش هتعرف تيجي الحصة
+    // الجاية/بكرة NULL, عنده حفلة/معسكر بكرة NULL; آخر
+    // فلوس وصلتني من X/آخر حوالة من X/استلمت من X آخر
+    // مرة/استلمت منها آخر مرة/آخر حوالة منه NULL; حصة
+    // تسعة وتلتاشر/إلا تلتاشر/واربعتاشر/إلا اربعتاشر/
+    // وخمستاشر/وعشرين دقيقة NULL, واحدة وخمسة/وسبعة
+    // بالليل = 13:05/13:07 (wrong). Anchored, before R65.
+    {
+      const recur66=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply66=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest66=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard66=(st:any,val:number,kind='exam')=>{
+        const le=latest66(st);
+        if(!le)return reply66(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard66=(st:any,done:any)=>{
+        const le=latest66(st);
+        if(!le)return reply66(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named66=named36(q);
+      const isoPlus66=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn66=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson66=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt66=(st:any,le:any,when:string)=>{
+        if(!le)return reply66(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt66=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD66:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL66='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة)';
+      const val66=(v:string)=>/^\d/.test(v)?Number(v):WORD66[v];
+      const KIND66='(الامتحان\\s+القصير|الواجب\\s+المنزلي|امتحان\\s+الوحدة|اختبار\\s+الكلمات|النشاط\\s+الصفي|الإلقاء|الالقاء|الديالوج|التيكست|النص|الفهم|الاستيعاب|التحليل|التطبيق|التدريبات|التمارين|المشاركة|السلوك|التحدث|القواعد|المفردات|الكومبرهنشن|البرجراف|الإيساي|الايساي|الريتنج|الجراماتيك|الشفهي|العملي|الإملاء|الاملاء|الامتحان|المحادثة|الكتابة|القراءة|الاستماع)';
+      const kind66=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC66='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO66='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      // Trailing stop: وقف هنا/كفاية بقى/خلينا نقف/نقف
+      // هنا/انساها/اوقف/وقف التنفيذ/الغي الكلام.
+      const STOP66='(?:وقف\\s+هنا|كفاية\\s+بقى|خلينا\\s+نقف|نقف\\s+هنا|انساها|انسه|اوقف|وقف\\s+التنفيذ|الغي\\s+الكلام|إلغي\\s+الكلام|الغي\\s+اللي\\s+قولته|إلغي\\s+اللي\\s+قولته)';
+      if(new RegExp(`\\s${STOP66}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply66('تمام، مش هنفذ حاجة.');
+      if(named66.length===1&&q.startsWith(named66[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP66}\\s*$`)
+          .test(q.slice(named66[0].name.length).trim()))
+        return reply66('تمام، مش هنفذ حاجة.');
+      // Facts: آخر فلوس وصلتني من X / آخر حوالة من X /
+      // استلمت من X آخر مرة (pronoun forms too).
+      {
+        const lastPay66=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply66(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        if(/^(?:آخر\s+فلوس\s+وصلتني\s+من|آخر\s+حوالة\s+من|استلمت\s+من)\s+.+?(?:\s+آخر\s+مرة)?\s*(?:امتى|بكام)?\s*[؟?]?\s*$/.test(q)
+          &&!/^(?:آخر\s+فلوس\s+وصلتني\s+من|آخر\s+حوالة\s+من)\s+(?:منها|منه)\b/.test(q)){
+          const st=named66.length===1?named66[0]:null;
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay66(st);
+        }
+        const pm=q.match(/^(?:استلمت\s+(منها|منه)\s+آخر\s+مرة|آخر\s+حوالة\s+(منها|منه)|آخر\s+فلوس\s+وصلتني\s+(منها|منه))\s*(?:امتى|بكام)?\s*[؟?]?\s*$/);
+        if(pm){
+          const g=pm[1]||pm[2]||pm[3];
+          const st=pronSt66(g==='منها'?'هي':'هو');
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay66(st);
+        }
+      }
+      if(named66.length===1){
+        const st=named66[0];
+        // Exception attendance: فتحوا الكاميرا/دخلوا الميتنج
+        // ما عدا = absent; ما حضروش/ما فتحوش الكاميرا ما
+        // عدا, محدش جاوب/شارك غير = present.
+        const excAbs66=q.match(new RegExp(`^${WHO66}\\s+(?:(?:فتحوا|فتحن)\\s+الكاميرا|(?:دخلوا|دخلن)\\s+(?:الميتنج|الميتينج))\\s+${EXC66}\\s+(.+)$`));
+        if(excAbs66&&excAbs66[1].trim()===st.name){
+          const r=recur66(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres66=q.match(new RegExp(`^(?:${WHO66}\\s+(?:ما\\s+حضروش|ما\\s+حضرنش|(?:ما\\s+فتحوش|ما\\s+فتحنش)\\s+الكاميرا)|محدش\\s+(?:جاوب|شارك))\\s+${EXC66}\\s+(.+)$`));
+        if(excPres66&&excPres66[1].trim()===st.name){
+          const r=recur66(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        // Exception homework: ذاكروا/حفظوا الكلمات/كتبوا/
+        // سلموا/حلوا الهومورك ما عدا = not done; محدش ذاكر
+        // غير = done.
+        const hwExc66=q.match(new RegExp(`^${WHO66}\\s+(?:ذاكروا|ذاكرن|(?:حفظوا|حفظن)\\s+الكلمات|(?:كتبوا|كتبن|سلموا|سلمن|حلوا|حلن)\\s+الهومورك)\\s+${EXC66}\\s+(.+)$`));
+        if(hwExc66&&hwExc66[1].trim()===st.name)return hwCard66(st,false);
+        const hwOnly66=q.match(new RegExp(`^محدش\\s+ذاكر\\s+${EXC66}\\s+(.+)$`));
+        if(hwOnly66&&hwOnly66[1].trim()===st.name)return hwCard66(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: الصحيح/اوبس/سوري/معلش/خليها/احسبها
+          // (second value wins).
+          const CORR66='(?:الصحيح|اوبس|أوبس|سوري|معلش|خليها|خليه|احسبها|احسبه)';
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL66}(?:\\s+في\\s+${KIND66})?\\s+${CORR66}\\s+${VAL66}\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[3]),gc[2]?kind66(gc[2]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND66}\\s+${VAL66}\\s+${CORR66}\\s+${VAL66}\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[3]),kind66(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|علامتها|علامته|نتيجتها|نتيجته)(?:\\s+في\\s+${KIND66})?\\s+${VAL66}\\s+${CORR66}\\s+${VAL66}\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[3]),gc[1]?kind66(gc[1]):'exam');
+          // بدل correction: first value wins.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL66}\\s+بدل\\s+${VAL66}(?:\\s+في\\s+${KIND66})?\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[1]),gc[3]?kind66(gc[3]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND66}\\s+${VAL66}\\s+بدل\\s+${VAL66}\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[2]),kind66(gc[1]));
+          // Payment correction: دفعت 150 الصحيح 200.
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+الصحيح\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur66(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          // Grades-not-money: الإلقاء/الديالوج/التيكست...
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND66}\\s+${VAL66}\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[2]),kind66(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND66}\\s+${VAL66}\\s*$`));
+          if(gc)return gradeCard66(st,val66(gc[2]),kind66(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today
+            &&/^(?:عنده|عندها)\s+(?:حفلة(?:\s+مدرسة)?|مسرحية|معسكر|طيارة|عزاء|تقويم|خلع\s+ضرس|عملية\s+لوز)\s+بكرة\s*$/.test(rest))
+            return exempt66(st,lessonOn66(st,isoPlus66(1)),'بكرة');
+          if(snapshot.today
+            &&/^(?:مش\s+هيعرف\s+ييجي|مش\s+هتعرف\s+تيجي)\s+بكرة\s*$/.test(rest))
+            return exempt66(st,lessonOn66(st,isoPlus66(1)),'بكرة');
+        }
+        if(snapshot.today){
+          // Add-lesson hour correction: تسعة الصحيح عشرة /
+          // عشرة بدل تسعة (first value wins for بدل).
+          const HOUR66='(\\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)';
+          let hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR66}\\s+الصحيح\\s+${HOUR66}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[3])?Number(hc[3]):WORD66[hc[3]];
+            const hh=h===12?0:h+12;
+            const r=recur66(`ضيف حصة ل${st.name} ${isoPlus66(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          hc=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR66}\\s+بدل\\s+${HOUR66}\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[2])?Number(hc[2]):WORD66[hc[2]];
+            const hh=h===12?0:h+12;
+            const r=recur66(`ضيف حصة ل${st.name} ${isoPlus66(1)} الساعة ${hh}:00 بالليل`);
+            if(r)return r;
+          }
+          // Add-lesson teen minutes: وتلتاشر/إلا اربعتاشر/
+          // وعشرين دقيقة.
+          const MIN66:Record<string,number>={'دقيقة':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12,
+            'تلتاشر':13,'اربعتاشر':14,'أربعتاشر':14,'خمستاشر':15,
+            'ستاشر':16,'سبعتاشر':17,'تمنتاشر':18,'تسعتاشر':19,'عشرين':20};
+          const MINW66='(تلتاشر|اربعتاشر|أربعتاشر|خمستاشر|ستاشر|سبعتاشر|تمنتاشر|تسعتاشر|عشرين|حداشر|اتناشر|عشرة|تسعة|تمانية|تمنية|سبعة|ستة|خمسة|أربعة|اربعة|تلاتة|اتنين|دقيقة)';
+          const tm=q.match(new RegExp(`^حصة\\s+ل(.+?)\\s+بكرة\\s+${HOUR66}\\s+(?:و${MINW66}|(?:إلا|الا)\\s+${MINW66})\\s+(?:دقيقة|دقايق|دقائق)\\s+(?:بالليل|المغرب|العشا|العشاء)\\s*$`));
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD66[tm[2]];
+            const mins=tm[3]?MIN66[tm[3]]:-MIN66[tm[4]];
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :h===1?60+mins:((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur66(`ضيف حصة ل${st.name} ${isoPlus66(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r)return r;
+          }
+          // واحدة وخمسة بالليل is 01:05, never 13:05.
+          const om=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+واحدة?\s+و(دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)\s+بالليل\s*$/);
+          if(om&&om[1].trim()===st.name){
+            const mm=MIN66[om[2]];
+            const r=recur66(`ضيف حصة ل${st.name} ${isoPlus66(1)} الساعة 1:${String(mm).padStart(2,'0')} بالليل`);
+            if(r)return r;
+          }
+        }
+      }
+      // Pronoun homework ذاكرت/واجبها مكتوب/محلول/خالص
+      // (never payment/refusal).
+      {
+        const pronHw66=(g:string,done:any)=>{
+          const st=pronSt66(g);
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard66(st,done);
+        };
+        if(/^(?:هي\s+ذاكرت(?:\s+الدرس)?|واجبها\s+(?:مكتوب|محلول(?:\s+كله)?|خالص))\s*$/.test(q))
+          return pronHw66('هي',true);
+        if(/^(?:هو\s+ذاكر(?:\s+الدرس)?|واجبه\s+(?:مكتوب|محلول(?:\s+كله)?|خالص))\s*$/.test(q))
+          return pronHw66('هو',true);
+        if(/^هي\s+(?:لسه\s+ما\s+حلتهوش|ما\s+ذاكرتش)\s*$/.test(q))
+          return pronHw66('هي',false);
+        if(/^هو\s+(?:لسه\s+ما\s+حلوش|ما\s+ذاكرش)\s*$/.test(q))
+          return pronHw66('هو',false);
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:حفلة(?:\s+مدرسة)?|مسرحية|رحلة\s+مدرسية|تمرين\s+سباحة|معسكر|طيارة|عملية\s+لوز|خلع\s+ضرس|تقويم|عزاء)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt66(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt66(st,nextLesson66(st),'جاية');
+        }
+        const ft=q.match(/^(?:هي|هو)\s+(عندها|عنده)\s+(?:حفلة(?:\s+مدرسة)?|مسرحية|معسكر|طيارة|عزاء|تقويم)\s+بكرة\s*$/);
+        if(ft){
+          const st=pronSt66(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt66(st,lessonOn66(st,isoPlus66(1)),'بكرة');
+        }
+        // مش هتعرف تيجي الحصة الجاية/بكرة exempts THAT
+        // lesson, never marks today present.
+        const nc=q.match(/^(هي|هو)\s+(?:مش\s+هتعرف\s+تيجي|مش\s+هيعرف\s+ييجي)\s+الحصة\s+الجاية\s*$/);
+        if(nc){
+          const st=pronSt66(nc[1]);
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt66(st,nextLesson66(st),'جاية');
+        }
+        const nb=q.match(/^(هي|هو)\s+(?:مش\s+هتعرف\s+تيجي|مش\s+هيعرف\s+ييجي)\s+بكرة\s*$/);
+        if(nb){
+          const st=pronSt66(nb[1]);
+          if(!st)return reply66('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt66(st,lessonOn66(st,isoPlus66(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-65: «دخلوا الزوم/كان موجود/جاوبوا ما عدا
+    // X»/«خلصوا الهومورك/بعتوا/رفعوا الواجب ما عدا X» NULL,
+    // «ما شاركوش ما عدا X»/«محدش فتح الكاميرا غير X»
+    // refusal/NULL; «جابت 9 لا لأ 8»/«يعني قصدي 8»/«تسعة
+    // الصح تمانية»/«9 مش كده 8»/«9 لأ استنى 8»/«تسعة لأ
+    // تمانية بس»/«9 تعديل 8» PAYMENT or NULL, «حصة تسعة
+    // الصح/قصدي عشرة» NULL, «دفعت 150 الصح 200» carded
+    // 150, «9 في الامتحان و8 في الإملاء» PAYMENT 9 only;
+    // trailing وقف كده/انس الموضوع/كفاية كده/خلينا نوقف/
+    // نوقف هنا/سيبها كده carded delete+payment; واجبها
+    // مخلص/لسه مخلصش NULL, هي بعتت/رفعت الواجب NULL, ما
+    // بعتتش/ما رفعتش refusal, واجبها/واجبه اتبعت NULL,
+    // عملت/عمل الهومورك NULL, ما عملتش الهومورك refusal,
+    // هو اتأخر النهاردة NULL; جابت في التحدث/القواعد/
+    // المفردات/الكومبرهنشن/البرجراف/الإيساي/الريتنج/
+    // الجراماتيك/امتحان الوحدة/اختبار الكلمات/الشفهي/
+    // العملي/النشاط الصفي 9 PAYMENT, درجتها في التحدث/
+    // علامتها في المفردات/نتيجتها في القواعد NULL; عندها
+    // مسابقة/امتحان مدرسة/عيد ميلاد/زيارة عائلية/مشوار
+    // مهم/دكتور أسنان/علاج طبيعي/جنازة/عزومة عائلية
+    // الحصة الجاية NULL, عنده مسابقة/دكتور أسنان/علاج
+    // طبيعي بكرة NULL, مش هتعرف تحضر الحصة الجاية marked
+    // TODAY present; قبضت منها آخر مرة/آخر فلوس استلمتها
+    // من X NULL; حصة تسعة وتمنية/إلا تمنية/وحداشر/إلا
+    // حداشر/واتناشر/إلا اتناشر NULL, واحدة إلا ربع بالليل
+    // = 12:45 (wrong). Anchored, before R64.
+    {
+      const recur65=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply65=(reply:string)=>({kind:'actions',actions:[],reply} as Extract<LocalCommandResult,{kind:'actions'}>);
+      const latest65=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard65=(st:any,val:number,kind='exam')=>{
+        const le=latest65(st);
+        if(!le)return reply65(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as Extract<LocalCommandResult,{kind:'actions'}>;
+      };
+      const hwCard65=(st:any,done:any)=>{
+        const le=latest65(st);
+        if(!le)return reply65(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as Extract<LocalCommandResult,{kind:'actions'}>;
+      };
+      const named65=named36(q);
+      const isoPlus65=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn65=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson65=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt65=(st:any,le:any,when:string)=>{
+        if(!le)return reply65(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt65=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD65:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL65='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تمنية|تسعة|عشرة)';
+      const val65=(v:string)=>/^\d/.test(v)?Number(v):(WORD65[v]??(v==='ثلاثة'?3:undefined));
+      const KIND65='(امتحان\\s+الوحدة|اختبار\\s+الكلمات|النشاط\\s+الصفي|امتحان\\s+المفردات|امتحان\\s+القواعد|امتحان\\s+التحدث|التحدث|القواعد|المفردات|الكومبرهنشن|البرجراف|الإيساي|الايساي|الريتنج|الجراماتيك|الشفهي|العملي|الإملاء|الاملاء|الامتحان|المحادثة|الكتابة|القراءة|الاستماع)';
+      const kind65=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC65='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      const WHO65='(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|جميع\\s+الطالبات|كلهم|الكل|جميعهم)';
+      // Trailing stop: وقف كده/انس الموضوع/كفاية كده/خلينا
+      // نوقف/نوقف هنا/سيبها كده.
+      const STOP65='(?:وقف\\s+كده|انس\\s+الموضوع|كفاية\\s+كده|خلينا\\s+نوقف|نوقف\\s+هنا|سيبها\\s+كده)';
+      if(new RegExp(`\\s${STOP65}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply65('تمام، مش هنفذ حاجة.');
+      if(named65.length===1&&q.startsWith(named65[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP65}\\s*$`)
+          .test(q.slice(named65[0].name.length).trim()))
+        return reply65('تمام، مش هنفذ حاجة.');
+      // Facts: آخر فلوس استلمتها من X / قبضت منها آخر مرة.
+      {
+        const lastPay65=(st:any)=>{
+          const rows=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply65(rows.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows[0].date).slice(0,10)} بمبلغ ${rows[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        };
+        if(/^آخر\s+فلوس\s+(?:استلمتها|استلمته)\s+من\s+.+?\s*(?:امتى)?\s*[؟?]?\s*$/.test(q)){
+          const st=named65.length===1?named65[0]:null;
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay65(st);
+        }
+        const pm=q.match(/^(?:قبضت\s+(منها|منه)\s+آخر\s+مرة|آخر\s+مرة\s+قبضت\s+(منها|منه))\s*(?:امتى)?\s*[؟?]?\s*$/);
+        if(pm){
+          const st=pronSt65((pm[1]||pm[2])==='منها'?'هي':'هو');
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          return lastPay65(st);
+        }
+      }
+      if(named65.length===1){
+        const st=named65[0];
+        // Exception attendance: دخلوا الزوم/كان موجود/جاوبوا
+        // ما عدا = absent; ما شاركوش/محدش فتح الكاميرا غير
+        // = present.
+        const excAbs65=q.match(new RegExp(`^${WHO65}\\s+(?:(?:دخلوا|دخلن)\\s+الزوم|كان\\s+موجود|كانوا\\s+موجودين|جاوبوا|جاوبن|شاركوا|شاركن)\\s+${EXC65}\\s+(.+)$`));
+        if(excAbs65&&excAbs65[1].trim()===st.name){
+          const r=recur65(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r)return r;
+        }
+        const excPres65=q.match(new RegExp(`^(?:${WHO65}\\s+(?:ما\\s+شاركوش|ما\\s+شاركنش|ما\\s+جاوبوش|ما\\s+جاوبنش)|محدش\\s+فتح\\s+الكاميرا)\\s+${EXC65}\\s+(.+)$`));
+        if(excPres65&&excPres65[1].trim()===st.name){
+          const r=recur65(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r)return r;
+        }
+        // Exception homework: خلصوا الهومورك/بعتوا/رفعوا
+        // الواجب/عمل الهومورك ما عدا = not done.
+        const hwExc65=q.match(new RegExp(`^${WHO65}\\s+(?:(?:خلصوا|خلصن|عملوا|عملن)\\s+الهومورك|عمل\\s+الهومورك|(?:بعتوا|بعتن|رفعوا|رفعن)\\s+الواجب)\\s+${EXC65}\\s+(.+)$`));
+        if(hwExc65&&hwExc65[1].trim()===st.name)return hwCard65(st,false);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Two grades at once: 9 في الامتحان و8 في الإملاء.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL65}\\s+في\\s+${KIND65}\\s+و${VAL65}\\s+في\\s+${KIND65}\\s*$`));
+          if(gc){
+            const a=gradeCard65(st,val65(gc[1]),kind65(gc[2]));
+            const b=gradeCard65(st,val65(gc[3]),kind65(gc[4]));
+            if(a?.actions?.length&&b?.actions?.length)
+              return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+                actions:[...a.actions,...b.actions]} as LocalCommandResult;
+            return a;
+          }
+          // Corrections: لا لأ/يعني قصدي/الصح/مش كده/لأ
+          // استنى/لأ VAL بس/تعديل (second value wins).
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL65}(?:\\s+في\\s+${KIND65})?\\s+(?:لا\\s+لأ|لأ\\s+لا|يعني\\s+قصدي|الصح|مش\\s+كده|لأ\\s+استنى|لا\\s+استنى|تعديل)\\s+${VAL65}\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[3]),gc[2]?kind65(gc[2]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+(.+?)\\s+${VAL65}\\s+تعديل\\s+${VAL65}\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[3]),kind65(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL65}\\s+تعديل\\s+${VAL65}\\s+في\\s+(.+)$`));
+          if(gc)return gradeCard65(st,val65(gc[2]),kind65(gc[3]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND65}\\s+${VAL65}\\s+الصح\\s+${VAL65}\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[3]),kind65(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|علامتها|علامته|نتيجتها|نتيجته)(?:\\s+في\\s+${KIND65})?\\s+${VAL65}\\s+الصح\\s+${VAL65}\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[3]),gc[1]?kind65(gc[1]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL65}(?:\\s+في\\s+${KIND65})?\\s+(?:لأ|لا)\\s+${VAL65}\\s+بس\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[3]),gc[2]?kind65(gc[2]):'exam');
+          // Payment correction: دفعت 150 الصح 200.
+          const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+الصح\s+(\d+)\s*$/);
+          if(pc){
+            const r=recur65(`${st.name} ${pc[1]} ${pc[2]}`);
+            if(r)return r;
+          }
+          // Grades-not-money: التحدث/القواعد/المفردات...
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND65}\\s+${VAL65}\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[2]),kind65(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND65}\\s+${VAL65}\\s*$`));
+          if(gc)return gradeCard65(st,val65(gc[2]),kind65(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today
+            &&/^(?:عنده|عندها)\s+(?:مسابقة|دكتور\s+أسنان|دكتور\s+اسنان|علاج\s+طبيعي|عيد\s+ميلاد|جنازة)\s+بكرة\s*$/.test(rest))
+            return exempt65(st,lessonOn65(st,isoPlus65(1)),'بكرة');
+        }
+        if(snapshot.today){
+          // Add-lesson hour correction: تسعة الصح/قصدي عشرة.
+          const hc=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(?:الساعة\s+)?(?:\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)\s+(?:الصح|قصدي|أقصد|اقصد|تعديل)\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)\s+(بالليل|المغرب|العشا|العشاء|الصبح|صباحا|ظهراً|ظهرا|الضهر|الظهر)\s*$/);
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[2])?Number(hc[2]):WORD65[hc[2]];
+            const hh=/الصبح|صباحا/.test(hc[3])?h%12:/ظهر|ضهر/.test(hc[3])?(h===12?12:h+12):h===12?0:h+12;
+            const r=recur65(`ضيف حصة ل${st.name} ${isoPlus65(1)} الساعة ${hh}:00 ${hh===12?'الضهر':hh<12?'الصبح':'بالليل'}`);
+            if(r)return r;
+          }
+          // Add-lesson وتمنية/وحداشر/واتناشر minutes.
+          const MIN65:Record<string,number>={'دقيقة':1,'اتنين':2,'تلاتة':3,
+            'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,'تمانية':8,
+            'تمنية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)\s+(?:و(دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر)|(?:إلا|الا)\s+(دقيقة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تمنية|تسعة|عشرة|حداشر|اتناشر))\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD65[tm[2]];
+            const mins=tm[3]?MIN65[tm[3]]:-MIN65[tm[4]];
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=((total%60)+60)%60;
+            const r=recur65(`ضيف حصة ل${st.name} ${isoPlus65(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r)return r;
+          }
+          // واحدة إلا ربع بالليل is 00:45, never 12:45.
+          const qm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+واحدة?\s+(?:إلا|الا)\s+ربع\s+بالليل\s*$/);
+          if(qm&&qm[1].trim()===st.name){
+            const r=recur65(`ضيف حصة ل${st.name} ${isoPlus65(1)} الساعة 0:45 بالليل`);
+            if(r)return r;
+          }
+        }
+      }
+      // Pronoun homework بعتت/رفعت الواجب/واجبها مخلص/
+      // عملت الهومورك (never payment/refusal).
+      {
+        const pronHw65=(g:string,done:any)=>{
+          const st=pronSt65(g);
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard65(st,done);
+        };
+        if(/^(?:هي\s+(?:بعتت\s+الواجب|رفعت\s+الواجب|عملت\s+الهومورك|واجبها\s+(?:مخلص|اتسلم|اتبعت))|واجبها\s+(?:مخلص|اتسلم|اتبعت))\s*$/.test(q))
+          return pronHw65('هي',true);
+        if(/^(?:هو\s+(?:بعت\s+الواجب|رفع\s+الواجب|عمل\s+الهومورك|واجبه\s+(?:مخلص|اتسلم|اتبعت))|واجبه\s+(?:مخلص|اتسلم|اتبعت))\s*$/.test(q))
+          return pronHw65('هو',true);
+        if(/^(?:هي\s+(?:ما\s+بعتتش\s+الواجب|ما\s+رفعتش\s+الواجب|ما\s+عملتش\s+الهومورك|لسه\s+واجبها\s+مخلصش)|واجبها\s+لسه\s+مخلصش)\s*$/.test(q))
+          return pronHw65('هي',false);
+        if(/^هو\s+(?:ما\s+بعتش\s+الواجب|ما\s+رفعش\s+الواجب|ما\s+عملش\s+الهومورك|لسه\s+واجبه\s+مخلصش)\s*$/.test(q))
+          return pronHw65('هو',false);
+        const late65=q.match(/^(هي|هو)\s+(?:اتأخرت|اتأخر)\s+النهاردة\s*$/);
+        if(late65){
+          const st=pronSt65(late65[1]);
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل التأخير على طول.');
+          const r=recur65(`${st.name} ${fem36(st)?'اتأخرت':'اتأخر'} النهاردة`);
+          if(r)return r;
+        }
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:مسابقة|امتحان\s+مدرسة|عيد\s+ميلاد|زيارة\s+عائلية|مشوار\s+مهم|دكتور\s+أسنان|دكتور\s+اسنان|علاج\s+طبيعي|جنازة|عزومة\s+عائلية|بطولة\s+سباحة)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt65(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt65(st,nextLesson65(st),'جاية');
+        }
+        const ft=q.match(/^(?:هي|هو)\s+(عندها|عنده)\s+(?:مسابقة|دكتور\s+أسنان|دكتور\s+اسنان|علاج\s+طبيعي|عيد\s+ميلاد|جنازة)\s+بكرة\s*$/);
+        if(ft){
+          const st=pronSt65(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt65(st,lessonOn65(st,isoPlus65(1)),'بكرة');
+        }
+        // مش هتعرف تحضر الحصة الجاية exempts THAT lesson,
+        // never marks today present.
+        const nc=q.match(/^(هي|هو)\s+(?:مش\s+هتعرف\s+تحضر|مش\s+هيعرف\s+يحضر|مش\s+هتقدر\s+تيجي|مش\s+هيقدر\s+ييجي)\s+الحصة\s+الجاية\s*$/);
+        if(nc){
+          const st=pronSt65(nc[1]);
+          if(!st)return reply65('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt65(st,nextLesson65(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-64: «كل الطلبة دخلوا الحصة ما عدا X»/
+    // «الكل قعد ما عدا X»/«كل البنات كتبن الواجب ما عدا X»
+    // NULL; «جابت 9 في الامتحان لا 8 بس» PAYMENT 9, «جابت
+    // في الإملاء تمانية مش تسعة»/«درجتها تمانية مش تسعة»/
+    // «حصة بكرة عشرة مش تسعة» NULL, «جابت 9 أقصد 8»/
+    // «في الامتحان 9 أعني 8»/«9 في الامتحان استنى 8»
+    // PAYMENT, «تسعة في الامتحان يعني تمانية» NULL; trailing
+    // مش دلوقتي خالص/سيب الموضوع ده/انسى خالص/رجع كلامي
+    // carded delete; هي أدت الواجب NULL, كملت/سلمت اللي
+    // عليها money answer, لسه ما كملتش اللي عليها/ما أدتش
+    // الواجب refusal, ناقصها الواجب/لسه ناقصها حاجة NULL,
+    // هو كمل اللي عليه money, لسه ناقصه الواجب/واجبه ناقص
+    // NULL; جابت في المحادثة/السبلينج/الفوكاب/الليسننج/
+    // الريدنج/الاختبار الشهري/الأداء 9 PAYMENT, درجتها في
+    // الكتابة/علامتها في القراءة NULL; عندها سفرية/رحلة/
+    // ماتش/تدريب/تحاليل/أشعة/عملية جراحية/فرح أختها الحصة
+    // الجاية NULL (رحلة asked reschedule), عنده تدريب بكرة/
+    // هيكون عنده امتحان بكرة NULL; آخر مرة استلمت كاش من X/
+    // X بعتتلي فلوس/X حولي/آخر قبض من X NULL; حصة تسعة
+    // وتسعة/إلا تسعة/واتنين/إلا اتنين/إلا تلاتة/وأربعة/إلا
+    // أربعة NULL, اتناشر وربع بالليل = 12:15 (wrong).
+    // Anchored, before R63.
+    {
+      const recur64=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply64=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest64=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard64=(st:any,val:number,kind='exam')=>{
+        const le=latest64(st);
+        if(!le)return reply64(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard64=(st:any,done:any)=>{
+        const le=latest64(st);
+        if(!le)return reply64(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named64=named36(q);
+      const isoPlus64=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn64=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson64=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt64=(st:any,le:any,when:string)=>{
+        if(!le)return reply64(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt64=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD64:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL64='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val64=(v:string)=>/^\d/.test(v)?Number(v):WORD64[v];
+      const KIND64='(امتحان\\s+نص\\s+السنة|امتحان\\s+آخر\\s+السنة|امتحان\\s+الألماني|امتحان\\s+الشهر|اختبار\\s+المفردات|اختبار\\s+الجرامر|الاختبار\\s+الشهري|الإملاء|الاملاء|الامتحان|الفاينل|الميدتيرم|الترجمة|النطق|الحوار|التعبير|الإنشاء|الانشاء|النشاط|المشروع|البرزنتيشن|البحث|المحادثة|السبلينج|السبيلنج|الفوكاب|الليسننج|الليسنينج|الريدنج|الريدينج|الأداء|الكتابة|القراءة|الاستماع|التقييم)';
+      const kind64=(k:string)=>/إملاء|املاء|سبلينج|سبيلنج/.test(k)?'dictation':'exam';
+      const EXC64='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      // Trailing stop: مش دلوقتي خالص/سيب الموضوع ده/انسى
+      // خالص/رجع كلامي.
+      const STOP64='(?:مش\\s+دلوقتي\\s+خالص|سيب\\s+الموضوع\\s+(?:ده|دا)|انسى\\s+خالص|رجع\\s+كلامي|رجعت\\s+في\\s+كلامي)';
+      if(new RegExp(`\\s${STOP64}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply64('تمام، مش هنفذ حاجة.');
+      if(named64.length===1&&q.startsWith(named64[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP64}\\s*$`)
+          .test(q.slice(named64[0].name.length).trim()))
+        return reply64('تمام، مش هنفذ حاجة.');
+      // Facts: استلمت كاش من X / X بعتتلي فلوس / X حولي
+      // (bare) / آخر قبض من X = last payment.
+      if(/^آخر\s+مرة\s+استلمت\s+كاش\s+من\s+.+?\s*(?:امتى)?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+مرة\s+.+?\s+(?:بعتتلي|بعتلي)\s+فلوس\s*(?:امتى)?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+مرة\s+.+?\s+(?:حولي|حولتلي)\s*(?:امتى)?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+قبض\s+من\s+.+?\s*(?:كان\s+امتى|امتى)?\s*[؟?]?\s*$/.test(q)){
+        const st=named64.length===1?named64[0]:null;
+        if(!st)return reply64('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+        const rows64=(snapshot.paymentRecords||[])
+          .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+          .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+        return reply64(rows64.length
+          ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows64[0].date).slice(0,10)} بمبلغ ${rows64[0].paid} جنيه.`
+          :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+      }
+      if(named64.length===1){
+        const st=named64[0];
+        // Exception: دخلوا الحصة/قعد ما عدا = absent.
+        const exc64=q.match(new RegExp(`^(?:كل\\s+الطلبة|كل\\s+البنات|كل\\s+الولاد|كل\\s+الشباب|كل\\s+الطالبات|جميع\\s+الطلبة|كلهم|الكل)\\s+(?:دخلوا|دخلن)\\s+الحصة\\s+${EXC64}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(?:الكل|كلهم|جميعهم|كل\\s+البنات|كل\\s+الطلبة)\\s+(?:قعد|قعدوا|قعدن)\\s+${EXC64}\\s+(.+)$`));
+        if(exc64&&exc64[1].trim()===st.name){
+          const r64=recur64(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r64)return r64;
+        }
+        // Exception homework: كتبن/حلن/عملن/سلمن الواجب.
+        const hwExc64=q.match(new RegExp(`^(?:كل\\s+البنات|كل\\s+الطالبات|جميع\\s+الطالبات)\\s+(?:كتبن|حلن|عملن|سلمن)\\s+الواجب\\s+${EXC64}\\s+(.+)$`));
+        if(hwExc64&&hwExc64[1].trim()===st.name)return hwCard64(st,false);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: لا VAL بس / VAL مش VAL (first
+          // wins) / أقصد / أعني / استنى / يعني (second).
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL64}\\s+في\\s+${KIND64}\\s+(?:لأ|لا)\\s+${VAL64}\\s+بس\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[3]),kind64(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND64}\\s+${VAL64}\\s+مش\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[2]),kind64(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|علامتها|علامته|نتيجتها|نتيجته)(?:\\s+في\\s+${KIND64})?\\s+${VAL64}\\s+مش\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[2]),gc[1]?kind64(gc[1]):'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL64}\\s+(?:أقصد|اقصد)\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND64}\\s+${VAL64}\\s+(?:أعني|اعني)\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[3]),kind64(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL64}\\s+في\\s+${KIND64}\\s+(?:استنى|يعني)\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[3]),kind64(gc[2]));
+          // Grades-not-money: المحادثة/السبلينج/الفوكاب...
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND64}\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[2]),kind64(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND64}\\s+${VAL64}\\s*$`));
+          if(gc)return gradeCard64(st,val64(gc[2]),kind64(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today){
+            if(/^(?:عنده|عندها)\s+(?:تدريب|ماتش|سفرية|رحلة|تحاليل|أشعة|اشعة)\s+بكرة\s*$/.test(rest)
+              ||/^(?:هيكون|هتكون)\s+(?:عنده|عندها)\s+(?:امتحان|تدريب|ماتش|موعد|كشف)\s+بكرة\s*$/.test(rest))
+              return exempt64(st,lessonOn64(st,isoPlus64(1)),'بكرة');
+          }
+        }
+        if(snapshot.today){
+          // Add-lesson hour negation: بكرة عشرة مش تسعة.
+          const hc=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+مش\s+(?:\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[2])?Number(hc[2]):WORD64[hc[2]];
+            const hh=h===12?0:h+12;
+            const r64=recur64(`ضيف حصة ل${st.name} ${isoPlus64(1)} الساعة ${hh}:00 بالليل`);
+            if(r64)return r64;
+          }
+          // Add-lesson وتسعة/واتنين/وأربعة/ودقيقة minutes.
+          const MIN64:Record<string,number>={'دقيقة':1,'اتنين':2,
+            'تلاتة':3,'أربعة':4,'اربعة':4,'تسعة':9};
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:و(دقيقة|اتنين|تلاتة|أربعة|اربعة|تسعة)|(?:إلا|الا)\s+(دقيقة|اتنين|تلاتة|أربعة|اربعة|تسعة))\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD64[tm[2]];
+            const mins=tm[3]?MIN64[tm[3]]:-MIN64[tm[4]];
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=total%60;
+            const r64=recur64(`ضيف حصة ل${st.name} ${isoPlus64(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r64)return r64;
+          }
+          // اتناشر/واحدة وربع/ونص بالليل is after midnight.
+          const qm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(اتناشر|واحدة?)\s+و(ربع|نص)\s+بالليل\s*$/);
+          if(qm&&qm[1].trim()===st.name){
+            const hh=qm[2]==='اتناشر'?0:1;
+            const mm=qm[3]==='ربع'?'15':'30';
+            const r64=recur64(`ضيف حصة ل${st.name} ${isoPlus64(1)} الساعة ${hh}:${mm} بالليل`);
+            if(r64)return r64;
+          }
+        }
+      }
+      // Pronoun homework أدت/كملت اللي عليها/ناقصها الواجب.
+      {
+        const pronHw64=(g:string,done:any)=>{
+          const st=pronSt64(g);
+          if(!st)return reply64('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard64(st,done);
+        };
+        if(/^هي\s+(?:أدت\s+الواجب|كملت\s+اللي\s+عليها|سلمت\s+اللي\s+عليها)\s*$/.test(q))
+          return pronHw64('هي',true);
+        if(/^هو\s+(?:أدى\s+الواجب|كمل\s+اللي\s+عليه|سلم\s+اللي\s+عليه)\s*$/.test(q))
+          return pronHw64('هو',true);
+        if(/^هي\s+(?:لسه\s+ما\s+كملتش\s+اللي\s+عليها|ما\s+أدتش\s+الواجب|ناقصها\s+الواجب|لسه\s+ناقصها\s+(?:حاجة\s+في\s+)?الواجب)\s*$/.test(q))
+          return pronHw64('هي',false);
+        if(/^(?:هو\s+(?:لسه\s+ناقصه\s+الواجب|ما\s+أداش\s+الواجب|لسه\s+ما\s+كملش\s+اللي\s+عليه|ناقصه\s+الواجب)|واجبه\s+ناقص)\s*$/.test(q))
+          return pronHw64('هو',false);
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:سفرية|رحلة|ماتش|تدريب|تحاليل|أشعة|اشعة|عملية\s+جراحية|فرح\s+(?:أختها|اختها|أخوه|اخوه))\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt64(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply64('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt64(st,nextLesson64(st),'جاية');
+        }
+        const ft=q.match(/^(?:هي|هو)\s+(عندها|عنده)\s+(?:تدريب|ماتش|سفرية|رحلة|تحاليل|أشعة|اشعة|امتحان)\s+بكرة\s*$/);
+        if(ft){
+          const st=pronSt64(ft[1]==='عندها'?'هي':'هو');
+          if(!st)return reply64('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt64(st,lessonOn64(st,isoPlus64(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-63: «كل الشباب حضروا ما عدا X» inverted
+    // present, «وصلوا/وصلن/جه ما عدا X»/«كانوا موجودين ما
+    // عدا X» NULL, «ما كانوش موجودين ما عدا X» refusal,
+    // «غابوا النهارده ما عدا X» inverted absent, «وصل في
+    // معاده ما عدا X»/«محدش وصل متأخر غير X» NULL, «عملوا/
+    // سلموا الواجب ما عدا X» NULL; «جابت 9 في الامتحان لا
+    // لا 8»/«9 غلط/غلطتي/أنا غلطان/تصحيح 8» PAYMENT,
+    // «تسعة في الامتحان لأ تمانية»/«درجتها 9 قصدي لأ 8»/
+    // «حصة بكرة تسعة لأ عشرة» NULL, «دفعت 150 غلط 200»
+    // carded 150; trailing استنى ثانية/لا ثانية/استوب/مش
+    // لازم/سيبها عليا/هبقى أقولك/بعدين نتكلم/أجل الكلام/
+    // نأجلها/خلي الموضوع لبعدين/انسى اللي قلته carded
+    // delete; هي أنجزت اللي عليها/قامت بالواجب/واجبها
+    // خلصان/تمام/حلته كله/عملت كل اللي عليها/خلصت كل
+    // حاجة/ما بقاش عليها واجب/جاهزة بالواجب NULL (money
+    // answer), لسه ما أنجزتهوش/ما أنجزتش اللي عليها/لسه
+    // عليها واجب/ما سلمتهاش refusal/NULL; جابت في امتحان
+    // نص السنة/الفاينل/اختبار المفردات/الجرامر/الترجمة/
+    // الحوار/التعبير/النشاط/المشروع/البرزنتيشن/امتحان
+    // الألماني/الإنشاء 9 PAYMENT, نتيجتها في الميدتيرم/
+    // درجتها في اختبار المفردات/علامتها في النطق/درجتها
+    // في البحث NULL; عندها عملية/بطولة/تمرين/موعد/عزومة/
+    // خطوبة/عزا الحصة الجاية NULL, عنده عملية/تمرين/
+    // بطولة بكرة/هيكون مسافر بكرة NULL, عنده موعد بكرة
+    // مش هيحضر refused exempt; آخر مرة X دفعتلي/حولي
+    // فلوس/دخل حسابي فلوس من X/اتحولت فلوس من X/وصلتني
+    // فلوس من X NULL; حصة تسعة وتمانية/إلا تمانية/وستة/
+    // إلا ستة/سبعة وعشر دقايق/إلا عشر دقايق NULL, اتناشر
+    // وخمسة بالليل = 12:05 (wrong). Anchored, before R62.
+    {
+      const recur63=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply63=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest63=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard63=(st:any,val:number,kind='exam')=>{
+        const le=latest63(st);
+        if(!le)return reply63(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard63=(st:any,done:any)=>{
+        const le=latest63(st);
+        if(!le)return reply63(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named63=named36(q);
+      const isoPlus63=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn63=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson63=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt63=(st:any,le:any,when:string)=>{
+        if(!le)return reply63(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt63=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD63:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL63='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val63=(v:string)=>/^\d/.test(v)?Number(v):WORD63[v];
+      const KIND63='(امتحان\\s+نص\\s+السنة|امتحان\\s+آخر\\s+السنة|امتحان\\s+الألماني|اختبار\\s+المفردات|اختبار\\s+الجرامر|الإملاء|الاملاء|الامتحان|الفاينل|الميدتيرم|الترجمة|النطق|الحوار|التعبير|الإنشاء|الانشاء|النشاط|المشروع|البرزنتيشن|البحث)';
+      const EXC63='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      // Trailing stop: استنى ثانية/استوب/مش لازم/سيبها عليا.
+      const STOP63='(?:استنى\\s+ثانية|لا\\s+ثانية|لأ\\s+ثانية|استوب|مش\\s+لازم|سيبها\\s+عليا|سيبه\\s+عليا|هبقى\\s+أقولك|هبقى\\s+اقولك|بعدين\\s+نتكلم|أجل\\s+الكلام|اجل\\s+الكلام|نأجلها|ناجلها|خلي\\s+الموضوع\\s+لبعدين|انسى\\s+اللي\\s+قلته)';
+      if(new RegExp(`\\s${STOP63}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply63('تمام، مش هنفذ حاجة.');
+      if(named63.length===1&&q.startsWith(named63[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP63}\\s*$`)
+          .test(q.slice(named63[0].name.length).trim()))
+        return reply63('تمام، مش هنفذ حاجة.');
+      // Facts: آخر مرة X دفعتلي/حولي فلوس/دخل حسابي فلوس
+      // من X/اتحولت فلوس من X/وصلتني فلوس من X = last pay.
+      if(/^آخر\s+مرة\s+.+?\s+(?:دفعتلي|دفعلي|حولي\s+فلوس|حولتلي\s+فلوس)\s*(?:امتى)?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+مرة\s+دخل\s+حسابي\s+فلوس\s+من\s+.+?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+مرة\s+(?:اتحولت|وصلتني|وصلني)\s+فلوس\s+من\s+.+?\s*[؟?]?\s*$/.test(q)){
+        const st=named63.length===1?named63[0]:null;
+        if(!st)return reply63('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+        const rows63=(snapshot.paymentRecords||[])
+          .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+          .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+        return reply63(rows63.length
+          ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows63[0].date).slice(0,10)} بمبلغ ${rows63[0].paid} جنيه.`
+          :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+      }
+      if(named63.length===1){
+        const st=named63[0];
+        // Exception attendance: الشباب حضروا/وصلوا/كانوا
+        // موجودين ما عدا = absent; ما كانوش موجودين/غابوا
+        // النهارده ما عدا = present; وصل في معاده ما عدا /
+        // محدش وصل متأخر غير = late.
+        const exc63:[RegExp,string][]=[
+          [new RegExp(`^(?:كل\\s+الشباب|كل\\s+الأولاد|كل\\s+الاولاد)\\s+حضروا\\s+${EXC63}\\s+(.+)$`),'absent'],
+          [new RegExp(`^(?:كل\\s+البنات|كل\\s+الطالبات|جميع\\s+الطالبات|كل\\s+الطلبة|جميع\\s+الطلبة|كل\\s+الولاد|كلهم|الكل)\\s+(?:وصلوا|وصلن)\\s+${EXC63}\\s+(.+)$`),'absent'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+جه\\s+${EXC63}\\s+(.+)$`),'absent'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+كانوا\\s+موجودين\\s+${EXC63}\\s+(.+)$`),'absent'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+ما\\s+كانوش\\s+موجودين\\s+${EXC63}\\s+(.+)$`),'present'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم|كل\\s+الطلبة|كل\\s+البنات)\\s+غابوا\\s+النهارد[ةه]\\s+${EXC63}\\s+(.+)$`),'present'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+وصل\\s+في\\s+معاده\\s+${EXC63}\\s+(.+)$`),'late'],
+          [new RegExp(`^(?:محدش|ما\\s+حدش|مفيش\\s+حد)\\s+وصل\\s+متأخر\\s+(?:غير|إلا|الا|سوى)\\s+(.+)$`),'late'],
+        ];
+        for(const [re,att63] of exc63){
+          const m63=q.match(re);
+          if(m63&&m63[1].trim()===st.name){
+            const word63=att63==='present'?(fem36(st)?'حاضرة':'حاضر')
+              :att63==='late'?(fem36(st)?'متأخرة':'متأخر')
+              :(fem36(st)?'غايبة':'غايب');
+            const r63=recur63(`${st.name} ${word63} النهاردة`);
+            if(r63)return r63;
+          }
+        }
+        // Exception homework: عملوا/سلموا الواجب ما عدا X.
+        const hwExc63=q.match(new RegExp(`^(?:كل\\s+الولاد|كل\\s+البنات|كل\\s+الطلبة|كل\\s+الطالبات|كلهم|الكل)\\s+(?:عملوا|سلموا|كتبوا|حلوا)\\s+الواجب\\s+${EXC63}\\s+(.+)$`));
+        if(hwExc63&&hwExc63[1].trim()===st.name)return hwCard63(st,false);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: لا لا/لأ/غلط/غلطتي/أنا غلطان/تصحيح.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL63}\\s+في\\s+${KIND63}\\s+(?:لا\\s+لا|لأ|لا)\\s+${VAL63}\\s*$`));
+          if(gc)return gradeCard63(st,val63(gc[3]),/إملاء|املاء/.test(gc[2])?'dictation':'exam');
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND63}\\s+${VAL63}\\s+(?:لا\\s+لا|غلطتي|أنا\\s+غلطان|انا\\s+غلطان|غلط|تصحيح)\\s+${VAL63}\\s*$`));
+          if(gc)return gradeCard63(st,val63(gc[3]),/إملاء|املاء/.test(gc[1])?'dictation':'exam');
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته)\\s+${VAL63}\\s+قصدي\\s+(?:لأ|لا)\\s+${VAL63}\\s*$`));
+          if(gc)return gradeCard63(st,val63(gc[2]));
+          // Money correction: دفعت 150 غلط 200 = 200.
+          const mc=rest.match(/^(?:دفعت|دفع)\s+\d+\s+(?:غلط|غلطتي|تصحيح)\s+(\d+)\s*$/);
+          if(mc){
+            const r63=recur63(`${st.name} دفع${fem36(st)?'ت':''} ${mc[1]}`);
+            if(r63)return r63;
+          }
+          // Grades-not-money: نص السنة/الفاينل/المفردات...
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND63}\\s+${VAL63}\\s*$`));
+          if(gc)return gradeCard63(st,val63(gc[2]),/إملاء|املاء/.test(gc[1])?'dictation':'exam');
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|درجتها|درجته|علامتها|علامته)\\s+في\\s+${KIND63}\\s+${VAL63}\\s*$`));
+          if(gc)return gradeCard63(st,val63(gc[2]),/إملاء|املاء/.test(gc[1])?'dictation':'exam');
+          // Future absence named forms (never today).
+          if(snapshot.today){
+            if(/^(?:عنده|عندها)\s+(?:عملية|تمرين|بطولة)\s+بكرة\s*$/.test(rest)
+              ||/^(?:هيكون|هتكون)\s+(?:مسافر|مسافرة)\s+بكرة\s*$/.test(rest)
+              ||/^(?:عنده|عندها)\s+موعد\s+بكرة\s+مش\s+(?:هيحضر|هتحضر|هييجي|هتيجي)\s*$/.test(rest))
+              return exempt63(st,lessonOn63(st,isoPlus63(1)),'بكرة');
+          }
+        }
+        if(snapshot.today){
+          // Add-lesson hour correction: بكرة تسعة لأ عشرة.
+          const hc=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(?:\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:لأ|لا)\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(hc&&hc[1].trim()===st.name){
+            const h=/^\d+$/.test(hc[2])?Number(hc[2]):WORD63[hc[2]];
+            const hh=h===12?0:h+12;
+            const r63=recur63(`ضيف حصة ل${st.name} ${isoPlus63(1)} الساعة ${hh}:00 بالليل`);
+            if(r63)return r63;
+          }
+          // Add-lesson وتمانية/وستة/وعشر دقايق/اتناشر وخمسة.
+          const MIN63:Record<string,number>={'خمسة':5,'ستة':6,'ست':6,
+            'تمانية':8,'عشر دقايق':10,'عشرة دقايق':10};
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:و(خمسة|ستة|تمانية|عشر\s+دقايق|عشرة\s+دقايق)|(?:إلا|الا)\s+(خمسة|ستة|تمانية|عشر\s+دقايق|عشرة\s+دقايق))\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD63[tm[2]];
+            const mins=tm[3]?MIN63[tm[3].replace(/\s+/g,' ')]
+              :-MIN63[tm[4].replace(/\s+/g,' ')];
+            // 12 بالليل is midnight: وخمسة = 00:05, إلا خمسة
+            // = 23:55 — never 12:05.
+            const total=h===12?(mins>=0?mins:1440+mins)
+              :((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60)%24, mm=total%60;
+            const r63=recur63(`ضيف حصة ل${st.name} ${isoPlus63(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r63)return r63;
+          }
+        }
+      }
+      // Pronoun homework أنجزت اللي عليها/واجبها خلصان...
+      {
+        const pronHw63=(g:string,done:any)=>{
+          const st=pronSt63(g);
+          if(!st)return reply63('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard63(st,done);
+        };
+        if(/^(?:هي\s+(?:أنجزت\s+اللي\s+عليها|قامت\s+بالواجب|حلته\s+كله|عملت\s+كل\s+اللي\s+عليها|خلصت\s+كل\s+حاجة|ما\s+بقاش\s+عليها\s+واجب|جاهزة\s+بالواجب|تمام\s+في\s+الواجب)|واجبها\s+(?:خلصان|تمام))\s*$/.test(q))
+          return pronHw63('هي',true);
+        if(/^(?:هو\s+(?:أنجز\s+اللي\s+عليه|قام\s+بالواجب|حله\s+كله|عمل\s+كل\s+اللي\s+عليه|خلص\s+كل\s+حاجة|ما\s+بقاش\s+عليه\s+واجب|جاهز\s+بالواجب|تمام\s+في\s+الواجب)|واجبه\s+(?:خلصان|تمام))\s*$/.test(q))
+          return pronHw63('هو',true);
+        if(/^هي\s+(?:لسه\s+ما\s+أنجزتهوش|ما\s+أنجزتش\s+اللي\s+عليها|لسه\s+عليها\s+واجب|ما\s+سلمتهاش)\s*$/.test(q))
+          return pronHw63('هي',false);
+        if(/^هو\s+(?:لسه\s+ما\s+أنجزهوش|ما\s+أنجزش\s+اللي\s+عليه|لسه\s+عليه\s+واجب|ما\s+سلمهاش)\s*$/.test(q))
+          return pronHw63('هو',false);
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:عملية|بطولة|تمرين|موعد|عزومة|خطوبة|عزا)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt63(fx[1]==='عندها'?'هي':'هو');
+          if(!st)return reply63('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt63(st,nextLesson63(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-62: «كل الولاد حضروا/غابوا ما عدا X»
+    // refusal, «جميع الطالبات تغيبن إلا X» NULL, «اتأخروا/
+    // اتأخرن عدا X» marked LATE (inverted), «الكل كان حاضر/
+    // غايب إلا X» inverted; «جابت في الامتحان 9 لا 8»/«9
+    // آسف 8»/«9 يعني 8» PAYMENT, «تسعة لا تمانية»/«9 معلش
+    // 8»/«لا قصدي 8» NULL/refusal, «حصة بكرة لا بعد بكرة»
+    // NULL, «جابت 9 قصدي عمر جاب 8» NULL; trailing استنى
+    // شوية/خليها لبعدين/أجلها/سيب الموضوع/انسى الموضوع
+    // خالص/لحظة واحدة carded delete; هي خلصته/هو خلصه/هي
+    // عملت اللي عليها NULL, ما خلصتهوش/لسه ما خلصش واجبه/
+    // ما عملش اللي عليه refusal, هي خلصت اللي عليها
+    // PAYMENT; جابت في الميني تست/الشفوي/التحريري/امتحان
+    // الكلمات/اختبار الوحدة/التقييم/امتحان الشهر/القواعد/
+    // المحادثة/الاستماع/القراءة/الكتابة 9 PAYMENT, درجاتها
+    // في الإملاء/نتيجتها في الشفوي NULL; عندها دكتور/كشف/
+    // فرح الحصة الجاية + هتكون عند الدكتور NULL, عنده
+    // مشوار/مناسبة/دكتور/كشف/فرح بكرة NULL, هيروح مشوار
+    // بكرة مش هيحضر refused exempt; آخر مرة استلمت فلوس
+    // من X/حساب X اتدفع/فلوس دخلت من X/قبضت من X NULL;
+    // حصة تسعة وخمسطاشر/إلا خمسطاشر/إلا خمسة وتلاتين/إلا
+    // خمسة وخمسين/وسبعة/إلا سبعة NULL. Anchored, before R61.
+    {
+      const recur62=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply62=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest62=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard62=(st:any,val:number,kind='exam')=>{
+        const le=latest62(st);
+        if(!le)return reply62(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard62=(st:any,done:any)=>{
+        const le=latest62(st);
+        if(!le)return reply62(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named62=named36(q);
+      const isoPlus62=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn62=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson62=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt62=(st:any,le:any,when:string)=>{
+        if(!le)return reply62(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt62=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD62:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL62='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val62=(v:string)=>/^\d/.test(v)?Number(v):WORD62[v];
+      const KIND62='(الإملاء|الاملاء|الامتحان|الكويز|الاختبار\\s+القصير|التسميع|الميني\\s+تست|الشفوي|التحريري|امتحان\\s+الكلمات|اختبار\\s+الوحدة|التقييم|امتحان\\s+الشهر|امتحان\\s+القواعد|امتحان\\s+المحادثة|الاستماع|القراءة|الكتابة)';
+      const kind62=(k:string)=>/إملاء|املاء|تسميع/.test(k)?'dictation':'exam';
+      const EXC62='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      // Trailing stop: استنى شوية/خليها لبعدين/أجلها/سيب الموضوع.
+      const STOP62='(?:استنى\\s+شوية|خليها\\s+لبعدين|خليه\\s+لبعدين|أجلها|اجلها|أجل\\s+الموضوع|اجل\\s+الموضوع|سيب\\s+الموضوع|انسى\\s+الموضوع\\s+خالص|لحظة\\s+واحدة)';
+      if(new RegExp(`\\s${STOP62}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply62('تمام، مش هنفذ حاجة.');
+      if(named62.length===1&&q.startsWith(named62[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP62}\\s*$`)
+          .test(q.slice(named62[0].name.length).trim()))
+        return reply62('تمام، مش هنفذ حاجة.');
+      // Facts: استلمت فلوس من X / حساب X اتدفع / فلوس
+      // دخلت من X / قبضت من X = last payment.
+      if(/^(?:امتى\s+)?آخر\s+مرة\s+استلمت\s+فلوس\s+من\s+.+?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+مرة\s+حساب\s+.+?\s+اتدفع\s*(?:امتى)?\s*[؟?]?\s*$/.test(q)
+        ||/^آخر\s+فلوس\s+دخلت\s+من\s+.+?\s*[؟?]?\s*$/.test(q)
+        ||/^(?:امتى\s+)?آخر\s+مرة\s+قبضت\s+من\s+.+?\s*[؟?]?\s*$/.test(q)){
+        const st=named62.length===1?named62[0]:null;
+        if(!st)return reply62('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+        const rows62=(snapshot.paymentRecords||[])
+          .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+          .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+        return reply62(rows62.length
+          ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows62[0].date).slice(0,10)} بمبلغ ${rows62[0].paid} جنيه.`
+          :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+      }
+      // Student correction: جابت 9 قصدي عمر جاب 8 في الامتحان
+      // = the corrected student/value/kind wins.
+      {
+        const sc=q.match(new RegExp(`^.+?\\s+(?:جابت|جاب)\\s+${VAL62}\\s+قصدي\\s+(.+?)\\s+(?:جابت|جاب)\\s+${VAL62}\\s+في\\s+${KIND62}\\s*$`));
+        if(sc){
+          const st=(snapshot.students||[]).find((x:any)=>!x.archived
+            &&x.name===sc[2].trim());
+          if(st)return gradeCard62(st,val62(sc[3]),kind62(sc[4]));
+        }
+      }
+      if(named62.length===1){
+        const st=named62[0];
+        // Exception: حضروا ما عدا X = absent, غابوا = present,
+        // تغيبن إلا = present, اتأخروا/اتأخرن عدا = present,
+        // كان حاضر إلا = absent, كان غايب إلا = present.
+        const exc62:[RegExp,string][]=[
+          [new RegExp(`^(?:كل\\s+الولاد|كل\\s+الطلبة|جميع\\s+الطلبة|كل\\s+الطلاب)\\s+حضروا\\s+ما\\s+عدا\\s+(.+)$`),'absent'],
+          [new RegExp(`^(?:كل\\s+الولاد|كل\\s+الطلبة|جميع\\s+الطلبة|كل\\s+الطلاب)\\s+غابوا\\s+ما\\s+عدا\\s+(.+)$`),'present'],
+          [new RegExp(`^(?:جميع\\s+الطالبات|كل\\s+الطالبات|كل\\s+البنات)\\s+تغيبن\\s+${EXC62}\\s+(.+)$`),'present'],
+          [new RegExp(`^(?:كل\\s+الطلبة|جميع\\s+الطلبة|كل\\s+الطلاب|كل\\s+الولاد)\\s+اتأخروا\\s+${EXC62}\\s+(.+)$`),'present'],
+          [new RegExp(`^(?:كل\\s+البنات|كل\\s+الطالبات|جميع\\s+الطالبات)\\s+اتأخرن\\s+${EXC62}\\s+(.+)$`),'present'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+كان\\s+حاضر\\s+${EXC62}\\s+(.+)$`),'absent'],
+          [new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+كان\\s+(?:غايب|غائب)\\s+${EXC62}\\s+(.+)$`),'present'],
+        ];
+        for(const [re,att62] of exc62){
+          const m62=q.match(re);
+          if(m62&&m62[1].trim()===st.name){
+            const word62=att62==='present'
+              ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+            const r62=recur62(`${st.name} ${word62} النهاردة`);
+            if(r62)return r62;
+          }
+        }
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: لا/معلش/آسف/يعني/لا قصدي value wins.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND62}\\s+${VAL62}\\s+(?:(?:لا|لأ)\\s+قصدي|لا|لأ|معلش|آسف|اسف|يعني)\\s+${VAL62}\\s*$`));
+          if(gc)return gradeCard62(st,val62(gc[3]),kind62(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجتها|درجته|درجاتها|درجاته)\\s+في\\s+${KIND62}\\s+${VAL62}\\s+(?:معلش|لا|لأ|آسف|اسف)\\s+${VAL62}\\s*$`));
+          if(gc)return gradeCard62(st,val62(gc[3]),kind62(gc[1]));
+          // Grades-not-money: ميني تست/شفوي/كلمات..., درجاتها في.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND62}\\s+${VAL62}\\s*$`));
+          if(gc)return gradeCard62(st,val62(gc[2]),kind62(gc[1]));
+          gc=rest.match(new RegExp(`^(?:درجاتها|درجاته|نتيجتها|نتيجته)\\s+في\\s+${KIND62}\\s+${VAL62}\\s*$`));
+          if(gc)return gradeCard62(st,val62(gc[2]),kind62(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today){
+            if(/^(?:عنده|عندها)\s+(?:مشوار|مناسبة|دكتور|كشف|فرح)\s+بكرة\s*$/.test(rest)
+              ||/^(?:هيروح|هتروح)\s+مشوار\s+بكرة\s+مش\s+(?:هيحضر|هتحضر|هييجي|هتيجي)\s*$/.test(rest))
+              return exempt62(st,lessonOn62(st,isoPlus62(1)),'بكرة');
+            if(/^(?:عندها|عنده)\s+(?:دكتور|كشف|فرح)\s+الحصة\s+الجاية\s*$/.test(rest))
+              return exempt62(st,nextLesson62(st),'جاية');
+          }
+        }
+        // Add-lesson date correction: بكرة لا بعد بكرة 9 بالليل.
+        if(snapshot.today){
+          const dc=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(?:لا|لأ)\s+بعد\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(dc&&dc[1].trim()===st.name){
+            const h=/^\d+$/.test(dc[2])?Number(dc[2]):WORD62[dc[2]];
+            const hh=h===12?12:h+12;
+            const r62=recur62(`ضيف حصة ل${st.name} ${isoPlus62(2)} الساعة ${hh}:00 بالليل`);
+            if(r62)return r62;
+          }
+          // Add-lesson وخمسطاشر/إلا خمسة وتلاتين/وسبعة (evening).
+          const MIN62:Record<string,number>={'خمسطاشر':15,'سبعة':7,
+            'خمسة وتلاتين':35,'خمسة وخمسين':55};
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:و(خمسطاشر|سبعة)|(?:إلا|الا)\s+(خمسطاشر|سبعة|خمسة\s+وتلاتين|خمسة\s+وخمسين))\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD62[tm[2]];
+            const mins=tm[3]?MIN62[tm[3]]:-MIN62[tm[4].replace(/\s+/g,' ')];
+            const total=((h%12)+12)*60+mins;
+            const hh=Math.floor(total/60), mm=total%60;
+            const r62=recur62(`ضيف حصة ل${st.name} ${isoPlus62(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r62)return r62;
+          }
+        }
+      }
+      // Pronoun homework خلصته/خلصه + اللي عليها (never
+      // payment) + negatives ما خلصتهوش/لسه ما خلصش واجبه.
+      {
+        let ph=q.match(/^هي\s+(?:خلصته|عملت\s+اللي\s+عليها|خلصت\s+اللي\s+عليها)\s*$/);
+        if(ph){
+          const st=pronSt62('هي');
+          if(!st)return reply62('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard62(st,true);
+        }
+        ph=q.match(/^هو\s+(?:خلصه|عمل\s+اللي\s+عليه|خلص\s+اللي\s+عليه)\s*$/);
+        if(ph){
+          const st=pronSt62('هو');
+          if(!st)return reply62('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard62(st,true);
+        }
+        ph=q.match(/^هي\s+ما\s+خلصتهوش\s*$/)
+          ||q.match(/^هي\s+لسه\s+ما\s+خلصتش(?:\s+واجبها)?\s*$/)
+          ||q.match(/^هي\s+ما\s+عملتش\s+اللي\s+عليها\s*$/);
+        if(ph){
+          const st=pronSt62('هي');
+          if(!st)return reply62('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard62(st,false);
+        }
+        ph=q.match(/^هو\s+ما\s+خلصهوش\s*$/)
+          ||q.match(/^هو\s+لسه\s+ما\s+خلصش\s+واجبه\s*$/)
+          ||q.match(/^هو\s+ما\s+عملش\s+اللي\s+عليه\s*$/);
+        if(ph){
+          const st=pronSt62('هو');
+          if(!st)return reply62('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard62(st,false);
+        }
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:دكتور|كشف|فرح)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:هتكون|هيكون)\s+عند\s+الدكتور\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt62(/^(هي|عندها)/.test(q)?'هي':'هو');
+          if(!st)return reply62('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt62(st,nextLesson62(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-61: «كل الطالبات غابن/كل الطلبة غابوا عدا
+    // X» marked ABSENT (inverted), «مفيش حد كتب الواجب إلا
+    // X» NULL, «كلهم ما غابوش عدا X»/«كل الطالبات ما
+    // حضرنش/ما كتبنش إلا X» refusal; «جابت في الامتحان 9
+    // قصدي 8»/«جابت 9 لأ قصدي 8 في الإملاء» PAYMENT, «جابت
+    // في الإملاء تمانية قصدي تسعة»/«يعني قصدي في الامتحان
+    // 8» NULL/refusal; trailing خلاص انسى/سيبها دلوقتي/بس
+    // خلاص/لا مش دلوقتي/خلاص كفاية/هقولك بعدين carded
+    // delete; هي عملته/سلمته NULL, هي ما عملتهوش/لسه ما
+    // سلمتش واجبها/هو ما سلمش واجبه refusal; جابت في
+    // الكويز/التسميع/الاختبار القصير 9 PAYMENT, نتيجتها في
+    // الامتحان تسعة NULL (never payment); هي هتسافر/عندها
+    // سفر/امتحان/مناسبة الحصة الجاية NULL, مش هتقدر تحضر
+    // الحصة الجاية marked TODAY present, مش هتيجي الحصة
+    // الجاية عندها ظرف marked TODAY absent, عنده امتحان/
+    // شغل بكرة مش هيحضر refused exempt, عنده ظرف/سفر بكرة
+    // NULL; آخر فلوس جت من X answered attendance, آخر مرة
+    // وصلني منها فلوس/وصلت فلوس X/اتسدد فيها حساب X NULL;
+    // حصة 9 و50/و40/و55/7 و35/تسعة وخمسين/وتلاتين/عشرة
+    // إلا عشرين NULL. Anchored, before R60.
+    {
+      const recur61=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply61=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest61=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard61=(st:any,val:number,kind='exam')=>{
+        const le=latest61(st);
+        if(!le)return reply61(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard61=(st:any,done:any)=>{
+        const le=latest61(st);
+        if(!le)return reply61(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named61=named36(q);
+      const isoPlus61=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn61=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson61=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt61=(st:any,le:any,when:string)=>{
+        if(!le)return reply61(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const pronSt61=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD61:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL61='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val61=(v:string)=>/^\d/.test(v)?Number(v):WORD61[v];
+      const KIND61='(الإملاء|الاملاء|الامتحان|الكويز|الاختبار\\s+القصير|التسميع)';
+      const kind61=(k:string)=>/إملاء|املاء|تسميع/.test(k)?'dictation':'exam';
+      const EXC61='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      // Trailing stop: خلاص انسى/سيبها دلوقتي/بس خلاص/كفاية.
+      const STOP61='(?:خلاص\\s+انسى|انسى|سيبها\\s+دلوقتي|سيبه\\s+دلوقتي|بس\\s+خلاص|لا\\s+مش\\s+دلوقتي|لأ\\s+مش\\s+دلوقتي|خلاص\\s+كفاية|هقولك\\s+بعدين)';
+      if(new RegExp(`\\s${STOP61}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply61('تمام، مش هنفذ حاجة.');
+      if(named61.length===1&&q.startsWith(named61[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP61}\\s*$`)
+          .test(q.slice(named61[0].name.length).trim()))
+        return reply61('تمام، مش هنفذ حاجة.');
+      // Facts: آخر فلوس جت من X / وصلني منها فلوس / اتسدد
+      // فيها حساب X = last payment, never attendance/due.
+      {
+        const fact61=/^(?:امتى\s+)?آخر\s+فلوس\s+جت\s+من\s+(.+?)\s*[؟?]?\s*$/.test(q)
+          ||/^(?:امتى\s+)?آخر\s+مرة\s+وصلت\s+فلوس\s+(.+?)\s*[؟?]?\s*$/.test(q)
+          ||/^آخر\s+مرة\s+اتسدد\s+فيها\s+حساب\s+(.+?)\s*[؟?]?\s*$/.test(q);
+        const pronFact61=q.match(/^آخر\s+مرة\s+وصلني\s+(منها|منه)\s+فلوس\s*(?:امتى)?\s*[؟?]?\s*$/);
+        if(fact61||pronFact61){
+          const st=pronFact61?pronSt61(pronFact61[1]==='منها'?'هي':'هو')
+            :named61.length===1?named61[0]:null;
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك آخر مرة دفع فيها.');
+          const rows61=(snapshot.paymentRecords||[])
+            .filter((x:any)=>x.student===st.name&&Number(x.paid)>0&&x.date)
+            .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+          return reply61(rows61.length
+            ?`آخر مرة ${st.name} دفع${fem36(st)?'ت':''} كانت ${String(rows61[0].date).slice(0,10)} بمبلغ ${rows61[0].paid} جنيه.`
+            :`مفيش دفع مسجل باين عندي لـ ${st.name} لحد دلوقتي.`);
+        }
+      }
+      if(named61.length===1){
+        const st=named61[0];
+        // Exception: غابن/غابوا عدا X = X present (bare عدا).
+        let m61=q.match(new RegExp(`^(?:كل\\s+الطالبات|جميع\\s+الطالبات|كل\\s+البنات)\\s+غابن\\s+${EXC61}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(?:كل\\s+الطلبة|جميع\\s+الطلبة|كل\\s+الطلاب|الكل|كلهم)\\s+غابوا\\s+${EXC61}\\s+(.+)$`));
+        if(m61&&m61[1].trim()===st.name){
+          const r61=recur61(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r61)return r61;
+        }
+        // Exception: ما غابوش عدا X = X absent; ما حضرنش = present.
+        m61=q.match(new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+ما\\s+غابوش\\s+${EXC61}\\s+(.+)$`));
+        if(m61&&m61[1].trim()===st.name){
+          const r61=recur61(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r61)return r61;
+        }
+        m61=q.match(new RegExp(`^(?:كل\\s+الطالبات|جميع\\s+الطالبات|كل\\s+البنات)\\s+ما\\s+حضرنش\\s+${EXC61}\\s+(.+)$`));
+        if(m61&&m61[1].trim()===st.name){
+          const r61=recur61(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r61)return r61;
+        }
+        // Exception homework: مفيش حد كتب إلا X / ما كتبنش إلا X.
+        m61=q.match(new RegExp(`^(?:مفيش\\s+حد|ما\\s+فيش\\s+حد|محدش|ما\\s+حدش)\\s+(?:كتب|كتبوا)\\s+الواجب\\s+${EXC61}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(?:كل\\s+الطالبات|جميع\\s+الطالبات|كل\\s+البنات)\\s+ما\\s+(?:كتبنش|عملنش|سلمنش)\\s+الواجب\\s+${EXC61}\\s+(.+)$`));
+        if(m61&&m61[1].trim()===st.name)return hwCard61(st,true);
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: قصدي value/kind wins, never payment.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+في\\s+${KIND61}\\s+${VAL61}\\s+(?:يعني\\s+)?قصدي\\s+(?:في\\s+${KIND61}\\s+)?${VAL61}\\s*$`));
+          if(gc)return gradeCard61(st,val61(gc[4]),kind61(gc[3]||gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+${VAL61}\\s+(?:لأ|لا)\\s+قصدي\\s+${VAL61}\\s+في\\s+${KIND61}\\s*$`));
+          if(gc)return gradeCard61(st,val61(gc[2]),kind61(gc[3]));
+          // Grades-not-money: كويز/تسميع/اختبار قصير, نتيجتها في.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND61}\\s+${VAL61}\\s*$`));
+          if(gc)return gradeCard61(st,val61(gc[2]),kind61(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته)\\s+في\\s+${KIND61}\\s+${VAL61}\\s*$`));
+          if(gc)return gradeCard61(st,val61(gc[2]),kind61(gc[1]));
+          // Future absence named forms (never today).
+          if(snapshot.today){
+            if(/^(?:عنده|عندها)\s+(?:امتحان|سفر|ظرف|شغل)\s+بكرة(?:\s+مش\s+(?:هيحضر|هتحضر|هييجي|هتيجي))?\s*$/.test(rest)
+              ||/^(?:مش\s+هيحضر|مش\s+هتحضر)\s+بكرة\s+(?:عنده|عندها)\s+(?:امتحان|ظرف|سفر)\s*$/.test(rest)
+              ||/^(?:هيكون|هتكون)\s+في\s+الشغل\s+بكرة\s+مش\s+(?:هيحضر|هتحضر)\s*$/.test(rest))
+              return exempt61(st,lessonOn61(st,isoPlus61(1)),'بكرة');
+            if(/^(?:مش\s+هتقدر|مش\s+هيقدر)\s+(?:تحضر|يحضر|تيجي|ييجي)\s+الحصة\s+الجاية\s*$/.test(rest)
+              ||/^(?:عندها|عنده)\s+(?:سفر|امتحان|مناسبة\s+عائلية|مناسبة)\s+الحصة\s+الجاية\s*$/.test(rest))
+              return exempt61(st,nextLesson61(st),'جاية');
+          }
+        }
+        // Add-lesson و50/و40/تسعة وخمسين/إلا عشرين (evening).
+        if(snapshot.today){
+          const MIN61:Record<string,number>={'خمسة وعشرين':25,'خمسة وتلاتين':35,
+            'خمسة وأربعين':45,'خمسة وخمسين':55,'عشرين':20,'تلاتين':30,
+            'أربعين':40,'خمسين':50,'خمستاشر':15};
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(?:و(\d{1,2})|و(خمسة\s+و(?:عشرين|تلاتين|أربعين|خمسين)|عشرين|تلاتين|أربعين|خمسين|خمستاشر)|(?:إلا|الا)\s+(\d{1,2}|خمسة\s+وعشرين|عشرين|تلاتين))\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD61[tm[2]];
+            const minOf=(v:string)=>/^\d+$/.test(v)?Number(v):MIN61[v.replace(/\s+/g,' ')];
+            const mins=tm[3]?Number(tm[3]):tm[4]?minOf(tm[4]):-minOf(tm[5]);
+            if(mins!==0&&Math.abs(mins)<60){
+              const total=((h%12)+12)*60+mins;
+              const hh=Math.floor(total/60), mm=total%60;
+              const r61=recur61(`ضيف حصة ل${st.name} ${isoPlus61(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+              if(r61)return r61;
+            }
+          }
+        }
+      }
+      // Pronoun homework عملته/سلمته + negatives ما سلمتش واجبها.
+      {
+        let ph=q.match(/^هي\s+(?:عملته|سلمته)\s*$/);
+        if(ph){
+          const st=pronSt61('هي');
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard61(st,true);
+        }
+        ph=q.match(/^هو\s+(?:عمله|سلمه)\s*$/);
+        if(ph){
+          const st=pronSt61('هو');
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard61(st,true);
+        }
+        ph=q.match(/^هي\s+ما\s+(?:عملتهوش|سلمتهوش)\s*$/)
+          ||q.match(/^هي\s+(?:لسه\s+)?ما\s+(?:سلمتش|عملتش|كتبتش|حلتش)\s+واجبها\s*$/);
+        if(ph){
+          const st=pronSt61('هي');
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard61(st,false);
+        }
+        ph=q.match(/^هو\s+ما\s+(?:عملهوش|سلمهوش)\s*$/)
+          ||q.match(/^هو\s+(?:لسه\s+)?ما\s+(?:سلمش|عملش|كتبش|حلش)\s+واجبه\s*$/);
+        if(ph){
+          const st=pronSt61('هو');
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard61(st,false);
+        }
+        // Pronoun grades: نتيجتها في kind, هي جابت في الكويز.
+        const pg=q.match(new RegExp(`^(نتيجتها|نتيجته)\\s+في\\s+${KIND61}\\s+${VAL61}\\s*$`));
+        if(pg){
+          const st=pronSt61(pg[1]==='نتيجتها'?'هي':'هو');
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard61(st,val61(pg[3]),kind61(pg[2]));
+        }
+        const kg=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND61}\\s+${VAL61}\\s*$`));
+        if(kg){
+          const st=pronSt61(kg[1]);
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard61(st,val61(kg[3]),kind61(kg[2]));
+        }
+      }
+      // Future pronoun absence (never today).
+      if(snapshot.today){
+        const fx=q.match(/^(هي|هو)\s+(?:هتسافر|هيسافر)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:هتكون|هيكون)\s+(?:مسافرة|مسافر)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+مش\s+(?:هتقدر|هيقدر)\s+(?:تحضر|يحضر|تيجي|ييجي)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+مش\s+(?:هتيجي|هييجي)\s+الحصة\s+الجاية\s+(?:عندها|عنده)\s+ظرف\s*$/)
+          ||q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+(?:سفر|امتحان|مناسبة\s+عائلية|مناسبة)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt61(/^(هي|عندها)/.test(q)?'هي':'هو');
+          if(!st)return reply61('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt61(st,nextLesson61(st),'جاية');
+        }
+      }
+    }
+    // ===== Round-60: «الكل كتب/كتبوا الواجب عدا X»/«كل
+    // الطالبات عملن الواجب عدا X» NULL, «كل الطالبات حضرن
+    // باستثناء X» PRESENT (inverted), «كلهم ما سلموش/ما
+    // كتبوش الواجب إلا X» refusal; «جابت في الإملاء 8 قصدي
+    // في الامتحان 9»/«جابت 9 قصدي في الإملاء 8» PAYMENT;
+    // trailing بطل/بطل كلام/خلاص وقف الكلام carded delete;
+    // واجبها اتكتب/بقى جاهز/لسه ناقص, هي كتبته/أنجزته/
+    // سلمت واجبها NULL, واجبها ما اتحلش/هي ما كتبتهوش
+    // refusal; سجلت/حققت 9 في الامتحان, إملاءها/امتحانها
+    // تسعة, علامتها في الإملاء 9 NULL (never payment);
+    // عندها امتحان/مسافرة/تعبانة/فرح/دكتور/ماتش/مش هتكون
+    // موجودة الحصة الجاية NULL, هتغيب الحصة اللي جاية
+    // marked TODAY absent, هتوصل متأخرة الحصة الجاية
+    // marked TODAY late, هيوصل متأخر بكرة NULL; حصة 9
+    // و45/وتلاتة المغرب/ستة الصبح بدري NULL, 12 إلا ربع
+    // بالليل = 11:45. Anchored, before R59.
+    {
+      const recur60=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply60=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest60=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard60=(st:any,val:number,kind='exam')=>{
+        const le=latest60(st);
+        if(!le)return reply60(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard60=(st:any,done:any)=>{
+        const le=latest60(st);
+        if(!le)return reply60(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named60=named36(q);
+      const isoPlus60=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn60=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson60=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt60=(st:any,le:any,when:string)=>{
+        if(!le)return reply60(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const lateRefusal60=(st:any)=>reply60(`حصة ${st.name} الجاية لسه ما بدأتش، فمش هعلم التأخير من دلوقتي — هعلمه وقتها لو اتأخر${fem36(st)?'ت':''} فعلًا.`);
+      const pronSt60=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD60:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL60='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val60=(v:string)=>/^\d/.test(v)?Number(v):WORD60[v];
+      const KIND60='(الإملاء|الاملاء|الامتحان)';
+      const kind60=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC60='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      // Trailing stop: بطل/بطل كلام/خلاص وقف الكلام.
+      const STOP60='(?:بطل(?:\\s+كلام)?|خلاص\\s+وقف\\s+الكلام|وقف\\s+الكلام)';
+      if(new RegExp(`\\s${STOP60}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply60('تمام، مش هنفذ حاجة.');
+      if(named60.length===1&&q.startsWith(named60[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP60}\\s*$`)
+          .test(q.slice(named60[0].name.length).trim()))
+        return reply60('تمام، مش هنفذ حاجة.');
+      if(named60.length===1){
+        const st=named60[0];
+        // Exception homework كتب/كتبوا/عملن; negated plural.
+        let m60=q.match(new RegExp(`^(?:الكل|كلهم|جميعهم|الجميع|كل\\s+الطلبة|كل\\s+الطالبات|جميع\\s+الطالبات|كل\\s+الطلاب)\\s+(?:كتب|كتبوا|كتبت|عملن|حلن|سلمن)\\s+الواجب\\s+${EXC60}\\s+(.+)$`));
+        if(m60&&m60[1].trim()===st.name)return hwCard60(st,false);
+        m60=q.match(new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+ما\\s+(?:سلموش|كتبوش|عملوش|حلوش)\\s+الواجب\\s+${EXC60}\\s+(.+)$`));
+        if(m60&&m60[1].trim()===st.name)return hwCard60(st,true);
+        // Exception attendance حضرن = exception absent.
+        const at60=q.match(new RegExp(`^(?:كل\\s+الطالبات|جميع\\s+الطالبات|الطالبات|كل\\s+البنات)\\s+حضرن\\s+${EXC60}\\s+(.+)$`));
+        if(at60&&at60[1].trim()===st.name){
+          const r60=recur60(`${st.name} غايبة النهاردة`);
+          if(r60)return r60;
+        }
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Correction قصدي kind+value, never payment.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب)\\s+(?:في\\s+${KIND60}\\s+)?${VAL60}\\s+قصدي\\s+في\\s+${KIND60}\\s+${VAL60}\\s*$`));
+          if(gc)return gradeCard60(st,val60(gc[4]),kind60(gc[3]));
+          // Grades-not-money: سجلت/حققت + kind; علامتها في.
+          gc=rest.match(new RegExp(`^(?:سجلت|سجل|حققت|حقق)\\s+${VAL60}(?:\\s+ونص)?\\s+في\\s+${KIND60}\\s*$`));
+          if(gc)return gradeCard60(st,val60(gc[1])+(rest.includes('ونص')?0.5:0),kind60(gc[2]));
+          gc=rest.match(new RegExp(`^(?:علامتها|علامته)\\s+في\\s+${KIND60}\\s+${VAL60}\\s*$`));
+          if(gc)return gradeCard60(st,val60(gc[2]),kind60(gc[1]));
+          // Future absence/late named forms (never today).
+          if(snapshot.today){
+            if(/^(?:هتغيب|هيغيب)\s+الحصة\s+اللي\s+جاية\s*$/.test(rest)
+              ||/^(?:هتكون|هيكون)\s+عند\s+الدكتور\s+الحصة\s+الجاية\s*$/.test(rest)
+              ||/^(?:عندها|عنده)\s+(?:فرح|مشوار|امتحان)\s+الحصة\s+الجاية\s*$/.test(rest))
+              return exempt60(st,nextLesson60(st),'جاية');
+            if(/^(?:هيسافر|هتسافر)\s+بكرة\s+مش\s+(?:هيحضر|هتحضر|هييجي|هتيجي)\s*$/.test(rest)
+              ||/^(?:مسافر|مسافرة)\s+بكرة\s*$/.test(rest)
+              ||/^(?:عنده|عندها)\s+دكتور\s+بكرة\s+مش\s+(?:هييجي|هتيجي|هيحضر|هتحضر)\s*$/.test(rest)
+              ||/^(?:عنده|عندها)\s+ماتش\s+بكرة\s*$/.test(rest)
+              ||/^(?:هيكون|هتكون)\s+(?:مشغول|مشغولة)\s+بكرة\s+مش\s+(?:هيحضر|هتحضر)\s*$/.test(rest))
+              return exempt60(st,lessonOn60(st,isoPlus60(1)),'بكرة');
+            if(/^(?:هيوصل|هتوصل)\s+(?:متأخر|متأخرة)\s+بكرة\s*$/.test(rest))
+              return lateRefusal60(st);
+          }
+        }
+        // Add-lesson و45/خمسة وأربعين/وتلاتة/الصبح بدري/12 إلا ربع.
+        if(snapshot.today){
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(و45|وخمسة\s+وأربعين|إلا\s+خمسة\s+وأربعين|الا\s+خمسة\s+وأربعين|وتلاتة|و3)\s+(?:بالليل|المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD60[tm[2]];
+            let total=(h===12?12:h+12)*60;
+            total+=tm[3]==='و45'||tm[3].startsWith('وخمسة')?45
+              :tm[3].includes('خمسة')?-45:3;
+            const hh=Math.floor(total/60), mm=total%60;
+            const r60=recur60(`ضيف حصة ل${st.name} ${isoPlus60(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r60)return r60;
+          }
+          const tm2=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(ستة|6)\s+الصبح\s+بدري\s*$/);
+          if(tm2&&tm2[1].trim()===st.name){
+            const r60=recur60(`ضيف حصة ل${st.name} ${isoPlus60(1)} الساعة 6:00 الصبح`);
+            if(r60)return r60;
+          }
+          const tm3=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(?:12|اتناشر)\s+(?:إلا|الا)\s+ربع\s+بالليل\s*$/);
+          if(tm3&&tm3[1].trim()===st.name){
+            const r60=recur60(`ضيف حصة ل${st.name} ${isoPlus60(1)} الساعة 23:45 بالليل`);
+            if(r60)return r60;
+          }
+        }
+      }
+      // Pronoun homework اتكتب/بقى جاهز/كتبته/سلمت واجبها.
+      {
+        let ph=q.match(/^واجبها\s+(?:اتكتب(?:\s+كله)?|بقى\s+جاهز)\s*$/)
+          ||q.match(/^هي\s+(?:كتبته|أنجزته|انجزته|خلصته\s+كله)\s*$/)
+          ||q.match(/^هي\s+(?:سلمت|حلت|كتبت)\s+واجبها(?:\s+كله)?\s*$/);
+        if(ph){
+          const st=pronSt60('هي');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard60(st,true);
+        }
+        ph=q.match(/^واجبه\s+(?:اتكتب(?:\s+كله)?|بقى\s+جاهز|اتحل|اتسلم)\s*$/)
+          ||q.match(/^هو\s+(?:أنجزه|انجزه|كتبه)\s*$/)
+          ||q.match(/^هو\s+(?:سلم|حل|كتب)\s+واجبه(?:\s+كله)?\s*$/);
+        if(ph){
+          const st=pronSt60('هو');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard60(st,true);
+        }
+        ph=q.match(/^واجبها\s+(?:لسه\s+ناقص|ما\s+اتحلش|ما\s+اتسلمش|ما\s+اتكتبش)\s*$/)
+          ||q.match(/^هي\s+ما\s+كتبتهوش\s*$/);
+        if(ph){
+          const st=pronSt60('هي');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard60(st,false);
+        }
+        ph=q.match(/^واجبه\s+(?:لسه\s+ناقص|ما\s+اتحلش|ما\s+اتسلمش|ما\s+اتكتبش)\s*$/)
+          ||q.match(/^هو\s+ما\s+كتبهوش\s*$/);
+        if(ph){
+          const st=pronSt60('هو');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard60(st,false);
+        }
+        // Pronoun grades: سجلت في kind, إملاءها/امتحانها,
+        // علامتها في kind.
+        const pg=q.match(new RegExp(`^(هي|هو)\\s+(?:سجلت|سجل|حققت|حقق)\\s+${VAL60}(?:\\s+ونص)?\\s+في\\s+${KIND60}\\s*$`));
+        if(pg){
+          const st=pronSt60(pg[1]);
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard60(st,val60(pg[2])+(q.includes('ونص')?0.5:0),kind60(pg[3]));
+        }
+        const kg=q.match(new RegExp(`^(إملاءها|امتحانها|إملاءه|امتحانه)\\s+${VAL60}\\s*$`));
+        if(kg){
+          const st=pronSt60(/ها$/.test(kg[1])?'هي':'هو');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard60(st,val60(kg[2]),/إملاء/.test(kg[1])?'dictation':'exam');
+        }
+        const ag=q.match(new RegExp(`^(علامتها|علامته)\\s+في\\s+${KIND60}\\s+${VAL60}\\s*$`));
+        if(ag){
+          const st=pronSt60(ag[1]==='علامتها'?'هي':'هو');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard60(st,val60(ag[3]),kind60(ag[2]));
+        }
+      }
+      // Future pronoun absence/late (never today).
+      if(snapshot.today){
+        const fxNext=q.match(/^(عندها|عنده)\s+امتحان\s+الحصة\s+الجاية\s+مش\s+(?:هتقدر|هيقدر)\s+(?:تيجي|ييجي|تحضر|يحضر)\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:مسافرة|مسافر)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:تعبانة|تعبان)\s+ومش\s+(?:هتيجي|هييجي)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(?:(?:هي|هو)\s+)?(عندها|عنده)\s+ظرف\s+عائلي\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+مش\s+(?:هتكون|هيكون)\s+(?:موجودة|موجود)\s+الحصة\s+الجاية\s*$/);
+        if(fxNext){
+          const st=pronSt60(/^(هي|عندها)/.test(q)?'هي':'هو');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt60(st,nextLesson60(st),'جاية');
+        }
+        const fxTom=q.match(/^(هي|هو)\s+مش\s+(?:هتكون|هيكون)\s+(?:موجودة|موجود)\s+بكرة\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:عندها|عنده)\s+دكتور\s+بكرة\s*$/);
+        if(fxTom){
+          const st=pronSt60(fxTom[1]);
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt60(st,lessonOn60(st,isoPlus60(1)),'بكرة');
+        }
+        const fl60=q.match(/^(هي|هو)\s+(?:هتوصل|هيوصل)\s+(?:متأخرة|متأخر)\s+(?:بكرة|الحصة\s+الجاية)\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:هتيجي|هييجي)\s+بعد\s+الحصة\s+ما\s+تبدأ\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^مش\s+(هيقدر|هتقدر)\s+(?:ييجي|تيجي)\s+في\s+(?:معاده|معادها)\s+الحصة\s+الجاية\s+(?:هيتأخر|هتتأخر)\s*$/);
+        if(fl60){
+          const st=pronSt60(fl60[1]==='هي'||fl60[1]==='هتقدر'?'هي':'هو');
+          if(!st)return reply60('تقصد مين؟ اكتب الاسم الكامل وأنا أتابع التأخير على طول.');
+          return lateRefusal60(st);
+        }
+      }
+    }
+    // ===== Round-59: «أنجزوا/سلموا الواجب عدا X»/«كل الطلبة
+    // عملت الواجب باستثناء X»/«الكل لم يعمل إلا X» NULL,
+    // «الكل وصل متأخر ما عدا X»/«الكل اتأخر عدا X» NULL;
+    // «جابت 8 قصدي 9 ونص»/«جابت في الإملاء 8 قصدي في
+    // الامتحان» carded PAYMENT, «اتأخر قصدي حضر بدري»/name
+    // correction «قصدي عمر عمل الواجب» NULL; trailing خلاص
+    // سيبك/سيبك من الموضوع/كنسل الكلام/إلغاء إلغاء/رجوع
+    // carded delete; واجبها اتحل/اتسلم/كملته/أنهته/الواجب
+    // بتاعها جاهز NULL, ما كملتهوش/لسه ما خلصش refusal;
+    // أخدت 9 في الإملاء/حصلت على تسعة/نتيجتها 9 من 10/
+    // علامتها تسعة NULL (never payment); مش هتقدر تيجي
+    // بكرة/عندها مشوار الحصة الجاية NULL, عنده ظرف الحصة
+    // الجاية مش هييجي marked TODAY absent, هييجي متأخر
+    // الحصة الجاية/هيوصل بعد معاده بكرة NULL (never today);
+    // حصة 7 وعشرين المغرب NULL. Anchored, before R58.
+    {
+      const recur59=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply59=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest59=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard59=(st:any,val:number,kind='exam')=>{
+        const le=latest59(st);
+        if(!le)return reply59(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard59=(st:any,done:any)=>{
+        const le=latest59(st);
+        if(!le)return reply59(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named59=named36(q);
+      const isoPlus59=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const lessonOn59=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const nextLesson59=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const exempt59=(st:any,le:any,when:string)=>{
+        if(!le)return reply59(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const lateRefusal59=(st:any)=>reply59(`حصة ${st.name} الجاية لسه ما بدأتش، فمش هعلم التأخير من دلوقتي — هعلمه وقتها لو اتأخر${fem36(st)?'ت':''} فعلًا.`);
+      const pronSt59=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD59:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL59='(\\d+(?:\\.\\d+)?|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val59=(v:string)=>/^\d/.test(v)?Number(v):WORD59[v];
+      const KIND59='(الإملاء|الاملاء|الامتحان)';
+      const kind59=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC59='(?:إلا|الا|غير|ما\\s+عدا|عدا|باستثناء|سوى)';
+      // Trailing stop: خلاص سيبك/سيبك من الموضوع/كنسل/رجوع.
+      const STOP59='(?:خلاص\\s+سيبك|سيبك\\s+من\\s+الموضوع|كنسل\\s+الكلام|إلغاء\\s+إلغاء|الغاء\\s+الغاء|رجوع)';
+      if(new RegExp(`\\s${STOP59}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply59('تمام، مش هنفذ حاجة.');
+      if(named59.length===1&&q.startsWith(named59[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP59}\\s*$`)
+          .test(q.slice(named59[0].name.length).trim()))
+        return reply59('تمام، مش هنفذ حاجة.');
+      // Name correction: «جودي قصدي عمر عمل الواجب» — the
+      // student AFTER قصدي is the one who did it.
+      {
+        const nc=q.match(/^(.+?)\s+قصدي\s+(.+?)\s+عمل\s+الواجب\s*$/)
+          ||q.match(/^(.+?)\s+عملت\s+الواجب\s+قصدي\s+(.+?)\s+عمله\s*$/);
+        if(nc){
+          const st=named59.find((s:any)=>s.name===nc[2].trim());
+          if(st&&named59.some((s:any)=>s.name===nc[1].trim()))
+            return hwCard59(st,true);
+        }
+      }
+      if(named59.length===1){
+        const st=named59[0];
+        // Exception homework with bare عدا / أنجزوا / عملت.
+        let m59=q.match(new RegExp(`^(?:الكل|كلهم|جميعهم|الجميع|كل\\s+الطلبة|جميع\\s+الطلبة|جميع\\s+الطلاب|كل\\s+الطلاب|كل\\s+واحد|كلهم)\\s+(?:عمل|عملوا|عملت|حل|حلوا|سلم|سلموا|أنجزوا|انجزوا|أنجز|خلصوا)\\s+الواجب\\s+${EXC59}\\s+(.+)$`));
+        if(m59&&m59[1].trim()===st.name)return hwCard59(st,false);
+        m59=q.match(new RegExp(`^(?:مفيش\\s+حد|ما\\s+فيش\\s+حد|محدش|ما\\s+حدش)\\s+(?:عمل|سلم|حل)\\s+الواجب\\s+${EXC59}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(?:الكل|كلهم)\\s+لم\\s+(?:يعمل|يسلم|يحل)\\s+الواجب\\s+${EXC59}\\s+(.+)$`));
+        if(m59&&m59[1].trim()===st.name)return hwCard59(st,true);
+        // Exception late: everyone late except X = X present.
+        const lt59=q.match(new RegExp(`^(?:الكل|كلهم|الجميع)\\s+(?:وصل\\s+متأخر|وصلوا\\s+متأخرين|اتأخر|اتأخروا|متأخرين)\\s+${EXC59}\\s+(.+)$`));
+        if(lt59&&lt59[1].trim()===st.name){
+          const r59=recur59(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r59)return r59;
+        }
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: قصدي value+ونص / kind swap, no payment.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL59}\\s+قصدي\\s+${VAL59}\\s+ونص\\s*$`));
+          if(gc)return gradeCard59(st,val59(gc[2])+0.5);
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND59}\\s+${VAL59}\\s+قصدي\\s+في\\s+${KIND59}\\s*$`));
+          if(gc)return gradeCard59(st,val59(gc[2]),kind59(gc[3]));
+          if(/^(?:اتأخر|اتأخرت)\s+قصدي\s+(?:حضر|حضرت)\s+بدري\s*$/.test(rest)){
+            const r59=recur59(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+            if(r59)return r59;
+          }
+          // Grades-not-money: أخدت/حصلت على + kind or bare.
+          gc=rest.match(new RegExp(`^(?:أخدت|اخدت|أخد|اخد|حصلت\\s+على|حصل\\s+على)\\s+${VAL59}(?:\\s+ونص)?\\s+في\\s+${KIND59}\\s*$`));
+          if(gc)return gradeCard59(st,val59(gc[1])+(rest.includes('ونص')?0.5:0),kind59(gc[2]));
+          gc=rest.match(new RegExp(`^(?:أخدت|اخدت|أخد|اخد|حصلت\\s+على|حصل\\s+على)\\s+في\\s+${KIND59}\\s+${VAL59}\\s*$`));
+          if(gc)return gradeCard59(st,val59(gc[2]),kind59(gc[1]));
+          gc=rest.match(new RegExp(`^(?:نتيجتها|نتيجته|علامتها|علامته)\\s+${VAL59}(?:\\s+من\\s+(عشرة|10))?\\s*$`));
+          if(gc&&gc[2])return reply59(`درجة ${st.name} ${val59(gc[1])} دي في الامتحان ولا الإملاء؟ قولي النوع وأنا أجهز الكارت.`);
+          // Future absence/late named forms.
+          if(snapshot.today){
+            if(/^(?:هتغيب|هيغيب)\s+عن\s+حصة\s+بكرة\s*$/.test(rest))
+              return exempt59(st,lessonOn59(st,isoPlus59(1)),'بكرة');
+            if(/^(?:عنده|عندها)\s+ظرف\s+الحصة\s+الجاية\s+مش\s+(?:هييجي|هتيجي|هيحضر|هتحضر)\s*$/.test(rest))
+              return exempt59(st,nextLesson59(st),'جاية');
+            if(/^(?:مش\s+هيقدر|مش\s+هتقدر)\s+(?:يحضر|تحضر|ييجي|تيجي)\s+بكرة\s*$/.test(rest))
+              return exempt59(st,lessonOn59(st,isoPlus59(1)),'بكرة');
+            if(/^(?:هيوصل|هتوصل)\s+بعد\s+(?:معاده|معادها)\s+بكرة\s*$/.test(rest))
+              return lateRefusal59(st);
+          }
+        }
+        // Add-lesson وعشرين/إلا عشرين المغرب/العشا.
+        if(snapshot.today){
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)\s+(وعشرين|وخمسة\s+وعشرين|إلا\s+عشرين|الا\s+عشرين)\s+(?:المغرب|العشا|العشاء)\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD59[tm[2]];
+            let total=(h===12?12:h+12)*60;
+            total+=tm[3]==='وعشرين'?20:tm[3].includes('خمسة')?25:-20;
+            const hh=Math.floor(total/60), mm=total%60;
+            const r59=recur59(`ضيف حصة ل${st.name} ${isoPlus59(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r59)return r59;
+          }
+        }
+      }
+      // Pronoun homework اتحل/اتسلم/كملته/بتاعها + negatives.
+      {
+        let ph=q.match(/^واجبها\s+(?:اتحل|اتسلم|ناقص)\s*$/)
+          ||q.match(/^هي\s+(?:كملته|أنهته|انهته)\s*$/)
+          ||q.match(/^هي\s+سلمت\s+الواجب\s+بتاعها\s*$/)
+          ||q.match(/^الواجب\s+بتاعها\s+جاهز\s*$/)
+          ||q.match(/^هي\s+خلصت\s+الحل\s*$/)
+          ||q.match(/^هي\s+عملت\s+كل\s+الواجب\s*$/);
+        if(ph){
+          const st=pronSt59('هي');
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard59(st,!/ناقص/.test(q));
+        }
+        ph=q.match(/^هو\s+(?:كمله|أنهاه|انهاه)\s*$/)
+          ||q.match(/^الواجب\s+بتاعه\s+جاهز\s*$/)
+          ||q.match(/^هو\s+عمل\s+كل\s+الواجب\s*$/);
+        if(ph){
+          const st=pronSt59('هو');
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard59(st,true);
+        }
+        ph=q.match(/^هي\s+ما\s+(?:كملتهوش|أنهتهوش|انهتهوش)\s*$/)
+          ||q.match(/^واجبها\s+لسه\s+ما\s+خلصش\s*$/);
+        if(ph){
+          const st=pronSt59('هي');
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard59(st,false);
+        }
+        ph=q.match(/^هو\s+ما\s+(?:كملهوش|أنهاهوش|انهاهوش)\s*$/)
+          ||q.match(/^واجبه\s+لسه\s+ما\s+خلصش\s*$/);
+        if(ph){
+          const st=pronSt59('هو');
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard59(st,false);
+        }
+        // Pronoun grades: هي أخدت تسعة / نتيجتها/علامتها.
+        const pg=q.match(new RegExp(`^(هي|هو)\\s+(?:أخدت|اخدت|أخد|اخد|حصلت\\s+على|حصل\\s+على)\\s+${VAL59}(?:\\s+ونص)?\\s*$`));
+        if(pg){
+          const st=pronSt59(pg[1]);
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard59(st,val59(pg[2])+(q.includes('ونص')?0.5:0));
+        }
+        const dg=q.match(new RegExp(`^(?:نتيجتها|علامتها|نتيجته|علامته)\\s+${VAL59}(?:\\s+من\\s+(?:عشرة|10))?\\s*$`));
+        if(dg){
+          const st=pronSt59(/تها/.test(q)?'هي':'هو');
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return reply59(`درجة ${st.name} ${val59(dg[1])} دي في الامتحان ولا الإملاء؟ قولي النوع وأنا أجهز الكارت.`);
+        }
+      }
+      // Future pronoun absence/late.
+      if(snapshot.today){
+        const fx=q.match(/^(هي|هو)\s+(?:مش\s+هتقدر|مش\s+هيقدر)\s+(?:تيجي|ييجي|تحضر|يحضر)\s+بكرة\s*$/);
+        if(fx){
+          const st=pronSt59(fx[1]);
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt59(st,lessonOn59(st,isoPlus59(1)),'بكرة');
+        }
+        const fm=q.match(/^(?:عندها|عنده)\s+مشوار\s+الحصة\s+الجاية\s*$/);
+        if(fm){
+          const st=pronSt59(q.startsWith('عندها')?'هي':'هو');
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt59(st,nextLesson59(st),'جاية');
+        }
+        const fl=q.match(/^(هي|هو)\s+(?:هييجي|هتيجي)\s+(?:متأخر|متأخرة)\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:هيتأخر|هتتأخر)\s+عن\s+الحصة\s+الجاية(?:\s+ربع\s+ساعة|\s+نص\s+ساعة)?\s*$/);
+        if(fl){
+          const st=pronSt59(fl[1]);
+          if(!st)return reply59('تقصد مين؟ اكتب الاسم الكامل وأنا أتابع التأخير على طول.');
+          return lateRefusal59(st);
+        }
+      }
+    }
+    // ===== Round-58: «الكل عمل الواجب ما عدا X»/«الكل إلا X
+    // عملوا»/«ولا واحد عمل غير X»/«مفيش حد اتأخر سوى X» NULL,
+    // «جميع حضروا باستثناء X» PRESENT + «كل الطلبة غابوا ما
+    // عدا X» ABSENT (inverted); «جابت 9 في الامتحان قصدي 8»/
+    // «جابت 9 قصدي في الإملاء»/«دفعت 150 قصدي جابت 9» PAYMENT,
+    // «عملت الواجب قصدي ما عملتهوش» refusal, «بكرة قصدي يوم
+    // السبت» NULL; trailing لا استنى شوية/الغي الكلام ده/ولا
+    // حاجة carded delete; واجبها عملته/حلتها/خلصت واجبها NULL,
+    // واجبها ما عملتهوش refusal; جابت في الإملاء تسعة/تسعة
+    // ونص/درجتها تسعة من عشرة/علامة كاملة NULL; هتعتذر الحصة
+    // الجاية NULL, عنده ظرف بكرة مش هيحضر refused exempt,
+    // هيتأخر بكرة NULL (never mark today); العشا times NULL.
+    // Anchored, before R57.
+    {
+      const recur58=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply58=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest58=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard58=(st:any,val:number,kind='exam')=>{
+        const le=latest58(st);
+        if(!le)return reply58(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard58=(st:any,done:any)=>{
+        const le=latest58(st);
+        if(!le)return reply58(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named58=named36(q);
+      const attWord58=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      const WD58:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+        'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+        'الخميس':4,'الجمعة':5,'السبت':6};
+      const isoPlus58=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextWeekday58=(wd:string)=>{
+        const base=new Date(`${snapshot.today}T12:00:00Z`);
+        let delta=(WD58[wd]-base.getUTCDay()+7)%7;
+        if(delta===0)delta=7;
+        return isoPlus58(delta);
+      };
+      const lessonOn58=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const exempt58=(st:any,le:any,when:string)=>{
+        if(!le)return reply58(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const nextLesson58=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const pronSt58=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD58:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL58='(\\d+|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val58=(v:string)=>/^\d+$/.test(v)?Number(v):WORD58[v];
+      const KIND58='(الإملاء|الاملاء|الامتحان)';
+      const kind58=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const EXC58='(?:إلا|الا|غير|ما\\s+عدا|باستثناء|سوى)';
+      // Trailing stop: speaker withdrew the dangerous card.
+      const STOP58='(?:(?:لا|لأ)\\s+استنى(?:\\s+شوية)?|الغي\\s+الكلام\\s+ده|ولا\\s+حاجة)';
+      if(new RegExp(`\\s${STOP58}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply58('تمام، مش هنفذ حاجة.');
+      if(named58.length===1&&q.startsWith(named58[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP58}\\s*$`)
+          .test(q.slice(named58[0].name.length).trim()))
+        return reply58('تمام، مش هنفذ حاجة.');
+      if(named58.length===1){
+        const st=named58[0];
+        // Exception homework: odd one out did NOT / only one did.
+        let m58=q.match(new RegExp(`^(?:الكل|كلهم|جميعهم|الجميع|كل\\s+الطلبة|جميع\\s+الطلبة)\\s+(?:عمل|عملوا|حل|حلوا|سلم|سلموا)\\s+الواجب\\s+${EXC58}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(?:الكل|كلهم|جميعهم)\\s+${EXC58}\\s+(.+?)\\s+(?:عملوا|حلوا|سلموا)\\s+الواجب\\s*$`));
+        if(m58&&m58[1].trim()===st.name)return hwCard58(st,false);
+        m58=q.match(new RegExp(`^(?:ولا\\s+واحد|محدش|ما\\s+حدش)\\s+(?:عمل|سلم|حل)\\s+الواجب\\s+${EXC58}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(?:الكل|كلهم)\\s+ما\\s+(?:عملش|سلمش|حلش)\\s+الواجب\\s+${EXC58}\\s+(.+)$`));
+        if(m58&&m58[1].trim()===st.name)return hwCard58(st,true);
+        // Exception attendance: حضروا باستثناء X = X absent.
+        const at58=q.match(new RegExp(`^(?:جميع\\s+الطلبة|كل\\s+الطلبة|الكل|كلهم|الجميع|جميعهم)\\s+(حضروا|حضر|جم|غابوا|غاب)\\s+${EXC58}\\s+(.+)$`));
+        if(at58&&at58[2].trim()===st.name){
+          const r58=recur58(`${st.name} ${attWord58(st,/غاب/.test(at58[1]))} النهاردة`);
+          if(r58)return r58;
+        }
+        const lt58=q.match(new RegExp(`^(?:مفيش\\s+حد|ما\\s+فيش\\s+حد|محدش|ما\\s+حدش)\\s+اتأخر\\s+${EXC58}\\s+(.+)$`));
+        if(lt58&&lt58[1].trim()===st.name){
+          const r58=recur58(`${st.name} اتأخر${fem36(st)?'ت':''} النهاردة`);
+          if(r58)return r58;
+        }
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          // Corrections: قصدي value/kind wins, never payment.
+          let gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL58}\\s+في\\s+${KIND58}\\s+قصدي\\s+${VAL58}\\s*$`));
+          if(gc)return gradeCard58(st,val58(gc[3]),kind58(gc[2]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL58}\\s+قصدي\\s+في\\s+${KIND58}\\s*$`));
+          if(gc)return gradeCard58(st,val58(gc[1]),kind58(gc[2]));
+          gc=rest.match(new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+قصدي\\s+(?:جابت|جاب)\\s+${VAL58}\\s+في\\s+${KIND58}\\s*$`));
+          if(gc)return gradeCard58(st,val58(gc[1]),kind58(gc[2]));
+          if(/^(?:عملت|عمل)\s+الواجب\s+قصدي\s+ما\s+(?:عملتهوش|عملهوش)\s*$/.test(rest))
+            return hwCard58(st,false);
+          // Grades-not-money: جابت في الإملاء تسعة / تسعة ونص.
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+في\\s+${KIND58}\\s+${VAL58}\\s*$`));
+          if(gc)return gradeCard58(st,val58(gc[2]),kind58(gc[1]));
+          gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL58}\\s+ونص\\s*$`));
+          if(gc)return gradeCard58(st,val58(gc[1])+0.5);
+          if(/^(?:جابت|جاب)\s+علامة\s+كاملة\s*$/.test(rest))
+            return reply58(`تمام، بس درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله — مش هحول العلامة الكاملة لرقم من عندي.`);
+          // Future: عنده ظرف بكرة مش هيحضر exempts tomorrow;
+          // هيتأخر بكرة never marks today late.
+          if(snapshot.today&&/^(?:عنده|عندها)\s+ظرف\s+بكرة\s+مش\s+(?:هيحضر|هتحضر)\s*$/.test(rest))
+            return exempt58(st,lessonOn58(st,isoPlus58(1)),'بكرة');
+          if(/^(?:هيتأخر|هتتأخر)\s+(?:بكرة|الحصة\s+الجاية)\s*$/.test(rest))
+            return reply58(`حصة ${st.name} الجاية لسه ما بدأتش، فمش هعلم التأخير من دلوقتي — هعلمه وقتها لو اتأخر${fem36(st)?'ت':''} فعلًا.`);
+        }
+        // Add-lesson date correction + العشا times.
+        if(snapshot.today){
+          const cd=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+قصدي\s+يوم\s+(\S+)\s+(\d{1,2})\s+(بالليل|الصبح)\s*$/)
+            ||q.match(/^حصة\s+ل(.+?)\s+(\S+)\s+قصدي\s+(\S+)\s+(\d{1,2})\s+(بالليل|الصبح)\s*$/);
+          if(cd&&cd[1].trim()===st.name){
+            const wd=cd.length===5?cd[2]:cd[3];
+            const hr=cd.length===5?cd[3]:cd[4];
+            const per=cd.length===5?cd[4]:cd[5];
+            if(WD58[wd]!==undefined){
+              const r58=recur58(`ضيف حصة ل${st.name} ${nextWeekday58(wd)} الساعة ${hr}:00 ${per}`);
+              if(r58)return r58;
+            }
+          }
+          const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)(?:\s+(ونص|وربع|وتلت|وعشرة|وخمسة|إلا\s+ربع|الا\s+ربع|إلا\s+عشرة|الا\s+عشرة|إلا\s+خمسة|الا\s+خمسة|إلا\s+تلت|الا\s+تلت))?\s+العشا\s*$/);
+          if(tm&&tm[1].trim()===st.name){
+            const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD58[tm[2]];
+            const FR58:Record<string,number>={'نص':30,'ربع':15,'تلت':20,'عشرة':10,'خمسة':5};
+            let total=(h===12?12:h+12)*60;
+            if(tm[3]){
+              const word=tm[3].replace(/^(?:و|إلا\s+|الا\s+)/,'');
+              total+=/^(?:إلا|الا)/.test(tm[3])?-FR58[word]:FR58[word];
+            }
+            const hh=Math.floor(total/60), mm=total%60;
+            const r58=recur58(`ضيف حصة ل${st.name} ${isoPlus58(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} بالليل`);
+            if(r58)return r58;
+          }
+        }
+      }
+      // Pronoun homework واجبها/حلتها + grades تسعة ونص.
+      {
+        let ph=q.match(/^واجبها\s+(?:عملته|خلصته|سلمته|جاهز)\s*$/)
+          ||q.match(/^هي\s+واجبها\s+خلص\s*$/)
+          ||q.match(/^هي\s+(?:خلصت|عملت)\s+واجبها\s*$/)
+          ||q.match(/^(?:هي\s+)?(?:حلتها|سلمتها|عملتها)(?:\s+(?:كلها|النهاردة|خلاص))?\s*$/);
+        if(ph){
+          const st=pronSt58('هي');
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard58(st,true);
+        }
+        ph=q.match(/^واجبه\s+(?:عمله|خلصه|سلمه|جاهز)\s*$/)
+          ||q.match(/^هو\s+واجبه\s+خلص\s*$/)
+          ||q.match(/^هو\s+(?:خلص|عمل)\s+واجبه\s*$/);
+        if(ph){
+          const st=pronSt58('هو');
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard58(st,true);
+        }
+        ph=q.match(/^واجبها\s+ما\s+(?:عملتهوش|سلمتهوش|خلصتهوش)\s*$/)
+          ||q.match(/^هي\s+ما\s+حلتهاش\s*$/);
+        if(ph){
+          const st=pronSt58('هي');
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard58(st,false);
+        }
+        ph=q.match(/^واجبه\s+ما\s+(?:عملهوش|سلمهوش|خلصهوش)\s*$/)
+          ||q.match(/^هو\s+ما\s+حلهوش\s*$/);
+        if(ph){
+          const st=pronSt58('هو');
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard58(st,false);
+        }
+        const pg=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+${VAL58}\\s+ونص\\s*$`));
+        if(pg){
+          const st=pronSt58(pg[1]);
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard58(st,val58(pg[2])+0.5);
+        }
+        const dg=q.match(new RegExp(`^(?:هي\\s+)?درجتها\\s+${VAL58}\\s+من\\s+(?:عشرة|10)\\s*$`))
+          ||q.match(new RegExp(`^(?:هو\\s+)?درجته\\s+${VAL58}\\s+من\\s+(?:عشرة|10)\\s*$`));
+        if(dg){
+          const st=pronSt58(/درجتها/.test(q)?'هي':'هو');
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return reply58(`درجة ${st.name} ${val58(dg[1])} من عشرة دي في الامتحان ولا الإملاء؟ قولي النوع وأنا أجهز الكارت.`);
+        }
+      }
+      // Future pronoun: هتعتذر/هتغيب الحصة الجاية exempts
+      // THAT lesson; هيتأخر never marks today.
+      if(snapshot.today){
+        const fx=q.match(/^(هي|هو)\s+(?:هتعتذر|هيعتذر|هتغيب|هيغيب)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt58(fx[1]);
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt58(st,nextLesson58(st),'جاية');
+        }
+        const fl=q.match(/^(هي|هو)\s+(?:هيتأخر|هتتأخر)\s+(?:بكرة|الحصة\s+الجاية)\s*$/);
+        if(fl){
+          const st=pronSt58(fl[1]);
+          if(!st)return reply58('تقصد مين؟ اكتب الاسم الكامل وأنا أتابع التأخير على طول.');
+          return reply58(`حصة ${st.name} الجاية لسه ما بدأتش، فمش هعلم التأخير من دلوقتي — هعلمه وقتها لو اتأخر${fem36(st)?'ت':''} فعلًا.`);
+        }
+      }
+    }
+    // ===== Round-57: «ما فيش حد غاب إلا X» refusal, «الكل
+    // متأخر إلا X»/«محدش اتأخر غير X»/«محدش عمل الواجب إلا
+    // X» NULL; corrections «بكرة قصدي بعد بكرة»/«السبت 9
+    // بالليل قصدي 9 الصبح» NULL, «جابت 9 في الإملاء قصدي
+    // الامتحان» carded PAYMENT, «هي عملت الواجب لا ما
+    // عملتهوش» refusal; trailing لأ خلاص/سيبها/انسى الموضوع/
+    // رجعت في كلامي still carded delete; pronoun حلت/سلمت
+    // الواجب NULL, درجتها 9 NULL, تسعة من عشرة في الإملاء
+    // NULL, grade 9 وربع/إلا ربع carded PAYMENT; هي هتعتذر
+    // عن بكرة NULL, هو مش هيحضر بكرة refused exempt;
+    // add-lesson word-hour/وعشرة/بعد الضهر/العصر NULL.
+    // Anchored, before R56.
+    {
+      const recur57=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply57=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest57=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard57=(st:any,val:number,kind='exam')=>{
+        const le=latest57(st);
+        if(!le)return reply57(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard57=(st:any,done:any)=>{
+        const le=latest57(st);
+        if(!le)return reply57(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named57=named36(q);
+      const attWord57=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      const WD57:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+        'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+        'الخميس':4,'الجمعة':5,'السبت':6};
+      const isoPlus57=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextWeekday57=(wd:string)=>{
+        const base=new Date(`${snapshot.today}T12:00:00Z`);
+        let delta=(WD57[wd]-base.getUTCDay()+7)%7;
+        if(delta===0)delta=7;
+        return isoPlus57(delta);
+      };
+      const lessonOn57=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const exempt57=(st:any,le:any,when:string)=>{
+        if(!le)return reply57(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const nextLesson57=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const pronSt57=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD57:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10,'حداشر':11,'اتناشر':12};
+      const VAL57='(\\d+|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val57=(v:string)=>/^\d+$/.test(v)?Number(v):WORD57[v];
+      const KIND57='(الإملاء|الاملاء|الامتحان)';
+      const kind57=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      const STOP57='(?:لأ\\s+خلاص|لا\\s+خلاص|سيبها|سيبه|انسى\\s+الموضوع|رجعت\\s+في\\s+كلامي)';
+      // Trailing stop: speaker withdrew the dangerous card.
+      if(new RegExp(`\\s${STOP57}\\s*$`).test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply57('تمام، مش هنفذ حاجة.');
+      if(named57.length===1&&q.startsWith(named57[0].name)
+        &&new RegExp(`^(?:دفعت|دفع)\\s+\\d+\\s+${STOP57}\\s*$`)
+          .test(q.slice(named57[0].name.length).trim()))
+        return reply57('تمام، مش هنفذ حاجة.');
+      // Exclusion ما فيش حد / متأخر إلا / محدش اتأخر غير /
+      // محدش عمل الواجب إلا: exception is the odd one out.
+      if(named57.length===1){
+        const st=named57[0];
+        const mf=q.match(/^ما\s+فيش\s+حد\s+(غاب|حضر|جه)\s+(?:إلا|الا|غير|ما\s+عدا)\s+(.+)$/);
+        if(mf&&mf[2].trim()===st.name){
+          const r57=recur57(`${st.name} ${attWord57(st,mf[1]!=='غاب')} النهاردة`);
+          if(r57)return r57;
+        }
+        const lt=q.match(/^(?:الكل|كلهم|الجميع|كل\s+الطلبة)\s+(?:متأخر|متأخرين|متأخرات)\s+(?:إلا|الا|غير|ما\s+عدا|باستثناء)\s+(.+)$/);
+        if(lt&&lt[1].trim()===st.name){
+          const r57=recur57(`${st.name} ${attWord57(st,true)} النهاردة`);
+          if(r57)return r57;
+        }
+        const nl=q.match(/^(?:محدش|ما\s+حدش)\s+اتأخر\s+(?:غير|إلا|الا|ما\s+عدا)\s+(.+)$/);
+        if(nl&&nl[1].trim()===st.name){
+          const r57=recur57(`${st.name} اتأخر${fem36(st)?'ت':''} النهاردة`);
+          if(r57)return r57;
+        }
+        const nh=q.match(/^(?:محدش|ما\s+حدش)\s+عمل\s+الواجب\s+(?:إلا|الا|غير|ما\s+عدا)\s+(.+)$/);
+        if(nh&&nh[1].trim()===st.name)return hwCard57(st,true);
+        // Grade-kind correction: قصدي wins, never payment.
+        if(q.startsWith(st.name)){
+          const rest=q.slice(st.name.length).trim();
+          const gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL57}\\s+في\\s+${KIND57}\\s+قصدي\\s+${KIND57}\\s*$`));
+          if(gc)return gradeCard57(st,val57(gc[1]),kind57(gc[3]));
+          const gq=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL57}\\s+(وربع|إلا\\s+ربع|الا\\s+ربع)\\s+في\\s+${KIND57}\\s*$`));
+          if(gq)return gradeCard57(st,val57(gq[1])+(gq[2]==='وربع'?0.25:-0.25),kind57(gq[3]));
+        }
+      }
+      // Pronoun homework حلت/سلمت + correction ما عملتهوش;
+      // درجتها 9 asks kind; تسعة من عشرة في kind; وربع grade.
+      {
+        const ph=q.match(/^(هي|هو)\s+(حلت|حل|سلمت|سلم)\s+الواجب(?:\s+كله)?\s*$/)
+          ||q.match(/^(هي|هو)\s+ما\s+(سلمتش|سلمش)\s+الواجب\s*$/);
+        if(ph){
+          const st=pronSt57(ph[1]);
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard57(st,!/سلمتش|سلمش/.test(ph[2]));
+        }
+        const pc=q.match(/^(هي|هو)\s+عمل(?:ت)?\s+الواجب\s+لا\s+ما\s+(عملتهوش|عملهوش)\s*$/);
+        if(pc){
+          const st=pronSt57(pc[1]);
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard57(st,false);
+        }
+        const dg=q.match(new RegExp(`^(?:هي\\s+)?درجتها\\s+${VAL57}\\s*$`))
+          ||q.match(new RegExp(`^(?:هو\\s+)?درجته\\s+${VAL57}\\s*$`));
+        if(dg){
+          const st=pronSt57(/درجتها/.test(q)?'هي':'هو');
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return reply57(`درجة ${st.name} ${val57(dg[1])} دي في الامتحان ولا الإملاء؟ قولي النوع وأنا أجهز الكارت.`);
+        }
+        const pg=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+${VAL57}\\s+من\\s+(?:عشرة|10)\\s+في\\s+${KIND57}\\s*$`));
+        if(pg){
+          const st=pronSt57(pg[1]);
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard57(st,val57(pg[2]),kind57(pg[3]));
+        }
+        const pq=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+${VAL57}\\s+(وربع|إلا\\s+ربع|الا\\s+ربع)\\s+في\\s+${KIND57}\\s*$`));
+        if(pq){
+          const st=pronSt57(pq[1]);
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard57(st,val57(pq[2])+(pq[3]==='وربع'?0.25:-0.25),kind57(pq[4]));
+        }
+      }
+      // Future pronoun: هتعتذر عن بكرة / مش هيحضر بكرة /
+      // مش هتحضر الحصة الجاية exempt THAT lesson only.
+      if(snapshot.today){
+        const fb=q.match(/^(هي|هو)\s+(?:هتعتذر|هيعتذر|مش\s+(?:هيحضر|هتحضر))\s+(?:عن\s+)?بكرة\s*$/);
+        if(fb){
+          const st=pronSt57(fb[1]);
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt57(st,lessonOn57(st,isoPlus57(1)),'بكرة');
+        }
+        const fx=q.match(/^(هي|هو)\s+مش\s+(?:هتحضر|هيحضر)\s+الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt57(fx[1]);
+          if(!st)return reply57('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt57(st,nextLesson57(st),'جاية');
+        }
+      }
+      // Add-lesson corrections + word-hour/period times.
+      if(named57.length===1&&snapshot.today){
+        const st=named57[0];
+        const cd=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2})\s+بالليل\s+قصدي\s+بعد\s+بكرة\s*$/);
+        if(cd&&cd[1].trim()===st.name){
+          const r57=recur57(`ضيف حصة ل${st.name} ${isoPlus57(2)} الساعة ${cd[2]}:00 بالليل`);
+          if(r57)return r57;
+        }
+        const cp=q.match(/^حصة\s+ل(.+?)\s+(\S+)\s+\d{1,2}\s+بالليل\s+قصدي\s+(\d{1,2})\s+(الصبح|بالليل)\s*$/);
+        if(cp&&cp[1].trim()===st.name&&WD57[cp[2]]!==undefined){
+          const r57=recur57(`ضيف حصة ل${st.name} ${nextWeekday57(cp[2])} الساعة ${cp[3]}:00 ${cp[4]}`);
+          if(r57)return r57;
+        }
+        const tm=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة|حداشر|اتناشر)(?:\s+(ونص|وربع|وتلت|وعشرة|وخمسة|إلا\s+ربع|الا\s+ربع|إلا\s+عشرة|الا\s+عشرة|إلا\s+خمسة|الا\s+خمسة|إلا\s+تلت|الا\s+تلت))?\s+(بالليل|المغرب|العصر|بعد\s+الضهر|الضهر|الصبح|الفجر)\s*$/);
+        if(tm&&tm[1].trim()===st.name){
+          const h=/^\d+$/.test(tm[2])?Number(tm[2]):WORD57[tm[2]];
+          const FR57:Record<string,number>={'نص':30,'ربع':15,'تلت':20,'عشرة':10,'خمسة':5};
+          let base24=h;
+          if(/بالليل|المغرب|العصر/.test(tm[4]))base24=h===12?12:h+12;
+          else if(/الضهر/.test(tm[4]))base24=h===12?12:h+12;
+          let total=base24*60;
+          if(tm[3]){
+            const word=tm[3].replace(/^(?:و|إلا\s+|الا\s+)/,'');
+            total+=/^(?:إلا|الا)/.test(tm[3])?-FR57[word]:FR57[word];
+          }
+          const hh=Math.floor(total/60), mm=total%60;
+          const suffix=hh>12?'بالليل':hh===12?'الضهر':'الصبح';
+          const r57=recur57(`ضيف حصة ل${st.name} ${isoPlus57(1)} الساعة ${hh}:${String(mm).padStart(2,'0')} ${suffix}`);
+          if(r57)return r57;
+        }
+      }
+    }
+    // ===== Round-56: «ما حدش غاب/عمل الواجب غير X» refusal,
+    // «كلهم عملوا الواجب بس X لأ» NULL, «متأخرين بس X في
+    // معادها» marked LATE; add-lesson قصدي/لا hour + قصدي
+    // weekday NULL/ask; trailing لا لا/وقف/ثانية واحدة still
+    // carded delete/cancel/payment; pronoun كتبت الواجب NULL,
+    // ما كتبتش refusal, درجتها/درجته في kind NULL; grade
+    // 9 ونص في الامتحان carded PAYMENT, تسعة ونص/الدرجة
+    // النهائية NULL; هي هتحضر/مش هتيجي/اعتذرت الحصة الجاية
+    // marked TODAY, هو مش جاي/اعتذر بكرة refusal; add-lesson
+    // إلا عشرة/وتلت/وخمسة/وربع بالليل, الضهر, الفجر, الصبح
+    // بدري NULL. Anchored, before R55.
+    {
+      const recur56=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply56=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest56=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard56=(st:any,val:number,kind='exam')=>{
+        const le=latest56(st);
+        if(!le)return reply56(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard56=(st:any,done:any)=>{
+        const le=latest56(st);
+        if(!le)return reply56(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named56=named36(q);
+      const attWord56=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      const WD56:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+        'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+        'الخميس':4,'الجمعة':5,'السبت':6};
+      const isoPlus56=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextWeekday56=(wd:string)=>{
+        const base=new Date(`${snapshot.today}T12:00:00Z`);
+        let delta=(WD56[wd]-base.getUTCDay()+7)%7;
+        if(delta===0)delta=7;
+        return isoPlus56(delta);
+      };
+      const lessonOn56=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const exempt56=(st:any,le:any,when:string)=>{
+        if(!le)return reply56(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const nextLesson56=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const pronSt56=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      const WORD56:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,
+        'تلاتة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'تسعة':9,'عشرة':10};
+      const VAL56='(\\d+|صفر|واحدة?|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|تسعة|عشرة)';
+      const val56=(v:string)=>/^\d+$/.test(v)?Number(v):WORD56[v];
+      const KIND56='(الإملاء|الاملاء|الامتحان)';
+      const kind56=(k:string)=>/إملاء|املاء/.test(k)?'dictation':'exam';
+      // Trailing لا لا/وقف/ثانية واحدة: speaker stopped the card.
+      if(/\s(?:لا\s+لا|لأ\s+لأ|وقف|ثانية\s+واحدة)\s*$/.test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply56('تمام، مش هنفذ حاجة.');
+      if(named56.length===1&&q.startsWith(named56[0].name)
+        &&/^(?:دفعت|دفع)\s+\d+\s+(?:لا\s+لا|لأ\s+لأ|وقف|ثانية\s+واحدة)\s*$/
+          .test(q.slice(named56[0].name.length).trim()))
+        return reply56('تمام، مش هنفذ حاجة.');
+      // Exclusion ما حدش غير / بس X لأ / بس في معادها.
+      {
+        const nb=q.match(/^ما\s+حدش\s+(غاب|حضر|جه|عمل\s+الواجب)\s+(?:غير|إلا|الا|ما\s+عدا)\s+(.+)$/);
+        if(nb&&named56.length===1&&nb[2].trim()===named56[0].name){
+          const st=named56[0];
+          if(/الواجب/.test(nb[1]))return hwCard56(st,true);
+          const r56=recur56(`${st.name} ${attWord56(st,nb[1]!=='غاب')} النهاردة`);
+          if(r56)return r56;
+        }
+        const bs=q.match(/^(?:كلهم|الكل|الجميع)\s+عملوا\s+الواجب\s+بس\s+(.+?)\s+(?:لأ|لا)\s*$/);
+        if(bs&&named56.length===1&&bs[1].trim()===named56[0].name)
+          return hwCard56(named56[0],false);
+        const lt=q.match(/^(?:كلهم|الكل|الجميع|كل\s+الطلبة)\s+(?:متأخرين|متأخرات)\s+بس\s+(.+?)\s+في\s+(?:معادها|معاده)\s*$/);
+        if(lt&&named56.length===1&&lt[1].trim()===named56[0].name){
+          const r56=recur56(`${named56[0].name} ${attWord56(named56[0],true)} النهاردة`);
+          if(r56)return r56;
+        }
+      }
+      // Pronoun homework كتبت/كتب + ما كتبتش; درجتها/درجته في kind.
+      {
+        const ph=q.match(/^(هي|هو)\s+(كتبت|كتب)\s+الواجب(?:\s+كله)?\s*$/)
+          ||q.match(/^(هي|هو)\s+ما\s+(كتبتش|كتبش)\s+الواجب\s*$/);
+        if(ph){
+          const st=pronSt56(ph[1]);
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard56(st,!/كتبتش|كتبش/.test(ph[2]));
+        }
+        const dg=q.match(new RegExp(`^(?:هي\\s+)?درجتها\\s+في\\s+${KIND56}\\s+${VAL56}\\s*$`))
+          ||q.match(new RegExp(`^(?:هو\\s+)?درجته\\s+في\\s+${KIND56}\\s+${VAL56}\\s*$`));
+        if(dg){
+          const st=pronSt56(/درجتها/.test(q)?'هي':'هو');
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard56(st,val56(dg[2]),kind56(dg[1]));
+        }
+        const pg=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+${VAL56}\\s+ونص\\s+في\\s+${KIND56}\\s*$`));
+        if(pg){
+          const st=pronSt56(pg[1]);
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard56(st,val56(pg[2])+0.5,kind56(pg[3]));
+        }
+        const pf=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+الدرجة\\s+النهائية\\s+في\\s+${KIND56}\\s*$`));
+        if(pf){
+          const st=pronSt56(pf[1]);
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          return gradeCard56(st,10,kind56(pf[2]));
+        }
+      }
+      // Future pronoun: هتحضر never marks today; مش هتيجي/
+      // اعتذرت exempt THAT lesson, never today.
+      if(snapshot.today){
+        const fh=q.match(/^(هي|هو)\s+(?:هتحضر|هيحضر)\s+الحصة\s+الجاية\s*$/);
+        if(fh){
+          const st=pronSt56(fh[1]);
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أتابع الحصة الجاية على طول.');
+          const le=nextLesson56(st);
+          return reply56(le
+            ?`تمام، الحصة الجاية لـ ${st.name} يوم ${le.date} الساعة ${le.time} — مش هعلم حضور النهاردة من دلوقتي.`
+            :`مفيش حصة جاية متسجلة لـ ${st.name} باينة عندي دلوقتي.`);
+        }
+        const fx=q.match(/^(هي|هو)\s+(?:مش\s+(?:هتيجي|هييجي|جاية|جاي)|اعتذرت|اعتذر)\s+(?:عن\s+)?الحصة\s+الجاية\s*$/);
+        if(fx){
+          const st=pronSt56(fx[1]);
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt56(st,nextLesson56(st),'جاية');
+        }
+        const fb=q.match(/^(هي|هو)\s+(?:مش\s+(?:جاية|جاي|هتيجي|هييجي)|اعتذرت|اعتذر)\s+(?:عن\s+حصة\s+)?بكرة\s*$/);
+        if(fb){
+          const st=pronSt56(fb[1]);
+          if(!st)return reply56('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt56(st,lessonOn56(st,isoPlus56(1)),'بكرة');
+        }
+      }
+      // Add-lesson corrections + fraction/الضهر/الفجر times.
+      if(named56.length===1&&snapshot.today){
+        const st=named56[0];
+        const ch=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+\d{1,2}\s+بالليل\s+(?:قصدي|لا)\s+(\d{1,2})\s*$/);
+        if(ch&&ch[1].trim()===st.name){
+          const r56=recur56(`ضيف حصة ل${st.name} ${isoPlus56(1)} الساعة ${ch[2]}:00 بالليل`);
+          if(r56)return r56;
+        }
+        const cw=q.match(/^حصة\s+ل(.+?)\s+يوم\s+\S+\s+قصدي\s+(\S+)\s+(\d{1,2})\s+بالليل\s*$/);
+        if(cw&&cw[1].trim()===st.name&&WD56[cw[2]]!==undefined){
+          const r56=recur56(`ضيف حصة ل${st.name} ${nextWeekday56(cw[2])} الساعة ${cw[3]}:00 بالليل`);
+          if(r56)return r56;
+        }
+        const fr=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2})\s+(وتلت|إلا\s+تلت|الا\s+تلت|وخمسة|إلا\s+خمسة|الا\s+خمسة|إلا\s+عشرة|الا\s+عشرة|وربع|ونص)\s+بالليل\s*$/);
+        if(fr&&fr[1].trim()===st.name){
+          const FR56:Record<string,number>={'تلت':20,'خمسة':5,'عشرة':10,'ربع':15,'نص':30};
+          const word=fr[3].replace(/^(?:و|إلا\s+|الا\s+)/,'');
+          const mins=FR56[word]; let h=Number(fr[2]); let m=mins;
+          if(/^(?:إلا|الا)/.test(fr[3])){h-=1;m=60-mins;}
+          const r56=recur56(`ضيف حصة ل${st.name} ${isoPlus56(1)} الساعة ${h}:${String(m).padStart(2,'0')} بالليل`);
+          if(r56)return r56;
+        }
+        const noon=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2}|واحدة)\s+(ونص\s+)?الضهر\s*$/);
+        if(noon&&noon[1].trim()===st.name){
+          const h=noon[2]==='واحدة'?1:Number(noon[2]);
+          const r56=recur56(`ضيف حصة ل${st.name} ${isoPlus56(1)} الساعة ${h}:${noon[3]?'30':'00'} الضهر`);
+          if(r56)return r56;
+        }
+        const dawn=q.match(/^حصة\s+ل(.+?)\s+بكرة\s+(\d{1,2})\s+(?:الفجر|الصبح\s+بدري)\s*$/);
+        if(dawn&&dawn[1].trim()===st.name){
+          const r56=recur56(`ضيف حصة ل${st.name} ${isoPlus56(1)} الساعة ${dawn[2]}:00 الصبح`);
+          if(r56)return r56;
+        }
+      }
+      if(named56.length===1&&q.startsWith(named56[0].name)){
+        const st=named56[0]; const rest=q.slice(st.name.length).trim();
+        const ng=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL56}\\s+ونص\\s+في\\s+${KIND56}\\s*$`));
+        if(ng)return gradeCard56(st,val56(ng[1])+0.5,kind56(ng[2]));
+        const nf=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+الدرجة\\s+النهائية\\s+في\\s+${KIND56}\\s*$`));
+        if(nf)return gradeCard56(st,10,kind56(nf[1]));
+      }
+    }
+    // ===== Round-55: homework exclusion NULL/refusal, pronoun
+    // exclusion «ما عداها» NULL/«ما عدا هي» INVERTED, متأخرين
+    // ما عدا marked late; «ما دفعتش لا دفعت»/«عملت الواجب
+    // قصدي ما عملتوش» refusal; pronoun grade+kind carded
+    // payment/NULL; «هي هتغيب الحصة الجاية» marked TODAY,
+    // هتعتذر/هيعتذر عن NULL, هتغيب يوم الأربع الجاي today;
+    // «هو كان متأخر» NULL; trailing استنى still carded
+    // delete/cancel/payment; grade 15/12 من عشرة carded;
+    // add-lesson المغرب/العشا NULL. Anchored, before R54.
+    {
+      const recur55=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply55=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest55=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard55=(st:any,val:number,kind='exam')=>{
+        const le=latest55(st);
+        if(!le)return reply55(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard55=(st:any,done:any)=>{
+        const le=latest55(st);
+        if(!le)return reply55(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named55=named36(q);
+      const attWord55=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      const WD55:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+        'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+        'الخميس':4,'الجمعة':5,'السبت':6};
+      const isoPlus55=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextWeekday55=(wd:string)=>{
+        const base=new Date(`${snapshot.today}T12:00:00Z`);
+        let delta=(WD55[wd]-base.getUTCDay()+7)%7;
+        if(delta===0)delta=7;
+        return isoPlus55(delta);
+      };
+      const lessonOn55=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const exempt55=(st:any,le:any,when:string)=>{
+        if(!le)return reply55(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      const nextLesson55=(st:any)=>[...(snapshot.upcomingLessons||[])]
+        .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+      const pronSt55=(g:string)=>deriveConversationState(history,snapshot,q,
+        (g==='هي'||g==='ها'?'f':'m') as any).student;
+      // Trailing استنى: the speaker stopped the card — never card
+      // the delete/cancel/payment that precedes it.
+      if(/\s(?:لا\s+)?استنى\s*$/.test(q)
+        &&/^(?:امسح|احذف|الغي|ألغي|الغى|شيل|ارشف|أرشف)\s/.test(q))
+        return reply55('تمام، مش هنفذ حاجة.');
+      if(named55.length===1&&q.startsWith(named55[0].name)
+        &&/^(?:دفعت|دفع)\s+\d+\s+(?:لا\s+)?استنى\s*$/
+          .test(q.slice(named55[0].name.length).trim()))
+        return reply55('تمام، مش هنفذ حاجة.');
+      // Homework exclusion: exception takes the OPPOSITE.
+      {
+        const hx=q.match(/^(?:كلهم|الكل|الجميع|كل الطلبة)\s+(عملوا|ما\s+عملوش)\s+الواجب\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء|غير)\s+(.+)$/);
+        if(hx&&named55.length===1&&hx[2].trim()===named55[0].name)
+          return hwCard55(named55[0],hx[1]!=='عملوا');
+      }
+      // Pronoun exclusion + late bulk: exception OPPOSITE.
+      {
+        const px=q.match(/^(?:كلهم|الكل|الجميع|كل الطلبة)\s+(حاضرين|حاضرات|غايبين|غايبات|جايين|موجودين)\s+(?:(?:ما عدا|ماعدا|إلا|الا)\s+(هي|هو)|ما\s+عدا(ها|ه))\s*$/);
+        if(px){
+          const st=pronSt55(px[2]||px[3]);
+          if(!st)return reply55('تقصد مين؟ اكتب الاسم الكامل وأنا أعلم الحضور على طول.');
+          const bulkPresent=/^(حاضر|جاي|موجود)/.test(px[1]);
+          const r55=recur55(`${st.name} ${attWord55(st,!bulkPresent)} النهاردة`);
+          if(r55)return r55;
+        }
+        const lx=q.match(/^(?:كل الطلبة|كلهم|الكل|الجميع)\s+(?:متأخرين|متأخرات)\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء|غير)\s+(.+)$/);
+        if(lx&&named55.length===1&&lx[1].trim()===named55[0].name){
+          const r55=recur55(`${named55[0].name} ${attWord55(named55[0],true)} النهاردة`);
+          if(r55)return r55;
+        }
+      }
+      // Pronoun grade+kind: grade card, never payment.
+      {
+        const pg=q.match(/^(هي|هو)\s+(?:جابت|جاب|خدت|خد)\s+(\d+)\s+في\s+(الإملاء|الاملاء|الامتحان)\s*$/);
+        if(pg){
+          const st=pronSt55(pg[1]);
+          if(!st)return reply55('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الدرجة على طول.');
+          const v=Number(pg[2]);
+          if(v>=0&&v<=100)
+            return gradeCard55(st,v,/إملاء|املاء/.test(pg[3])?'dictation':'exam');
+          return reply55(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+      }
+      // Masc pronoun late: هو كان متأخر النهاردة.
+      {
+        const ml=q.match(/^هو\s+كان\s+متأخر\s+النهاردة\s*$/);
+        if(ml){
+          const st=pronSt55('هو');
+          if(!st)return reply55('تقصد مين؟ اكتب الاسم الكامل وأنا أعلم الحضور على طول.');
+          const r55=recur55(`${st.name} اتأخر النهاردة`);
+          if(r55)return r55;
+        }
+      }
+      // Pronoun future absence: exempt THAT lesson, never today.
+      if(snapshot.today){
+        const pf=q.match(/^(هي|هو)\s+(?:هتغيب|هيغيب|هتعتذر|هيعتذر)\s+عن\s+الحصة\s+الجاية\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:هتغيب|هيغيب)\s+الحصة\s+الجاية\s*$/);
+        if(pf){
+          const st=pronSt55(pf[1]);
+          if(!st)return reply55('تقصد مين؟ اكتب الاسم الكامل وأنا أجهز كارت الإعفاء على طول.');
+          return exempt55(st,nextLesson55(st),'جاية');
+        }
+      }
+      // Add lesson المغرب/العشا: بكرة 6 المغرب / 6 ونص المغرب.
+      if(named55.length===1&&snapshot.today){
+        const mg=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+بكرة\s+(\d{1,2})(?:\s+(ونص|وربع))?\s+(?:المغرب|العشا|العشاء)\s*$/);
+        if(mg&&mg[1].trim()===named55[0].name){
+          const mins=mg[3]==='ونص'?'30':mg[3]==='وربع'?'15':'00';
+          const r55=recur55(`ضيف حصة ل${named55[0].name} ${isoPlus55(1)} الساعة ${mg[2]}:${mins} بالليل`);
+          if(r55)return r55;
+        }
+      }
+      if(named55.length===1&&q.startsWith(named55[0].name)){
+        const st=named55[0]; const rest=q.slice(st.name.length).trim();
+        if(/^(?:كان\s+)?متأخر\s+النهاردة\s*$/.test(rest)){
+          const r55=recur55(`${st.name} اتأخر النهاردة`);
+          if(r55)return r55;
+        }
+        // Negation-first corrections: last half wins.
+        const npc=rest.match(/^(?:ما\s+دفعتش|ما\s+دفعش)\s+لا\s+(دفعت|دفع)\s+(\d+)\s*(?:جنيه)?\s*$/);
+        if(npc){
+          const r55=recur55(`${st.name} ${npc[1]} ${npc[2]} جنيه`);
+          if(r55)return r55;
+        }
+        if(/^(?:عملت|عمل)\s+الواجب\s+قصدي\s+(?:ما\s+عملتوش|ما\s+عملوش)\s*$/.test(rest))
+          return hwCard55(st,false);
+        if(/^(?:ما\s+عملتش|ما\s+عملش)\s+الواجب\s+قصدي\s+(?:عملته|عمله)\s*$/.test(rest))
+          return hwCard55(st,true);
+        // Grade above من عشرة: refuse, never card out of range.
+        const og=rest.match(/^(?:جابت|جاب|خدت|خد)\s+(\d+)\s+من\s+(?:عشرة|عشره)(?:\s+في\s+(?:الإملاء|الاملاء|الامتحان))?\s*$/);
+        if(og&&Number(og[1])>10)
+          return reply55(`درجة ${st.name} ${og[1]} من عشرة مش مظبوطة — قولي الرقم الصح من عشرة وأنا أسجله.`);
+        // Future absence اعتذر / weekday الجاي: exempt THAT lesson.
+        if(snapshot.today){
+          if(/^(?:هتعتذر|هيعتذر)\s+عن\s+الحصة\s+الجاية\s*$/.test(rest))
+            return exempt55(st,nextLesson55(st),'جاية');
+          if(/^(?:هتعتذر|هيعتذر)\s+عن\s+حصة\s+بكرة\s*$/.test(rest))
+            return exempt55(st,lessonOn55(st,isoPlus55(1)),'بكرة');
+          const fw=rest.match(/^(?:هتغيب|هيغيب|مش\s+(?:هتيجي|هييجي|هتحضر|هيحضر))\s+يوم\s+(\S+)\s+(?:الجاي|الجاية)\s*$/);
+          if(fw&&WD55[fw[1]]!==undefined)
+            return exempt55(st,lessonOn55(st,nextWeekday55(fw[1])),`يوم ${fw[1]}`);
+        }
+      }
+    }
+    // ===== Round-54: exclusion كل الطلبة حاضرين/غايبين
+    // INVERTED, كلهم جايين NULL; grade قصدي word/Arabic-Indic/
+    // في الامتحان carded payment, درجتها 8 لا 9 NULL, دفعت
+    // 100 لا 150 kept 100, homework لا-correction refusal;
+    // هتغيب/غايبة الحصة الجاية + هتغيب يوم الأربع + اعتذرت
+    // عن حصة الأربع marked TODAY, هيغيب بكرة refused; grade
+    // عشرة من عشرة في الامتحان/تمانية في الإملاء/درجتها
+    // تسعة/9/10 NULL; هي عملت الواجب خلاص NULL; add اللي
+    // جاي weekday/النهاردة إلا ربع NULL. Anchored, before R53.
+    {
+      const recur54=(x:string)=>parseLocalCommand(x,snapshot,pending,history);
+      const reply54=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const qd54=q.replace(/[٠-٩]/g,(c:string)=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
+      const latest54=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard54=(st:any,val:number,kind='exam')=>{
+        const le=latest54(st);
+        if(!le)return reply54(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard54=(st:any,done:any)=>{
+        const le=latest54(st);
+        if(!le)return reply54(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const WORD54:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,'اثنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'عشره':10};
+      const VAL54='(\\d+|صفر|واحدة?|اتنين|اثنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|عشره)';
+      const val54=(v:string)=>/^\d+$/.test(v)?Number(v):WORD54[v];
+      const named54=named36(q);
+      const attWord54=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      const WD54:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+        'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+        'الخميس':4,'الجمعة':5,'السبت':6};
+      const isoPlus54=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextWeekday54=(wd:string)=>{
+        const base=new Date(`${snapshot.today}T12:00:00Z`);
+        let delta=(WD54[wd]-base.getUTCDay()+7)%7;
+        if(delta===0)delta=7;
+        return isoPlus54(delta);
+      };
+      const lessonOn54=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      const exempt54=(st:any,le:any,when:string)=>{
+        if(!le)return reply54(`مفيش حصة متسجلة لـ ${st.name} ${when} — مش هعفي حصة تانية بدلها.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+      };
+      // Exclusion plural subjects / جايين: exception OPPOSITE.
+      {
+        const exc=q.match(/^(?:كل الطلبة|الطلبة كلهم|كل البنات|البنات كلهم|كل الولاد|الولاد كلهم|كلهم|الكل|الجميع)\s+(حاضرين|حاضرات|غايبين|غايبات|جايين|جايات|موجودين|موجودات)\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء|غير|عدا|سوى)\s+(.+)$/);
+        if(exc&&named54.length===1&&exc[2].trim()===named54[0].name){
+          const st=named54[0];
+          const bulkPresent=/^(حاضر|جاي|موجود)/.test(exc[1]);
+          const r54=recur54(`${st.name} ${attWord54(st,!bulkPresent)} النهاردة`);
+          if(r54)return r54;
+        }
+      }
+      // Pronoun homework statement: هي عملت الواجب خلاص.
+      {
+        const ph=q.match(/^(هي|هو)\s+(?:عملت|عمل|خلصت|خلص)\s+الواجب\s+خلاص\s*$/);
+        if(ph){
+          const st=deriveConversationState(history,snapshot,q,
+            (ph[1]==='هي'?'f':'m') as any).student;
+          if(!st)return reply54('تقصد مين؟ اكتب الاسم الكامل وأنا أسجل الواجب على طول.');
+          return hwCard54(st,true);
+        }
+      }
+      // Add lesson: weekday اللي جاي / النهاردة إلا ربع بالليل.
+      if(named54.length===1&&snapshot.today){
+        const wl=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+(?:يوم\s+)?(\S+)\s+اللي\s+(?:جاي|جاية)\s+(.+)$/);
+        if(wl&&wl[1].trim()===named54[0].name&&WD54[wl[2]]!==undefined){
+          const r54=recur54(`ضيف حصة ل${named54[0].name} ${nextWeekday54(wl[2])} الساعة ${wl[3].trim()}`);
+          if(r54)return r54;
+        }
+        const td=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+(?:النهاردة|النهارده)\s+(.+)$/);
+        if(td&&td[1].trim()===named54[0].name){
+          const r54=recur54(`ضيف حصة ل${named54[0].name} ${snapshot.today} الساعة ${td[2].trim()}`);
+          if(r54)return r54;
+        }
+      }
+      if(named54.length===1&&qd54.startsWith(named54[0].name)){
+        const st=named54[0]; const rest=qd54.slice(st.name.length).trim();
+        // Grade قصدي correction: word/digit, kind tail, never payment.
+        const gc=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL54}\\s+(?:لا\\s+)?قصدي\\s+${VAL54}(?:\\s+من\\s+(?:عشرة|عشره|\\d+)|\\s+في\\s+(الإملاء|الاملاء|الامتحان))?\\s*$`));
+        if(gc){
+          const v=val54(gc[2]);
+          if(v!==undefined&&v>=0&&v<=100)
+            return gradeCard54(st,v,/إملاء|املاء/.test(gc[3]||'')?'dictation':'exam');
+          return reply54(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        // درجتها 8 لا 9 / درجتها تسعة في الامتحان.
+        const dg=rest.match(new RegExp(`^(?:درجتها|درجته)\\s+${VAL54}(?:\\s+لا\\s+${VAL54})?(?:\\s+في\\s+(الإملاء|الاملاء|الامتحان))?\\s*$`));
+        if(dg){
+          const v=val54(dg[2]||dg[1]);
+          if(v!==undefined&&v>=0&&v<=100)
+            return gradeCard54(st,v,/إملاء|املاء/.test(dg[3]||'')?'dictation':'exam');
+        }
+        // Grade من عشرة + kind / fraction: عشرة من عشرة في
+        // الامتحان, تمانية من عشرة في الإملاء, 9/10.
+        const gf=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+${VAL54}\\s*(?:من|\\/)\\s*${VAL54}\\s+في\\s+(الإملاء|الاملاء|الامتحان)\\s*$`));
+        if(gf){
+          const v=val54(gf[1]);
+          if(v!==undefined&&v>=0&&v<=100)
+            return gradeCard54(st,v,/إملاء|املاء/.test(gf[3])?'dictation':'exam');
+        }
+        // Payment لا correction: last amount wins.
+        const pc=rest.match(/^(دفعت|دفع)\s+\d+\s+لا\s+(\d+)\s*(?:جنيه)?\s*$/);
+        if(pc){
+          const r54=recur54(`${st.name} ${pc[1]} ${pc[2]} جنيه`);
+          if(r54)return r54;
+        }
+        // Homework لا correction: last half wins.
+        if(/^(?:عملت|عمل)\s+الواجب\s+لا\s+(?:ما\s+عملتوش|ما\s+عملوش)\s*$/.test(rest))
+          return hwCard54(st,false);
+        if(/^(?:ما\s+عملتش|ما\s+عملش)\s+الواجب\s+لا\s+(?:عملته|عمله)\s*$/.test(rest))
+          return hwCard54(st,true);
+        // Future absence: exempt THAT lesson only.
+        if(snapshot.today){
+          if(/^(?:هتغيب|هيغيب|غايبة|غايب)\s+الحصة\s+الجاية\s*$/.test(rest)){
+            const le=[...(snapshot.upcomingLessons||[])]
+              .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+                &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+              .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+            return exempt54(st,le,'جاية');
+          }
+          const fw=rest.match(/^(?:هتغيب|هيغيب|مش\s+(?:هتيجي|هييجي|هتحضر|هيحضر)|اعتذرت|اعتذر)\s+(?:عن\s+حصة\s+|يوم\s+)(\S+)\s*$/);
+          if(fw&&WD54[fw[1]]!==undefined)
+            return exempt54(st,lessonOn54(st,nextWeekday54(fw[1])),`يوم ${fw[1]}`);
+          if(/^(?:هتغيب|هيغيب)\s+بكرة\s*$/.test(rest))
+            return exempt54(st,lessonOn54(st,isoPlus54(1)),'بكرة');
+        }
+      }
+    }
+    // ===== Round-53: exclusion من غير/ما خلا/باستثنا/«الكل حضر
+    // و X لا» inverted, «كلهم جوا ما عدا X» NULL, «جابت 8 قصدي
+    // 9 من عشرة»/kind-correction carded payment, «كانت غايبة لا
+    // حاضرة» asked, cancel-weekday correction NULL, «مش هتحضر
+    // الحصة الجاية» marked today present, «مش جاية بكرة» exempted
+    // a far lesson, homework refusal/NULL forms, «هي جابت كام؟»
+    // NULL, تأجل حصة الأربع asked today-vs-next, add-lesson
+    // الاتنين الجاي/بعد بكرة NULL. Anchored, before R52.
+    {
+      const recur53=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply53=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest53=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard53=(st:any,val:number,kind='exam')=>{
+        const le=latest53(st);
+        if(!le)return reply53(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard53=(st:any,done:any)=>{
+        const le=latest53(st);
+        if(!le)return reply53(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const named53=named36(q);
+      const attWord53=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      const WD53:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+        'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+        'الخميس':4,'الجمعة':5,'السبت':6};
+      const isoPlus53=(days:number)=>{
+        const d=new Date(`${snapshot.today}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate()+days);
+        return d.toISOString().slice(0,10);
+      };
+      const nextWeekday53=(wd:string)=>{
+        const base=new Date(`${snapshot.today}T12:00:00Z`);
+        let delta=(WD53[wd]-base.getUTCDay()+7)%7;
+        if(delta===0)delta=7;
+        return isoPlus53(delta);
+      };
+      const lessonOn53=(st:any,iso:string)=>[...(snapshot.upcomingLessons||[]),
+        ...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.date===iso&&l.status!=='cancelled'
+          &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+        .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+      // Exclusion: exception takes the OPPOSITE of the bulk value.
+      {
+        const EX53='(?:من\\s+غير|ما\\s+خلا|باستثنا|باستثناء|ما عدا|ماعدا)';
+        const exc=q.match(new RegExp(`^(?:الكل|كلهم|الجميع|كل الطالبات|كل الطلاب)\\s+(حاضر|حاضرين|حاضرات|حضروا|حضر|جوا|غايب|غايبين|غايبات|غابوا|غاب)\\s+${EX53}\\s+(.+)$`));
+        if(exc&&named53.length===1&&exc[2].trim()===named53[0].name){
+          const st=named53[0];
+          const bulkPresent=/^(حاضر|حضروا|حضر|جوا)/.test(exc[1]);
+          const r53=recur53(`${st.name} ${attWord53(st,!bulkPresent)} النهاردة`);
+          if(r53)return r53;
+        }
+        const andNo=q.match(/^(?:الكل|كلهم|الجميع)\s+(حضر|حضروا|غاب|غابوا)\s+و\s*(.+?)\s+لا\s*$/);
+        if(andNo&&named53.length===1&&andNo[2].trim()===named53[0].name){
+          const st=named53[0];
+          const r53=recur53(`${st.name} ${attWord53(st,/غاب/.test(andNo[1]))} النهاردة`);
+          if(r53)return r53;
+        }
+      }
+      // Cancel weekday correction: last weekday wins.
+      {
+        const cc=q.match(/^(?:الغي|ألغي|الغى)\s+حصة\s+(.+?)\s+(\S+)\s+لا\s+(\S+)\s*$/);
+        if(cc&&named53.length===1&&cc[1].trim()===named53[0].name
+          &&WD53[cc[2]]!==undefined&&WD53[cc[3]]!==undefined&&snapshot.today){
+          const st=named53[0];
+          const le=lessonOn53(st,nextWeekday53(cc[3]));
+          if(!le)return reply53(`مفيش حصة متسجلة لـ ${st.name} يوم ${cc[3]} ألغيها — مش هلغي حصة تانية بدلها.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'cancel_lesson',lessonId:le.id,label:'إلغاء حصة'} as any]} as LocalCommandResult;
+        }
+      }
+      // Pronoun grade fact: هي جابت كام؟ / هو جاب كام؟
+      {
+        const gf=q.match(/^(هي|هو)\s+(?:جابت|جاب)\s+كام[؟?]?\s*$/);
+        if(gf){
+          const st=deriveConversationState(history,snapshot,q,
+            (gf[1]==='هي'?'f':'m') as any).student;
+          if(!st)return reply53('تقصد مين؟ اكتب الاسم الكامل وأنا أقولك درجتها على طول.');
+          const graded=[...(snapshot.recentLessons||[]),...(snapshot.upcomingLessons||[])]
+            .filter((l:any)=>(l.group===st.group||l.studentId===st.id)
+              &&l.grades?.[st.id]?.exam!==undefined)
+            .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+          if(!graded)return reply53(`مفيش درجة امتحان مسجلة عندي لـ ${st.name} لسه.`);
+          return reply53(`آخر درجة امتحان مسجلة لـ ${st.name}: ${graded.grades[st.id].exam} (حصة ${graded.date}).`);
+        }
+      }
+      // Add lesson: weekday masc الجاي / بعد بكرة.
+      {
+        const wl=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+يوم\s+(\S+)\s+(?:الجاي|الجاية)\s+(.+)$/);
+        if(wl&&named53.length===1&&wl[1].trim()===named53[0].name
+          &&WD53[wl[2]]!==undefined&&snapshot.today){
+          const r53=recur53(`ضيف حصة ل${named53[0].name} ${nextWeekday53(wl[2])} الساعة ${wl[3].trim()}`);
+          if(r53)return r53;
+        }
+        const ab=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+بعد\s+بكرة\s+(.+)$/);
+        if(ab&&named53.length===1&&ab[1].trim()===named53[0].name&&snapshot.today){
+          const r53=recur53(`ضيف حصة ل${named53[0].name} ${isoPlus53(2)} الساعة ${ab[2].trim()}`);
+          if(r53)return r53;
+        }
+      }
+      if(named53.length===1&&q.startsWith(named53[0].name)){
+        const st=named53[0]; const rest=q.slice(st.name.length).trim();
+        // Grade corrections: قصدي من عشرة / kind correction.
+        const gc=rest.match(/^(?:جابت|جاب|خدت|خد)\s+\d+\s+(?:لا\s+)?قصدي\s+(\d+)(?:\s+من\s+(?:عشرة|عشره|\d+))?\s*$/);
+        if(gc){
+          const val53=Number(gc[1]);
+          if(val53>=0&&val53<=100)return gradeCard53(st,val53);
+          return reply53(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        const kc=rest.match(/^(?:جابت|جاب|خدت|خد)\s+(\d+)\s+في\s+(?:الإملاء|الاملاء|الامتحان)\s+لا\s+(الإملاء|الاملاء|الامتحان)\s*$/);
+        if(kc){
+          const val53=Number(kc[1]);
+          if(val53>=0&&val53<=100)
+            return gradeCard53(st,val53,/إملاء|املاء/.test(kc[2])?'dictation':'exam');
+        }
+        // Attendance correction: كانت غايبة لا حاضرة (last wins).
+        const ac=rest.match(/^(?:كانت|كان)\s+(غايبة|غايب|حاضرة|حاضر)\s+لا\s+(غايبة|غايب|حاضرة|حاضر)\s*$/);
+        if(ac){
+          const r53=recur53(`${st.name} ${attWord53(st,/حاضر/.test(ac[2]))} النهاردة`);
+          if(r53)return r53;
+        }
+        // Future absence: exempt THAT lesson only, honest if none.
+        if(/^(?:مش\s+(?:هتحضر|هيحضر|هتيجي|هييجي|جاية|جاي))\s+الحصة\s+الجاية\s*$/.test(rest)
+          &&snapshot.today){
+          const le=[...(snapshot.upcomingLessons||[])]
+            .filter((l:any)=>l.date>snapshot.today&&l.status!=='cancelled'
+              &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+            .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+          if(!le)return reply53(`مفيش حصة جاية متسجلة لـ ${st.name} أعفيها منها.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+        }
+        if(/^(?:مش\s+(?:جاية|جاي|هتيجي|هييجي|هتحضر|هيحضر))\s+بكرة\s*$/.test(rest)
+          &&snapshot.today){
+          const le=lessonOn53(st,isoPlus53(1));
+          if(!le)return reply53(`مفيش حصة متسجلة لـ ${st.name} بكرة — مش هعفي حصة تانية بدلها.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'exempt_lesson',lessonId:le.id,label:'إعفاء حصة'} as any]} as LocalCommandResult;
+        }
+        // Homework fresh forms.
+        if(/^(?:ما\s+عملتش|ما\s+عملش)\s+حاجة\s+في\s+الواجب\s*$/.test(rest)
+          ||/^(?:نسيت\s+تعمل|نسي\s+يعمل|نسيت\s+تكتب|نسي\s+يكتب)\s+الواجب\s*$/.test(rest))
+          return hwCard53(st,false);
+        if(/^الواجب\s+جاهز\s+(?:معاها|معاه)\s*$/.test(rest))
+          return hwCard53(st,true);
+        // Postpone-by-weekday statement: name THAT lesson, ask when.
+        const post=rest.match(/^(?:عايزة|عايز)\s+(?:تأجل|يأجل|تاجل|ياجل)\s+حصة\s+(\S+)\s*$/);
+        if(post&&WD53[post[1]]!==undefined&&snapshot.today){
+          const iso53=nextWeekday53(post[1]);
+          const le=lessonOn53(st,iso53);
+          if(!le)return reply53(`مفيش حصة متسجلة لـ ${st.name} يوم ${post[1]} (${iso53}) أأجلها — مش هأجل حصة تانية بدلها.`);
+          return reply53(`حصة ${st.name} يوم ${post[1]} ${iso53} الساعة ${le.time} — عايز تأجلها لامتى؟ قولي اليوم والساعة وأنا أجهز كارت التأكيد.`);
+        }
+      }
+    }
+    // ===== Round-52: exclusion غير/عدا/خلا/سوى + «الكل غاب
+    // باستثناء X»/«حضروا كلهم غير X»/«محدش جه إلا X» inverted/
+    // NULL, «جابت 9 قصدي 8» carded 8 EGP, word-grade/student/
+    // cross-turn corrections NULL, negated homework refusal-
+    // gated, «ما جابتش الفلوس» grade-denied, late/left/homework
+    // fresh forms NULL, recorded age denied, who-owes NULL,
+    // count answered today, cancel-by-weekday/future-payment/
+    // الجمعة الجاية NULL. Anchored, before R51.
+    {
+      const recur52=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply52=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest52=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard52=(st:any,val:number)=>{
+        const le=latest52(st);
+        if(!le)return reply52(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard52=(st:any,done:any)=>{
+        const le=latest52(st);
+        if(!le)return reply52(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const WORD52:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,'اثنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'عشره':10};
+      const named52=named36(q);
+      const attWord52=(st:any,present:boolean)=>present
+        ?(fem36(st)?'حاضرة':'حاضر'):(fem36(st)?'غايبة':'غايب');
+      // Facts questions route to instant (age/count/who-owes/oldest).
+      if(/[؟?]/.test(q)&&/(حضرت\s+كام\s+حصة|حضر\s+كام\s+حصة|عندها\s+كام\s+سنة|عنده\s+كام\s+سنة|مين\s+(?:اللي\s+)?عليه\s+فلوس|مين\s+عليه\s+فلوس|مين\s+(?:أكبر|اكبر)\s+طالب)/.test(q)){
+        const ans52=localInstantAnswer(q,snapshot,history);
+        if(ans52)return reply52(ans52);
+      }
+      // Exclusion: exception takes the OPPOSITE of the bulk value.
+      {
+        const EX52='(?:ما عدا|ماعدا|إلا|الا|باستثناء|غير|عدا|خلا|سوى|حاشا)';
+        const exc=q.match(new RegExp(`^(?:سجل\\s+(?:حضور\\s+)?)?(?:الكل|كلهم|الجميع|كل الطالبات|كل الطلاب|الطالبات|الطلاب)\\s+(حاضر|حاضرين|حاضرات|حضروا|حضر|موجودين|موجودات|غايب|غايبين|غايبات|غائب|غابوا|غاب)\\s+${EX52}\\s+(.+)$`))
+          ||q.match(new RegExp(`^(حضروا|غابوا)\\s+كلهم\\s+${EX52}\\s+(.+)$`));
+        if(exc&&named52.length===1&&exc[2].trim()===named52[0].name){
+          const st=named52[0];
+          const bulkPresent=/^(حاضر|حضروا|حضر|موجود)/.test(exc[1]);
+          const r52=recur52(`${st.name} ${attWord52(st,!bulkPresent)} النهاردة`);
+          if(r52)return r52;
+        }
+        const excNoun=q.match(new RegExp(`^سجل\\s+حضور\\s+(?:الكل|كلهم|الجميع)\\s+${EX52}\\s+(.+)$`));
+        if(excNoun&&named52.length===1&&excNoun[1].trim()===named52[0].name){
+          const st=named52[0];
+          const r52=recur52(`${st.name} ${attWord52(st,false)} النهاردة`);
+          if(r52)return r52;
+        }
+        const nobody=q.match(new RegExp(`^(?:محدش|ما\\s+حضرش\\s+حد|ما\\s+جاش\\s+حد)\\s+(?:(جه|حضر|غاب)\\s+)?${EX52}\\s+(.+)$`));
+        if(nobody&&named52.length===1&&nobody[2].trim()===named52[0].name){
+          const st=named52[0];
+          const r52=recur52(`${st.name} ${attWord52(st,nobody[1]!=='غاب')} النهاردة`);
+          if(r52)return r52;
+        }
+      }
+      // Cross-turn correction: «لا قصدي 200/8» edits the last ask.
+      {
+        const ct=q.match(/^(?:لا\s+)?قصدي\s+(\d+)\s*$/);
+        if(ct){
+          const lastUser=[...(history||[])].reverse()
+            .find((h:any)=>h?.role==='user'&&h?.text)?.text||'';
+          const namedHist=named36(lastUser);
+          if(namedHist.length===1){
+            const st=namedHist[0]; const val52=Number(ct[1]);
+            if(/(دفعت|دفع|سددت|سدد|حولت|حول)\s+\d+/.test(lastUser)){
+              const r52=recur52(`${st.name} دفع${fem36(st)?'ت':''} ${val52}`);
+              if(r52)return r52;
+            }
+            if(/(جابت|جاب|خدت|خد)\s+\d+/.test(lastUser)&&val52>=0&&val52<=100)
+              return gradeCard52(st,val52);
+          }
+        }
+      }
+      // Student-prefix correction: «عمر لا جودي دفعت 300» = Judy.
+      if(named52.length===2){
+        const pc=q.match(/^(.+?)\s+لا\s+(.+?)\s+(?:دفعت|دفع)\s+(\d+)\s*$/);
+        if(pc){
+          const target=named52.find((x:any)=>x.name===pc[2].trim());
+          const first=named52.find((x:any)=>x.name===pc[1].trim());
+          if(target&&first&&target.id!==first.id){
+            const r52=recur52(`${target.name} دفع${fem36(target)?'ت':''} ${pc[3]}`);
+            if(r52)return r52;
+          }
+        }
+        const ac=q.match(/^(.+?)\s+لا\s+(.+?)\s+(حاضرة|حاضر|غايبة|غايب)\s*$/);
+        if(ac){
+          const target=named52.find((x:any)=>x.name===ac[2].trim());
+          const first=named52.find((x:any)=>x.name===ac[1].trim());
+          if(target&&first&&target.id!==first.id){
+            const r52=recur52(`${target.name} ${attWord52(target,/حاضر/.test(ac[3]))} النهاردة`);
+            if(r52)return r52;
+          }
+        }
+      }
+      // Pronoun homework done: واجبها/واجبه خلص.
+      {
+        const ph=q.match(/^(واجبها|واجبه)\s+خلص\s*$/);
+        if(ph){
+          const st=deriveConversationState(history,snapshot,q,
+            (ph[1]==='واجبها'?'f':'m') as any).student;
+          if(!st)return reply52('تقصد مين؟ اكتب الاسم الكامل وأنا أسجلها على طول.');
+          return hwCard52(st,true);
+        }
+      }
+      // Weekday-next lesson: الجمعة الجاية is the NEXT such day
+      // (+7 when today already is that weekday), never today.
+      {
+        const WD52:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+          'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+          'الخميس':4,'الجمعة':5,'السبت':6};
+        const wl=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+يوم\s+(\S+)\s+الجاية\s+(.+)$/);
+        if(wl&&named52.length===1&&wl[1].trim()===named52[0].name
+          &&WD52[wl[2]]!==undefined&&snapshot.today){
+          const base52=new Date(`${snapshot.today}T12:00:00Z`);
+          let delta52=(WD52[wl[2]]-base52.getUTCDay()+7)%7;
+          if(delta52===0)delta52=7;
+          base52.setUTCDate(base52.getUTCDate()+delta52);
+          const iso52=base52.toISOString().slice(0,10);
+          const r52=recur52(`ضيف حصة ل${named52[0].name} ${iso52} الساعة ${wl[3].trim()}`);
+          if(r52)return r52;
+        }
+      }
+      if(named52.length===1&&q.startsWith(named52[0].name)){
+        const st=named52[0]; const rest=q.slice(st.name.length).trim();
+        // قصدي / word grade corrections: last value, never payment.
+        const gc=rest.match(/^(?:جابت|جاب|خدت|خد)\s+\d+\s+(?:لا\s+)?قصدي\s+(\d+)\s*$/);
+        if(gc){
+          const val52=Number(gc[1]);
+          if(val52>=0&&val52<=100)return gradeCard52(st,val52);
+          return reply52(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        const gw=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+(?:${Object.keys(WORD52).join('|')})\\s+لا\\s+(${Object.keys(WORD52).join('|')})\\s*$`));
+        if(gw)return gradeCard52(st,WORD52[gw[1]]);
+        // Negated homework/money statements.
+        if(/^الواجب\s+ما\s+خلصش\s*$/.test(rest)
+          ||/^(?:ما\s+كتبتش|ما\s+كتبش)\s+الواجب\s*$/.test(rest)
+          ||/^الواجب\s+لسه\s+ما\s+اتبعتش\s*$/.test(rest))
+          return hwCard52(st,false);
+        if(/^(?:ما\s+جابتش|ما\s+جابش)\s+(?:الفلوس|فلوس)\s*$/.test(rest))
+          return reply52(`تمام، ما سجلتش دفع لـ ${st.name}. ${payLine36(st)}.`);
+        // Late / left-mid / present-from-start.
+        if(/^(?:جات|جا|جت|وصلت|وصل)\s+على\s+آخر\s+الحصة\s*$/.test(rest)){
+          const r52=recur52(`${st.name} وصل${fem36(st)?'ت':''} متأخر${fem36(st)?'ة':''} النهاردة`);
+          if(r52)return r52;
+        }
+        if(/^(?:خرجت|خرج|مشيت|مشي)\s+في\s+نص\s+الحصة\s*$/.test(rest)
+          ||/^(?:كانت|كان)\s+(?:موجودة|موجود)\s+من\s+الأول\s*$/.test(rest)){
+          const r52=recur52(`${st.name} ${attWord52(st,true)} النهاردة`);
+          if(r52)return r52;
+        }
+        // Homework fresh forms.
+        if(/^(?:بعتت|بعت)\s+الواجب\s*$/.test(rest))
+          return hwCard52(st,true);
+        if(/^الواجب\s+ناقص\s+(?:سؤال|سؤالين|أسئلة|اسئلة|حاجة|جزء)\s*$/.test(rest)
+          ||/^(?:عملت|عمل|حلت|حل)\s+نصه\s+و(?:سابت|ساب)\s+الباقي\s*$/.test(rest))
+          return hwCard52(st,'partial');
+        // Cancel statement by weekday/tomorrow: that day's lesson
+        // only, honest when none — never another lesson instead.
+        const cx=rest.match(/^(?:عايزة|عايز|هتلغي|هيلغي)\s+(?:تلغي|يلغي)\s+حصة\s+(بكرة|بعد\s+بكرة|النهاردة|الأحد|الاحد|الاتنين|الاثنين|الثلاثاء|التلات|الأربعاء|الاربعاء|الأربع|الاربع|الخميس|الجمعة|السبت)\s*$/);
+        if(cx&&snapshot.today){
+          const WD52:Record<string,number>={'الأحد':0,'الاحد':0,'الاتنين':1,'الاثنين':1,
+            'الثلاثاء':2,'التلات':2,'الأربعاء':3,'الاربعاء':3,'الأربع':3,'الاربع':3,
+            'الخميس':4,'الجمعة':5,'السبت':6};
+          const base52=new Date(`${snapshot.today}T12:00:00Z`);
+          if(cx[1]==='بكرة')base52.setUTCDate(base52.getUTCDate()+1);
+          else if(/بعد/.test(cx[1]))base52.setUTCDate(base52.getUTCDate()+2);
+          else if(cx[1]!=='النهاردة'){
+            let delta52=(WD52[cx[1]]-base52.getUTCDay()+7)%7;
+            if(delta52===0)delta52=7;
+            base52.setUTCDate(base52.getUTCDate()+delta52);
+          }
+          const iso52=base52.toISOString().slice(0,10);
+          const le=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+            .filter((l:any)=>l.date===iso52&&l.status!=='cancelled'
+              &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+            .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+          if(!le)return reply52(`مفيش حصة متسجلة لـ ${st.name} في اليوم ده ألغيها — مش هلغي حصة تانية بدلها.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'cancel_lesson',lessonId:le.id,label:'إلغاء حصة'} as any]} as LocalCommandResult;
+        }
+        // Future payment (day before amount): honest, not recorded.
+        const fp=rest.match(/^(?:هتدفع|هيدفع)\s+(بكرة|بعد\s+بكرة)\s+(\d+)\s*$/);
+        if(fp)
+          return reply52(`تمام، ${st.name} هتدفع ${fp[2]} جنيه ${fp[1]} — لسه ما سجلتش حاجة. ${payLine36(st)}.`);
+      }
+    }
+    // ===== Round-51: exclusion attendance («سجل الكل حاضر ما
+    // عدا X»/«كلهم حضروا/غابوا») marked the EXCEPTION with the
+    // bulk value, corrections «دفعت X 300 لا 200» kept 300 /
+    // «جابت 8 لا 9» carded 8 EGP / «حاضرة لا غايبة» asked,
+    // negated statements refused, late/early + homework +
+    // word-fraction/qualitative grades NULL, «أم جودي دفعت»
+    // silent NULL, cancel-today statement false-denied, phone
+    // fact answered the parent NAME. Anchored, before R50.
+    {
+      const recur51=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply51=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest51=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard51=(st:any,val:number)=>{
+        const le=latest51(st);
+        if(!le)return reply51(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,exam:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard51=(st:any,done:any)=>{
+        const le=latest51(st);
+        if(!le)return reply51(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const WORD51:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,'اثنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'عشره':10};
+      const named51=named36(q);
+      // Phone fact: recorded-or-not only, number never in chat.
+      if(/[؟?]/.test(q)&&/(رقم|تليفون|موبايل)/.test(q)){
+        const ans51=localInstantAnswer(q,snapshot,history);
+        if(ans51)return reply51(ans51);
+      }
+      // Exclusion attendance: exception takes the OPPOSITE value.
+      {
+        const exc=q.match(/^(?:سجل\s+)?(?:الكل|كلهم|كل الطالبات|كل الطلاب|الطالبات|الطلاب)\s+(حاضر|حاضرين|حاضرات|حضروا|موجودين|موجودات|غايب|غايبين|غايبات|غائب|غابوا)\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء)\s+(.+)$/);
+        if(exc&&named51.length===1&&exc[2].trim()===named51[0].name){
+          const st=named51[0];
+          const bulkPresent=/^(حاضر|حضروا|موجود)/.test(exc[1]);
+          const word=bulkPresent?(fem36(st)?'غايبة':'غايب'):(fem36(st)?'حاضرة':'حاضر');
+          const r51=recur51(`${st.name} ${word} النهاردة`);
+          if(r51)return r51;
+        }
+      }
+      // Ambiguous parent payer: ask which, never silent/wrong.
+      {
+        const mom=q.match(/^(?:أم|ام)\s+(\S+)\s+(?:دفعت|دفع)\s+\d+\s*$/);
+        if(mom){
+          const same=(snapshot.students||[]).filter((x:any)=>!x.archived
+            &&String(x.name||'').split(/\s+/)[0]===mom[1]);
+          if(same.length>=2)
+            return reply51(`تقصد ${same.map((x:any)=>x.name).join(' ولا ')}؟ قولي الاسم الكامل وأنا أسجل الدفع على طول.`);
+        }
+      }
+      // Pronoun homework: واجبها ما اتعملش / هي نسيت الواجب.
+      {
+        const ph=q.match(/^(واجبها|واجبه)\s+ما\s+اتعملش\s*$/)
+          ||q.match(/^(هي|هو)\s+(?:نسيت|نسي)\s+الواجب\s*$/);
+        if(ph){
+          const fem51=/واجبها|هي/.test(ph[1]);
+          const st=deriveConversationState(history,snapshot,q,fem51?'f':'m' as any).student;
+          if(!st)return reply51('تقصد مين؟ اكتب الاسم الكامل وأنا أسجلها على طول.');
+          return hwCard51(st,false);
+        }
+      }
+      // Verb-first payment correction: last amount wins.
+      {
+        const pc=q.match(/^(?:دفعت|دفع)\s+(.+?)\s+\d+\s+لا\s+(\d+)\s*$/);
+        if(pc&&named51.length===1&&pc[1].trim()===named51[0].name){
+          const st=named51[0];
+          const r51=recur51(`${st.name} دفع${fem36(st)?'ت':''} ${pc[2]}`);
+          if(r51)return r51;
+        }
+      }
+      // Cancel-today statement cards today's lesson.
+      {
+        const cc=q.match(/^حصة\s+(.+?)\s+النهاردة\s+اتلغت\s*$/)
+          ||q.match(/^(.+?)\s+(?:لغت|لغي|كنسلت|كنسل)\s+(?:حصة\s+)?النهاردة\s*$/);
+        if(cc&&named51.length===1&&cc[1].trim()===named51[0].name){
+          const st=named51[0];
+          const le=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+            .filter((l:any)=>l.date===snapshot.today&&l.status!=='cancelled'
+              &&l.status!=='completed'&&(l.group===st.group||l.studentId===st.id))
+            .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)))[0];
+          if(!le)return reply51(`مفيش حصة النهاردة باينة عندي لـ ${st.name} ألغيها — مش هلغي حصة تانية بدلها.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'cancel_lesson',lessonId:le.id,label:'إلغاء حصة'} as any]} as LocalCommandResult;
+        }
+      }
+      if(named51.length===1&&q.startsWith(named51[0].name)){
+        const st=named51[0]; const rest=q.slice(st.name.length).trim();
+        // Grade/attendance corrections: last value wins.
+        const gc=rest.match(/^(?:جابت|جاب|خدت|خد)\s+\d+\s+لا\s+(\d+)\s*$/);
+        if(gc){
+          const val51=Number(gc[1]);
+          if(val51>=0&&val51<=100)return gradeCard51(st,val51);
+          return reply51(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        const ac=rest.match(/^(?:حاضرة|حاضر|غايبة|غايب)\s+لا\s+(حاضرة|حاضر|غايبة|غايب)\s*$/);
+        if(ac){
+          const r51=recur51(`${st.name} ${ac[1]} النهاردة`);
+          if(r51)return r51;
+        }
+        // Negated attendance statement = absent today.
+        if(/^ما\s+(?:دخلتش|دخلش|جاتش|جاش)(?:\s+(?:الحصة|الحصه|الزوم|زووم))?\s*$/.test(rest)){
+          const r51=recur51(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r51)return r51;
+        }
+        // Late / early fresh forms.
+        if(/^(?:دخلت|دخل)\s+بعد\s+ما\s+بدأنا\s*$/.test(rest)
+          ||/^(?:جات|جا|جت|وصلت|وصل)\s+بعد\s+بداية\s+الحصة\s*$/.test(rest)){
+          const r51=recur51(`${st.name} وصل${fem36(st)?'ت':''} متأخر${fem36(st)?'ة':''} النهاردة`);
+          if(r51)return r51;
+        }
+        if(/^(?:جه|جا|جات|جت|وصل|وصلت)\s+بدري\s+النهاردة\s*$/.test(rest)){
+          const r51=recur51(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r51)return r51;
+        }
+        // Homework fresh forms.
+        if(/^(?:عملت|عمل|حلت|حل)\s+الواجب\s+(?:كله\s+)?من\s+غير\s+(?:غلطة|غلطه|ما\s+تغلط|ما\s+يغلط)\s*$/.test(rest)
+          ||/^الواجب\s+(?:معمول|جاهز)\s*$/.test(rest))
+          return hwCard51(st,true);
+        if(/^(?:حلت|حل|عملت|عمل|خلصت|خلص)\s+(?:نص\s+الواجب\s+بس|الواجب\s+نصه|الواجب\s+نصها)\s*$/.test(rest))
+          return hwCard51(st,'partial');
+        // Word-fraction grade: درجتها سبعة من عشرة.
+        const wf=rest.match(new RegExp(`^(?:درجتها|درجته)\\s+(${Object.keys(WORD51).join('|')})\\s+من\\s+(${Object.keys(WORD51).join('|')}|\\d+)\\s*$`));
+        if(wf){
+          const val51=WORD51[wf[1]];
+          const of51=WORD51[wf[2]]!==undefined?WORD51[wf[2]]:Number(wf[2]);
+          if(of51>0&&val51>=0&&val51<=of51)return gradeCard51(st,val51);
+          return reply51(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        // Qualitative grade: ask the number, never invent one.
+        if(/^(?:قفلت|قفل)\s+(?:الامتحان|الإملاء|الاملاء|الواجب)\s*$/.test(rest)
+          ||/^(?:سقطت|سقط|رسبت|رسب|نجحت|نجح)(?:\s+في\s+الامتحان)?\s*$/.test(rest))
+          return reply51(`تمام، بس درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجلها — مش هخمنها من عندي.`);
+      }
+    }
+    // ===== Round-50: «جابت 90%» carded 540 EGP (90% of due),
+    // درجتها 9/10/امتياز NULL, واجبها اتعمل answered lesson
+    // completion, homework/attendance fresh forms NULL/refused,
+    // انستا باي spaced recorded CASH, مرتين 150 و150 recorded
+    // 150, student correction ignored/NULL, facts أعلى/أقل
+    // درجة answered LAST, حضرت كام مرة hijacked. Anchored,
+    // before R49.
+    {
+      const recur50=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply50=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest50=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard50=(st:any,kind:string,val:number)=>{
+        const le=latest50(st);
+        if(!le)return reply50(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard50=(st:any,done:any)=>{
+        const le=latest50(st);
+        if(!le)return reply50(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const PCT50:Record<string,number>={'عشرة':10,'عشرين':20,'تلاتين':30,'ثلاثين':30,
+        'أربعين':40,'اربعين':40,'خمسين':50,'ستين':60,'سبعين':70,'تمانين':80,
+        'ثمانين':80,'تسعين':90,'مية':100,'مائة':100,'ميه':100};
+      const N50='([0-9٠-٩]+(?:\\.[0-9٠-٩]+)?)';
+      const num50=(s:string)=>PCT50[s]!==undefined?PCT50[s]
+        :Number(s.replace(/[٠-٩]/g,(d:string)=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
+      const kind50=(w?:string)=>!w?'exam':/إملاء|املاء/.test(w)?'dictation'
+        :/واجب/.test(w)?'homeworkGrade':'exam';
+      const named50=named36(q);
+      // Facts questions: answer from data, never attendance hijack.
+      if(/[؟?]/.test(q)&&(/أعلى\s+درجة|اعلى\s+درجة|أقل\s+درجة|اقل\s+درجة|حضرت\s+كام\s+مرة|حضر\s+كام\s+مرة|غابت\s+كام\s+مرة|غاب\s+كام\s+مرة|عمرها\s+كام|عمره\s+كام|ولي\s+أمر|ولي\s+امر|آخر\s+مرة\s+غاب|اخر\s+مرة\s+غاب/.test(q))){
+        const ans50=localInstantAnswer(q,snapshot,history);
+        if(ans50)return reply50(ans50);
+      }
+      // Pronoun homework/percent-grade from history.
+      {
+        const phw=q.match(/^(واجبها|واجبه)\s+اتعمل\s*$/);
+        const pg=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+(?:${N50}|(${Object.keys(PCT50).join('|')}))\\s*(?:%|٪|في\\s+المية|في\\s+الميه)\\s*$`));
+        if(phw||pg){
+          const g50=phw?(phw[1]==='واجبها'?'f':'m'):(pg![1]==='هي'?'f':'m');
+          const st=deriveConversationState(history,snapshot,q,g50 as any).student;
+          if(!st)return reply50('تقصد مين؟ اكتب الاسم الكامل وأنا أسجلها على طول.');
+          if(phw)return hwCard50(st,true);
+          const val50=num50(pg![2]||pg![3]);
+          if(Number.isFinite(val50)&&val50>=0&&val50<=100)
+            return gradeCard50(st,'exam',val50);
+          return reply50(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+      }
+      if(named50.length===1&&q.startsWith(named50[0].name)){
+        const st=named50[0]; const rest=q.slice(st.name.length).trim();
+        // Percent grade as said — NEVER a percent of the due.
+        let gm=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد|درجتها|درجته)\\s+(?:${N50}|(${Object.keys(PCT50).join('|')}))\\s*(?:%|٪|في\\s+المية|في\\s+الميه)(?:\\s+في\\s+(الامتحان|الإملاء|الاملاء|الواجب))?\\s*$`));
+        if(gm){
+          const val50=num50(gm[1]||gm[2]);
+          if(Number.isFinite(val50)&&val50>=0&&val50<=100)
+            return gradeCard50(st,kind50(gm[3]),val50);
+          return reply50(`درجة ${st.name} كام بالرقم؟ اللي قلته مش باين صح، قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        gm=rest.match(new RegExp(`^(?:درجتها|درجته)\\s+${N50}\\s*/\\s*${N50}(?:\\s+في\\s+(الامتحان|الإملاء|الاملاء|الواجب))?\\s*$`));
+        if(gm){
+          const val50=num50(gm[1]); const of50=num50(gm[2]);
+          if(Number.isFinite(val50)&&Number.isFinite(of50)&&of50>0&&val50>=0&&val50<=of50)
+            return gradeCard50(st,kind50(gm[3]),val50);
+          return reply50(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        // Qualitative grade: ask the number, never invent one.
+        if(/^(?:جابت|جاب|خدت|خد)\s+(?:امتياز|جيد\s+جدا|جيد\s+جداً|جيد|مقبول|ضعيف)\s*$/.test(rest))
+          return reply50(`تمام، بس درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله — مش هحول التقدير لرقم من عندي.`);
+        // Homework fresh forms.
+        if(/^(?:خلصت|خلص|عملت|عمل|حلت|حل)\s+الواجب\s+كله\s+إلا\s+سؤال\s*$/.test(rest)
+          ||/^(?:ما\s+عملتش|ما\s+عملش|ما\s+حلتش|ما\s+حلش)\s+غير\s+نص\s+الواجب\s*$/.test(rest)
+          ||/^(?:عملت|عمل|حلت|حل)\s+الواجب\s+كله\s+غلط\s*$/.test(rest))
+          return hwCard50(st,'partial');
+        if(/^الواجب\s+خلصان\s*$/.test(rest)
+          ||/^(?:حلت|حل|عملت|عمل|خلصت|خلص)\s+الواجب\s+كله\s+صح\s*$/.test(rest)
+          ||/^(?:سلمت|سلم)\s+الواجب\s*$/.test(rest))
+          return hwCard50(st,true);
+        if(/^(?:ما\s+سلمتش|ما\s+سلمش)\s+الواجب\s*$/.test(rest))
+          return hwCard50(st,false);
+        // Attendance fresh forms; brief join asks, never guesses.
+        if(/^(?:جات|جا|جت)\s+على\s+الوقت\s*$/.test(rest)
+          ||/^(?:وصلت|وصل)\s+بدري\s*$/.test(rest)
+          ||/^(?:كانت|كان)\s+معانا\s+على\s+(?:الزوم|زووم)\s*$/.test(rest)){
+          const r50=recur50(`${st.name} ${fem36(st)?'حاضرة':'حاضر'} النهاردة`);
+          if(r50)return r50;
+        }
+        if(/^(?:ما\s+ظهرتش|ما\s+ظهرش)(?:\s+النهاردة)?\s*$/.test(rest)){
+          const r50=recur50(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r50)return r50;
+        }
+        if(/^(?:دخلت|دخل)\s+(?:الزوم|زووم)\s+و(?:خرجت|خرج)\s+على\s+طول\s*$/.test(rest))
+          return reply50(`${st.name} دخل${fem36(st)?'ت':''} وخرج${fem36(st)?'ت':''} على طول — أعلمها ${fem36(st)?'حاضرة ولا غايبة':'حاضر ولا غايب'}؟ مش هخمنها.`);
+        // Two installments in one breath: the TOTAL cards once.
+        const inst=rest.match(/^(?:دفعت|دفع)\s+(?:على\s+مرتين\s+)?(\d+)\s+و\s*(\d+)\s*$/);
+        if(inst){
+          const a50=Number(inst[1]); const b50=Number(inst[2]);
+          if(a50>0&&b50>0){
+            const merged50=merge36([recur50(`${st.name} دفع${fem36(st)?'ت':''} ${a50+b50}`)],
+              [`الدفعتين ${a50}+${b50}=${a50+b50} جنيه هيتسجلوا مرة واحدة.`]);
+            if(merged50)return merged50;
+          }
+        }
+      }
+      // Student-target corrections win over the first name.
+      if(named50.length===2){
+        const attCorr=q.match(/^(?:سجل|اعمل)\s+(.+?)\s+(حاضرة|حاضر|غايبة|غايب)\s+لا\s+(.+)$/);
+        if(attCorr){
+          const target=named50.find((x:any)=>x.name===attCorr[3].trim());
+          const first=named50.find((x:any)=>x.name===attCorr[1].trim());
+          if(target&&first&&target.id!==first.id){
+            const present50=/حاضر/.test(attCorr[2]);
+            const word50=present50?(fem36(target)?'حاضرة':'حاضر'):(fem36(target)?'غايبة':'غايب');
+            const r50=recur50(`${target.name} ${word50} النهاردة`);
+            if(r50)return r50;
+          }
+        }
+        const addCorr=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+(بكرة|بعد بكرة)\s+الساعة\s+(\S+)\s+لا\s+(.+)$/);
+        if(addCorr){
+          const target=named50.find((x:any)=>x.name===addCorr[4].trim());
+          const first=named50.find((x:any)=>x.name===addCorr[1].trim());
+          if(target&&first&&target.id!==first.id){
+            const r50=recur50(`ضيف حصة ل${target.name} ${addCorr[2]} الساعة ${addCorr[3]}`);
+            if(r50)return r50;
+          }
+        }
+      }
+    }
+    // ===== Round-49: «جابت عشرة على عشرة» carded 10 EGP,
+    // درجتها في الإملاء بالكلام NULL, ما حلتش ولا سؤال refused,
+    // «الكل حاضر ما عدا X» marked X PRESENT (inverted),
+    // «جابت 9 ودفعت 300» carded payment 9, corrections
+    // payer/attendance/add-lesson NULL, مقدم حصتين asked the
+    // count just given, حصة الأربع اللي فاتت marked TODAY,
+    // باقي عليها 100 answered 600, هتدفع بكرة answered due.
+    // Anchored, before R48.
+    {
+      const recur49=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply49=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest49=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard49=(st:any,kind:string,val:number)=>{
+        const le=latest49(st);
+        if(!le)return reply49(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard49=(st:any,done:any)=>{
+        const le=latest49(st);
+        if(!le)return reply49(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const WORD49:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,'اثنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'عشره':10};
+      const W49=Object.keys(WORD49).join('|');
+      const N49='([0-9٠-٩]+(?:\\.[0-9٠-٩]+)?)';
+      const num49=(s:string)=>WORD49[s]!==undefined?WORD49[s]
+        :Number(s.replace(/[٠-٩]/g,(d:string)=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
+      const kind49=(w?:string)=>!w?'exam':/إملاء|املاء/.test(w)?'dictation'
+        :/واجب/.test(w)?'homeworkGrade':'exam';
+      const named49=named36(q);
+      // Facts questions: answer from data, never attendance hijack.
+      if(/[؟?]/.test(q)&&(/متوسط\s+درجات|مجموع\s+درجات|درجاتها\s+عاملة|درجاته\s+عامل|آخر\s+حصة\s+(?:ليها|ليه)|أول\s+حصة\s+(?:ليها|ليه)|بدأت\s+معايا|بدأ\s+معايا|بقالها\s+قد|بقاله\s+قد|ايميل\s+مامت|إيميل\s+مامت/.test(q)
+        ||/^مين\s+(?:غاب|دفع)\s+أكتر/.test(q))){
+        const ans49=localInstantAnswer(q,snapshot,history);
+        if(ans49)return reply49(ans49);
+      }
+      // Exclusion attendance: the named one is the EXCEPTION.
+      {
+        const excPresent=q.match(/^(?:الكل|كل الطالبات|كل الطلاب|الطالبات|الطلاب|كلهم)\s+(?:حاضر|حاضرين|حاضرات|موجودين|موجودات)\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء)\s+(.+)$/)
+          ||q.match(/^(?:حاضرين|حاضرات)\s+كلهم\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء)\s+(.+)$/);
+        const excAbsent=q.match(/^(?:الكل|كل الطالبات|كل الطلاب|الطالبات|الطلاب|كلهم)\s+(?:غايب|غايبين|غايبات|غائب|غائبين)\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء)\s+(.+)$/)
+          ||q.match(/^(?:غايبين|غايبات)\s+كلهم\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء)\s+(.+)$/);
+        const exc=excPresent||excAbsent;
+        if(exc&&named49.length===1&&exc[1].trim()===named49[0].name){
+          const st=named49[0];
+          const word=excPresent?(fem36(st)?'غايبة':'غايب'):(fem36(st)?'حاضرة':'حاضر');
+          const r49=recur49(`${st.name} ${word} النهاردة`);
+          if(r49)return r49;
+        }
+      }
+      // Pronoun homework negation from history.
+      {
+        const ph=q.match(/^(هي|هو)\s+ما\s+(?:عملتش|عملش|حلتش|حلش|خلصتش|خلصش|سلمتش|سلمش)\s+الواجب\s*$/);
+        if(ph){
+          const st=deriveConversationState(history,snapshot,q,ph[1]==='هي'?'f':'m' as any).student;
+          if(!st)return reply49('تقصد مين؟ اكتب الاسم الكامل وأنا أسجلها على طول.');
+          return hwCard49(st,false);
+        }
+      }
+      if(named49.length===1&&q.startsWith(named49[0].name)){
+        const st=named49[0]; const rest=q.slice(st.name.length).trim();
+        // Mixed grade/payment/homework: both halves card.
+        const mix=rest.match(/^((?:جابت|جاب|خدت|خد)\s+.+?|(?:دفعت|دفع)\s+\d+|(?:عملت|عمل)\s+الواجب)\s+و((?:جابت|جاب|خدت|خد)\s+.+|(?:دفعت|دفع)\s+\d+|(?:عملت|عمل)\s+الواجب)$/);
+        if(mix){
+          const merged49=merge36([recur49(`${st.name} ${mix[1]}`),
+            recur49(`${st.name} ${mix[2]}`)]);
+          if(merged49)return merged49;
+        }
+        // Mixed-date payment: today cards, yesterday named partial.
+        const md=rest.match(/^(?:دفعت|دفع)\s+(\d+)\s+امبارح\s+و(?:دفعت|دفع)\s+(\d+)\s+النهاردة\s*$/);
+        if(md){
+          const merged49=merge36([recur49(`${st.name} دفع${fem36(st)?'ت':''} ${md[2]}`)],
+            [`دفعة امبارح (${md[1]} جنيه) ما اتسجلتش من الشات عشان التاريخ — سجلها من المالية بتاريخ امبارح.`]);
+          if(merged49)return merged49;
+        }
+        // Said-remaining vs recorded truth: no card, no contradiction.
+        const rem49=rest.match(/^باقي\s+علي(?:ها|ه)\s+(\d+)\s*$/);
+        if(rem49)
+          return reply49(`إنت قلت باقي عليها ${rem49[1]}، والمتسجل عندي: ${payLine36(st)}. ما سجلتش دفع — لو دفع${fem36(st)?'ت':''} الفرق قولي المبلغ وأنا أجهز الكارت.`);
+        // Future payment promise is not a payment yet.
+        const fut49=rest.match(/^(?:هتدفع|هيدفع)\s+(\d+)\s+(بكرة|بعد بكرة|الأسبوع الجاي|الاسبوع الجاي)\s*$/);
+        if(fut49)
+          return reply49(`تمام، ${st.name} هتدفع ${fut49[1]} جنيه ${fut49[2]} — لسه ما سجلتش حاجة. ${payLine36(st)}.`);
+        // Advance payment: حصتين IS the count; amount+count cards.
+        const count49=(s:string)=>/حصتين/.test(s)?2:/حصة واحدة|حصه واحده/.test(s)?1
+          :Number((s.match(/\d+/)||[])[0])||0;
+        const advBoth=rest.match(/^(?:دفعت|دفع)\s+(?:(\d+)\s+مقدم|مقدم\s+(\d+))\s+عن\s+(حصتين|حصة واحدة|\d+\s*حصص)\s*$/);
+        if(advBoth){
+          const amount49=Number(advBoth[1]||advBoth[2]);
+          const lessons49=count49(advBoth[3]);
+          if(amount49>0&&lessons49>=1&&lessons49<=52)
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+              actions:[{type:'advance_payment',studentId:st.id,amount:amount49,
+                lessons:lessons49,label:'تسجيل دفع مقدم'} as any]} as LocalCommandResult;
+        }
+        const advCount=rest.match(/^(?:دفعت|دفع)\s+مقدم\s+(?:عن\s+)?(حصتين|حصة واحدة|\d+\s*حصص)\s*$/);
+        if(advCount)
+          return reply49(`الدفع المقدم لـ ${st.name} عن ${advCount[1]} — كام المبلغ بالظبط؟ قولي الرقم وأنا أجهز كارت التأكيد، مش هخمنه من سعر الحصة.`);
+        // Homework fresh forms.
+        if(/^ما\s+(?:حلتش|حلش)\s+ولا\s+سؤال\s*$/.test(rest)
+          ||/^(?:نسيت|نسي)\s+الواجب\s+في\s+البيت\s*$/.test(rest))
+          return hwCard49(st,false);
+        if(/^(?:عملت|عمل)\s+الواجب\s+ناقص\s+سؤال\s*$/.test(rest)
+          ||/^(?:عملت|عمل)\s+الواجب\s+بس\s+نص(?:ه|ها)?\s+غلط\s*$/.test(rest))
+          return hwCard49(st,'partial');
+        if(/^الواجب\s+اتعمل\s*$/.test(rest))return hwCard49(st,true);
+        // Zoom no-show = absent today.
+        if(/^ما\s+(?:دخلتش|دخلش)\s+(?:الزوم|الzoom|زووم)\s*$/i.test(rest)){
+          const r49=recur49(`${st.name} ${fem36(st)?'غايبة':'غايب'} النهاردة`);
+          if(r49)return r49;
+        }
+        // على-grades + kind-first/word grades.
+        let gm=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+(?:${N49}|(${W49}))\\s+على\\s+(?:${N49}|(${W49}))(?:\\s+في\\s+(الامتحان|الإملاء|الاملاء|الواجب))?\\s*$`));
+        if(gm){
+          const val49=num49(gm[1]||gm[2]); const of49=num49(gm[3]||gm[4]);
+          if(Number.isFinite(val49)&&Number.isFinite(of49)&&of49>0&&val49>=0&&val49<=of49)
+            return gradeCard49(st,kind49(gm[5]),val49);
+          return reply49(`درجة ${st.name} كام بالرقم؟ اللي قلته مش باين صح، قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        gm=rest.match(new RegExp(`^(?:درجتها|درجته)\\s+في\\s+(الامتحان|الإملاء|الاملاء|الواجب)\\s+(?:${N49}|(${W49}))\\s*$`))
+          ||rest.match(new RegExp(`^في\\s+(الامتحان|الإملاء|الاملاء|الواجب)\\s+(?:جابت|جاب|خدت|خد)\\s+(?:${N49}|(${W49}))\\s*$`));
+        if(gm){
+          const val49=num49(gm[2]||gm[3]);
+          if(Number.isFinite(val49)&&val49>=0&&val49<=100)
+            return gradeCard49(st,kind49(gm[1]),val49);
+          return reply49(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجله من غير ما أخمن.`);
+        }
+        gm=rest.match(new RegExp(`^(امتحانها|امتحانه|إملاءها|إملاءه|املاءها|املاءه)\\s+(?:${N49}|(${W49}))\\s*$`));
+        if(gm){
+          const val49=num49(gm[2]||gm[3]);
+          if(Number.isFinite(val49)&&val49>=0&&val49<=100)
+            return gradeCard49(st,/إملاء|املاء/.test(gm[1])?'dictation':'exam',val49);
+        }
+      }
+      // Corrections + add-lesson + past-weekday attendance.
+      {
+        const payer=q.match(/^(.+?)\s+(?:دفع|دفعت)\s+(\d+)\s+لا\s+قصدي\s+(.+)$/);
+        if(payer&&named49.length===2){
+          const target=named49.find((x:any)=>x.name===payer[3].trim());
+          if(target){
+            const r49=recur49(`${target.name} دفع${fem36(target)?'ت':''} ${payer[2]}`);
+            if(r49)return r49;
+          }
+        }
+        const attCorr=q.match(/^اعمل\s+(.+?)\s+(?:غايبة|غايب|حاضرة|حاضر)\s+لا\s+(غايبة|غايب|حاضرة|حاضر)\s*$/);
+        if(attCorr&&named49.length===1&&attCorr[1].trim()===named49[0].name){
+          const r49=recur49(`${named49[0].name} ${attCorr[2]} النهاردة`);
+          if(r49)return r49;
+        }
+        const addDay=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+(?:بكرة|بعد بكرة)\s+لا\s+(بكرة|بعد بكرة)\s+الساعة\s+(\S+)\s*$/);
+        if(addDay&&named49.length===1&&addDay[1].trim()===named49[0].name){
+          const r49=recur49(`ضيف حصة ل${named49[0].name} ${addDay[2]} الساعة ${addDay[3]}`);
+          if(r49)return r49;
+        }
+        const addTime=q.match(/^(?:حصة|حصه)\s+ل(.+?)\s+(بكرة|بعد بكرة)\s+الساعة\s+\S+\s+لا\s+(\S+)\s*$/);
+        if(addTime&&named49.length===1&&addTime[1].trim()===named49[0].name){
+          const r49=recur49(`ضيف حصة ل${named49[0].name} ${addTime[2]} الساعة ${addTime[3]}`);
+          if(r49)return r49;
+        }
+        const addExtra=q.match(/^(?:حصة إضافية|حصه اضافيه|زود حصة|زود حصه)\s+ل(.+)$/);
+        if(addExtra&&named49.length===1&&addExtra[1].trim().startsWith(named49[0].name+' ')){
+          const r49=recur49(`ضيف حصة ل${named49[0].name} ${addExtra[1].trim().slice(named49[0].name.length).trim()}`);
+          if(r49)return r49;
+        }
+        const pastWd=q.match(/^سجل\s+(.+?)\s+(حاضرة|حاضر|غايبة|غايب)\s+في\s+حصة\s+(الأربع|الأربعاء|الخميس|الجمعة|السبت|الأحد|الاثنين|الاتنين|الثلاثاء|التلات)\s+اللي\s+(?:فاتت|فات)\s*$/);
+        if(pastWd&&named49.length===1&&pastWd[1].trim()===named49[0].name){
+          const st=named49[0];
+          const wd49:Record<string,string>={'الأربع':'الأربعاء','الاتنين':'الاثنين','التلات':'الثلاثاء'};
+          const targetWd=wd49[pastWd[3]]||pastWd[3];
+          const le=[...(snapshot.recentLessons||[]),...(snapshot.upcomingLessons||[])]
+            .filter((l:any)=>l.status!=='cancelled'&&l.date<snapshot.today
+              &&(l.group===st.group||l.studentId===st.id)
+              &&weekdayAr(l.date)===targetWd)
+            .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+          if(!le)return reply49(`مفيش حصة ${targetWd} فاتت باينة عندي لـ ${st.name} أعلم عليها دلوقتي.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'save_lesson_report',lessonId:le.id,
+              attendance:{[st.id]:/غايب/.test(pastWd[2])?'absent':'present'},
+              label:'حفظ تقرير حصة'} as any]} as LocalCommandResult;
+        }
+      }
+    }
+    // ===== Round-48: word/slash/pronoun grades carded PAYMENT
+    // («تسعة من عشرة»=10 EGP, «9/10»=9, «هي جابت 9»=9), homework
+    // ما جابتش/ناقصها wrong/NULL, exclusion attendance marked
+    // TODAY, مشيت قبل ما تخلص COMPLETED the lesson, «لا قصدي
+    // اللي بعدها» cancelled the NEXT, backdated payment carded
+    // today silently. Anchored, before R47.
+    {
+      const recur48=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply48=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest48=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard48=(st:any,kind:string,val:number)=>{
+        const le=latest48(st);
+        if(!le)return reply48(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const hwCard48=(st:any,done:any)=>{
+        const le=latest48(st);
+        if(!le)return reply48(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+      };
+      const WORD48:Record<string,number>={'صفر':0,'واحد':1,'واحدة':1,'اتنين':2,'اثنين':2,
+        'تلاتة':3,'ثلاثة':3,'أربعة':4,'اربعة':4,'خمسة':5,'ستة':6,'ست':6,'سبعة':7,
+        'تمانية':8,'ثمانية':8,'تسعة':9,'عشرة':10,'عشره':10};
+      const W48=Object.keys(WORD48).join('|');
+      const N48='([0-9٠-٩]+(?:\\.[0-9٠-٩]+)?)';
+      const num48=(s:string)=>WORD48[s]!==undefined?WORD48[s]
+        :Number(s.replace(/[٠-٩]/g,(d:string)=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
+      const kind48=(w?:string)=>!w?'exam':/إملاء|املاء/.test(w)?'dictation'
+        :/واجب/.test(w)?'homeworkGrade':'exam';
+      // Pronoun grade/homework from history — never a payment.
+      {
+        const pm=q.match(new RegExp(`^(هي|هو)\\s+(?:جابت|جاب|خدت|خد)\\s+(?:${N48}|(${W48}))(?:\\s+من\\s+(?:${N48}|(${W48})))?\\s*$`));
+        const ph=q.match(/^(هي|هو)\s+(?:عملت|عمل|خلصت|خلص)\s+الواجب\s*$/);
+        if(pm||ph){
+          const g48=(pm||ph)![1]==='هي'?'f':'m';
+          const st=deriveConversationState(history,snapshot,q,g48 as any).student;
+          if(!st)return reply48('تقصد مين؟ اكتب الاسم الكامل وأنا أسجلها على طول.');
+          if(ph)return hwCard48(st,true);
+          const val48=num48(pm![2]||pm![3]);
+          if(Number.isFinite(val48)&&val48>=0&&val48<=100)
+            return gradeCard48(st,'exam',val48);
+          return reply48(`الدرجة دي مش باينة صح عندي لـ ${st.name} — قولي الرقم تاني وأنا أسجله.`);
+        }
+      }
+      const named48=named36(q);
+      // Backdated-payment correction: recordPayment has no date
+      // parameter, so carding today would silently misdate money.
+      // Honest no-card (named partial: backdating needs Finance).
+      if(named48.length===1){
+        const st=named48[0];
+        const bare48=q.replace(/^لا\s+/,'');
+        if(bare48.startsWith(st.name)){
+          const rest48=bare48.slice(st.name.length).trim();
+          const bp=rest48.match(new RegExp(`^(?:دفعت|دفع)\\s+${N48}\\s+(.+)$`));
+          if(bp&&/(امبارح|أول امبارح|اول امبارح).*(مش|بدل)|بتاريخ|يوم\s+\S+\s+مش/.test(bp[2]))
+            return reply48(`فاهم إن ${st.name} دفع${fem36(st)?'ت':''} ${num48(bp[1])} جنيه بتاريخ فات (${bp[2].trim()})، بس تسجيل الدفع من الشات بيتحسب بتاريخ النهاردة ومش هقدر أرجع بيه — سجله من المالية بالتاريخ الصح عشان الفلوس ما تتلخبطش.`);
+        }
+      }
+      if(named48.length===1&&q.startsWith(named48[0].name)){
+        const st=named48[0]; const rest=q.slice(st.name.length).trim();
+        // Exclusion attendance: future lessons AFTER the next.
+        if(/^(?:غايبة|غايب|هتغيب|هيغيب)\s+(?:كل الحصص|الحصص الجاية كلها|حصصها كلها|حصصه كلها|كل حصصها|كل حصصه)\s+(?:ما عدا|ماعدا|إلا|الا|باستثناء)\s+(?:الجاية|اللي جاية|أول واحدة|اول واحدة)\s*$/.test(rest)){
+          const fut48=pool36(st).filter((l:any)=>!lessonStarted33(l,snapshot));
+          const targets48=fut48.slice(1);
+          if(!targets48.length)
+            return reply48(`مفيش حصص جاية بعد الجاية باينة عندي لـ ${st.name} أعلم عليها غياب دلوقتي.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:targets48.map((l:any)=>({type:'save_lesson_report',lessonId:l.id,
+              attendance:{[st.id]:'absent'},label:'حفظ تقرير حصة'} as any))} as LocalCommandResult;
+        }
+        // Left early = attended; never complete the lesson.
+        if(/^(?:خرجت|خرج)\s+بدري\s+من\s+الحصة\s*$/.test(rest)
+          ||/^(?:مشيت|مشي)\s+قبل\s+ما\s+الحصة\s+تخلص\s*$/.test(rest)
+          ||/^(?:كانت موجودة|كان موجود)\s+أول\s+الحصة\s+ومشيت\s*$/.test(rest)){
+          const r48=recur48(`${st.name} حضر${fem36(st)?'ت':''} النهاردة`);
+          if(r48)return r48;
+        }
+        // Homework negation/partial.
+        if(/^ما\s+(?:جابتش|جابش)\s+الواجب\s*$/.test(rest))return hwCard48(st,false);
+        if(/^ما\s+(?:عملتش|عملش)\s+نص\s+الواجب\s*$/.test(rest)
+          ||/^(?:ناقصها|ناقصه)\s+الواجب\s*$/.test(rest)
+          ||/^الواجب\s+ناقص\s*$/.test(rest))return hwCard48(st,'partial');
+        // Ambiguous grade talk: ask the number, never invent.
+        if(/^(?:نقصت|نقص)\s+(?:درجتين|درجة|درجه)\s*$/.test(rest)
+          ||/^(?:جابت|جاب|خدت|خد)\s+الدرجة\s+(?:النهائية|النهائيه|كاملة|كامله)\s*$/.test(rest)
+          ||/^(?:خدت|خد)\s+الدرجة\s+كاملة\s+في\s+(?:الإملاء|الاملاء|الامتحان)\s*$/.test(rest)
+          ||/^غلطت\s+غلطتين(?:\s+في\s+(?:الإملاء|الاملاء|الامتحان))?\s*$/.test(rest))
+          return reply48(`درجة ${st.name} كام بالرقم؟ قولي الرقم وأنا أسجل الدرجة على طول من غير ما أخمن.`);
+        // Word/slash/kind grades.
+        let gm=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+(?:${N48}|(${W48}))\\s*(?:/|من)\\s*(?:${N48}|(${W48}))\\s*$`))
+          ||rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد)\\s+(${W48})(?:\\s+في\\s+(الامتحان|الإملاء|الاملاء|الواجب))?\\s*$`))
+          ||rest.match(new RegExp(`^(?:عملت|عمل)\\s+${N48}\\s+في\\s+(الامتحان|الإملاء|الاملاء|الواجب)\\s*$`))
+          ||rest.match(new RegExp(`^(?:نتيجتها|نتيجته|مجموعها|مجموعه|درجتها|درجته)\\s+(?:${N48}|(${W48}))\\s*$`));
+        if(gm){
+          const valRaw48=gm.slice(1).find((x:any)=>x&&!/امتحان|إملاء|املاء|واجب/.test(x));
+          const kindWord48=gm.slice(1).find((x:any)=>x&&/امتحان|إملاء|املاء|واجب/.test(x));
+          const val48=num48(String(valRaw48));
+          if(Number.isFinite(val48)&&val48>=0&&val48<=100)
+            return gradeCard48(st,kind48(kindWord48),val48);
+          return reply48(`الدرجة دي مش باينة صح عندي لـ ${st.name} — قولي الرقم تاني وأنا أسجله.`);
+        }
+      }
+      // «حصصها كلها ما عدا اللي جاية» cancel variant.
+      {
+        const cm=q.match(/^(?:الغي|ألغي)\s+حصص\s+(.+?)\s+كلها\s+(?:ما عدا|ماعدا|إلا|الا)\s+اللي\s+جاية\s*$/);
+        if(cm&&named48.length===1&&cm[1].trim()===named48[0].name){
+          const r48=recur48(`الغي كل حصص ${named48[0].name} ما عدا الجاية`);
+          if(r48)return r48;
+        }
+        // «الغي الجاية لا قصدي اللي بعدها»: target is pool[1].
+        const lm=q.match(/^(?:الغي|ألغي)\s+حصة\s+(.+?)\s+الجاية\s+لا\s+قصدي\s+اللي\s+بعدها\s*$/);
+        if(lm&&named48.length===1&&lm[1].trim()===named48[0].name){
+          const fut48=pool36(named48[0]).filter((l:any)=>!lessonStarted33(l,snapshot));
+          if(fut48.length<2)
+            return reply48(`مفيش حصة بعد الجاية باينة عندي لـ ${named48[0].name} ألغيها دلوقتي.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'cancel_lesson',lessonId:fut48[1].id,label:'إلغاء حصة'} as any]} as LocalCommandResult;
+        }
+      }
+    }
+    // ===== Round-47: leads جابت درجة / حقائق الطالبة. «جابت 9
+    // من 10» carded a 9-EGP payment, درجتها 9/حط درجة/خدت 8 في
+    // الامتحان NULL. Anchored, before R46.
+    {
+      const reply47=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      const latest47=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+          &&lessonStarted33(l,snapshot))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+      const gradeCard47=(st:any,kind:string,val:number)=>{
+        const le=latest47(st);
+        if(!le)return reply47(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الدرجة — قولي الحصة وأنا أجهز الكارت.`);
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+          actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+            studentId:st.id,[kind]:val,label:'تسجيل درجة'} as any]} as LocalCommandResult;
+      };
+      const kind47=(w?:string)=>!w?'exam':/إملاء|املاء|ديكتيشن/.test(w)?'dictation'
+        :/واجب/.test(w)?'homeworkGrade':'exam';
+      const num47=(s:string)=>Number(s.replace(/[٠-٩]/g,(d:string)=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
+      const NUM47='([0-9٠-٩]+(?:\\.[0-9٠-٩]+)?)';
+      const KIND47='(الامتحان|الاختبار|الإملاء|الاملاء|الواجب)';
+      // Bulk girls/boys same grade.
+      const bulk47=q.match(new RegExp(`^(الطالبات|البنات|الطلاب|الولاد)\\s+(?:جابوا|خدوا|اخدوا)\\s+${NUM47}(?:\\s+من\\s+${NUM47})?\\s*$`));
+      if(bulk47){
+        const g47=/طالبات|بنات/.test(bulk47[1])?'female':'male';
+        const val47=num47(bulk47[2]);
+        if(Number.isFinite(val47)&&val47>=0&&val47<=100){
+          const acts47=(snapshot.students||[])
+            .filter((x:any)=>!x.archived&&x.gender===g47)
+            .map((st:any)=>gradeCard47(st,'exam',val47))
+            .flatMap((r:any)=>r?.actions||[]);
+          if(acts47.length)
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:acts47};
+        }
+      }
+      const named47=named36(q);
+      const lead47=q.match(new RegExp(`^(?:حط|حطي|سجل|سجلي|اكتب)\\s+(?:ل|لى\\s*)?(.+?)\\s+درجة\\s+${NUM47}(?:\\s+في\\s+${KIND47})?\\s*$`));
+      if(lead47&&named47.length===1&&lead47[1].trim()===named47[0].name){
+        const val47=num47(lead47[2]);
+        if(Number.isFinite(val47)&&val47>=0&&val47<=100)
+          return gradeCard47(named47[0],kind47(lead47[3]),val47);
+      }
+      if(named47.length===1&&q.startsWith(named47[0].name)){
+        const st=named47[0]; const rest=q.slice(st.name.length).trim();
+        if(/^(?:هتجيب|هيجيب|هتاخد|هياخد|هتجيب|هتحصل)(?:\s|$)/.test(rest))
+          return reply47(`تمام، ${st.name} لسه ما جاب${fem36(st)?'ت':''}ش الدرجة دي — ما سجلتش حاجة دلوقتي.`);
+        if(/^ما\s+(?:جابتش|جابش|خدتش|خدش)(?:\s|$)/.test(rest))
+          return reply47(`تمام، ما سجلتش درجة لـ ${st.name} — مفيش درجة باينة تتسجل.`);
+        if(/^(?:جابت|جاب|خدت|خد|اخدت|اخد)\s+(?:درجة\s+)?كام\s*[؟?]?\s*$/.test(rest)
+          ||/^(?:درجتها|درجته)\s+(?:ايه|كام)\s*[؟?]?\s*$/.test(rest)){
+          const ans47=localInstantAnswer(q,snapshot,history);
+          if(ans47)return reply47(ans47);
+        }
+        let m47=rest.match(new RegExp(`^(?:جابت|جاب|خدت|خد|اخدت|اخد)\\s+(?:في\\s+${KIND47}\\s+)?${NUM47}(?:\\s+من\\s+${NUM47})?(?:\\s+في\\s+${KIND47})?\\s*$`))
+          ||rest.match(new RegExp(`^(?:درجتها|درجته|درجة\\s+${KIND47})\\s+${NUM47}(?:\\s+من\\s+${NUM47})?\\s*$`));
+        if(m47){
+          const kindWord=m47[1]&&/امتحان|اختبار|إملاء|املاء|واجب/.test(m47[1])?m47[1]
+            :(m47[4]&&/امتحان|اختبار|إملاء|املاء|واجب/.test(m47[4])?m47[4]:undefined);
+          const valRaw=m47[2]&&/^[0-9٠-٩]/.test(m47[2])?m47[2]:m47[1];
+          const val47=num47(String(valRaw));
+          const of47=m47[3]?num47(m47[3]):undefined;
+          if(Number.isFinite(val47)&&val47>=0&&val47<=100
+            &&(of47===undefined||(of47>0&&val47<=of47)))
+            return gradeCard47(st,kind47(kindWord),val47);
+          return reply47(`الدرجة دي مش باينة صح عندي لـ ${st.name} — قولي الرقم تاني وأنا أسجله.`);
+        }
+      }
+    }
+    // ===== Round-46: leads طالبة جديدة / عملت الواجب / بتاخد
+    // أيام ايه. Declarative new-student NULL, ضيفلي…سارة في
+    // مجموعة lost the name, هضيف…بكرة glued بكرة to the name,
+    // ضيف…؟ lost it, اعمل مجموعة لطالبة جديدة NULL; عملت/
+    // ما عملتش/نص الواجب NULL or negation-refused. Anchored,
+    // before R45.
+    {
+      const recur46=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const reply46=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      // ---- طالبة جديدة ----
+      {
+        const future46=/^(?:هضيف|هاضيف|هسجل|هدخل)\s/.test(q)
+          ||/(?:هتيجي|هييجي|هتيجى).*(?:الأسبوع الجاي|الاسبوع الجاي|بكرة|بكره)/.test(q);
+        const decl=q.match(/^(?:في|عندي|عندنا)?\s*(?:طالبة|طالبه|طالب)\s+(?:جديدة|جديده|جديد)(?:\s+(?:هتيجي|هييجي)(?:\s+\S+){0,4}?)?\s+(?:اسمها|اسمه)\s+(.+)$/)
+          ||q.match(/^(?:ضيفلي|ضيف|أضيف|اضيف|سجل|هضيف|هاضيف|هسجل)\s+(?:طالبة|طالبه|طالب)\s+(?:جديدة|جديده|جديد)\s+(?:اسمها|اسمه)\s+(.+?)[؟?]?\s*$/)
+          ||q.match(/^(?:ضيفلي|ضيف|أضيف|اضيف)\s+(?:طالبة|طالبه|طالب)\s+(?:جديدة|جديده|جديد)\s+(.+?)\s+(?:في مجموعة|في مجموعه|لمجموعة|لمجموعه|لجروب)\s+(.+)$/);
+        const tailNew=q.match(/^(.+?)\s+(?:طالبة|طالبه|طالب)\s+(?:جديدة|جديده|جديد)(?:\s+(?:في مجموعة|في مجموعه|لمجموعة|لمجموعه|لجروب)\s+(.+))?\s*$/);
+        const groupForNew=q.match(/^(?:اعمل|ضيف|أضيف|اضيف|انشئ|أنشئ)\s+(?:مجموعة|مجموعه|جروب)\s+ل(?:طالبة|طالبه|طالب)\s+(?:جديدة|جديده|جديد)?\s*(?:اسمها|اسمه)\s+(.+)$/);
+        if(groupForNew&&!future46){
+          const restG=groupForNew[1].trim();
+          const nameG=restG.replace(/\s+يوم\s+.*$/,'').replace(/\s+الساعة\s+.*$/,'').trim();
+          if(isPlausibleName(nameG)){
+            const wc46=parseWeekdayClock(q);
+            if(wc46.weekday===undefined||!wc46.time)
+              return reply46(`أعمل مجموعة ${nameG} يوم إيه والساعة كام؟ قولي اليوم والميعاد وأنا أجهز الكارت.`);
+            const dupG=(snapshot.groups||[]).some((g:any)=>!g.archived&&norm(g.name)===norm(nameG));
+            if(dupG)return reply46(`في مجموعة اسمها ${nameG} أصلًا، فمش هعمل واحدة تانية بنفس الاسم.`);
+            const price46=q.match(/(?:سعر\s+(?:الحصة|الحصه|المجموعة|المجموعه)|سعرها)\s*(\d{1,6})/);
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+              actions:[{type:'add_group',name:nameG,days:[wc46.weekday],time:wc46.time,...(price46?{price:Number(price46[1])}:{}),label:'إضافة مجموعة'} as any]};
+          }
+        }
+        if(decl||tailNew){
+          let name=(decl?decl[1]:tailNew![1]).trim();
+          const groupTail=decl&&decl[2]?decl[2].trim():(tailNew&&tailNew[2]?tailNew[2].trim():'');
+          name=name.replace(/\s+(?:في مجموعة|في مجموعه|لمجموعة|لمجموعه|لجروب)\s+.*$/,'')
+            .replace(/\s+(?:في\s+)?(?:الصف\s+)?(?:الأول|الاول|الأولى|اولى|الثاني|التانية|تانية|الثالث|التالتة|تالتة|الرابع|رابعة|الخامس|خامسة|السادس|سادسة|\d{1,2})\s+(?:ثانوي|إعدادي|اعدادي|ابتدائي)(?:\s+.*)?$/,'')
+            .replace(/\s+(?:في\s+)?(?:سنة|سنه)\s+\S+.*$/,'')
+            .replace(/\s+رقم(?:ها|ه)?\s+.*$/,'')
+            .replace(/\s+(?:بكرة|بكره|الأسبوع الجاي|الاسبوع الجاي)\s*$/,'')
+            .replace(/[؟?.،,]+$/,'').trim();
+          if(isPlausibleName(name)&&!garbageStudentName(name,snapshot)){
+            if(future46)
+              return reply46(`تمام، ${name} لسه ما اتضافتش — دي حاجة جاية، ما عملتش كارت دلوقتي. قولي وقت ما تيجي وأنا أضيفها.`);
+            const existing=(snapshot.students||[]).find((x:any)=>
+              [x.name,x.nameEn].some((n:any)=>n&&norm(String(n))===norm(name)));
+            if(existing&&!existing.archived)
+              return reply46(`${existing.name} موجودة أصلًا عندي${existing.group?` في مجموعة ${existing.group}`:''}، فمش هضيفها تاني.`);
+            if(existing&&existing.archived)
+              return reply46(`${existing.name} موجودة عندي بس مؤرشفة — لو رجعت قولي «رجع ${existing.name}» وأنا أفك الأرشفة بدل ما أعمل واحدة جديدة.`);
+            const gr46=groupTail?resolveGroupRef(groupTail,snapshot,groupTail)
+              :resolveGroupRef('',snapshot,q.replace(name,''));
+            const grade46=extractGrade(q); const phone46=extractPhone(q);
+            const slots46:any={name,groupId:gr46?.id,groupName:gr46?.name,
+              grade:grade46,parentPhone:phone46};
+            if(!gr46)
+              return {kind:'clarify',
+                pending:{kind:'add_student',slots:{...slots46,originalQuestion:scrubPortalUrls(scrubPhones(q))},missing:['group']},
+                reply:`أضيف ${name} لجروب مين؟`} as LocalCommandResult;
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+              actions:[{type:'add_student',name,groupId:gr46.id,grade:grade46,parentPhone:phone46,label:'إضافة طالب'} as any]};
+          }
+        }
+      }
+      // ---- عملت الواجب ----
+      {
+        const latest46=(st:any)=>[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+          .filter((l:any)=>l.status!=='cancelled'&&(l.group===st.group||l.studentId===st.id)
+            &&lessonStarted33(l,snapshot))
+          .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+        const hwCard46=(st:any,done:any)=>{
+          const le=latest46(st);
+          if(!le)return reply46(`مفيش حصة بدأت أو فاتت باينة عندي لـ ${st.name} أسجل عليها الواجب — قولي الحصة وأنا أجهز الكارت.`);
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'app_command',op:'update_lesson_grades',lessonId:le.id,
+              studentId:st.id,homeworkDone:done,label:'تسجيل الواجب'} as any]} as LocalCommandResult;
+        };
+        if(/^مين\s+(?:اللي\s+)?(?:ما\s+)?(?:عملش|عملت|عمل|خلص|حلت|حل)\s+الواجب\s*[؟?]?\s*$/.test(q)){
+          const ans46=localInstantAnswer(q,snapshot,history);
+          if(ans46)return reply46(ans46);
+        }
+        const bulkHw=q.match(/^(الطالبات|البنات|الطلاب|الولاد|الكل)\s+(عملوا|خلصوا|حلوا|ما عملوش|معملوش)\s+الواجب\s*$/);
+        if(bulkHw){
+          const g46=/طالبات|بنات/.test(bulkHw[1])?'female':/طلاب|ولاد/.test(bulkHw[1])?'male':null;
+          const done46=!/ما|معملوش/.test(bulkHw[2]);
+          const acts46=(snapshot.students||[])
+            .filter((x:any)=>!x.archived&&(!g46||x.gender===g46))
+            .map((st:any)=>hwCard46(st,done46))
+            .flatMap((r:any)=>r?.actions||[]);
+          if(acts46.length)
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:acts46};
+          return reply46('مفيش حصص بدأت باينة عندي أسجل عليها الواجب دلوقتي.');
+        }
+        const named46=named36(q);
+        if(named46.length===1&&q.startsWith(named46[0].name)){
+          const st=named46[0]; const rest=q.slice(st.name.length).trim();
+          if(/^(?:هتعمل|هيعمل|هتحل|هيحل|هتخلص|هيخلص|هتسلم|هيسلم)\s+الواجب(?:\s|$)/.test(rest))
+            return reply46(`تمام، ${st.name} لسه ما عمل${fem36(st)?'ت':''}ش الواجب — ما سجلتش حاجة دلوقتي.`);
+          const attTail=rest.match(/^(.*?)\s+و(?:كانت موجودة|كان موجود|حضرت|حضر|كانت غايبة|كان غايب|غابت|غاب)\s+النهاردة\s*$/);
+          const core46=attTail?attTail[1].trim():rest;
+          let done46:any=null;
+          if(/^(?:عملت|عمل|خلصت|خلص|حلت|حل|سلمت|سلم|جابت|جاب|كتبت|كتب)\s+الواجب(?:\s+كله|\s+كامل)?(?:\s+(?:النهاردة|النهارده|امبارح))?\s*$/.test(core46))done46=true;
+          else if(/^(?:ما|لسه ما|لسا ما)\s+(?:عملتش|عملش|حلتش|حلش|خلصتش|خلصش|سلمتش|سلمش)\s+الواجب(?:\s+(?:النهاردة|النهارده|امبارح))?\s*$/.test(core46)
+            ||/^(?:نسيت|نسي)\s+الواجب(?:\s+(?:النهاردة|النهارده|امبارح))?\s*$/.test(core46))done46=false;
+          else if(/^(?:عملت|عمل|خلصت|خلص|حلت|حل)\s+(?:نص|جزء من|شوية من|شويه من)\s+الواجب\s*$/.test(core46))done46='partial';
+          if(done46!==null){
+            const hwR=hwCard46(st,done46);
+            if(attTail&&(hwR as any)?.actions?.length){
+              const absent46=/غايب|غابت|غاب/.test(attTail[0]);
+              const attR=recur46(`${st.name} ${absent46?'غاب':'حضر'}${fem36(st)?'ت':''} النهاردة`);
+              const merged46=merge36([hwR,attR]);
+              if(merged46)return merged46;
+            }
+            return hwR;
+          }
+        }
+      }
+    }
+    // ===== Round-45: excused-absence reasons/late/left-early
+    // NULL, رجعت بعد غياب marked ABSENT, return synonyms NULL
+    // (archived+active), سددت جزء recorded FULL, عليها 200 بس
+    // NULL, phone/grade/move synonyms NULL. Before R44; anchored.
+    {
+      const recur45=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const named45=named36(q);
+      const att45=(st:any,kind:string)=>recur45(kind==='absent'
+        ?`${st.name} غاب${fem36(st)?'ت':''} النهاردة`
+        :kind==='late'?`${st.name} اتأخرت النهاردة`
+        :`${st.name} حضر${fem36(st)?'ت':''} النهاردة`);
+      const reply45=(reply:string)=>({kind:'actions',actions:[],reply} as LocalCommandResult);
+      // Return of an ARCHIVED student (named36 excludes them).
+      {
+        const arch45=(snapshot.students||[]).filter((x:any)=>x.archived
+          &&[x.name,x.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2
+            &&q.startsWith(String(n))));
+        if(arch45.length===1){
+          const st=arch45[0];
+          const rest=q.slice(st.name.length).trim();
+          if(/^(?:هترجع|هيرجع|هتعود|هيعود)(?:\s|$)/.test(rest))
+            return reply45(`${st.name} لسه ما رجع${fem36(st)?'ت':''}ش — دي حاجة جاية، ما فكيتش الأرشفة دلوقتي.`);
+          if(/^ما\s+(?:رجعتش|رجعش|عادتش|عادش)(?:\s|$)/.test(rest))
+            return reply45(`تمام، ${st.name} لسه مؤرشف${fem36(st)?'ة':''} — ما عملتش حاجة.`);
+          if(/^(?:رجعت الدرس|رجع الدرس|رجعت تاني|رجع تاني|عادت للدرس|عاد للدرس|استأنفت الدروس|استأنف الدروس|كملت معايا تاني|كمل معايا تاني)\s*$/.test(rest)){
+            const r=recur45(`رجع ${st.name} تاني`);
+            if(r)return r;
+          }
+        }
+      }
+      if(named45.length===1&&q.startsWith(named45[0].name)){
+        const st=named45[0]; const f=fem36(st);
+        const rest=q.slice(st.name.length).trim();
+        const isQ=/[؟?]\s*$/.test(rest);
+        // Future/negated absence reasons never card today.
+        if(/^(?:هتسافر|هيسافر|مش تعبانة|مش تعبان|ما عندهاش عذر|ما عندوش عذر)(?:\s|$)/.test(rest))
+          return reply45(`تمام، ما علمتش على ${st.name} حاجة النهاردة.`);
+        if(isQ&&/^(?:تعبانة|تعبان|مسافرة|مسافر|عندها عذر|عنده عذر)/.test(rest)){
+          const les45=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+            .find((l:any)=>l.date===snapshot.today&&(l.group===st.group||l.studentId===st.id)
+              &&l.existingAttendance?.[st.id]);
+          const attQ=les45?.existingAttendance?.[st.id];
+          return reply45(attQ
+            ?`${st.name} حضور${f?'ها':'ه'} متسجل النهاردة: ${attQ==='late'?'متأخر':attQ==='absent'?'غائب':'حاضر'} — سبب الغياب نفسه مش متسجل عندي.`
+            :`مش متسجل حضور ولا غياب لـ ${st.name} النهاردة لحد دلوقتي، وسبب زي التعب مش باين عندي من البيانات.`);
+        }
+        if(!isQ){
+          if(/^(?:عندها عذر|عنده عذر|عندها ظرف|عنده ظرف|حصلها ظرف|حصله ظرف|تعبانة|تعبان|مسافرة|مسافر|في المستشفى|عندها امتحان|عنده امتحان|مش هتقدر تيجي|مش هيقدر ييجي|مش هتعرف تيجي|مش هيعرف ييجي)(?:\s+(?:النهاردة|النهارده))?\s*$/.test(rest)){
+            const r=att45(st,'absent'); if(r)return r;
+          }
+          if(/^(?:وصلت متأخر|وصلت متأخرة|وصل متأخر|وصل متأخرة|اتأخر)(?:\s+(?:النهاردة|النهارده))?\s*$/.test(rest)){
+            const r=att45(st,'late'); if(r)return r;
+          }
+          if(/^(?:سابت الحصة بدري|ساب الحصة بدري|دخلت وخرجت|دخل وخرج|مشيت قبل ما نخلص|مشي قبل ما نخلص|رجعت بعد غياب|رجع بعد غياب|حضرت النهاردة بعد غياب|حضر النهاردة بعد غياب|رجعت النهاردة|رجع النهاردة)(?:\s+(?:النهاردة|النهارده))?\s*$/.test(rest)){
+            const r=att45(st,'present'); if(r)return r;
+          }
+          // Active return: already live, never an unarchive card.
+          if(/^(?:رجعت الدرس|رجع الدرس|رجعت تاني|رجع تاني|عادت للدرس|عاد للدرس|استأنفت الدروس|استأنف الدروس|كملت معايا تاني|كمل معايا تاني)\s*$/.test(rest))
+            return reply45(`${st.name} أصلًا نشط${f?'ة':''} عندي ومش مؤرشف${f?'ة':''} — ما فيش حاجة أفكها.`);
+          if(/^(?:هترجع|هيرجع)(?:\s|$)/.test(rest))
+            return reply45(`${st.name} هترجع قريب — لسه ما حصلش، ما عملتش حاجة دلوقتي.`);
+          // Partial payment, no amount: ask, NEVER full 600.
+          if(/^(?:دفعت|دفع|سددت|سدد|حولت|حول)\s+جزء(?:\s+(?:من الفلوس|من اللي عليها|من اللي عليه|من حسابها|من حسابه|من المستحق))?\s*$/.test(rest))
+            return reply45(`${st.name} دفع${f?'ت':''} جزء — كام المبلغ بالظبط؟ قولي الرقم وأنا أجهز كارت الدفع، مش هسجل اللي علي${f?'ها':'ه'} كله.`);
+          // عليها 200 بس: said amount vs recorded truth.
+          const said45=rest.match(/^(?:عليها|عليه|باقي)\s+(\d{1,7})\s+بس(?:\s+من\s+\d{1,7})?\s*$/);
+          if(said45)
+            return reply45(`إنت قلت باقي ${said45[1]} بس، والمتسجل عندي: ${payLine36(st)}. ما سجلتش دفع — لو دفع${f?'ت':''} الفرق قولي المبلغ وأنا أجهز الكارت.`);
+          // Phone synonyms.
+          const phone45=rest.match(/^(?:رقمها الجديد|رقمه الجديد)\s+(\d{7,15})\s*$/);
+          if(phone45){
+            const r=recur45(`غير رقم ولي أمر ${st.name} ل ${phone45[1]}`);
+            if(r)return r;
+          }
+          // Grade synonyms.
+          const grade45=rest.match(/^(?:طلعت|طلع|دخلت|دخل)\s+(سنة\s+\S+|أولى\s+\S+|تانية\s+\S+|تالتة\s+\S+)\s*$/);
+          if(grade45){
+            const r=recur45(`${st.name} بق${f?'ت':''} في ${grade45[1]}`);
+            if(r)return r;
+          }
+        }
+      }
+      // حدث رقم X <num> / حول|انقل X على مجموعة Y / ودي X مجموعة Y.
+      {
+        const upd=q.match(/^حدث رقم\s+(.+?)\s+(\d{7,15})\s*$/);
+        if(upd&&named36(upd[1]).length===1){
+          const r=recur45(`غير رقم ولي أمر ${named36(upd[1])[0].name} ل ${upd[2]}`);
+          if(r)return r;
+        }
+        const mv=q.match(/^(?:حول|انقل)\s+(.+?)\s+على مجموعة\s+(.+?)\s*$/) 
+          ||q.match(/^ودي\s+(.+?)\s+مجموعة\s+(.+?)\s*$/);
+        if(mv&&named36(mv[1]).length===1){
+          const r=recur45(`انقل ${named36(mv[1])[0].name} لمجموعة ${mv[2].trim()}`);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-44: «لسه مديونة/باقي عليها» synonyms NULL /
+    // negation-refused, مين مديون/الطالبات مديونين NULL, لسه
+    // عليها+غايبة dropped the due note; payment exclusion
+    // من غير/بدون/عدا/سوى/غير NULL; انقطعت عن الحضور marked
+    // her PRESENT, سابت الدرس/بطلت دروس NULL, مش هتكمل refused,
+    // خلاص مش جاية تاني/اعتذرت عن الاستمرار only today-absent,
+    // وصلت الحصة النهاردة NULL. Before R43; anchored.
+    {
+      const recur44=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const named44=named36(q);
+      const att44=(st:any,kind:string)=>recur44(kind==='absent'
+        ?`${st.name} غاب${fem36(st)?'ت':''} النهاردة`
+        :`${st.name} حضر${fem36(st)?'ت':''} النهاردة`);
+      const BULK44='(كل الطالبات|كل الطلاب|الطالبات|الطلاب|كل البنات|كل الولاد|العيال كلهم|البنات|الولاد|الكل)';
+      const gender44=(head:string)=>/طالبات|بنات/.test(head)?'female'
+        :/طلاب|ولاد/.test(head)?'male':null;
+      const dueList44=(g:string|null)=>{
+        const due=(snapshot.students||[]).filter((x:any)=>!x.archived&&(!g||x.gender===g))
+          .map((x:any)=>({x,rem:payTruth36(x).rem})).filter((d:any)=>d.rem>0);
+        return {kind:'actions',actions:[],reply:due.length
+          ?`اللي لسه عليهم مستحق: ${due.map((d:any)=>`${d.x.name} (${d.rem} جنيه)`).join('، ')}.`
+          :'مفيش حد باين عليه مستحق دلوقتي.'} as LocalCommandResult;
+      };
+      if(/^مين\s+(?:لسه\s+)?(?:مديون|مديونة|باقي\s+علي(?:ه|ها)(?:\s+فلوس)?)\s*[؟?]?\s*$/.test(q))
+        return dueList44(null);
+      const bulkDebt=q.match(new RegExp(`^${BULK44}\\s+(?:لسه\\s+)?(?:مديونين|مديونات|مديونون)\\s*[؟?]?\\s*$`));
+      if(bulkDebt)return dueList44(gender44(bulkDebt[1]));
+      // Named/pronoun still-owes synonyms (+ attendance),
+      // quit synonyms, وصلت.
+      {
+        const pron=q.match(/^(هي|هو)\s+(.+)$/);
+        const lisa=q.match(/^لسه\s+(.+?)\s+علي(?:ها|ه)(?:\s+فلوس)?\s*[؟?]?\s*$/);
+        const st=pron?deriveConversationState(history,snapshot,q,pron[1]==='هي'?'f':'m').student
+          :lisa?(named36(lisa[1]).length===1?named36(lisa[1])[0]:null)
+          :named44.length===1&&q.startsWith(named44[0].name)?named44[0]:null;
+        const rest=st?(pron?pron[2]:lisa?'لسه عليها':q.slice(st.name.length).trim()):null;
+        if(st&&rest){
+          const OWES44='(?:لسه\\s+(?:مديونة|مديون|علي(?:ها|ه)(?:\\s+فلوس|\\s+كام|\\s+\\d+)?)|(?:مديونة|مديون)(?:\\s+بكام)?|باقي\\s+علي(?:ها|ه)(?:\\s+فلوس|\\s+كام)?|علي(?:ها|ه)\\s+(?:باقي|ديون|فلوس\\s+لسه|\\d+\\s+لسه)|(?:لسه\\s+)?ما\\s+(?:خلصتش|خلصش)\\s+اللي\\s+علي(?:ها|ه)|لسه\\s+ما\\s+(?:دفعتش|دفعش))';
+          const owes=new RegExp(OWES44).test(rest);
+          const present=/(?:كانت\s+)?موجودة|(?:كان\s+)?موجود|حضرت|حضر/.test(rest);
+          const absent=/كانت\s+غايبة|كان\s+غايب|غابت|غاب/.test(rest);
+          if(owes&&(present||absent)){
+            const r=att44(st,absent&&!present?'absent':'present');
+            if((r as any)?.actions?.length){
+              const merged=merge36([r],[payLine36(st)+'.']);
+              if(merged)return merged;
+            }
+            return {kind:'actions',actions:[],reply:payLine36(st)+'.'};
+          }
+          if(new RegExp(`^${OWES44}\\s*[؟?]?\\s*$`).test(rest))
+            return {kind:'actions',actions:[],reply:payLine36(st)+'.'};
+          // Quit synonyms: archive card, never today-absent.
+          if(/^(?:هتنقطع|هينقطع|هتسيب|هيسيب|هتترك|هيترك)(?:\s|$)/.test(rest))
+            return {kind:'actions',actions:[],reply:`${st.name} لسه ما بطلتش — دي حاجة جاية، ما أرشفتهاش دلوقتي. قولي وقت ما تبطل فعلًا وأنا أجهز كارت الأرشفة.`};
+          if(/^ما\s+(?:انقطعتش|انقطعش|سابتش|سابش)(?:\s|$)/.test(rest))
+            return {kind:'actions',actions:[],reply:`تمام، ${st.name} لسه بتيجي — ما عملتش حاجة.`};
+          const quit44=rest.match(/^(?:انقطعت عن الحضور|انقطع عن الحضور|انقطعت|انقطع|سابت الدرس|ساب الدرس|سابت الدروس|ساب الدروس|سابت الحصص|ساب الحصص|مش هتكمل|مش هيكمل|خلاص مش جاية تاني|خلاص مش جاي تاني|اعتذرت عن الاستمرار|اعتذر عن الاستمرار|بطلت دروس|بطل دروس|بطلت حصص|بطل حصص)(?:\s+(من\s+.+|النهاردة|امبارح))?\s*$/);
+          if(quit44){
+            const when=(quit44[1]||'').trim();
+            if(/الجاي|الجاية|بكرة/.test(when))
+              return {kind:'actions',actions:[],reply:`${st.name} هتبطل ${when} — لسه ما حصلش، ما أرشفتهاش دلوقتي.`};
+            const r=recur44(`أرشف ${st.name}`);
+            if((r as any)?.actions?.length){
+              const merged=merge36([r],[when
+                ?`${st.name} بطل${fem36(st)?'ت':''} ${when} — الأرشفة بتتنفذ من دلوقتي والتاريخ ده باين ليك للمراجعة.`
+                :`${st.name} بطل${fem36(st)?'ت':''} — راجع كارت الأرشفة.`]);
+              if(merged)return merged;
+            }
+            if(r)return r;
+          }
+          if(/^وصلت(?:\s+الحصة)?\s+(?:النهاردة|النهارده)\s*$/.test(rest)
+            ||/^وصل(?:\s+الحصة)?\s+(?:النهاردة|النهارده)\s*$/.test(rest)){
+            const r=att44(st,'present');
+            if(r)return r;
+          }
+        }
+      }
+      // Bulk payment + exclusion synonyms (من غير/بدون/عدا/
+      // سوى/غير): excluded never paid.
+      {
+        const m=q.match(new RegExp(
+          `^${BULK44}(?:\\s+كلهم|\\s+كلها)?\\s+(?:خلصوا|سددوا)\\s+اللي عليهم\\s+(?:من غير|بدون|عدا|سوى|غير)\\s+(.+?)\\s*$`));
+        if(m){
+          const excluded=named36(m[2].trim());
+          if(!excluded.length)
+            return {kind:'actions',actions:[],reply:`مش متأكد مين المستثنى بالظبط من «${m[2].trim()}» — اكتب الاسم الكامل وأنا أنفذ على الباقي بس.`};
+          const g=gender44(m[1]);
+          const exIds=new Set(excluded.map((x:any)=>x.id));
+          const targets=(snapshot.students||[])
+            .filter((x:any)=>!x.archived&&(!g||x.gender===g)&&!exIds.has(x.id));
+          if(!targets.length)
+            return {kind:'actions',actions:[],reply:'مفيش حد يتنفذ عليه بعد الاستثناء — ومش هنفذ على المستثنى.'};
+          const results:any[]=[];
+          for(const st of targets){
+            const r=recur44(`${st.name} دفع${fem36(st)?'ت':''} اللي علي${fem36(st)?'ها':'ه'} كله`);
+            if((r as any)?.actions?.length)results.push(r);
+          }
+          if(!results.length)
+            return {kind:'actions',actions:[],reply:'مفيش مستحق باين على الباقي أسجل عليه الدفع.'};
+          const merged=merge36(results,[]);
+          if(merged)return merged;
+        }
+      }
+    }
+    // ===== Round-43: leads «لسه عليها»+«موجودة», «الطالبات
+    // استثناء», «بطلت»+تاريخ. لسه عليها (فلوس/600/؟/كام) and
+    // combined with كانت موجودة NULL, لسه ما دفعتش+موجودة hit
+    // the negation refusal, مين لسه عليها/الطالبات لسه عليهم
+    // NULL — a still-owes statement is truth from data, NEVER
+    // a payment card. Bulk الطالبات حضروا/خلصوا ما عدا X
+    // marked the EXCLUDED one / dropped payment / refused on
+    // her future lesson. بطلت تيجي من <date> NULL (plain بطلت
+    // تيجي was R42); future هتبطل/negation never archive now.
+    // Before R42; anchored.
+    {
+      const recur43=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const named43=named36(q);
+      const att43=(st:any,kind:string)=>recur43(kind==='absent'
+        ?`${st.name} غاب${fem36(st)?'ت':''} النهاردة`
+        :`${st.name} حضر${fem36(st)?'ت':''} النهاردة`);
+      const payFull43=(st:any)=>recur43(
+        `${st.name} دفع${fem36(st)?'ت':''} اللي علي${fem36(st)?'ها':'ه'} كله`);
+      const BULK43='(كل الطالبات|كل الطلاب|الطالبات|الطلاب|كل البنات|كل الولاد|العيال كلهم|البنات|الولاد|الكل)';
+      const gender43=(head:string)=>/طالبات|بنات/.test(head)?'female'
+        :/ولاد/.test(head)?'male':null;
+      const dueList43=(g:string|null)=>{
+        const due=(snapshot.students||[]).filter((x:any)=>!x.archived&&(!g||x.gender===g))
+          .map((x:any)=>({x,rem:payTruth36(x).rem})).filter((d:any)=>d.rem>0);
+        return {kind:'actions',actions:[],reply:due.length
+          ?`اللي لسه عليهم مستحق: ${due.map((d:any)=>`${d.x.name} (${d.rem} جنيه)`).join('، ')}.`
+          :'مفيش حد باين عليه مستحق دلوقتي.'} as LocalCommandResult;
+      };
+      // مين لسه عليها / الطالبات لسه عليهم: answer, no card.
+      if(/^مين\s+لسه\s+علي(?:ها|ه|هم)(?:\s+فلوس)?\s*[؟?]?\s*$/.test(q))
+        return dueList43(null);
+      const bulkDue=q.match(new RegExp(`^${BULK43}\\s+لسه\\s+عليهم(?:\\s+فلوس)?\\s*[؟?]?\\s*$`));
+      if(bulkDue)return dueList43(gender43(bulkDue[1]));
+      // Named/pronoun لسه عليها (+ موجودة combined).
+      {
+        const pron=q.match(/^(هي|هو)\s+(.+)$/);
+        const st=pron?deriveConversationState(history,snapshot,q,pron[1]==='هي'?'f':'m').student
+          :named43.length===1&&q.startsWith(named43[0].name)?named43[0]:null;
+        const rest=st?(pron?pron[2]:q.slice(st.name.length).trim()):null;
+        if(st&&rest){
+          const stillOwes=/لسه\s+علي(?:ها|ه)(?:\s+فلوس|\s+كام|\s+\d+)?/.test(rest)
+            ||/لسه\s+ما\s+(?:دفعتش|دفعش)/.test(rest)
+            ||/^ما\s+(?:دفعتش|دفعش)\s+لسه/.test(rest);
+          const present=/(?:كانت\s+)?موجودة|(?:كان\s+)?موجود|حضرت|حضر/.test(rest);
+          if(stillOwes&&present){
+            const r=att43(st,'present');
+            if((r as any)?.actions?.length){
+              const merged=merge36([r],[payLine36(st)+'.']);
+              if(merged)return merged;
+            }
+            return {kind:'actions',actions:[],reply:payLine36(st)+'.'};
+          }
+          if(stillOwes
+            &&/^(?:لسه\s+علي(?:ها|ه)(?:\s+فلوس|\s+كام|\s+\d+)?|لسه\s+ما\s+(?:دفعتش|دفعش)|ما\s+(?:دفعتش|دفعش)\s+لسه)\s*[؟?]?\s*$/.test(rest))
+            return {kind:'actions',actions:[],reply:payLine36(st)+'.'};
+          // بطلت + تاريخ.
+          if(/^(?:هتبطل|هيبطل)\b/.test(rest))
+            return {kind:'actions',actions:[],
+              reply:`${st.name} لسه ما بطلتش — دي حاجة جاية، ما أرشفتهاش دلوقتي. قولي وقت ما تبطل فعلًا وأنا أجهز كارت الأرشفة.`};
+          if(/^(?:ما\s+(?:بطلتش|بطلش)|لسه\s+(?:بتيجي|بييجي))\b/.test(rest))
+            return {kind:'actions',actions:[],
+              reply:`تمام، ${st.name} لسه بتيجي — ما عملتش حاجة.`};
+          const quit=rest.match(/^(?:بطلت تيجي|بطل ييجي|بطلت|بطل|وقفت دروس|وقف دروس|خرجت من المجموعة|خرج من المجموعة)\s+(من\s+.+|النهاردة|امبارح)$/)
+            ||rest.match(/^آخر حصة لي(?:ها|ه) كانت\s+(.+?)\s+وبطل(?:ت)?$/);
+          if(quit){
+            const when=quit[1].trim();
+            if(/الجاي|الجاية|بكرة/.test(when))
+              return {kind:'actions',actions:[],
+                reply:`${st.name} هتبطل ${when} — لسه ما حصلش، ما أرشفتهاش دلوقتي.`};
+            const r=recur43(`أرشف ${st.name}`);
+            if((r as any)?.actions?.length){
+              const merged=merge36([r],
+                [`${st.name} بطل${fem36(st)?'ت':''} ${when} — الأرشفة بتتنفذ من دلوقتي والتاريخ ده باين ليك للمراجعة.`]);
+              if(merged)return merged;
+            }
+            if(r)return r;
+          }
+        }
+      }
+      // Bulk حضروا/غابوا/خلصوا اللي عليهم + استثناء.
+      {
+        const m=q.match(new RegExp(
+          `^${BULK43}(?:\\s+كلهم|\\s+كلها)?\\s+(حضروا|غابوا|كانوا موجودين|كانوا موجودات|(?:خلصوا|سددوا)\\s+اللي عليهم)(?:\\s+النهاردة|\\s+النهارده)?\\s+(?:ما عدا|ماعدا|فيما عدا|إلا|الا|باستثناء)\\s+(.+?)(?:\\s+النهاردة|\\s+النهارده)?\\s*$`));
+        if(m){
+          let tail=m[3].trim();
+          let opposite:string|null=null;
+          const opp=tail.match(/\s+(كانت غايبة|كان غايب|غابت|غاب|كانت موجودة|كان موجود|حضرت|حضر)$/);
+          if(opp){opposite=/غايب|غابت|غاب$/.test(opp[1])?'absent':'present';
+            tail=tail.slice(0,opp.index).trim();}
+          const excluded=named36(tail);
+          if(!excluded.length)
+            return {kind:'actions',actions:[],
+              reply:`مش متأكد مين المستثنى بالظبط من «${tail}» — اكتب الاسم الكامل وأنا أنفذ على الباقي بس.`};
+          const g=gender43(m[1]);
+          const exIds=new Set(excluded.map((x:any)=>x.id));
+          const targets=(snapshot.students||[])
+            .filter((x:any)=>!x.archived&&(!g||x.gender===g)&&!exIds.has(x.id));
+          if(!targets.length&&!opposite)
+            return {kind:'actions',actions:[],
+              reply:'مفيش حد يتنفذ عليه بعد الاستثناء — ومش هنفذ على المستثنى.'};
+          const notes:string[]=[];
+          for(const ex of excluded)
+            if(g&&ex.gender!==g&&!opposite)
+              notes.push(`${ex.name} مش من ${m[1]} أصلًا، فما اتعلمش علي${fem36(ex)?'ها':'ه'} حاجة.`);
+          const results:any[]=[];
+          if(/اللي عليهم/.test(m[2])){
+            for(const st of targets){
+              const r=payFull43(st);
+              if((r as any)?.actions?.length)results.push(r);
+            }
+            if(!results.length)
+              return {kind:'actions',actions:[],
+                reply:notes.join(' ')||'مفيش مستحق باين على الباقي أسجل عليه الدفع.'};
+          }else{
+            const kind=m[2]==='غابوا'?'absent':'present';
+            for(const st of targets){
+              const todayLes=pool36(st).find((l:any)=>l.date===snapshot.today
+                &&lessonStarted33(l,snapshot));
+              if(!todayLes){notes.push(`مفيش حصة متسجلة لـ ${st.name} النهاردة.`);continue;}
+              const r=att43(st,kind);
+              if((r as any)?.actions?.length)results.push(r);
+            }
+            if(opposite)for(const ex of excluded){
+              const r=att43(ex,opposite);
+              if((r as any)?.actions?.length)results.push(r);
+            }
+            if(!results.length)
+              return {kind:'actions',actions:[],
+                reply:notes.join(' ')||'مفيش حصص متسجلة ليهم النهاردة.'};
+          }
+          const merged=merge36(results,notes);
+          if(merged)return merged;
+        }
+      }
+    }
+    // ===== Round-42: leads «خلصت اللي عليها» / «كانت موجودة».
+    // Plural/bulk خلصوا اللي عليهم, combined with حضرت (payment
+    // dropped), settled ما بقاش عليها/حسابها صفر/بقت خالصة and
+    // its questions were NULL/refused; كانت موجودة/موجودة NULL
+    // and قصدي موجودة kept the REJECTED absent; bulk الطالبات/
+    // الطلاب/كل البنات/كل الولاد/العيال كلهم حضروا NULL;
+    // اتنقلت/رقمها الجديد/بطلت تيجي/خرجت من المجموعة/وقفت
+    // دروس NULL and مش هتيجي تاني marked TODAY absent (leaving
+    // for good = archive card, never today's attendance).
+    // Before R41; anchored, negations/questions never card.
+    {
+      const recur42=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const named42=named36(q);
+      const payFull42=(st:any)=>recur42(
+        `${st.name} دفع${fem36(st)?'ت':''} اللي علي${fem36(st)?'ها':'ه'} كله`);
+      const att42=(st:any,kind:string)=>recur42(kind==='absent'
+        ?`${st.name} غاب${fem36(st)?'ت':''} النهاردة`
+        :`${st.name} حضر${fem36(st)?'ت':''} النهاردة`);
+      const bulk42=(head:string)=>/طالبات|بنات/.test(head)?'female'
+        :/ولاد/.test(head)?'male':null; // الطلاب/العيال كلهم = generic-all
+      const targets42=(head:string)=>{
+        const g=bulk42(head);
+        return (snapshot.students||[]).filter((x:any)=>!x.archived&&(!g||x.gender===g));
+      };
+      const BULK42='(الطالبات|الطلاب|كل البنات|كل الولاد|العيال كلهم|البنات|الولاد|الكل)';
+      // Questions first: answer from data, never a card/refusal.
+      {
+        if(named42.length&&(/[؟?]\s*$/.test(q)||/ولا عليها|ولا عليه/.test(q))
+          &&/(?:خلصت|خلص)\s+اللي علي(?:ها|ه)|حساب(?:ها|ه)\s+خلص|خالص(?:ة)?\s+ولا/.test(q))
+          return {kind:'actions',actions:[],reply:payLine36(named42[0])};
+        if(/^مين\s+(?:لسه\s+عليه\s+فلوس|ما\s+خلصش\s+اللي\s+عليه|لسه\s+ما\s+خلصش)\s*[؟?]?\s*$/.test(q)){
+          const due=(snapshot.students||[]).filter((x:any)=>!x.archived)
+            .map((x:any)=>({x,rem:payTruth36(x).rem})).filter((d:any)=>d.rem>0);
+          return {kind:'actions',actions:[],reply:due.length
+            ?`اللي لسه عليهم مستحق: ${due.map((d:any)=>`${d.x.name} (${d.rem} جنيه)`).join('، ')}.`
+            :'مفيش حد باين عليه مستحق دلوقتي.'};
+        }
+        if(named42.length&&/(?:كانت|كان)?\s*موجود(?:ة)?/.test(q)&&/[؟?]\s*$/.test(q)){
+          const st=named42[0];
+          const les=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+            .find((l:any)=>l.date===snapshot.today&&(l.group===st.group||l.studentId===st.id)
+              &&l.existingAttendance?.[st.id]);
+          const att=les?.existingAttendance?.[st.id];
+          return {kind:'actions',actions:[],reply:att
+            ?`${st.name} حضور${fem36(st)?'ها':'ه'} متسجل النهاردة: ${att==='late'?'متأخر':att==='absent'?'غائب':'حاضر'}.`
+            :`مفيش حضور متسجل لـ ${st.name} النهاردة لحد دلوقتي.`};
+        }
+      }
+      // Combined خلصت اللي عليها + حضرت/كانت موجودة (either
+      // order): the payment half was dropped.
+      if(named42.length===1&&/(?:خلصت|خلص|سددت|سدد)\s+اللي علي(?:ها|ه)/.test(q)
+        &&/(?:حضرت|حضر|كانت موجودة|كان موجود)/.test(q)){
+        const r1=payFull42(named42[0]);const r2=att42(named42[0],'present');
+        if((r1 as any)?.actions?.length&&(r2 as any)?.actions?.length){
+          const merged=merge36([r1,r2]);if(merged)return merged;
+        }
+      }
+      // Correction موجودة↔غايبة: the قصدي half wins.
+      if(named42.length===1&&q.startsWith(named42[0].name)){
+        const rest=q.slice(named42[0].name.length).trim();
+        if(/^(?:كانت\s+)?(?:غايبة|غايب|موجودة|موجود)\s+(?:قصدي|أقصد|اقصد)\s+(موجودة|موجود|غايبة|غايب)(?:\s+النهاردة)?$/.test(rest)){
+          const kind=/موجود/.test(rest.split(/قصدي|أقصد|اقصد/)[1])?'present':'absent';
+          const r=att42(named42[0],kind);if(r)return r;
+        }
+      }
+      // Bulk خلصوا اللي عليهم / حضروا / كانوا موجودين.
+      {
+        const mp=q.match(new RegExp(`^${BULK42}\\s+(?:خلصوا|سددوا)\\s+اللي عليهم\\s*$`));
+        const mb=q.match(new RegExp(`^${BULK42}\\s+(حضروا|غابوا|كانوا موجودين|كانوا موجودات)(?:\\s+النهاردة|\\s+النهارده)?\\s*$`));
+        if(mp||mb){
+          const targets=targets42((mp||mb)![1]);
+          if(mp){
+            const results=targets.map((st:any)=>payFull42(st))
+              .filter((r:any)=>r?.actions?.length);
+            if(results.length){const merged=merge36(results);if(merged)return merged;}
+            return {kind:'actions',actions:[],reply:'مفيش مستحق باين عليهم أسجل عليه الدفع.'};
+          }
+          const kind=mb![2]==='غابوا'?'absent':'present';
+          const results:any[]=[];const notes:string[]=[];
+          for(const st of targets){
+            const todayLes=pool36(st).find((l:any)=>l.date===snapshot.today
+              &&lessonStarted33(l,snapshot));
+            if(!todayLes){notes.push(`مفيش حصة متسجلة لـ ${st.name} النهاردة.`);continue;}
+            const r=att42(st,kind);
+            if((r as any)?.actions?.length)results.push(r);
+          }
+          if(results.length){const merged=merge36(results,notes);if(merged)return merged;}
+          return {kind:'actions',actions:[],
+            reply:notes.join(' ')||'مفيش حصص متسجلة ليهم النهاردة.'};
+        }
+      }
+      // Pair / pronoun-pair خلصوا اللي عليهم.
+      {
+        if(named42.length>=2&&/^(?:.+?)\s+(?:خلصوا|سددوا)\s+اللي عليهم\s*$/.test(q)){
+          const results=named42.map((st:any)=>payFull42(st))
+            .filter((r:any)=>r?.actions?.length);
+          if(results.length===named42.length){
+            const merged=merge36(results);if(merged)return merged;
+          }
+        }
+        if(/^(?:هي وهو|هو وهي)\s+(?:خلصوا|سددوا)\s+اللي عليهم\s*$/.test(q)){
+          const results=['f','m'].map((g:any)=>{
+            const st=deriveConversationState(history,snapshot,q,g).student;
+            return st?payFull42(st):null;
+          });
+          if(results.every((r:any)=>r?.actions?.length)){
+            const merged=merge36(results);if(merged)return merged;
+          }
+          return {kind:'actions',actions:[],reply:'مين الاتنين بالظبط؟ اكتب الأسماء الكاملة والمجموعات.'};
+        }
+      }
+      // Named/pronoun settled + موجودة + declarative updates.
+      {
+        const pron=q.match(/^(هي|هو)\s+(.+)$/);
+        const st=pron?deriveConversationState(history,snapshot,q,pron[1]==='هي'?'f':'m').student
+          :named42.length&&q.startsWith(named42[0].name)?named42[0]:null; // اتنقلت لمجموعة X names two
+        const rest=st?(pron?pron[2]:q.slice(st.name.length).trim()):null;
+        if(st&&rest){
+          if(/^(?:ما بقاش|مبقاش)\s+علي(?:ها|ه)\s+حاجة$|^حساب(?:ها|ه)\s+(?:بقى\s+)?صفر$|^(?:بقت|بقى)\s+خالص(?:ة)?$/.test(rest)){
+            const r=payFull42(st);if(r)return r;
+          }
+          if(/^(?:كانت|كان)?\s*موجود(?:ة)?(?:\s+في الحصة)?(?:\s+النهاردة|\s+النهارده)?$/.test(rest)){
+            const r=att42(st,'present');if(r)return r;
+          }
+          let rw:string|null=null;
+          const mv=rest.match(/^(?:اتنقلت|اتنقل)\s+لمجموعة\s+(.+)$/);
+          if(mv)rw=`حول ${st.name} لمجموعة ${mv[1].trim()}`;
+          if(!rw&&/^(?:بطلت تيجي|بطل ييجي|بطلت تيجى|مش هتيجي تاني|مش هييجي تاني|خرجت من المجموعة|خرج من المجموعة|وقفت دروس|وقف دروس)$/.test(rest))
+            rw=`أرشف ${st.name}`; // leaving for good; partial: no pause action
+          if(rw){const r=recur42(rw);if(r)return r;}
+        }
+        const ph=q.match(/^رقم\s+(.+?)\s+الجديد\s+([0-9٠-٩]{11})\s*$/);
+        if(ph&&named36(ph[1]).length){
+          const r=recur42(`غير رقم ولي أمر ${named36(ph[1])[0].name} لـ ${ph[2]}`);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-41: leads «خلصت فلوسها» / «حضرت بدري».
+    // خلصت/سددت فلوسها، قفلت حسابها، فلوسها خلصت، دفعت
+    // فلوسها كلها، هي/هي وهو/البنات خلصوا فلوسهم, correction
+    // and خلصت+حضرت combined (payment dropped) were NULL;
+    // جات/وصلت/دخلت بدري، على المعاد، مشيت بدري, بدري قصدي
+    // متأخر were NULL; البنات/الكل حضروا marked OMAR only;
+    // خلصت فلوسها؟/جات بدري ولا متأخر؟ NULL; فيما عدا/سائر/
+    // باقي/الإناث/الذكور/لكل الطلبة NULL; declarative نقلت/
+    // رقم مامة بقى/بقت صف/وقفت الحصص NULL. Canonical rewrites
+    // + direct bulk; before R40 so its gender-bulk/negation
+    // readings never see these forms. Anchored: لو/ما/مش
+    // hypotheticals and negations never card here.
+    {
+      const recur41=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const named41=named36(q);
+      const payFull41=(st:any,frac='')=>recur41(
+        `${st.name} دفع${fem36(st)?'ت':''} ${frac?frac+' ':''}اللي علي${fem36(st)?'ها':'ه'}${frac?'':' كله'}`);
+      const att41=(st:any,kind:string)=>recur41(kind==='late'
+        ?`${st.name} اتأخر${fem36(st)?'ت':''} النهاردة`
+        :kind==='absent'?`${st.name} غاب${fem36(st)?'ت':''} النهاردة`
+        :`${st.name} حضر${fem36(st)?'ت':''} النهاردة`);
+      const rest41=(st:any)=>q.startsWith(st.name)?q.slice(st.name.length).trim():null;
+      const PAY41=/^(?:خلصت|خلص|سددت|سدد)\s+(نص|ربع|تلت)?\s*فلوس(?:ها|ه| الباقة| الدورة)?(?:\s+النهاردة|\s+النهارده)?$|^(?:قفلت|قفل)\s+حساب(?:ها|ه)$|^فلوس(?:ها|ه)\s+خلصت$|^حساب(?:ها|ه)\s+اتقفل$|^(?:دفعت|دفع)\s+فلوس(?:ها|ه)\s+كلها$|^(?:سددت|سدد)\s+كامل\s+المبلغ$/;
+      const ATT41=/^(?:جات|جت|وصلت|وصل|دخلت|دخل)(?:\s+الحصة)?\s+بدري(?:\s+النهاردة|\s+النهارده)?$|^(?:جات|جت|وصلت|وصل)\s+(?:على المعاد|في معادها|في معاده)(?:\s+النهاردة|\s+النهارده)?$|^(?:مشيت|مشي|خرجت|خرج)\s+بدري(?:\s+النهاردة|\s+النهارده)?$/;
+      // Questions first: answer from data, never a card.
+      {
+        if(named41.length&&/(?:خلصت|خلص|سددت|سدد|قفلت|قفل)\s+(?:فلوس|حساب)/.test(q)
+          &&(/[؟?]\s*$/.test(q)||/ولا لسه/.test(q)))
+          return {kind:'actions',actions:[],reply:payLine36(named41[0])};
+        if(/^مين\s+(?:خلص|خلصت)\s+فلوس(?:ه|ها)\s*[؟?]?\s*$/.test(q)){
+          const settled=(snapshot.students||[]).filter((x:any)=>!x.archived)
+            .filter((x:any)=>{const p=payTruth36(x);return p.rem<=0&&p.paid>0;})
+            .map((x:any)=>x.name);
+          return {kind:'actions',actions:[],reply:settled.length
+            ?`اللي خلصوا فلوسهم ومفيش مستحق باين عليهم: ${settled.join('، ')}.`
+            :'مفيش حد باين إنه خلص فلوسه — لسه في مستحقات متسجلة.'};
+        }
+        if(named41.length&&/(?:حضرت|حضر|جات|جت)/.test(q)
+          &&(/[؟?]\s*$/.test(q)||/ولا\s+(?:متأخر|غابت|غاب)/.test(q))){
+          const st=named41[0];
+          const les=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+            .find((l:any)=>l.date===snapshot.today&&(l.group===st.group||l.studentId===st.id)
+              &&l.existingAttendance?.[st.id]);
+          const att=les?.existingAttendance?.[st.id];
+          return {kind:'actions',actions:[],reply:att
+            ?`${st.name} حضور${fem36(st)?'ها':'ه'} متسجل النهاردة: ${att==='late'?'متأخر':att==='absent'?'غائب':'حاضر'}.`
+            :`مفيش حضور متسجل لـ ${st.name} النهاردة لحد دلوقتي.`};
+        }
+      }
+      // Combined خلصت فلوسها + حضرت بدري (either order): the
+      // payment half was dropped, only attendance carded.
+      if(named41.length===1
+        &&/(?:خلصت|خلص|سددت|سدد)\s+فلوس(?:ها|ه)|(?:قفلت|قفل)\s+حساب(?:ها|ه)/.test(q)
+        &&/(?:حضرت|حضر|جات|جت)\s+بدري/.test(q)){
+        const r1=payFull41(named41[0]);const r2=att41(named41[0],'present');
+        if((r1 as any)?.actions?.length&&(r2 as any)?.actions?.length){
+          const merged=merge36([r1,r2]);if(merged)return merged;
+        }
+      }
+      // Corrections: قصدي + other payer / بدري↔متأخر.
+      {
+        const mp=q.match(/^.+?\s+(?:قصدي|أقصد|اقصد)\s+(.+?)\s+(?:خلصت|خلص)\s+فلوس(?:ها|ه)\s*$/);
+        if(mp&&named36(mp[1]).length){const r=payFull41(named36(mp[1])[0]);if(r)return r;}
+        if(named41.length){
+          const rest=rest41(named41[0])||'';
+          if(/^(?:حضرت|حضر|جات|جت)\s+بدري\s+(?:قصدي|أقصد|اقصد)\s+متأخرة?(?:\s+النهاردة)?$/.test(rest)){
+            const r=att41(named41[0],'late');if(r)return r;
+          }
+          if(/^(?:حضرت|حضر)\s+متأخرة?\s+(?:قصدي|أقصد|اقصد)\s+بدري(?:\s+النهاردة)?$/.test(rest)){
+            const r=att41(named41[0],'present');if(r)return r;
+          }
+        }
+      }
+      // Bulk attendance/pay: البنات حضروا marked OMAR only.
+      {
+        const mb=q.match(/^(الكل|البنات|الولاد|الأولاد|الاولاد|الإناث|الاناث|الذكور)\s+(حضروا|غابوا|جاتوا|جتوا)(?:\s+(بدري|متأخر|متأخرين))?(?:\s+النهاردة|\s+النهارده)?\s*$/);
+        const mp=q.match(/^(البنات|الولاد|الأولاد|الاولاد|الإناث|الاناث|الذكور|الكل)\s+(?:خلصوا|سددوا)\s+فلوسهم\s*$/);
+        if(mb||mp){
+          const head=(mb||mp)![1];
+          const gender=/بنات|إناث|اناث/.test(head)?'female':/ولاد|ذكور/.test(head)?'male':null;
+          const targets=(snapshot.students||[]).filter((x:any)=>!x.archived
+            &&(!gender||x.gender===gender));
+          if(mp){
+            const results=targets.map((st:any)=>payFull41(st))
+              .filter((r:any)=>r?.actions?.length);
+            if(results.length){const merged=merge36(results);if(merged)return merged;}
+            return {kind:'actions',actions:[],reply:'مفيش مستحق باين عليهم أسجل عليه الدفع.'};
+          }
+          const kind=mb![2]==='غابوا'?'absent':/متأخر/.test(mb![3]||'')?'late':'present';
+          const results:any[]=[];const notes:string[]=[];
+          for(const st of targets){
+            const todayLes=pool36(st).find((l:any)=>l.date===snapshot.today
+              &&lessonStarted33(l,snapshot));
+            if(!todayLes){notes.push(`مفيش حصة متسجلة لـ ${st.name} النهاردة.`);continue;}
+            const r=att41(st,kind);
+            if((r as any)?.actions?.length)results.push(r);
+          }
+          if(results.length){const merged=merge36(results,notes);if(merged)return merged;}
+          return {kind:'actions',actions:[],
+            reply:notes.join(' ')||'مفيش حصص متسجلة ليهم النهاردة.'};
+        }
+      }
+      // Pair / pronoun / named خلصت فلوسها + حضرت بدري.
+      {
+        if(named41.length>=2&&/^(?:.+?)\s+(?:خلصوا|سددوا)\s+فلوسهم\s*$/.test(q)){
+          const results=named41.map((st:any)=>payFull41(st))
+            .filter((r:any)=>r?.actions?.length);
+          if(results.length===named41.length){
+            const merged=merge36(results);if(merged)return merged;
+          }
+        }
+        if(/^(?:هي وهو|هو وهي)\s+(?:خلصوا|سددوا)\s+فلوسهم\s*$/.test(q)){
+          const results=['f','m'].map((g:any)=>{
+            const st=deriveConversationState(history,snapshot,q,g).student;
+            return st?payFull41(st):null;
+          });
+          if(results.every((r:any)=>r?.actions?.length)){
+            const merged=merge36(results);if(merged)return merged;
+          }
+          return {kind:'actions',actions:[],reply:'مين الاتنين بالظبط؟ اكتب الأسماء الكاملة والمجموعات.'};
+        }
+        const pron=q.match(/^(هي|هو)\s+(.+)$/);
+        if(pron){
+          const st=deriveConversationState(history,snapshot,q,pron[1]==='هي'?'f':'m').student;
+          const pm=pron[2].match(PAY41);
+          if(pm&&st){const r=payFull41(st,pm[1]||'');if(r)return r;}
+          if(ATT41.test(pron[2])&&st){const r=att41(st,'present');if(r)return r;}
+          if((pm||ATT41.test(pron[2]))&&!st)
+            return {kind:'actions',actions:[],reply:'مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+        }
+        if(named41.length===1){
+          const rest=rest41(named41[0]);
+          const pm=rest?.match(PAY41);
+          if(pm){const r=payFull41(named41[0],pm[1]||'');if(r)return r;}
+          if(rest&&ATT41.test(rest)){const r=att41(named41[0],'present');if(r)return r;}
+        }
+      }
+      // Exclusion/bulk fresh forms -> canonical R40/R38 forms.
+      {
+        let rw:string|null=null;
+        if(/\sفيما عدا\s/.test(q))rw=q.replace(/\sفيما عدا\s/,' ما عدا ');
+        const ms=!rw&&q.match(/^(اعفي|الغي)\s+(?:سائر الطلاب|سائر الطلبه|باقي العيال|باقي الطلاب)(?=\s|$)(.*)$/);
+        if(ms)rw=`${ms[1]} الكل${ms[2]}`;
+        const ma=!rw&&q.match(/^(أرشف|ارشف|امسح|احذف)\s+(?:سائر الطلاب|سائر الطلبه|باقي العيال|باقي الطلاب)(?=\s|$)(.*)$/);
+        if(ma)rw=`${ma[1]} كل الطلاب${ma[2]}`;
+        if(!rw&&/^(?:اعفي|الغي|أرشف|ارشف|امسح|احذف|ابعت)\s/.test(q)
+          &&/(?:الإناث|الاناث|الذكور)/.test(q))
+          rw=q.replace(/الإناث|الاناث/g,'البنات').replace(/الذكور/g,'الولاد');
+        if(!rw&&/^ابعت\s+لينك البوابة\s+لكل الطلبة(?=\s|$)/.test(q))
+          rw=q.replace('لكل الطلبة','لكل الطلاب');
+        if(rw&&rw!==q){const r=recur41(rw);if(r)return r;}
+      }
+      // Declarative student updates -> canonical commands.
+      {
+        let rw:string|null=null;
+        if(named41.length&&q.startsWith(named41[0].name)){
+          const st=named41[0];const rest=rest41(st)||'';
+          const mv=rest.match(/^(?:نقلت|نقل)\s+لمجموعة\s+(.+)$/)
+            ||rest.match(/^(?:بقت|بقى)\s+في\s+مجموعة\s+(.+)$/);
+          if(mv)rw=`حول ${st.name} لمجموعة ${mv[1].trim()}`;
+          const gr=!rw&&(rest.match(/^(?:بقت|بقى)\s+صف\s+(\S+)$/)
+            ||rest.match(/^صف(?:ها|ه)\s+بقى\s+(\S+)$/));
+          if(gr)rw=`غير صف ${st.name} ${/^ال/.test(gr[1])?'ل'+gr[1]:'لل'+gr[1]}`;
+          if(!rw&&/^(?:وقفت|وقف)\s+الحصص$|^(?:سابت|ساب)\s+المجموعة$/.test(rest))
+            rw=`أرشف ${st.name}`; // partial: archive card; no pause action exists
+        }
+        const ph=!rw&&q.match(/^رقم\s+(?:مامة|ماما|بابا|ولي أمر|ولي امر)\s+(.+?)\s+بقى\s+([0-9٠-٩]{11})\s*$/);
+        if(ph&&named36(ph[1]).length)
+          rw=`غير رقم ولي أمر ${named36(ph[1])[0].name} لـ ${ph[2]}`;
+        const gi=!rw&&q.match(/^انقل\s+(.+?)\s+للصف\s+(\S+)\s*$/);
+        if(gi&&named36(gi[1]).length)
+          rw=`غير صف ${named36(gi[1])[0].name} ${/^ال/.test(gi[2])?'ل'+gi[2]:'لل'+gi[2]}`;
+        if(rw&&rw!==q){const r=recur41(rw);if(r)return r;}
+      }
+    }
+    // ===== Round-40: exclusion معادا/دون/بغير/وسيبك من/وطلع
+    // بره/بس…لأ/وشيل…منهم (شيل DELETED the excluded!), bulk
+    // الجميع/كل واحد/كل العيال + gender البنات/الولاد, archive↔
+    // delete + ordinal/possessive/day correction, دول/هما كلهم/
+    // هو بس/بتاعتهم/ليهم, Egyptian مجاتش/اتغيبت/لغت/اعتذر-future,
+    // عليها كام/فاضل كام حصة. Rewrites to canonical forms the
+    // R36-39 blocks already card correctly; before R39 so the
+    // dangerous شيل reading never runs.
+    {
+      const recur40=(s:string)=>parseLocalCommand(s,snapshot,pending,history);
+      const EX40='(?:ما عدا|ماعدا|معادا|باستثناء|ما خلا|خلا|حاشا|من\\s+دون|دون|بدون|بلا|بس\\s+مش|سوى|عدا|إلا|الا|من\\s+غير|بغير|غير)';
+      // Exclusion synonyms/forms -> ما عدا.
+      {
+        let rw:string|null=null;
+        const m1=q.match(/^(.+?)\s+وسيبك من\s+(.+?)\s*$/)
+          ||q.match(/^(.+?)\s+وطلع\s+(.+?)\s+بره\s*$/)
+          ||q.match(/^(.+?)\s+وشيل\s+(.+?)\s+منهم\s*$/);
+        if(m1&&/(الكل|كل |حصص|الجميع|البنات|الولاد)/.test(m1[1]))rw=`${m1[1].trim()} ما عدا ${m1[2].trim()}`;
+        const m2=!rw&&q.match(/^(.+?)\s+بس\s+(.+?)\s+(?:لأ|لا)\s*$/);
+        if(m2&&/(الكل|كل |حصص|الجميع)/.test(m2[1]))rw=`${m2[1].trim()} ما عدا ${m2[2].trim()}`;
+        if(!rw&&/\s(?:معادا|بغير)\s/.test(q))rw=q.replace(/\s(?:معادا|بغير)\s/,' ما عدا ');
+        if(!rw&&/\sدون\s/.test(q)&&!/من دون/.test(q))rw=q.replace(/\sدون\s/,' ما عدا ');
+        // Fronted bulk: «الكل إلا هي اعفيهم» was NULL.
+        const mf=!rw&&q.match(new RegExp(`^(?:الكل|الجميع|كل الطلاب|كل الطلبه)\\s+${EX40}\\s+(.+?)\\s+(اعفيهم|الغيهم|أرشفهم|ارشفهم|امسحهم|احذفهم)\\s*$`));
+        if(mf)rw=/رشف/.test(mf[2])?`أرشف كل الطلاب ما عدا ${mf[1].trim()}`
+          :/مسح|حذف/.test(mf[2])?`امسح كل الطلاب ما عدا ${mf[1].trim()}`
+          :`${/اعفي/.test(mf[2])?'اعفي':'الغي'} الكل ما عدا ${mf[1].trim()}`;
+        // Bulk nouns -> الكل / كل الطلاب.
+        if(!rw){
+          const mb=q.match(/^(اعفي|الغي)\s+(?:الجميع|كل واحد|كل العيال)(?=\s|$)(.*)$/);
+          if(mb)rw=`${mb[1]} الكل${mb[2]}`;
+          const ma=!rw&&q.match(/^(أرشف|ارشف|امسح|احذف|شيل)\s+(?:الجميع|كل واحد|كل العيال)(?=\s|$)(.*)$/);
+          if(ma)rw=`${ma[1]} كل الطلاب${ma[2]}`;
+        }
+        if(rw&&rw!==q){const r=recur40(rw);if(r)return r;}
+      }
+      // Gender bulk: البنات/الولاد (+ exclusion) — direct card.
+      {
+        const gm=q.match(new RegExp(`^(اعفي|الغي|أرشف|ارشف|امسح|احذف)\\s+(البنات|الولاد|الأولاد|الاولاد)(?:\\s+${EX40}\\s+(.+?))?\\s*$`))
+          ||q.match(new RegExp(`^ابعت\\s+لينك البوابة\\s+ل(لبنات|لولاد|لأولاد)(?:\\s+${EX40}\\s+(.+?))?\\s*$`));
+        if(gm){
+          const portal=/^ابعت/.test(q);
+          const gender=/بنات/.test(gm[portal?1:2])?'female':'male';
+          const tail=gm[portal?2:3]||'';
+          const excluded=[...named36(tail)];
+          let unresolved=false;
+          for(const raw of tail.trim().split(/\s+/).filter(Boolean)){
+            const tok=raw.replace(/^و(?=هي$|هو$)/,'');
+            if(tok==='هي'||tok==='هو'){
+              const st=deriveConversationState(history,snapshot,q,tok==='هي'?'f':'m').student;
+              if(st&&!excluded.some((x:any)=>x.id===st.id))excluded.push(st);else if(!st)unresolved=true;
+            }
+          }
+          if(tail&&!excluded.length)unresolved=true;
+          if(unresolved)return {kind:'actions',actions:[],reply:'مش واضح مين المستثنى — اكتب الأسماء الكاملة، ومش هعمل كارت لحد ما تتأكد.'};
+          const targets=(snapshot.students||[]).filter((x:any)=>!x.archived&&x.gender===gender
+            &&!excluded.some((e:any)=>e.id===x.id));
+          if(!targets.length)return {kind:'actions',actions:[],reply:'مفيش حد يتنفذ عليه بعد الاستثناء — ومش هنفذ على المستثنى.'};
+          const acts:any[]=[];
+          for(const st of targets){
+            if(portal)acts.push({type:'portal_link',op:'whatsapp',studentId:st.id,label:'رابط بوابة'} as any);
+            else if(/رشف|مسح|حذف/.test(gm[1]))acts.push({type:/رشف/.test(gm[1])?'archive_student':'delete_student',
+              studentId:st.id,label:/رشف/.test(gm[1])?'أرشفة الطالب':'حذف الطالب'} as any);
+            else{const next=pool36(st).find((l:any)=>!lessonStarted33(l,snapshot));
+              if(next)acts.push({type:gm[1]==='اعفي'?'exempt_lesson':'cancel_lesson',lessonId:next.id,
+                label:gm[1]==='اعفي'?'إعفاء حصة':'إلغاء حصة'} as any);}
+          }
+          if(!acts.length)return {kind:'actions',actions:[],reply:'مفيش حصص جاية متسجلة ليهم.'};
+          return {kind:'actions',actions:acts,reply:'تمام، راجع كارت التأكيد:'};
+        }
+      }
+      // Correction: archive↔delete verb, اعفي قصدي أجل, ordinal/
+      // possessive switch, لا + other payer, day switch.
+      {
+        let rw:string|null=null;
+        const named=named36(q)[0];
+        let m=q.match(/^(أرشف|ارشف)\s+.+?\s+(?:قصدي|أقصد|اقصد)\s+(?:امسحها|امسحه|احذفها|احذفه)\s*$/);
+        if(m&&named)rw=`امسح ${named.name}`;
+        m=!rw&&q.match(/^(امسح|احذف)\s+.+?\s+(?:قصدي|أقصد|اقصد)\s+(?:أرشفها|أرشفه|ارشفها|ارشفه)\s*$/);
+        if(m&&named)rw=`أرشف ${named.name}`;
+        m=!rw&&q.match(/^اعفي\s+.+?\s+(?:قصدي|أقصد|اقصد)\s+أجل\s+حصت(?:ها|ه)\s+الجاية\s+(.+)$/);
+        if(m&&named)rw=`أجل حصة ${named.name} الجاية ${m[1].trim()}`;
+        m=!rw&&q.match(/^(الغي|اعفي)\s+.+?الجاية\s+(?:قصدي|أقصد|اقصد)\s+اللي بعدها\s*$/);
+        if(m&&named)rw=m[1]==='الغي'?`الغي حصة ${named.name} اللي بعد الجاية`
+          :`اعفي ${named.name} من حصت${fem36(named)?'ها':'ه'} اللي بعد الجاية`;
+        m=!rw&&q.match(/^(الغي|اعفي)\s+بتاعت(ها|ه)\s+(?:قصدي|أقصد|اقصد)\s+بتاعت(ها|ه)(?:\s+الجاية)?\s*$/);
+        if(m&&m[2]!==m[3]){
+          const st=deriveConversationState(history,snapshot,q,m[3]==='ها'?'f':'m').student;
+          if(st)rw=m[1]==='الغي'?`الغي حصة ${st.name} الجاية`:`اعفي ${st.name} من حصت${fem36(st)?'ها':'ه'} الجاية`;
+          else return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+        }
+        // «دفعت 200 لا عمر دفع 300»: لا rejects the first payer.
+        m=!rw&&q.match(/^.+?\s+(?:دفعت|دفع|سددت|سدد)\s+\d{1,7}\s+لا\s+(.+?\s+(?:دفعت|دفع|سددت|سدد)\s+\d{1,7})\s*$/);
+        if(m&&named36(m[1]).length)rw=m[1].trim();
+        // Day switch in add-lesson: بكرة قصدي النهاردة / weekday.
+        m=!rw&&q.match(/^(حصة\s+(?:سريعة\s+)?ل.+?)\s+(?:بكرة|بعد بكرة|النهاردة|النهارده)\s+(?:قصدي|أقصد|اقصد)\s+(بكرة|بعد بكرة|النهاردة|النهارده)\s+(.+)$/);
+        if(m)rw=`${m[1].trim().replace(/^حصة\s+(?!سريعة)/,'حصة سريعة ')} ${m[2]} ${m[3].trim()}`;
+        m=!rw&&q.match(/^(حصة\s+(?:سريعة\s+)?ل.+?)\s+يوم\s+\S+\s+(.+?)\s+(?:قصدي|أقصد|اقصد)\s+يوم\s+(\S+)\s*$/);
+        if(m)rw=`${m[1].trim().replace(/^حصة\s+(?!سريعة)/,'حصة سريعة ')} يوم ${m[3]} ${m[2].trim()}`;
+        if(rw&&rw!==q){const r=recur40(rw);if(r)return r;}
+      }
+      // Pronouns: دول/هما كلهم pair, هو/هي بس = ONLY, بتاعتهم,
+      // ليهم portal, حضروا + وهي دفعت keeps the payment.
+      {
+        let rw:string|null=null;
+        let m=q.match(/^(?:دول|هما كلهم)\s+(حضروا|غابوا|دفعوا|سددوا)(.*)$/);
+        if(m)rw=`هما الاتنين ${m[1]}${m[2]}`;
+        m=!rw&&q.match(/^(اعفي|الغي)\s+(هي|هو)\s+بس(?:\s+من حصت(?:ها|ه) الجاية)?\s*$/);
+        if(m){
+          const st=deriveConversationState(history,snapshot,q,m[2]==='هي'?'f':'m').student;
+          if(st)rw=m[1]==='اعفي'?`اعفي ${st.name} من حصت${fem36(st)?'ها':'ه'} الجاية`:`الغي حصة ${st.name} الجاية`;
+          else return {kind:'actions',actions:[],reply:'مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+        }
+        m=!rw&&q.match(/^(الغي|اعفي)\s+بتاعتهم(?:\s+الجاية)?\s*$/);
+        if(m)rw=`${m[1]} بتاعتها وبتاعته الجاية`;
+        if(!rw&&/^ابعت\s+لينك البوابة\s+ليهم\s*$/.test(q))rw='ابعتلهم لينك البوابة';
+        if(rw&&rw!==q){const r=recur40(rw);if(r)return r;}
+        const mix=q.match(/^(.+?حضروا)\s+و(هي|هو)\s+(دفعت|دفع)\s+(\d{1,7})\s*$/);
+        if(mix){
+          const st=deriveConversationState(history,snapshot,q,mix[2]==='هي'?'f':'m').student;
+          if(st){
+            const r1=recur40(mix[1].trim());
+            const r2=recur40(`${st.name} ${mix[3]} ${mix[4]}`);
+            if((r1 as any)?.actions?.length&&(r2 as any)?.actions?.length){const merged=merge36([r1,r2]);if(merged)return merged;}
+          }
+        }
+      }
+      // Egyptian: مجاتش/اتغيبت/جات متأخر/لغت; اعتذر/مش جاية
+      // about a FUTURE lesson exempts it (never absent today).
+      {
+        let rw:string|null=null;
+        const named=named36(q)[0];
+        if(named&&/مجاتش/.test(q))rw=q.replace('مجاتش','ما جاتش');
+        if(!rw&&named&&/اتغيبت|اتغيب(?=\s|$)/.test(q))rw=q.replace(/اتغيبت/,'غابت').replace(/اتغيب(?=\s|$)/,'غاب');
+        if(!rw&&named&&/(?:جات|جت)\s+متأخر(?=\s|$)/.test(q))rw=q.replace(/(?:جات|جت)\s+متأخر/,'حضرت متأخرة');
+        if(!rw&&named&&/(?:لغت|لغا)\s+حصة\s+(بكرة|بعد بكرة)/.test(q))
+          rw=`الغي حصة ${named.name} ${q.match(/(?:لغت|لغا)\s+حصة\s+(بكرة|بعد بكرة)/)![1]}`;
+        if(!rw&&named&&/(?:اعتذرت|اعتذر)\s+عن\s+(?:حصتها|حصته|حصة)\s+(?:الجاية|بكرة|بعد بكرة)/.test(q))
+          rw=`اعفي ${named.name} من حصت${fem36(named)?'ها':'ه'} الجاية`;
+        if(!rw&&named&&/(?:مش جاية|مش جاي|مش هييجي|مش هتيجي)\s+(?:بكرة|بعد بكرة)/.test(q))
+          rw=`اعفي ${named.name} من حصت${fem36(named)?'ها':'ه'} الجاية`;
+        if(rw&&rw!==q){const r=recur40(rw);if(r)return r;}
+      }
+      // عليها كام / فاضل كام حصة: answer, never NULL/model.
+      {
+        const named=named36(q)[0];
+        if(named&&/(?:عليها|عليه)\s+كام\s*[؟?]?\s*$/.test(q)
+          &&!/^(?:اعفي|الغي|أجل|اجل|امسح|أرشف|ارشف)/.test(q)&&!/وقولي/.test(q))
+          return {kind:'actions',actions:[],reply:payLine36(named)};
+        const mf=q.match(/^فاضل\s+ل(.+?)\s+كام\s+حصة\s*[؟?]?\s*$/);
+        if(mf&&named){
+          const n=pool36(named).filter((l:any)=>!lessonStarted33(l,snapshot)).length;
+          return {kind:'actions',actions:[],
+            reply:`${named.name} فاضل${fem36(named)?'ها':'ه'} ${n} حصة جاية متسجلة.`};
+        }
+      }
+    }
+    // ===== Round-39: exclusion forms (وسيب/وخلي/fronted/verb-
+    // last), day-scoped bulk, pronoun-verb correction, سجل
+    // switch, ما تلغيش correction, time-fraction/double-لا,
+    // triple multi-intent, Egyptian عفي/جات, pronoun-pair.
+    // Before Round-38: several were INVERTED (excluded carded).
+    {
+      const clean39=(verb:string,st:any,rest='')=>{
+        const f=fem36(st);
+        if(/اعفي/.test(verb))return `اعفي ${st.name} من حصت${f?'ها':'ه'} الجاية`;
+        if(/الغي/.test(verb))return `الغي حصة ${st.name} الجاية`;
+        if(/جل/.test(verb))return `أجل حصة ${st.name} الجاية${rest?' '+rest:''}`;
+        return `${verb} حصة ${st.name} الجاية`;
+      };
+      const excl39=(tail:string)=>{
+        const students=[...named36(tail)];let unresolved=false;
+        for(const raw of tail.trim().split(/\s+/)){
+          const tok=raw.replace(/^و(?=هي$|هو$|بتاعتها$|بتاعته$)/,'');
+          const g=tok==='هي'||tok==='بتاعتها'?'f':tok==='هو'||tok==='بتاعته'?'m':null;
+          if(g){const st=deriveConversationState(history,snapshot,q,g).student;
+            if(st&&!students.some((x:any)=>x.id===st.id))students.push(st);
+            else if(!st)unresolved=true;}
+        }
+        if(!students.length&&tail.trim())unresolved=true;
+        return {students,unresolved};
+      };
+      // «اعفي الكل وسيب/وخلي هي وهو» was NULL (model guess).
+      {
+        const m=q.match(/^(.+?)\s+و(?:سيب|خلي)\s+(.+?)\s*$/)
+          ||q.match(/^(.+?)\s+و(?:سيبها|سيبه|خليها|خليه)(?:\s+(هي|هو))?\s*$/);
+        if(m&&/(الكل|كل الطلاب|كل الطلبه|حصص الكل)/.test(m[1])){
+          const tail39=/^(هي|هو)$/.test(m[2]||'')?m[2]
+            :/ها\s/.test(q)||/ها$/.test(q.split(/\s+/).find((w:string)=>/^(وسيبها|وخليها)$/.test(w))||'')?'هي'
+            :excl39(m[2]||'').students.length?m[2]:null;
+          if(tail39&&excl39(tail39).students.length){
+            const r=parseLocalCommand(`${m[1].trim()} ما عدا ${tail39.trim()}`,snapshot,pending,history);
+            if(r)return r;
+          }
+        }
+      }
+      // Fronted exclusion: «ما عدا عمر ابعت لينك البوابة للكل»
+      // sent the link ONLY to Omar.
+      {
+        const m=q.match(/^(?:ما عدا|ماعدا|خلا|ما خلا|بدون|باستثناء)\s+(.+?)\s+(اعفي|الغي|أرشف|ارشف|امسح|احذف|ابعت)\s+(.+)$/);
+        if(m&&excl39(m[1]).students.length){
+          const r=parseLocalCommand(`${m[2]} ${m[3].trim()} ما عدا ${m[1].trim()}`,snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+      // Verb-last: «كلهم ما عدا هي اعفيهم» / «كل الطلاب ما عدا
+      // هي أرشفهم» were NULL.
+      {
+        const m=q.match(/^(كلهم|كل الطلاب|كل الطلبه)\s+(?:ما عدا|ماعدا|خلا|بدون|باستثناء|غير)\s+(.+?)\s+(اعفيهم|الغيهم|أرشفهم|ارشفهم|امسحهم|احذفهم)\s*$/);
+        if(m){
+          const verb=m[3];
+          const rewritten=m[1]==='كلهم'?`${verb} كلهم ما عدا ${m[2].trim()}`
+            :/رشف/.test(verb)?`أرشف كل الطلاب ما عدا ${m[2].trim()}`
+            :/مسح|حذف/.test(verb)?`امسح كل الطلاب ما عدا ${m[2].trim()}`
+            :`${/اعفي/.test(verb)?'اعفي':'الغي'} الكل ما عدا ${m[2].trim()}`;
+          const r=parseLocalCommand(rewritten,snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+      // Day-scoped bulk: «اعفي كل اللي عندهم حصة بكرة ما عدا
+      // هي» exempted HER (the excluded one).
+      {
+        const m=q.match(/^(اعفي|الغي)\s+كل اللي عندهم حصة\s+(بكرة|بعد بكرة|النهاردة|النهارده)(?:\s+(?:ما عدا|ماعدا|خلا|ما خلا|حاشا|بدون|بلا|بس\s+مش|باستثناء|غير|إلا|الا)\s+(.+?))?\s*$/);
+        if(m){
+          const date39=addDays(snapshot.today,/بعد/.test(m[2])?2:/بكرة/.test(m[2])?1:0);
+          const {students:excluded,unresolved}=m[3]?excl39(m[3]):{students:[],unresolved:false};
+          if(unresolved)
+            return {kind:'actions',actions:[],reply:'مش واضح مين المستثنى — اكتب الأسماء الكاملة، ومش هعمل كارت للكل لحد ما تتأكد.'};
+          const acts:any[]=[];
+          for(const st of (snapshot.students||[]).filter((x:any)=>!x.archived
+            &&!excluded.some((e:any)=>e.id===x.id))){
+            const les=pool36(st).find((l:any)=>l.date===date39&&!lessonStarted33(l,snapshot));
+            if(les)acts.push({type:m[1]==='اعفي'?'exempt_lesson':'cancel_lesson',lessonId:les.id,
+              label:m[1]==='اعفي'?'إعفاء حصة':'إلغاء حصة'} as any);
+          }
+          if(!acts.length)return {kind:'actions',actions:[],
+            reply:'مفيش حصص في اليوم ده للي فاضلين بعد الاستثناء — ومش هنفذ على المستثنى.'};
+          return {kind:'actions',actions:acts,reply:'تمام، راجع كارت التأكيد:'};
+        }
+      }
+      // Pronoun-verb correction: «أرشفها قصدي أرشفه» asked who;
+      // «ابعت لينك البوابة ليها قصدي ليه» sent to HER.
+      {
+        const m=q.match(/^(أرشفها|ارشفها|أرشفه|ارشه|امسحها|امسحه|احذفها|احذفه)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(أرشفها|ارشفها|أرشفه|ارشه|امسحها|امسحه|احذفها|احذفه)\s*$/);
+        if(m){
+          const st=deriveConversationState(history,snapshot,q,/ها$/.test(m[2])?'f':'m').student;
+          if(!st)return {kind:'actions',actions:[],reply:'مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+          const type=/رشف/.test(m[2])?'archive_student':'delete_student';
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type,studentId:st.id,label:type==='archive_student'?'أرشفة الطالب':'حذف الطالب'} as any]};
+        }
+        const p=q.match(/^ابعت لينك البوابة\s+(ليها|ليه)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(ليها|ليه)\s*$/);
+        if(p){
+          const st=deriveConversationState(history,snapshot,q,p[2]==='ليها'?'f':'m').student;
+          if(!st)return {kind:'actions',actions:[],reply:'ابعت لينك مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+          if(!st.hasParentPhone)return {kind:'actions',actions:[],
+            reply:`مفيش رقم ولي أمر صالح متسجل لـ ${st.name}، فمش هبعت الرابط ومش هفتح اختيار مشاركة.`};
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:[{type:'portal_link',op:'whatsapp',studentId:st.id,label:'رابط بوابة'} as any]};
+        }
+      }
+      // سجل student+amount switch was NULL.
+      {
+        const m=q.match(/^سجل\s+\d{1,7}\s+ل.+?\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+ل(.+?)\s+(\d{1,7})\s*$/)
+          ||q.match(/^سجل\s+ل.+?\s+\d{1,7}\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+ل(.+?)\s+(\d{1,7})\s*$/);
+        if(m&&named36(m[1]).length){
+          const st=named36(m[1])[0];
+          const r=parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${m[2]}`,snapshot,null,[]);
+          if(r)return r;
+        }
+      }
+      // «قصدي ما تلغيش أجلها…» claimed no next lesson;
+      // «ما تعفيهاش الغيها» refused whole.
+      {
+        const m=q.match(/^(.+?)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+ما\s+\S+ش\s+((?:أجلها|اجلها|أجله|اجله|الغيها|الغيه|اعفيها|اعفيه)(?:\s+.*)?)$/);
+        if(m&&/(اعفي|الغي|أجل|اجل)/.test(norm(m[1]))){
+          const r=parseLocalCommand(`${m[1].trim()} قصدي ${m[2].trim()}`,snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+      // Time-fraction correction + double-لا date were NULL.
+      {
+        const frac='(?:\\s+(?:ونص|وربع|إلا ربع|الا ربع))?(?:\\s+(?:الصبح|بالليل|بليل|العصر|المغرب))?';
+        const m=q.match(new RegExp(`^(حصة(?:\\s+سريعة)?\\s+ل.+?\\s+(?:بعد بكرة|بكرة|النهاردة|النهارده))\\s+\\d{1,2}${frac}\\s+(?:لا|قصدي|أقصد|اقصد)\\s+(\\d{1,2}${frac})\\s*$`));
+        if(m){
+          const head=/سريعة/.test(m[1])?m[1]:m[1].replace(/^حصة\s+/,'حصة سريعة ');
+          const r=parseLocalCommand(`${head} ${m[2]}`,snapshot,pending,history);
+          if((r as any)?.actions?.length)return r;
+        }
+        const d=q.match(/^(حصة(?:\s+سريعة)?\s+ل.+?)\s+(?:بعد بكرة|بكرة|النهاردة|النهارده)\s+\d{1,2}(?:\s+(?:الصبح|بالليل|بليل))?\s+لا\s+(?:بعد بكرة|بكرة|النهاردة|النهارده)(?:\s+\d{1,2}(?:\s+(?:الصبح|بالليل|بليل))?)?\s+لا\s+((?:بعد بكرة|بكرة|النهاردة|النهارده)\s+\d{1,2}(?:\s+(?:الصبح|بالليل|بليل|العصر|المغرب))?)\s*$/);
+        if(d){
+          const head=/سريعة/.test(d[1])?d[1]:d[1].replace(/^حصة\s+/,'حصة سريعة ');
+          const r=parseLocalCommand(`${head} ${d[2]}`,snapshot,pending,history);
+          if((r as any)?.actions?.length)return r;
+        }
+      }
+      // Triple multi: trailing named payment/attendance clause
+      // after a command became a CANCEL of her lesson / was
+      // swallowed into the exclusion set.
+      {
+        for(const st of named36(q)){
+          const marker=` و${st.name} `;
+          const idx=q.lastIndexOf(marker);
+          if(idx<0)continue;
+          const head=q.slice(0,idx).trim();const tail=q.slice(idx+2).trim();
+          if(!/(اعفي|الغي|أجل|اجل|ابعت|أرشف|ارشف|امسح)/.test(norm(head)))continue;
+          if(!new RegExp(`^${st.name}\\s+(?:دفعت|دفع|سددت|سدد)\\s+\\d{1,7}\\s*$`).test(tail)
+            &&!new RegExp(`^${st.name}\\s+(?:حضرت|حضر|غابت|غاب)(?:\\s+النهاردة)?\\s*$`).test(tail))continue;
+          const r1=parseLocalCommand(head,snapshot,pending,history);
+          const r2=parseLocalCommand(tail,snapshot,null,[]);
+          if((r1 as any)?.actions?.length&&(r2 as any)?.actions?.length){
+            const merged=merge36([r1,r2]);if(merged)return merged;
+          }
+        }
+        // Implied-subject payment dropped: «حضرت واعفيها…
+        // ودفعت 200» lost the payment.
+        const imp=q.match(/^(.+?\s+(?:حضرت|حضر|غابت|غاب)\s+و(?:اعفيها|اعفيه|الغيها|الغيه)\s+.+?)\s+و(دفعت|دفع)\s+(\d{1,7})\s*$/);
+        if(imp&&named36(imp[1]).length){
+          const st=named36(imp[1])[0];
+          const r1=parseLocalCommand(imp[1].trim(),snapshot,pending,history);
+          const r2=parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${imp[3]}`,snapshot,null,[]);
+          if((r1 as any)?.actions?.length&&(r2 as any)?.actions?.length){
+            const merged=merge36([r1,r2]);if(merged)return merged;
+          }
+        }
+      }
+      // Egyptian: عفي (no ا) / جات / جت / ما جاتش / حضرت متأخرة.
+      {
+        if(/^عفي(ها|ه)?(?=\s)/.test(q)){
+          const r=parseLocalCommand(q.replace(/^عفي/,'اعفي'),snapshot,pending,history);
+          if(r)return r;
+        }
+        const late=q.match(/^(.+?)\s+(?:حضرت|حضر)\s+(?:متأخرة|متأخر|متاخرة|متاخر)(?:\s+(?:النهاردة|النهارده))?\s*$/);
+        if(late&&named36(late[1]).length){
+          const st=named36(late[1])[0];
+          const r=parseLocalCommand(`${st.name} اتأخر${fem36(st)?'ت':''} النهاردة`,snapshot,null,[]);
+          if(r)return r;
+        }
+        const came=q.match(/^(.+?)\s+(جات|جت)(?:\s+(النهاردة|النهارده|امبارح))?\s*$/);
+        if(came&&named36(came[1]).length){
+          const st=named36(came[1])[0];
+          const r=parseLocalCommand(`${st.name} حضر${fem36(st)?'ت':''} ${came[3]||'النهاردة'}`,snapshot,null,[]);
+          if(r)return r;
+        }
+        const notCame=q.match(/^(.+?)\s+ما\s+(?:جاتش|جتش)(?:\s+(النهاردة|النهارده|امبارح))?\s*$/);
+        if(notCame&&named36(notCame[1]).length){
+          const st=named36(notCame[1])[0];
+          const r=parseLocalCommand(`${st.name} غاب${fem36(st)?'ت':''} ${notCame[2]||'النهاردة'}`,snapshot,null,[]);
+          if(r)return r;
+        }
+      }
+      // Pronoun-pair: هما الاتنين marked only him; بتاعتها
+      // وبتاعته dropped his; أرشف الاتنين ما عدا هو archived HIM.
+      {
+        const pair=q.match(/^هما الاتنين\s+(حضروا|غابوا|دفعوا\s+\d{1,7}|اعفيهم|الغيهم)(?:\s+(.*))?$/);
+        if(pair&&/^دفعوا/.test(pair[1])){
+          // «هي وهو دفعوا 200» alone recorded only his.
+          const amt=pair[1].match(/\d{1,7}/)?.[0];
+          const results=['f','m'].map((g:any)=>{
+            const st=deriveConversationState(history,snapshot,q,g).student;
+            return st?parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${amt}`,snapshot,null,[]):null;
+          });
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+          return {kind:'actions',actions:[],reply:'مين الاتنين بالظبط؟ اكتب الأسماء الكاملة والمجموعات.'};
+        }
+        if(pair){
+          const r=parseLocalCommand(`هي وهو ${pair[1]}${pair[2]?' '+pair[2]:''}`,snapshot,pending,history);
+          if(r)return r;
+        }
+        const poss=q.match(/^(الغي|اعفي|أجل|اجل)\s+(بتاعتها|بتاعته)\s+و(بتاعتها|بتاعته)(?:\s+الجاية)?\s*$/);
+        if(poss&&poss[2]!==poss[3]){
+          const results=[poss[2],poss[3]].map((g:string)=>{
+            const st=deriveConversationState(history,snapshot,q,g==='بتاعتها'?'f':'m').student;
+            return st?parseLocalCommand(clean39(poss[1],st),snapshot,null,history):null;
+          });
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+          return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب الأسماء الكاملة والمجموعات.'};
+        }
+        const two=q.match(/^(اعفي|الغي|أرشف|ارشف|امسح|احذف)(?:هم)?\s+الاتنين\s+(?:ما عدا|ماعدا|خلا|بدون|غير|إلا|الا)\s+(هي|هو)\s*$/);
+        if(two){
+          const st=deriveConversationState(history,snapshot,q,two[2]==='هي'?'m':'f').student;
+          if(!st)return {kind:'actions',actions:[],reply:'مين المقصودين بالظبط؟ اكتب الأسماء الكاملة والمجموعات.'};
+          if(/رشف|مسح|حذف/.test(two[1])){
+            const type=/رشف/.test(two[1])?'archive_student':'delete_student';
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+              actions:[{type,studentId:st.id,label:type==='archive_student'?'أرشفة الطالب':'حذف الطالب'} as any]};
+          }
+          const r=parseLocalCommand(clean39(two[1],st),snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+    }
+    // ===== Round-38: bulk-all + exclusion (هي وهو / two named),
+    // «كل حصصها ما عدا الجاية», exclusion on attendance/payment/
+    // portal, amount+date & لا/مش correction variants. Before
+    // Round-37: its bulk archive excluded only the FIRST named
+    // student and no pronouns (أرشف ما عدا هي وهو archived ALL),
+    // and its exclusion rewrite asked who on trio ما عدا two.
+    {
+      const EXCL38='(?:ما عدا|ماعدا|باستثناء|ما خلا|خلا|حاشا|من\\s+دون|بدون|بلا|بس\\s+مش|سوى|عدا|إلا|الا|بس\\s+من\\s+غير|من\\s+غير|غير)'; // R38 سوى/عدا/باستثناء, R39 خلا/حاشا/بدون/بلا/بس مش
+      // Excluded set from a tail: every named student + هي/هو
+      // pronouns (هي وهو = both). unresolved = a pronoun/named
+      // tail we could not bind — bulk must ask, never card all.
+      const exclSet38=(tail:string)=>{
+        const students=[...named36(tail)];
+        let unresolved=false;
+        const toks=tail.trim().split(/\s+/);
+        for(const rawTok of toks){
+          const tok=rawTok.replace(/^و(?=هي$|هو$|بتاعتها$|بتاعته$)/,'');
+          // R39: «ما عدا بتاعتها وبتاعته» asked who.
+          const pron39=tok==='هي'||tok==='بتاعتها'?'f':tok==='هو'||tok==='بتاعته'?'m':null;
+          if(pron39){
+            const st=deriveConversationState(history,snapshot,q,pron39).student;
+            if(st&&!students.some((x:any)=>x.id===st.id))students.push(st);
+            else if(!st)unresolved=true;
+          }
+          if(tok==='هي'||tok==='هو'){
+            const st=deriveConversationState(history,snapshot,q,tok==='هي'?'f':'m').student;
+            if(st&&!students.some((x:any)=>x.id===st.id))students.push(st);
+            else if(!st)unresolved=true;
+          }
+          if(tok==='الاتنين'||tok==='الاثنين'){
+            const pair38=['f','m'].map((g:any)=>deriveConversationState(history,snapshot,q,g).student).filter(Boolean);
+            if(pair38.length<2)unresolved=true;
+            for(const st of pair38)if(!students.some((x:any)=>x.id===st.id))students.push(st);
+          }
+        }
+        if(!students.length&&tail.trim())unresolved=true;
+        return {students,unresolved};
+      };
+      const lessonOf38=(id:any)=>(snapshot.upcomingLessons||[]).find((l:any)=>l.id===id);
+      const belongs38=(a:any,st:any)=>{
+        if(!a)return false;
+        if(a.studentId)return a.studentId===st.id;
+        if(a.paymentId)return (snapshot.duePayments||[]).some((p:any)=>p.id===a.paymentId&&p.studentId===st.id);
+        if(a.lessonId){const l=lessonOf38(a.lessonId);return !!l&&(l.group===st.group||l.studentId===st.id);}
+        return false;
+      };
+      // Drop excluded students from a parsed result (actions +
+      // attendance keys) — the safety net under every rewrite.
+      const filterExcl38=(r:any,excluded:any[])=>{
+        if(!r?.actions?.length||!excluded.length)return r;
+        const acts:any[]=[];
+        for(const a of r.actions){
+          if(a.type==='save_lesson_report'&&a.attendance){
+            const att={...a.attendance};
+            for(const st of excluded)delete att[st.id];
+            if(Object.keys(att).length)acts.push({...a,attendance:att});
+            continue;
+          }
+          if(excluded.some((st:any)=>belongs38(a,st)))continue;
+          acts.push(a);
+        }
+        if(!acts.length)return {kind:'actions',actions:[],
+          reply:'كده مفيش حد يتنفذ عليه — اللي قلتهم كلهم مستثنيين بـ«ما عدا»، فمش هنفذ على حد منهم.'};
+        return {...r,actions:acts};
+      };
+      const clean38=(verb:string,st:any,rest='')=>{
+        const f=fem36(st);
+        if(/اعفي/.test(verb))return `اعفي ${st.name} من حصت${f?'ها':'ه'} الجاية`;
+        if(/الغي/.test(verb))return `الغي حصة ${st.name} الجاية`;
+        if(/جل/.test(verb))return `أجل حصة ${st.name} الجاية${rest?' '+rest:''}`;
+        return `${verb} حصة ${st.name} الجاية`;
+      };
+      // (a) Bulk archive/delete + exclusion: pronouns and TWO
+      // named excluded were carded anyway (dangerous inversion).
+      {
+        const bulk=q.match(new RegExp(`^(أرشف|ارشف|امسح|احذف|شيل)\\s+كل\\s+(?:الطلاب|الطلبة|الطلبه)\\s+${EXCL38}\\s+(.+?)\\s*$`));
+        if(bulk){
+          const {students:excluded,unresolved}=exclSet38(bulk[2]);
+          if(unresolved||!excluded.length)
+            return {kind:'actions',actions:[],reply:'مش واضح مين المستثنى من «ما عدا» — اكتب الأسماء الكاملة، ومش هعمل كارت للكل لحد ما تتأكد.'};
+          const all=(snapshot.students||[]).filter((x:any)=>!x.archived
+            &&!excluded.some((e:any)=>e.id===x.id));
+          if(!all.length)return {kind:'actions',actions:[],reply:'كده مفيش حد يتنفذ عليه — الكل مستثنى بـ«ما عدا».'};
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:all.map((st:any)=>({type:/رشف/.test(bulk[1])?'archive_student':'delete_student',
+              studentId:st.id,label:/رشف/.test(bulk[1])?'أرشفة الطالب':'حذف الطالب'} as any))};
+        }
+      }
+      // (b) Bulk-all exempt/cancel: «اعفي الكل ما عدا هي وهو»
+      // was NULL, «اعفي كل الطلاب ما عدا X من حصتهم الجاية»
+      // exempted ONLY X. Every non-excluded student's NEXT
+      // future lesson cards; unresolved exclusion asks.
+      {
+        // R38: exclusion + second clause («الغي حصص الكل ما عدا
+        // هي وهو واعفي جودي حسام…») ate the second clause into
+        // the excluded set and carded nobody.
+        const second38=q.match(/^(.+?)\s+و((?:اعفي|الغي|أجل|اجل|امسح|أرشف|ارشف|ابعت)\s+.+)$/);
+        if(second38&&/(الكل|كل الطلاب|كل الطلبه)/.test(second38[1])&&excludedTail36(second38[1])){
+          const r1=parseLocalCommand(second38[1].trim(),snapshot,pending,history);
+          const r2=parseLocalCommand(second38[2].trim(),snapshot,pending,history);
+          if((r1 as any)?.actions?.length&&(r2 as any)?.actions?.length){const merged=merge36([r1,r2]);if(merged)return merged;}
+          if((r1 as any)?.actions?.length)return r1;
+        }
+        const stripped=q.replace(/\s+(?:من\s+)?حصتهم\s+الجاية(?=\s|$)/g,' ').replace(/\s{2,}/g,' ').trim();
+        const m=stripped.match(new RegExp(`^(اعفي|الغي)\\s+(?:كل\\s+(?:الطلاب|الطلبة|الطلبه)|الكل)(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`))
+          ||q.match(new RegExp(`^(الغي)\\s+حصص\\s+الكل\\s+الجاية(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`));
+        if(m){
+          const verb=m[1]==='اعفي'?'اعفي':'الغي';
+          const tail=m[2]||'';
+          const {students:excluded,unresolved}=tail?exclSet38(tail):{students:[],unresolved:false};
+          if(unresolved)
+            return {kind:'actions',actions:[],reply:'مش واضح مين المستثنى من «ما عدا» — اكتب الأسماء الكاملة، ومش هعمل كارت للكل لحد ما تتأكد.'};
+          const targets=(snapshot.students||[]).filter((x:any)=>!x.archived
+            &&!excluded.some((e:any)=>e.id===x.id));
+          if(!targets.length)return {kind:'actions',actions:[],reply:'كده مفيش حد يتنفذ عليه — الكل مستثنى بـ«ما عدا».'};
+          const acts:any[]=[];const notes:string[]=[];
+          for(const st of targets){
+            const next=pool36(st).find((l:any)=>!lessonStarted33(l,snapshot));
+            if(!next){notes.push(`مفيش حصة جاية متسجلة لـ ${st.name}.`);continue;}
+            acts.push({type:verb==='اعفي'?'exempt_lesson':'cancel_lesson',lessonId:next.id,
+              label:verb==='اعفي'?'إعفاء حصة':'إلغاء حصة'} as any);
+          }
+          if(!acts.length)return {kind:'actions',actions:[],reply:notes.join(' ')||'مفيش حصص جاية متسجلة.'};
+          return {kind:'actions',actions:acts,
+            reply:`${notes.length?notes.join(' ')+' ':''}تمام، راجع كارت التأكيد:`};
+        }
+      }
+      // (c) «كل حصصها ما عدا الجاية» / «اعفي X من كل حصصها»:
+      // her FUTURE lessons except the excluded ordinal. Cancel
+      // asked the day, exempt NULL, delete included الجاية.
+      {
+        const patterns=[
+          new RegExp(`^(الغي|اعفي|امسح|احذف|شيل)\\s+كل\\s+حصص\\s+(.+?)(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`),
+          new RegExp(`^(الغي|امسح|احذف|شيل)\\s+حصص\\s+(.+?)\\s+كلها(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`),
+          new RegExp(`^اعفي\\s+(.+?)\\s+من\\s+كل\\s+حصص(?:ها|ه|هم)?(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`),
+          new RegExp(`^(الغي|امسح|احذف|شيل)\\s+كل\\s+حصص(ها|ه)(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`),
+          new RegExp(`^اعفي(ها|ه)\\s+من\\s+كل\\s+حصص(?:ها|ه)(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`),
+          // R38: «الغي حصصها كلها ما عدا الجاية» asked the day.
+          new RegExp(`^(الغي|اعفي|امسح|احذف|شيل)\\s+حصص(ها|ه)\\s+كلها(?:\\s+${EXCL38}\\s+(.+?))?\\s*$`),
+        ];
+        for(let pi=0;pi<patterns.length;pi++){
+          const m=q.match(patterns[pi]);
+          if(!m)continue;
+          const verb=pi===2?'اعفي':pi===4?'اعفي':m[1];
+          const who=pi===2?m[1]:pi===4?m[1]:pi===3||pi===5?m[2]:m[2];
+          const tail=(pi===2?m[2]:pi===4?m[2]:m[3])||'';
+          // Day-scoped «كل حصص بكرة» is not a student scope.
+          if(pi<3&&/(بكره|النهارده|النهاردة|امبارح)/.test(norm(who))&&!named36(who).length)break;
+          const sts=(pi===3||pi===4||pi===5)
+            ?[deriveConversationState(history,snapshot,q,who==='ها'?'f':'m').student].filter(Boolean)
+            :named36(who);
+          const st=sts[0]||(pi<3?resolveStudentMention(who,snapshot).student:null);
+          if(!st){
+            if(pi===3||pi===4||pi===5)return {kind:'actions',actions:[],reply:'حصص مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+            break;
+          }
+          const owners=sts.length?sts:[st];
+          // Excluded ordinal («الجاية» / «اللي بعد الجاية») or
+          // excluded named student(s) in a multi-owner scope.
+          const skipIdx=new Set<number>();let excluded:any[]=[];
+          let skipPred39:((l:any)=>boolean)|null=null;
+          if(tail){
+            // R39: «كل حصص X ما عدا بتاعة بكرة / بتاعة يوم
+            // الاتنين» asked who — skip that day's lesson.
+            const day39=tail.trim().match(/^بتاعة\s+(بكرة|بعد بكرة|النهاردة|النهارده)$/);
+            const wd39=tail.trim().match(/^بتاعة\s+يوم\s+(\S+)$/);
+            if(day39){const d39=addDays(snapshot.today,/بعد/.test(day39[1])?2:/بكرة/.test(day39[1])?1:0);
+              skipPred39=(l:any)=>l.date===d39;}
+            else if(wd39){const WD39:Record<string,string>={'الاتنين':'الاثنين','الاثنين':'الاثنين','الإثنين':'الاثنين','الحد':'الأحد','الأحد':'الأحد','التلات':'الثلاثاء','الثلاثاء':'الثلاثاء','الأربع':'الأربعاء','الأربعاء':'الأربعاء','الخميس':'الخميس','الجمعة':'الجمعة','السبت':'السبت'};
+              const want39=WD39[wd39[1]]||wd39[1];
+              skipPred39=(l:any)=>l.weekday===want39;}
+            else
+            // R38: «ما عدا الجاية واللي بعدها» / «أول حصتين» skip both.
+            if(/أول حصتين|اول حصتين/.test(tail)){skipIdx.add(0);skipIdx.add(1);}
+            else if(/الجاية\s+واللي بعد/.test(tail)){skipIdx.add(0);skipIdx.add(1);}
+            else if(/اللي بعد الجاية/.test(tail))skipIdx.add(1);
+            else if(/^الجاية$|^حصتها الجاية$|^حصته الجاية$|^أول حصة$|^اول حصة$/.test(tail.trim()))skipIdx.add(0);
+            else{
+              const ex=exclSet38(tail);
+              if(ex.unresolved)return {kind:'actions',actions:[],reply:'مش واضح إيه المستثنى من «ما عدا» — الجاية ولا طالب؟ اكتبه صريح ومش هعمل كارت لحد ما تتأكد.'};
+              excluded=ex.students;
+            }
+          }
+          const acts:any[]=[];
+          for(const owner of owners){
+            if(excluded.some((e:any)=>e.id===owner.id))continue;
+            const future=pool36(owner).filter((l:any)=>!lessonStarted33(l,snapshot));
+            future.forEach((l:any,i:number)=>{
+              if(skipIdx.has(i)||skipPred39?.(l))return;
+              acts.push({type:verb==='اعفي'?'exempt_lesson':verb==='الغي'?'cancel_lesson':'delete_lesson',
+                lessonId:l.id,label:verb==='اعفي'?'إعفاء حصة':verb==='الغي'?'إلغاء حصة':'حذف حصة'} as any);
+            });
+          }
+          const uniq=[...new Map(acts.map((a:any)=>[a.lessonId,a])).values()];
+          if(!uniq.length)return {kind:'actions',actions:[],
+            reply:`مفيش حصص جاية متسجلة لـ ${st.name} بعد الاستثناء — ومش هنفذ على الحصة المستثناة.`};
+          return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:uniq};
+        }
+      }
+      // (d) Exclusion tail on attendance/payment/portal and
+      // multi-student commands: the excluded student was still
+      // marked present, paid, and sent the portal link.
+      {
+        const tail=excludedTail36(q);
+        if(tail&&!/(^|\s)كل\s+(الطلاب|الطلبة|الطلبه|حصص)(\s|$)/.test(q)){
+          const head=(q.match(new RegExp(`^(.+?)\\s+${EXCL38}\\s+.+?$`))?.[1]||'').trim();
+          const {students:excluded,unresolved}=exclSet38(tail);
+          const multi=excluded.length>=2||named36(head).length>=3
+            ||/(حضروا|حضر|حضرت|غابوا|غاب|غابت|دفعوا|دفع|دفعت|سدد|لينك|رابط)/.test(norm(head));
+          if(head&&excluded.length&&!unresolved&&multi){
+            // «ابعت لينك البوابة للكل ما عدا هي»: everyone else,
+            // only those with a parent phone; link never in chat.
+            if(/(لينك|رابط)/.test(norm(head))&&/(للكل|لكل الطلاب|للكلهم)/.test(norm(head))){
+              const targets=(snapshot.students||[]).filter((x:any)=>!x.archived
+                &&!excluded.some((e:any)=>e.id===x.id));
+              const withPhone=targets.filter((x:any)=>x.hasParentPhone);
+              const noPhone=targets.filter((x:any)=>!x.hasParentPhone);
+              if(!withPhone.length)return {kind:'actions',actions:[],
+                reply:'مفيش رقم ولي أمر صالح متسجل للي فاضلين بعد الاستثناء، فمش هبعت روابط ومش هفتح اختيار مشاركة.'};
+              return {kind:'actions',
+                reply:`${noPhone.length?`مفيش رقم ولي أمر صالح لـ ${noPhone.map((x:any)=>x.name).join('، ')} فمش هيتبعتلهم. `:''}تمام، راجع كارت التأكيد:`,
+                actions:withPhone.map((st:any)=>({type:'portal_link',op:'whatsapp',studentId:st.id,label:'رابط بوابة'} as any))};
+            }
+            let rewritten=head;
+            for(const st of excluded)for(const n of [st.name,st.nameEn])
+              if(n)rewritten=rewritten.split(String(n)).join(' ');
+            // Pronoun pair head («هي وهو حضروا ما عدا هو») binds
+            // only the remaining antecedent(s).
+            if(/^(هي\s+وهو|هو\s+وهي)(\s|$)/.test(rewritten)){
+              const both=[deriveConversationState(history,snapshot,q,'f').student,
+                deriveConversationState(history,snapshot,q,'m').student].filter(Boolean);
+              const remaining=both.filter((st:any)=>!excluded.some((e:any)=>e.id===st.id));
+              if(!remaining.length)return {kind:'actions',actions:[],
+                reply:'كده مفيش حد يتنفذ عليه — الاتنين مستثنيين بـ«ما عدا».'};
+              rewritten=rewritten.replace(/^(هي\s+وهو|هو\s+وهي)/,remaining.map((st:any)=>st.name).join(' و'));
+            }
+            rewritten=rewritten.replace(/\s+و\s+/g,' ').replace(/\s{2,}/g,' ')
+              .replace(/\s+و\s*$/,'').trim()
+              // R38 trio ما عدا هي وهو: removing the excluded
+              // names left «وجودي حسام حضروا» which asked/nobody.
+              .replace(/^و(?=\S)/,'').replace(/\s+و(?=[\u0600-\u06FF]{2,})/g,' ');
+            const remainingNamed=named36(rewritten);
+            if(remainingNamed.length===1){
+              const f=fem36(remainingNamed[0]);
+              rewritten=rewritten.replace(/دفعوا/g,f?'دفعت':'دفع')
+                .replace(/حضروا/g,f?'حضرت':'حضر').replace(/غابوا/g,f?'غابت':'غاب');
+            }
+            if(remainingNamed.length||/^(هي|هو)(\s|$)/.test(rewritten)){
+              const r=parseLocalCommand(rewritten,snapshot,pending,history);
+              if((r as any)?.actions?.length)return filterExcl38(r,excluded);
+              // R38: remaining student's own truthful note (no
+              // lesson today) beats the head-filter «كلهم مستثنيين».
+              if(r&&remainingNamed.length&&r.reply&&!/تقصد مين|اكتب الاسم/.test(r.reply))return r;
+            }
+            // Fallback: parse the head whole, strip the excluded.
+            const r2=parseLocalCommand(head,snapshot,pending,history);
+            if((r2 as any)?.actions?.length)return filterExcl38(r2,excluded);
+            if(r2)return r2;
+          }
+        }
+      }
+      // (e) Correction variants: destination day («لبعد بكرة
+      // قصدي بكرة» kept بعد بكرة), سجل amount, negation→payment,
+      // لا/مش verb switch, possessive switch, attendance/time لا.
+      {
+        // Possessive switch: «الغي حصتها قصدي حصته» hit his
+        // STARTED today lesson — bind his NEXT lesson.
+        const poss=q.match(/^(الغي|اعفي|أجل|اجل|خلص|كمل)\s+حصت(ها|ه)(?:\s+الجاية)?\s+(?:لا|(?:لا\s+)?(?:قصدي|أقصد|اقصد))\s+حصت(ها|ه)(?:\s+(.*))?$/); // R39 لا حصته hit his STARTED lesson
+        if(poss){
+          const st=deriveConversationState(history,snapshot,q,poss[3]==='ها'?'f':'m').student;
+          if(st){
+            const rest=(poss[4]||'').trim();
+            const r=parseLocalCommand(clean38(poss[1],st,rest),snapshot,pending,history);
+            if(r)return r;
+          }
+          return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+        }
+        // Destination correction: corrected day/time wins.
+        const dest=q.match(/^(.+?)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+((?:ل)?(?:بعد\s+بكرة|بكرة|النهاردة|النهارده)(?:\s+.*)?)$/);
+        if(dest&&/(أجل|اجل|انقل|غير ميعاد|حصة سريعة|حصه سريعه)/.test(norm(dest[1]))){
+          const st=named36(dest[1])[0]
+            ||deriveConversationState(history,snapshot,q,/حصتها|اعفيها|الغيها/.test(dest[1])?'f':'m').student;
+          if(st){
+            const tailDay=dest[2].trim();
+            const rewritten=/حصة سريعة|حصه سريعه/.test(norm(dest[1]))
+              ?`حصة سريعة ل${st.name} ${tailDay.replace(/^ل/,'')}`
+              :`أجل حصة ${st.name} الجاية ${/^ل/.test(tailDay)?tailDay:'ل'+tailDay}`;
+            const r=parseLocalCommand(rewritten,snapshot,pending,history);
+            if((r as any)?.actions?.length)return r;
+          }
+        }
+        // سجل amount correction: «سجل لX 200 قصدي 300» /
+        // «سجل 200 لX لا 300» were NULL.
+        const sajjal=q.match(/^سجل\s+ل?(.+?)\s+\d{1,7}\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(\d{1,7})(?:\s+.*)?$/)
+          ||q.match(/^سجل\s+\d{1,7}\s+ل(.+?)\s+(?:لا|قصدي|أقصد|اقصد)\s+(\d{1,7})\s*$/);
+        if(sajjal&&named36(sajjal[1]).length){
+          const st=named36(sajjal[1])[0];
+          const r=parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${sajjal[2]}`,snapshot,null,[]);
+          if(r)return r;
+        }
+        // Negation corrected to a payment: «ما دفعتش قصدي دفعت
+        // 200» was refused whole by the negation gate.
+        const negPay=q.match(/^(.+?)\s+(?:ما\s+دفعتش|ما\s+دفعش|مدفعتش|مدفعش)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(?:دفعت|دفع)\s+(\d{1,7})\s*$/);
+        if(negPay){
+          const st=named36(negPay[1])[0]
+            ||(/^(هي|هو)$/.test(negPay[1].trim())
+              ?deriveConversationState(history,snapshot,q,negPay[1].trim()==='هي'?'f':'m').student:null);
+          if(st){
+            const r=parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${negPay[2]}`,snapshot,null,[]);
+            if(r)return r;
+          }
+        }
+        // لا / مش verb switch: «الغي… لا أجلها…» claimed no next
+        // lesson; «مش الغي… أجلها…» likewise. Rewrite to قصدي.
+        const laVerb=q.match(/^((?:الغي|اعفي)\s+.+?)\s+لا\s+((?:أجلها|اجلها|أجله|اجله|الغيها|الغيه|اعفيها|اعفيه)(?:\s+.*)?)$/);
+        if(laVerb){
+          const r=parseLocalCommand(`${laVerb[1]} قصدي ${laVerb[2]}`,snapshot,pending,history);
+          if(r)return r;
+        }
+        const mishVerb=q.match(/^مش\s+((?:الغي|اعفي|أجل|اجل)\s+.+?)\s+((?:أجلها|اجلها|أجله|اجله|الغيها|الغيه|اعفيها|اعفيه)(?:\s+.*)?)$/);
+        if(mishVerb){
+          const r=parseLocalCommand(`${mishVerb[1]} قصدي ${mishVerb[2]}`,snapshot,pending,history);
+          if(r)return r;
+        }
+        // Attendance لا correction (ولا question untouched).
+        const attLa=q.match(/^(.+?)\s+(?:حضرت|حضر|غابت|غاب)\s+لا\s+(حضرت|حضر|غابت|غاب)\s*$/);
+        if(attLa&&named36(attLa[1]).length){
+          const st=named36(attLa[1])[0];
+          const r=parseLocalCommand(`${st.name} ${attLa[2]} النهاردة`,snapshot,null,[]);
+          if(r)return r;
+        }
+        // Time لا correction on a new lesson.
+        const timeLa=q.match(/^(حصة(?:\s+سريعة)?\s+ل.+?\s+(?:بعد\s+بكرة|بكرة|النهاردة))\s+\d{1,2}(?:\s+(?:الصبح|بليل|بالليل|العصر|المغرب))?\s+لا\s+(\d{1,2}(?:\s+(?:الصبح|بليل|بالليل|العصر|المغرب))?)\s*$/);
+        if(timeLa){
+          const head38=/سريعة/.test(timeLa[1])?timeLa[1]:timeLa[1].replace(/^حصة\s+/,'حصة سريعة ');
+          const r=parseLocalCommand(`${head38} ${timeLa[2]}`,snapshot,pending,history);
+          if(r)return r;
+        }
+        // R38 amount+date لا correction: «دفعت 200 امبارح لا 300
+        // النهاردة» recorded the REJECTED 200.
+        const amtLa=q.match(/^(.+?)\s+(?:دفعت|دفع|سددت|سدد)\s+\d{1,7}(?:\s+(?:امبارح|النهاردة|النهارده|بكرة))?\s+(?:لا\s+)+(\d{1,7})(?:\s+(?:امبارح|النهاردة|النهارده|بكرة))?\s*$/); // R39 لا لا
+        if(amtLa&&named36(amtLa[1]).length){
+          const st=named36(amtLa[1])[0];
+          const r=parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${amtLa[2]}`,snapshot,null,[]);
+          if(r)return r;
+        }
+        // R38 سجل amount+date: day words between amount and قصدي
+        // («سجل لX 200 امبارح قصدي 300 النهاردة») was NULL.
+        const sajjalDay=q.match(/^سجل\s+ل?(.+?)\s+\d{1,7}(?:\s+(?:امبارح|النهاردة|النهارده|بكرة))?\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(\d{1,7})(?:\s+.*)?$/);
+        if(sajjalDay&&named36(sajjalDay[1]).length){
+          const st=named36(sajjalDay[1])[0];
+          const r=parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${sajjalDay[2]}`,snapshot,null,[]);
+          if(r)return r;
+        }
+        // R38 student-switch correction: «حصة لX بكرة 9 قصدي Y
+        // بعد بكرة 10» was NULL, «اعفي X قصدي Y من حصته» asked
+        // who — only the corrected student executes.
+        const switch38=q.match(/^(.+?)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(.+)$/);
+        if(switch38&&named36(switch38[1]).length&&named36(switch38[2]).length
+          &&named36(switch38[1])[0].id!==named36(switch38[2])[0].id
+          &&!/(قصدي|أقصد|اقصد)/.test(switch38[2]) // double correction is R36's, last wins
+          &&!/(دفعت|دفع|سددت|سدد)\s+\d/.test(norm(switch38[2]))){
+          const corrected=named36(switch38[2])[0];
+          let tail38=switch38[2].trim();
+          for(const n of [corrected.name,corrected.nameEn]) if(n)tail38=tail38.split(String(n)).join(' ');
+          tail38=tail38.replace(/\s{2,}/g,' ').trim();
+          let rewritten38:string|null=null;
+          if(/^(حصة|حصه)/.test(norm(switch38[1])))
+            rewritten38=`حصة سريعة ل${corrected.name} ${tail38}`;
+          else if(/^(اعفي|الغي|أجل|اجل)/.test(switch38[1].trim())){
+            const verb38=switch38[1].trim().split(/\s+/)[0];
+            rewritten38=clean38(verb38,corrected,tail38.replace(/^من حصت(ها|ه)( الجاية)?\s*/,''));
+          }
+          if(rewritten38){
+            const r=parseLocalCommand(rewritten38,snapshot,pending,history);
+            if((r as any)?.actions?.length)return r;
+          }
+        }
+      }
+      // (f) R38 pronoun/multi: «اعفيهم كلهم ما عدا هي» /
+      // «أرشفهم كلهم ما عدا هو» were NULL; «الغي حصتها وحصته
+      // الجاية» dropped hers; two quick lessons asked who.
+      {
+        const pronAll=q.match(/^(اعفيهم|الغيهم|أرشفهم|ارشفهم|امسحهم|احذفهم)\s+كلهم\s+(?:ما عدا|ماعدا|باستثناء|ما خلا|خلا|حاشا|بدون|بلا|بس\s+مش|سوى|عدا|إلا|الا|غير)\s+(.+?)\s*$/); // R39
+        if(pronAll){
+          const pair38=['f','m'].map((g:any)=>deriveConversationState(history,snapshot,q,g).student).filter(Boolean);
+          const {students:excluded,unresolved}=exclSet38(pronAll[2]);
+          if(pair38.length<2||unresolved||!excluded.length)
+            return {kind:'actions',actions:[],reply:'مش واضح مين المقصودين والمستثنى — اكتب الأسماء الكاملة، ومش هعمل كارت للكل.'};
+          const targets=pair38.filter((st:any)=>!excluded.some((e:any)=>e.id===st.id));
+          if(!targets.length)return {kind:'actions',actions:[],reply:'كده مفيش حد يتنفذ عليه — الاتنين مستثنيين.'};
+          const verb38=pronAll[1];
+          const acts=targets.map((st:any)=>{
+            if(/رشف/.test(verb38))return {type:'archive_student',studentId:st.id,label:'أرشفة الطالب'} as any;
+            if(/مسح|حذف/.test(verb38))return {type:'delete_student',studentId:st.id,label:'حذف الطالب'} as any;
+            const next=pool36(st).find((l:any)=>!lessonStarted33(l,snapshot));
+            return next?{type:/اعفي/.test(verb38)?'exempt_lesson':'cancel_lesson',lessonId:next.id,
+              label:/اعفي/.test(verb38)?'إعفاء حصة':'إلغاء حصة'} as any:null;
+          }).filter(Boolean);
+          if(acts.length)return {kind:'actions',actions:acts,reply:'تمام، راجع كارت التأكيد:'};
+          return {kind:'actions',actions:[],reply:'مفيش حصة جاية متسجلة للي فاضل بعد الاستثناء.'};
+        }
+        const possPair=q.match(/^(الغي|اعفي|أجل|اجل)\s+حصت(ها|ه)\s+وحصت(ها|ه)(?:\s+الجاية)?\s*$/);
+        if(possPair&&possPair[2]!==possPair[4]){
+          const results=[possPair[2],possPair[4]].map((g:string)=>{
+            const st=deriveConversationState(history,snapshot,q,g==='ها'?'f':'m').student;
+            return st?parseLocalCommand(clean38(possPair[1],st),snapshot,null,history):null;
+          });
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+          return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب الأسماء الكاملة والمجموعات.'};
+        }
+        const twoQuick=q.split(/\s+و(?=حصة\s+(?:سريعة\s+)?ل)/).map((c:string)=>c.trim());
+        if(twoQuick.length>=2&&twoQuick.every((c:string)=>/^حصة\s+(سريعة\s+)?ل/.test(c))){
+          const results=twoQuick.map((c:string)=>parseLocalCommand(
+            /سريعة/.test(c)?c:c.replace(/^حصة\s+/,'حصة سريعة '),snapshot,null,history));
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+        }
+      }
+    }
+    // ===== Round-37: verb/attendance/payment correction,
+    // هي وهو + اعفيهن + بتاعته + ليها/ليه + اعفيها/الغيه pair,
+    // declarative reads, dangerous scope/bulk. Before the
+    // negation/question gates like Round-36.
+    {
+      const clean37=(verb:string,st:any,rest='')=>{
+        const f=fem36(st);
+        if(/اعفي/.test(verb))return `اعفي ${st.name} من حصت${f?'ها':'ه'} الجاية`;
+        if(/الغي/.test(verb))return `الغي حصة ${st.name} الجاية`;
+        if(/جل/.test(verb))return `أجل حصة ${st.name} الجاية${rest?' '+rest:''}`;
+        return `${verb} حصة ${st.name} الجاية`;
+      };
+      const histStudents37=()=>{
+        const seen=new Map<string,any>();
+        for(const h of history||[])for(const st of named36(String(h?.text||'')))
+          if(!seen.has(st.id))seen.set(st.id,st);
+        return [...seen.values()];
+      };
+      // (a) Verb correction: «الغي حصة X الجاية قصدي أجلها
+      // لبعد بكرة 9 الصبح» claimed no next lesson; only the
+      // corrected verb on the next lesson executes.
+      {
+        const m=q.match(/^(.+?)\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(أجلها|اجلها|أجله|اجله|الغيها|الغيه|اعفيها|اعفيه)(?:\s+(.*))?$/);
+        if(m&&/(اعفي|الغي|أجل|اجل)/.test(norm(m[1]))){
+          const st=named36(m[1])[0]||stOf36(m[1],/ها$/.test(m[2])?'f':'m');
+          if(st){
+            const rest=(m[3]||'').replace(/^منها\s*/,'').replace(/^من حصت(ها|ه)( الجاية)?\s*/,'').trim();
+            const r=parseLocalCommand(clean37(m[2],st,rest),snapshot,pending,history);
+            if(r)return r;
+          }
+        }
+        // Attendance correction: «X حضرت قصدي غابت» — last wins.
+        const att=q.match(/^(.+?)\s+(حضرت|حضر|غابت|غاب|اتأخرت|اتأخر|اتاخرت|اتاخر)(?:\s+(النهاردة|النهارده|امبارح))?\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(حضرت|حضر|غابت|غاب|اتأخرت|اتأخر|اتاخرت|اتاخر)\s*$/);
+        if(att&&named36(att[1]).length){
+          const st=named36(att[1])[0];
+          const r=parseLocalCommand(`${st.name} ${att[4]} ${att[3]||'النهاردة'}`,snapshot,null,[]);
+          if(r)return r;
+        }
+        // Amount correction beside a second payment («دفعت
+        // 200 قصدي 300 وعمر دفع 100») keeps BOTH, corrected.
+        const amtCorr=q.match(/^(.+?\s+(?:دفعت|دفع|سددت|سدد))\s+\d+\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(\d{1,7})\s+(و.+)$/);
+        if(amtCorr&&named36(amtCorr[1]).length){
+          const r=parseLocalCommand(`${amtCorr[1]} ${amtCorr[2]} ${amtCorr[3]}`,snapshot,null,[]);
+          if((r as any)?.actions?.length>=2)return r;
+        }
+        // Payment correction to another student: only the
+        // corrected payment records, never both.
+        const pay=q.match(/^(.+?)\s+(?:دفعت|دفع|سددت|سدد)\s+\d+\s+(?:لا\s+)?(?:قصدي|أقصد|اقصد)\s+(.+)$/);
+        if(pay&&named36(pay[1]).length&&named36(pay[2]).length
+          &&/(دفعت|دفع|سددت|سدد)\s+\d+/.test(norm(pay[2]))){
+          const r=parseLocalCommand(pay[2].trim(),snapshot,null,[]);
+          if(r)return r;
+        }
+      }
+      // (b) هي وهو / هو وهي + plural command binds BOTH;
+      // اعفيهن/الغيهن binds both females from history (it hit
+      // the male / asked who).
+      {
+        const pair=q.match(/^(?:هي\s+وهو|هو\s+وهي)\s+(اعفيهم|الغيهم|اعفي|الغي|أجل|اجل)(?:\s+(.*))?$/);
+        const femPlural=q.match(/^(اعفيهن|الغيهن)(?:\s+(.*))?$/);
+        const targets=pair
+          ?[deriveConversationState(history,snapshot,q,'f').student,
+            deriveConversationState(history,snapshot,q,'m').student].filter(Boolean)
+          :femPlural?histStudents37().filter((st:any)=>fem36(st)):[];
+        const verb=pair?pair[1]:femPlural?.[1];
+        // اعفيهن with <2 female antecedents asks — it fell
+        // through and carded the MALE's lesson.
+        if(femPlural&&targets.length<2)
+          return {kind:'actions',actions:[],reply:'اعفي مين بالظبط؟ اكتب الأسماء الكاملة والمجموعات — مش هعفي حد من ضمير مش واضح.'};
+        if(verb&&targets.length>=2&&new Set(targets.map((s:any)=>s.id)).size>=2){
+          const rest=(pair?pair[2]:femPlural?.[2])||'';
+          const dest=rest.replace(/^من حصتهم( الجاية)?\s*/,'').replace(/^حصتهم( الجاية)?\s*/,'')
+            .replace(/^من حصتهن( الجاية)?\s*/,'').replace(/^حصتهن( الجاية)?\s*/,'').trim();
+          const results=targets.map((st:any)=>parseLocalCommand(clean37(verb,st,dest),snapshot,null,history));
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+        }
+      }
+      // (c) بتاعته/بتاعتها standalone possessive command.
+      {
+        const m=q.match(/^(الغي|اعفي|أجل|اجل|خلص|كمل)\s+(بتاعتها|بتاعته)(?:\s+الجاية)?(?:\s+(.*))?$/);
+        if(m){
+          const st=deriveConversationState(history,snapshot,q,m[2]==='بتاعتها'?'f':'m').student;
+          if(st){
+            const r=parseLocalCommand(clean37(m[1],st,(m[3]||'').trim()),snapshot,pending,history);
+            if(r)return r;
+          }
+          return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب الاسم الكامل والمجموعة.'};
+        }
+      }
+      // (d) ليها/ليه payment halves: both record, own amounts.
+      {
+        const m=q.match(/^(?:دفعت|سجل)\s+(ليها|ليه)\s+(\d{1,7})\s+و(ليها|ليه)\s+(\d{1,7})\s*$/);
+        if(m&&m[1]!==m[3]){
+          const results=[[m[1],m[2]],[m[3],m[4]]].map(([pron,amt]:any)=>{
+            const st=deriveConversationState(history,snapshot,q,pron==='ليها'?'f':'m').student;
+            return st?parseLocalCommand(`${st.name} دفع${fem36(st)?'ت':''} ${amt}`,snapshot,null,[]):null;
+          });
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+        }
+      }
+      // (e) Pronoun-verb pair either order: «اعفيها…والغيه…»
+      // dropped the first clause; each clause its own student.
+      {
+        const clauses=q.split(/\s+و(?=(?:اعفيها|اعفيه|الغيها|الغيه|أجلها|اجلها|أجله|اجله)(?:\s|$))/).map((c:string)=>c.trim());
+        if(clauses.length>=2&&clauses.every((c:string)=>/^(اعفيها|اعفيه|الغيها|الغيه|أجلها|اجلها|أجله|اجله)(?:\s|$)/.test(c))){
+          const results=clauses.map((clause:string)=>{
+            const verb=clause.split(/\s+/)[0];
+            const st=deriveConversationState(history,snapshot,q,/ها$/.test(verb)?'f':'m').student;
+            if(!st)return null;
+            const rest=clause.slice(verb.length).trim()
+              .replace(/^من حصت(ها|ه)( الجاية)?\s*/,'').replace(/^منها\s*/,'').trim();
+            return parseLocalCommand(clean37(verb,st,rest),snapshot,null,history);
+          });
+          if(results.every((r:any)=>r?.actions?.length)){const merged=merge36(results);if(merged)return merged;}
+        }
+      }
+      // (f) Declarative reads: اتعملت/اتحذفت/اتأرشفت/مدفوعة/
+      // لسه عليها كله/ما دفعتش حاجة — truthful state, no card.
+      // Beside a command ONLY the command cards («مدفوعة
+      // واعفي عمر» exempted Judy too).
+      {
+        const mix37=q.match(/^(.+?)\s+و((?:اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف|ابعت)(?:\s+.*)?)$/);
+        if(mix37&&declarative37(mix37[1])){
+          const note=parseLocalCommand(mix37[1].trim(),snapshot,null,history);
+          const r=parseLocalCommand(mix37[2].trim(),snapshot,pending,history);
+          if(note&&r&&r.kind==='actions')return {kind:'actions',actions:r.actions,
+            reply:`${note.reply}${r.actions.length?' راجع كارت التأكيد:':` ${r.reply}`}`};
+        }
+      }
+      // Standalone «مين غاب النهاردة» / «X دفع ولا لسه» answer
+      // locally from recorded state, never the model guess.
+      if(/^مين\s+(اللي\s+)?(غاب|غابت|حضر|حضرت)(\s+النهاردة|\s+النهارده)?\s*[؟?]?\s*$/.test(q)){
+        const wantAbsent=/غاب/.test(t);const rows:string[]=[];let marked=0;
+        for(const l of (snapshot.upcomingLessons||[]).filter((x:any)=>x.date===snapshot.today))
+          for(const [sid,val] of Object.entries(l.existingAttendance||{})){
+            marked++;
+            if((val==='absent')===wantAbsent){
+              const st=(snapshot.students||[]).find((x:any)=>x.id===sid);
+              if(st)rows.push(st.name);
+            }
+          }
+        return {kind:'actions',actions:[],reply:!marked
+          ?'مفيش حضور ولا غياب متسجل النهاردة لسه في الحصص اللي بدأت.'
+          :rows.length?`اللي ${wantAbsent?'غابوا':'حضروا'} النهاردة حسب التسجيل: ${[...new Set(rows)].join('، ')}.`
+          :`مفيش حد متسجل ${wantAbsent?'غايب':'حاضر'} النهاردة لحد دلوقتي.`};
+      }
+      if(/(دفعت|دفع)\s+ولا\s+لسه\s*[؟?]?\s*$/.test(t)&&named36(q).length){
+        return {kind:'actions',actions:[],reply:`${payLine36(named36(q)[0])}.`};
+      }
+      if(declarative37(q)){
+        const st=stOf36(q,pronounGenderOf(q));
+        if(!st)return {kind:'actions',actions:[],reply:'تقصد مين؟ اكتب الاسم الكامل والمجموعة وأنا أقولك المتسجل — مش هعمل كارت من جملة خبرية.'};
+        const f=fem36(st);
+        if(/(اتارشفت|اتارشف)/.test(t))
+          return {kind:'actions',actions:[],reply:st.archived
+            ?`أيوه، ${st.name} مؤرشف${f?'ة':''} في التسجيلات.`
+            :`لا، ${st.name} مش مؤرشف${f?'ة':''} — لسه شغال${f?'ة':''} في مجموعة ${st.group}. ومش هعمل كارت أرشفة من جملة خبرية.`};
+        if(/لسه علي(ها|ه)/.test(t)||/(ما دفعتش|ما دفعش|مدفعتش|مدفعش)/.test(t))
+          return {kind:'actions',actions:[],reply:`${payLine36(st)}.`};
+        const next=next36(st);
+        const les=/النهارده|النهاردة/.test(t)
+          ?pool36(st).find((l:any)=>l.date===snapshot.today)||next:next;
+        if(/(اتعملت|اتعمل)/.test(t))
+          return {kind:'actions',actions:[],reply:les?.status==='completed'
+            ?`أيوه، حصة ${st.name} ${weekdayAr(les.date)} ${les.date} الساعة ${les.time} متسجلة مكتملة.`
+            :`لا، حصة ${st.name}${les?` ${weekdayAr(les.date)} ${les.date} الساعة ${les.time}`:''} مش متسجلة مكتملة لسه — ومش هعمل كارت إكمال من جملة خبرية.`};
+        if(/(اتحذفت|اتحذف|اتمسحت|اتمسح)/.test(t))
+          return {kind:'actions',actions:[],reply:les
+            ?`لا، حصة ${st.name} الجاية مش محذوفة — موجودة ${weekdayAr(les.date)} ${les.date} الساعة ${les.time}. ومش هعمل كارت حذف من جملة خبرية.`
+            :`مفيش حصة جاية متسجلة لـ ${st.name} دلوقتي، فممكن تكون اتحذفت أو مفيش حصة أصلًا — مش هعمل كارت من جملة خبرية.`};
+        if(/(مدفوعه|مدفوع)/.test(t)){
+          const paidLes=les&&/paid|مدفوع/.test(norm(String(les.payment||les.reportPaymentStatus||'')));
+          return {kind:'actions',actions:[],reply:paidLes
+            ?`أيوه، حصة ${st.name} ${weekdayAr(les.date)} ${les.date} الساعة ${les.time} متسجلة مدفوعة.`
+            :`لا، حصة ${st.name} الجاية مش مدفوعة في التسجيلات — ${payLine36(st)}.`};
+        }
+      }
+      // (g) Dangerous scope: «امسح كل حصص X» deletes her
+      // FUTURE lessons on cards, NEVER the student; bulk
+      // «أرشف/امسح كل الطلاب» cards every student.
+      {
+        const bulk=q.match(/^(أرشف|ارشف|امسح|احذف|شيل)\s+كل\s+(الطلاب|الطلبة|الطلبه)(?:\s+(?:ما عدا|ماعدا|باستثناء|ما خلا|خلا|حاشا|من\s+دون|بدون|بلا|بس\s+مش|سوى|عدا|إلا|الا|بس\s+من\s+غير|من\s+غير|غير)\s+(.+?))?\s*$/); // R39
+        if(bulk){
+          // Bulk+exclusion must never invert («أرشف كل الطلاب
+          // ما عدا عمر» archived ONLY Omar).
+          const excluded37=bulk[3]?named36(bulk[3])[0]||resolveStudentMention(bulk[3],snapshot).student:null;
+          const all=(snapshot.students||[]).filter((x:any)=>!x.archived&&x.id!==excluded37?.id);
+          if(all.length)return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+            actions:all.map((st:any)=>({type:/رشف/.test(bulk[1])?'archive_student':'delete_student',
+              studentId:st.id,label:/رشف/.test(bulk[1])?'أرشفة الطالب':'حذف الطالب'} as any))};
+        }
+        const m=q.match(/^(امسح|احذف|شيل)\s+(?:كل\s+)?حصص\s+(.+?)(?:\s+كلها|\s+كلهم)?\s*$/);
+        if(m){
+          // «كل حصص X وY» — every named student's future
+          // lessons, second name never dropped.
+          const sts=named36(m[2]);
+          const st=sts[0]||resolveStudentMention(m[2],snapshot).student;
+          if(st){
+            const future=(sts.length?sts:[st]).flatMap((s:any)=>pool36(s))
+              .filter((l:any)=>!lessonStarted33(l,snapshot));
+            const uniq=[...new Map(future.map((l:any)=>[l.id,l])).values()];
+            if(!uniq.length)
+              return {kind:'actions',actions:[],reply:`مفيش حصص جاية متسجلة لـ ${st.name} أمسحها — ومش همسح الطالب نفسه.`};
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',
+              actions:uniq.map((l:any)=>({type:'delete_lesson',lessonId:l.id,label:'حذف حصة'} as any))};
+          }
+        }
+      }
+    }
+    // «اعفي/الغي X من اللي بعد الجاية» bare ordinal was NULL.
+    if(/\s+من اللي بعد الجاية(?=\s|$)/.test(q)&&/(اعفي|الغي|أجل|اجل)/.test(t)
+      &&!/حصتها|حصته/.test(t)){
+      const st36=named36(q)[0];
+      const r=parseLocalCommand(inject36(q,st36||null),snapshot,pending,history);
+      if(r)return r;
+    }
+    // (a) Group-qualified bare name: «جودي اللي في مجموعة جودي
+    // حسام» asked who although the group disambiguates.
+    {
+      const m=q.match(/^(.+?)\s+(اللي في مجموعة|بتاعة مجموعة|بتاع مجموعة)\s+(.+?)(?=\s+(?:من|الجاية|الجاي|النهاردة|بتاعة)(?:\s|$)|\s*$)/);
+      if(m&&/(اعفي|الغي|خلص|كمل|أجل|اجل|امسح|احذف)/.test(t)){
+        const qualStudent=named36(m[3])[0];
+        const groupName=qualStudent?.group
+          ||(snapshot.groups||[]).find((g:any)=>norm(g.name)===norm(m[3]))?.name;
+        const bare=m[1].trim().split(/\s+/).pop()||'';
+        const target=groupName?(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===groupName
+          &&[x.name,x.nameEn].some((n:any)=>n&&norm(String(n).split(/\s+/)[0])===norm(bare))):[];
+        if(target.length===1){
+          const rewritten=q.slice(0,m.index!+m[1].length-bare.length)+target[0].name+q.slice(m.index!+m[0].length);
+          const r=parseLocalCommand(rewritten,snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+    }
+    // (b) Double correction: last قصدي wins, only that student.
+    {
+      const parts=correctionParts36(q);
+      if(parts&&/(اعفي|الغي|خلص|كمل|أجل|اجل|امسح|احذف|سجل)/.test(norm(parts[0]))){
+        const last=resolveStudentMention(parts[parts.length-1],snapshot).student;
+        const headSt=resolveStudentMention(parts[0],snapshot).student;
+        if(last&&headSt&&last.id!==headSt.id){
+          let head=parts[0];
+          for(const n of [headSt.name,headSt.nameEn]) if(n)head=head.split(String(n)).join(last.name);
+          head=head.replace(/حصتها|حصته/g,`حصت${fem36(last)?'ها':'ه'}`);
+          const r=parseLocalCommand(head,snapshot,pending,history);
+          if(r)return r;
+        }else if(last&&headSt&&last.id===headSt.id){
+          const r=parseLocalCommand(parts[0],snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+    }
+    // (c) Exclusion on a plural command: drop the excluded one.
+    {
+      const tail=excludedTail36(q);
+      if(tail&&/(حصتهم|حصصهم|اعفيهم|الغيهم)/.test(t)||tail&&named36(q).length>=2&&/(اعفي|الغي|خلص|كمل|أجل|اجل)/.test(t)){
+        // Round-37: غير/من غير/بس من غير tails slice the same.
+        const head=(q.match(/^(.+?)\s+(?:بس\s+من\s+غير|من\s+غير|غير|ما عدا|ماعدا|باستثناء|ما خلا|خلا|حاشا|من\s+دون|بدون|بلا|بس\s+مش|سوى|عدا|إلا|الا)\s+.+?$/)?.[1] // R39
+          ||q.slice(0,q.length-(q.match(/\s+(?:بس|لكن|ما عدا|ماعدا|إلا|الا)\s+/)?.[0].length||0)-tail.length-((/لا\s*$/.test(q)&&!/(ما عدا|ماعدا)/.test(q.slice(q.length-tail.length-12)))?3:0))).trim();
+        const excluded=/^(هي|هو)$/.test(tail)
+          ?deriveConversationState(history,snapshot,q,tail==='هي'?'f':'m').student
+          :named36(tail)[0]||named36(head).find((x:any)=>norm(String(x.name).split(/\s+/)[0])===norm(tail.split(/\s+/)[0]));
+        if(excluded&&head){
+          let rewritten=head;
+          for(const n of [excluded.name,excluded.nameEn]) if(n)rewritten=rewritten.split(String(n)).join(' ');
+          const remaining=named36(rewritten)[0]
+            ||deriveConversationState(history,snapshot,q,fem36(excluded)?'m':'f').student;
+          rewritten=rewritten.replace(/حصتهم|حصصهم/g,remaining?`حصت${fem36(remaining)?'ها':'ه'}`:'حصتها')
+            .replace(/اعفيهم/g,'اعفي').replace(/الغيهم/g,'الغي')
+            .replace(/\s+و\s+/g,' ').replace(/\s{2,}/g,' ').trim();
+          if(remaining&&!named36(rewritten).length)
+            rewritten=rewritten.replace(/^(\S+)\s+/,`$1 ${remaining.name} `);
+          const r=parseLocalCommand(rewritten,snapshot,pending,history);
+          if(r)return r;
+        }
+      }
+    }
+    // (d) Declarative اتلغت/اتأجلت: read recorded state; beside
+    // a command only the command cards, statement rides as note.
+    {
+      const head=declarativePastHead36(q);
+      if(head){
+        const read36=(text:string)=>{
+          const st=stOf36(text,pronounGenderOf(text));
+          if(!st)return 'حصة مين؟ اكتب الاسم الكامل والمجموعة وأنا أقولك المتسجل — مش هعمل كارت من جملة خبرية.';
+          const next=next36(st);
+          const nextTxt=next?`حصت${fem36(st)?'ها':'ه'} الجاية اللي شغالة ${weekdayAr(next.date)} ${next.date} الساعة ${next.time}`
+            :`مفيش حصة جاية شغالة متسجلة لـ ${st.name}`;
+          if(/(اتاجلت|اتاجل|متاجله|متاجل)/.test(norm(text)))
+            return `المتسجل دلوقتي إن ${nextTxt} — مفيش علامة تأجيل متسجلة عليها، ومش هعمل كارت تأجيل من جملة خبرية. لو عايز تأجلها قولي «أجل حصة ${st.name} الجاية» وميعادها الجديد.`;
+          const cancelled=[...(snapshot.cancelledLessons||[])]
+            .filter((l:any)=>l.group===st.group||l.studentId===st.id)
+            .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time));
+          return cancelled.length
+            ?`أيوه، حصة ${st.name} ${weekdayAr(cancelled[0].date)} ${cancelled[0].date} الساعة ${cancelled[0].time} متسجلة ملغية، و${nextTxt}.`
+            :`لا، حصة ${st.name} الجاية مش متسجلة ملغية — ${nextTxt}. لو عايز تلغيها قولي «الغي حصة ${st.name} الجاية».`;
+        };
+        if(norm(head)!==t){
+          const tail=q.slice(head.length).replace(/^\s+و/,'').trim();
+          const r=parseLocalCommand(tail,snapshot,pending,history);
+          if(r&&r.kind==='actions')return {kind:'actions',actions:r.actions,
+            reply:`${read36(head)}${r.actions.length?' راجع كارت التأكيد:':` ${r.reply}`}`};
+        }
+        return {kind:'actions',actions:[],reply:read36(head)};
+      }
+    }
+    // (e) Payment halves: «هي دفعت وهو لسه ما دفعش» — both
+    // halves truthful; an amount half records like the bare
+    // statement, the other half still answered.
+    {
+      const parseHalf36=(text:string)=>{
+        const tt=norm(text).trim();
+        // Round-37: a half carrying ANOTHER named payment
+        // clause («عمر دفع 300 وجودي حسام دفعت 100») is two
+        // clauses — the last amount overwrote Omar's 300.
+        if(named36(text).length>1)return null;
+        const pron=tt.match(/^(هي|هو)\s+/);
+        const named=named36(text)[0];
+        if(!pron&&!named)return null;
+        if(!/(لسه\s+)?(ما\s+)?(دفعت|دفع)(ش)?(\s+\d{1,7})?\s*$/.test(tt))return null;
+        const st=pron?deriveConversationState(history,snapshot,q,pron[1]==='هي'?'f':'m').student:named;
+        if(!st)return null;
+        const amt=tt.match(/(\d{1,7})\s*$/);
+        return {st,amount:amt?Number(amt[1]):null};
+      };
+      for(let i=1;i<q.length;i++){
+        if(q[i]!=='و'||q[i-1]!==' ')continue;
+        const left=parseHalf36(q.slice(0,i).trim());
+        const right=left?parseHalf36(q.slice(i+1).trim()):null;
+        if(!left||!right||left.st.id===right.st.id)continue;
+        const results:any[]=[];const notes:string[]=[];
+        for(const half of [left,right]){
+          if(half.amount){
+            const r=parseLocalCommand(`${half.st.name} دفع${fem36(half.st)?'ت':''} ${half.amount}`,snapshot,null,[]);
+            if(r)results.push(r);
+          }else notes.push(payLine36(half.st)+'.');
+        }
+        const merged=merge36(results,notes);
+        if(merged)return merged;
+      }
+    }
+    // (f) خلصت halves: «X خلصت حصتها وY لسه ما خلصش» cards
+    // the finished lesson, the لسه half answered from state.
+    if(/خلص/.test(t)&&/لسه/.test(t)&&named36(q).length>=2){
+      for(let i=1;i<q.length;i++){
+        if(q[i]!=='و'||q[i-1]!==' ')continue;
+        const left=q.slice(0,i).trim(),right=q.slice(i+1).trim();
+        const rightSt=named36(right)[0];
+        if(!/خلص/.test(norm(left))||!rightSt||!/لسه/.test(norm(right)))continue;
+        const r=parseLocalCommand(left,snapshot,null,history);
+        if(!r)continue;
+        const todayL=pool36(rightSt).find((l:any)=>l.date===snapshot.today)
+          ||(snapshot.upcomingLessons||[]).find((l:any)=>l.date===snapshot.today
+            &&(l.group===rightSt.group||l.studentId===rightSt.id));
+        const note=todayL&&todayL.status==='completed'
+          ?`${rightSt.name} حصت${fem36(rightSt)?'ها':'ه'} النهاردة متسجلة مكتملة فعلًا.`
+          :`${rightSt.name} لسه ما خلصش — حصت${fem36(rightSt)?'ها':'ه'}${todayL?` النهاردة الساعة ${todayL.time}`:''} مش متسجلة مكتملة.`;
+        const merged=merge36([r],[note]);
+        if(merged)return merged;
+      }
+    }
+    // (g) Multi-ordinal: «الغي اللي بعد الجاية واعفيها من
+    // الجاية» was NULL whole; each clause its own target.
+    {
+      const m=q.match(/^(.+?بعد الجاية(?:\s+\S+)*?)\s+و((?:اعفيها|اعفيه|الغيها|الغيه|اعفي|الغي|أجلها|اجلها|أجل|اجل|خلص)(?:\s+.*)?)$/);
+      if(m&&/(اعفي|الغي|أجل|اجل|خلص)/.test(norm(m[1]))){
+        const st=stOf36(m[1],pronounGenderOf(m[1]));
+        const r1=parseLocalCommand(inject36(m[1].trim(),st),snapshot,null,history);
+        const r2=parseLocalCommand(inject36(m[2].trim(),st),snapshot,null,history);
+        if(r1&&r2){const merged=merge36([r1,r2]);if(merged)return merged;}
+      }
+    }
+    // (h) Pronoun attendance + imperative alternating clauses:
+    // «هي حضرت واعفيها… وهو غاب والغي…» dropped the exempt.
+    {
+      const clauses=q.split(/\s+و(?=(?:اعفيها|اعفيه|الغيها|الغيه|أجلها|اجلها|اعفي\s|الغي\s|أجل\s|اجل\s|هي\s|هو\s))/).map((c:string)=>c.trim());
+      if(clauses.length>=3&&/^(هي|هو)\s+(حضرت|حضر|غابت|غاب|اتأخرت|اتأخر)/.test(clauses[0])){
+        const results:any[]=[];let ok=true;
+        for(const clause of clauses){
+          const att=clause.match(/^(هي|هو)\s+(حضرت|حضر|غابت|غاب|اتأخرت|اتأخر|اتاخرت|اتاخر)\s*(النهاردة|النهارده|امبارح)?$/);
+          if(att){
+            const st=deriveConversationState(history,snapshot,q,att[1]==='هي'?'f':'m').student;
+            if(!st){ok=false;break;}
+            const r=parseLocalCommand(`${st.name} ${att[2]} ${att[3]||'النهاردة'}`,snapshot,null,[]);
+            if(!(r as any)?.actions?.length){ok=false;break;}
+            results.push(r);continue;
+          }
+          const g=pronounGenderOf(clause);
+          const st=g?deriveConversationState(history,snapshot,q,g).student:stOf36(clause);
+          const r=parseLocalCommand(inject36(clause,st),snapshot,null,history);
+          if(!(r as any)?.actions?.length){ok=false;break;}
+          results.push(r);
+        }
+        if(ok){const merged=merge36(results);if(merged)return merged;}
+      }
+    }
+    // (i) Question+command: execute the command AND answer.
+    {
+      const answer36=(text:string)=>{
+        // Round-37 two questions («امتى وعليها كام»): answer
+        // BOTH, the money half from the named student's dues.
+        const twoQ37=text.match(/^(.+?)\s+و(عليها|عليه)\s+كام\s*$/);
+        if(twoQ37){
+          const first=answer36(twoQ37[1].trim());
+          const st37=named36(twoQ37[1])[0]
+            ||deriveConversationState(history,snapshot,text,twoQ37[2]==='عليها'?'f':'m').student;
+          if(first&&st37)return `${first.replace(/\.\s*$/,'')}، و${payLine36(st37)}.`;
+        }
+        // Round-37: «مين غاب/حضر النهاردة» from recorded
+        // attendance only — unmarked is said as unmarked.
+        if(/^مين\s+(اللي\s+)?(غاب|غابت|حضر|حضرت)/.test(norm(text))){
+          const wantAbsent=/غاب/.test(norm(text));
+          const rows:string[]=[];let marked=0;
+          for(const l of (snapshot.upcomingLessons||[]).filter((x:any)=>x.date===snapshot.today)){
+            for(const [sid,val] of Object.entries(l.existingAttendance||{})){
+              marked++;
+              if((val==='absent')===wantAbsent){
+                const st=(snapshot.students||[]).find((x:any)=>x.id===sid);
+                if(st)rows.push(st.name);
+              }
+            }
+          }
+          if(!marked)return 'مفيش حضور ولا غياب متسجل النهاردة لسه في الحصص اللي بدأت.';
+          return rows.length
+            ?`اللي ${wantAbsent?'غابوا':'حضروا'} النهاردة حسب التسجيل: ${[...new Set(rows)].join('، ')}.`
+            :`مفيش حد متسجل ${wantAbsent?'غايب':'حاضر'} النهاردة لحد دلوقتي.`;
+        }
+        // Round-37: «X دفع ولا لسه» / «مين ما دفعش» truthful.
+        if(/(دفعت|دفع)\s+ولا\s+لسه/.test(norm(text))){
+          const st37=named36(text)[0]||stOf36(text,pronounGenderOf(text));
+          if(st37)return `${payLine36(st37)}.`;
+        }
+        if(/^مين\s+(اللي\s+)?(لسه\s+)?(ما\s+)?(دفعش|دفعتش|مدفعش)/.test(norm(text))
+          ||/^مين\s+ما\s+دفعش/.test(norm(text))){
+          const due=(snapshot.duePayments||[]).filter((p:any)=>(p.remaining||0)>0);
+          return due.length
+            ?`اللي لسه عليهم مستحق: ${due.map((p:any)=>`${p.student} ${p.remaining} جنيه`).join('، ')}.`
+            :'مفيش مستحق باين على حد دلوقتي.';
+        }
+        const inst=localInstantAnswer(text,snapshot,history);
+        if(inst)return inst;
+        if(/^مين\s+(اللي\s+)?(دفع|سدد|حول)/.test(norm(text))){
+          const paid=(snapshot.paymentRecords||[]).filter((p:any)=>Number(p.paid)>0&&p.student);
+          const due=(snapshot.duePayments||[]).filter((p:any)=>(p.remaining||0)>0);
+          return `حسب تسجيلات الدفع: ${paid.length?paid.map((p:any)=>`${p.student} دفع ${p.paid} جنيه`).join('، '):'محدش باين دفع'}${due.length?`؛ واللي لسه عليهم مستحق: ${due.map((p:any)=>`${p.student} ${p.remaining} جنيه`).join('، ')}`:''}.`;
+        }
+        return null;
+      };
+      const run36=(answer:string,clause:string,st:any):LocalCommandResult=>{
+        const r=parseLocalCommand(inject36(clause.trim(),st),snapshot,pending,history);
+        if(!r||r.kind!=='actions')return null;
+        return {kind:'actions',actions:r.actions,
+          reply:`${answer}${r.actions.length?' راجع كارت التأكيد:':` ${r.reply}`}`};
+      };
+      const m=q.match(/^(.+?)\s+و((?:اعفيها|اعفيه|الغيها|الغيه|أجلها|اجلها|أجله|اجله|اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف)(?:\s+.*)?)$/);
+      if(m&&/(امتي|كام|مين|فين|ازاي|ولا لسه|غاب|حضر)/.test(norm(m[1]))){
+        const answer=answer36(m[1].trim());
+        if(answer){
+          const st=stOf36(m[1],pronounGenderOf(m[1]));
+          const r=run36(answer,m[2],st);
+          if(r)return r;
+        }
+      }
+      const tailQ=q.match(/^(.+?)\s+و(?:قولي|قول|قوليلي)\s+(.+)$/)
+        ||q.match(/^(.+?)\s+و(مين\s+(?:اللي\s+)?(?:دفع|سدد).+)$/);
+      if(tailQ&&/(اعفي|الغي|أجل|اجل|خلص|سجل|امسح|احذف)/.test(norm(tailQ[1]))){
+        // Round-37: «وقولي عليها/عليه كام» binds the student
+        // just commanded on, never a guess.
+        const moneyTail37=tailQ[2].trim().match(/^(عليها|عليه)\s+كام\s*$/);
+        const answer=moneyTail37
+          ?(()=>{const st37=named36(tailQ[1])[0]
+              ||deriveConversationState(history,snapshot,q,moneyTail37[1]==='عليها'?'f':'m').student;
+            return st37?`${payLine36(st37)}.`:null;})()
+          :answer36(tailQ[2].trim());
+        if(answer){
+          const r=run36(answer,tailQ[1],null);
+          if(r)return r;
+        }
+      }
+    }
+  }
   // Negation gate first, pending included: «أنا مش عايز اضيف طالب»
   // cancels/refuses, never fills a pending slot or navigates.
   if(isNegatedRequest(q)) return {kind:'actions',actions:[],reply:'تمام، مش هنفذ حاجة.'};
@@ -4956,7 +15677,7 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
       let named35=(snapshot.students||[]).filter((x:any)=>!x.archived
         &&[x.name,x.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&t.includes(norm(String(n)))));
       let text35=q;
-      if(named35.length<2&&/(اعفيهم|الغيهم)/.test(t)){
+      if(named35.length<2&&/(اعفيهم|الغيهم|حصتهم|حصصهم)/.test(t)){
         const seen35=new Map<string,any>();
         for(const h35 of [...history].slice(-4))
           for(const x35 of snapshot.students||[])
@@ -4964,7 +15685,10 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
               &&norm(String(h35.text||'')).includes(norm(String(n)))))seen35.set(x35.id,x35);
         if(seen35.size===2){
           named35=[...seen35.values()];
-          text35=`${verb35[1].replace(/هم$/,'')} ${named35.map((x:any)=>x.name).join(' و')} من حصتهم${/الجايه|الجاي/.test(t)?' الجاية':/بتاعه النهارده|حصه النهارده/.test(t)?' بتاعة النهاردة':''}`;
+          const names35=named35.map((x:any)=>x.name).join(' و');
+          text35=/(اعفيهم|الغيهم)/.test(t)
+            ?q.replace(verb35[1],`${verb35[1].replace(/هم$/,'')} ${names35}`)
+            :q.replace(/^(\S+)\s+/,`$1 ${names35} `);
         }
       }
       if(named35.length>=2){
@@ -5000,10 +15724,9 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     const named35=(snapshot.students||[]).filter((x:any)=>!x.archived
       &&[x.name,x.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&t.includes(norm(String(n)))));
     const amt35=norm(arabicDigits(q)).match(/(\d{1,7})/);
-    // Checkpoint fix: «سجل دفع جودي 300 وعمر 200» (two said amounts,
-    // R20) was hijacked by this one-amount each-vs-total ask.
-    const amtCount35=(norm(arabicDigits(q)).match(/\d{1,7}/g)||[]).length;
-    if(named35.length>=2&&amt35&&amtCount35===1){
+    // Two amounts pair with the names in order (R20) — only a
+    // single shared amount is each-vs-total ambiguous.
+    if(named35.length>=2&&amt35&&(norm(arabicDigits(q)).match(/\d{1,7}/g)||[]).length===1){
       if(/كل واحد|كل واحده/.test(t)){
         const acts35:any[]=[];const notes35:string[]=[];
         for(const st35 of named35){
@@ -5836,7 +16559,7 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
         // no payment; «الغي حصة بكرة وغابت امبارح» no cancel).
         const extra31:any[]=[];
         const clauseEnd31=(from:number)=>{
-          const m=t.slice(from).search(/\sو(غابت|غاب|حضرت|حضر|اتاخرت|اتاخر|مجتش|مجاش|اعتذرت|اعتذر|الغي|امسح|احذف)\s/);
+          const m=t.slice(from).search(/\sو(غابت|غاب|حضرت|حضر|اتاخرت|اتاخر|مجتش|مجاش|اعتذرت|اعتذر|الغي|امسح|احذف)(?=\s|$)/); // R38 attached وحضرت at end recursed forever
           return m<0?t.length:from+m;
         };
         const payM31=t.match(/(دفعت|دفع|سددت|سدد|حولت|حول)\s/);
@@ -6859,7 +17582,7 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     }
   }
   // ---- Round-18: split / two-student payment in one sentence ----
-  // «دفعت 100 كاش و200 انستاباي» recorded 100 as instapay (first
+  // «دفعت 100 كاش و200 انستا\s*باي» recorded 100 as instapay (first
   // amount, last method); «جودي دفعت 150 وعمر دفع 200» was dead.
   // Every said part becomes its own record_payment with its own
   // method; any part that does not fit the real due refuses all.
@@ -6882,14 +17605,14 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
       // two full distinct names with their own amounts.
       const headVerb=/(سجل|اكتب|دخل)\s+(دفع|دفعه|دفعات)/.test(qn.slice(0,mentions[0].at));
       if(!/(دفع|سدد|حول)/.test(seg)&&!headVerb){ if(mentions.length>1)multiOk=false; continue; }
-      const amounts=[...seg.matchAll(/(?<!\d)(\d+(?:\.\d+)?)(?!\d)\s*(فودافون\s*كاش|انستاباي|تحويل\s*بنكي|كاش)?/g)]
+      const amounts=[...seg.matchAll(/(?<!\d)(\d+(?:\.\d+)?)(?!\d)\s*(فودافون\s*كاش|انستا\s*باي|تحويل\s*بنكي|كاش)?/g)]
         .filter(m=>Number(m[1])>0);
       // A second amount only counts joined by و («100 و200»),
       // never «100 من 300» (part of a total).
-      const joined=amounts.filter((m,j)=>j===0||/و\s*$/.test(seg.slice(0,m.index).trimEnd().replace(/(فودافون\s*كاش|انستاباي|تحويل\s*بنكي|كاش)\s*$/,'').trimEnd())||/(?:^|\s)و(?=\d)/.test(seg.slice(Math.max(0,(m.index||0)-2),m.index)));
+      const joined=amounts.filter((m,j)=>j===0||/و\s*$/.test(seg.slice(0,m.index).trimEnd().replace(/(فودافون\s*كاش|انستا\s*باي|تحويل\s*بنكي|كاش)\s*$/,'').trimEnd())||/(?:^|\s)و(?=\d)/.test(seg.slice(Math.max(0,(m.index||0)-2),m.index)));
       if(!joined.length){multiOk=false;break;}
       for(const m of joined)parts.push({student:mentions[i].student,amount:Number(m[1]),
-        method:/فودافون/.test(m[2]||'')?'vodafone_cash':/انستاباي/.test(m[2]||'')?'instapay':/تحويل/.test(m[2]||'')?'bank_transfer':'cash'});
+        method:/فودافون/.test(m[2]||'')?'vodafone_cash':/انستا\s*باي/.test(m[2]||'')?'instapay':/تحويل/.test(m[2]||'')?'bank_transfer':'cash'});
     }
     if(multiOk&&parts.length>1){
       const byStudent=new Map<string,{student:any,total:number}>();
@@ -6964,7 +17687,7 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
       return {kind:'actions',actions:[],reply:`المبلغ ${amount} جنيه أكبر من المستحق على ${student.name} وهو ${totalDue} جنيه، فمش هسجله. قولي المبلغ الصح.`};
     if(amount>(dues[0].remaining||0))
       return {kind:'actions',actions:[],reply:`المستحق على ${student.name} متقسم على أكتر من دفعة (أقدمها ${dues[0].remaining} جنيه)، فمش هقسم ${amount} جنيه من عندي — سجل كل دفعة لوحدها.`};
-    // Round-14: the method Abdo said («انستاباي»), never always cash.
+    // Round-14: the method Abdo said («انستا\s*باي»), never always cash.
     return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'record_payment',paymentId:dues[0].id,amount,method:saidPaymentMethod(q)||(saidWalletMethod(q)?undefined:'cash'),label:'تسجيل دفع'} as any]}; // round-25 wallet ≠ cash
     }
   }
@@ -7309,6 +18032,341 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
         // Round-29: standing rhythm rides the slot text («مواعيدها
         // ايه» never said weekly vs biweekly).
         + ` (${recurrenceLabelAr(groupOf.scheduleRecurrence)})` : '';
+    // R54: «مامتها اسمها ايه؟»/«انضمت امتى؟» NULL named+
+    // pronoun — recorded parentName/joinedDate only.
+    {
+      if(student&&/(مامتها|مامته|باباها|باباه|والدتها|والدته|والدها|والده|امها|امه|ابوها|ابوه)\s+اسم(ها|ه)?\s+ايه/.test(t)
+        ||student&&/^اسم\s+(مامتها|مامته|باباها|باباه)\s+ايه/.test(t)){
+        return student.parentName
+          ? `ولي أمر ${student.name} المسجل عندي: ${student.parentName}.`
+          : `اسم ولي أمر ${student.name} مش مسجل عندي في البرنامج — مش هخمنه.`;
+      }
+      if(student&&/(انضمت|انضم)\s+امتي/.test(t)){
+        return student.joinedDate
+          ? `${student.name} انضم${student.gender==='male'?'':'ت'} من ${student.joinedDate} حسب المسجل عندي.`
+          : `تاريخ انضمام ${student.name} مش مسجل باين عندي دلوقتي — مش هخمنه.`;
+      }
+    }
+    // R50: أعلى/أقل درجة answered LAST grade, عمرها/ولي أمرها
+    // NULL, آخر مرة غابت ignored today's marked absence.
+    {
+      if(student&&/(اعلي|أعلى|اقل|أقل)\s+درجه/.test(t)){
+        const exam50=lessonsOf.map((l:any)=>l.grades?.[student.id]?.exam)
+          .filter((v:any)=>typeof v==='number');
+        if(!exam50.length)
+          return `مفيش درجات امتحان مسجلة باينة عندي لـ ${student.name} دلوقتي.`;
+        const hi50=/اعلي|أعلى/.test(t);
+        return `${hi50?'أعلى':'أقل'} درجة امتحان مسجلة لـ ${student.name}: ${hi50?Math.max(...exam50):Math.min(...exam50)} (من ${exam50.length} درجة مسجلة).`;
+      }
+      if(student&&/(عمرها|عمره|سنها)\s+كام/.test(t)&&/في\s+سنه\s+كام/.test(t)){ // R57 compound age+grade answers both
+        const age57=typeof student.age==='number'?`عمر ${student.name} المسجل عندي: ${student.age} سنة`:`عمر ${student.name} مش مسجل عندي`;
+        const grade57=student.grade?`وفي ${student.grade} حسب المسجل عندي`:'وصفها مش مسجل عندي';
+        return `${age57}، ${grade57}.`;
+      }
+      if(student&&/(مولوده|مولودة|مولود)\s+سنه\s+كام/.test(t)){ // R57 birth year never invented from age
+        if(student.birthDate)
+          return `تاريخ ميلاد ${student.name} المسجل عندي: ${student.birthDate}.`;
+        return `سنة ميلاد ${student.name} مش مسجل عندي في البرنامج — مش هخمنها من السن.`;
+      }
+      if(student&&/(في\s+سنه\s+كام|في\s+الصف|الصف\s+الكام|صف\s+كام|في\s+(اي|أي)\s+صف|صفها\s+ايه|صفه\s+ايه|صفها\s+الكام|صفه\s+الكام|مرحلتها\s+ايه|مرحلته\s+ايه)/.test(t)){ // R56+R57 grade, never age
+        return student.grade
+          ? `${student.name} في ${student.grade} حسب المسجل عندي.`
+          : `صف ${student.name} مش مسجل عندي في البرنامج — مش هخمنه.`;
+      }
+      if(student&&/(عمرها|عمره|سنها|سنه)\s+كام/.test(t)){ // R55 سنها
+        if(typeof student.age==='number')
+          return `عمر ${student.name} المسجل عندي: ${student.age} سنة.`;
+        if(student.birthDate)
+          return `تاريخ ميلاد ${student.name} المسجل عندي: ${student.birthDate}.`;
+        return `عمر ${student.name} مش مسجل عندي في البرنامج — مش هخمنه.`;
+      }
+      // R51: «رقم ولي أمرها كام؟» answered the NAME, «رقم
+      // تليفونها» NULL — recorded-or-not only, never the number.
+      // «في حصة رقم كام؟» is lesson numbering, not a phone number.
+      if(student&&/(تليفون|موبايل|رقمها|رقمه|رقم\s+(ولي|مامتها|مامته|مامه|باباها|باباه|الام|الاب|تليفون|موبايل))/.test(t)){
+        return student.hasParentPhone
+          ? `رقم تليفون ولي أمر ${student.name} مسجل عندي في البرنامج، بس مش بعرضه كامل في الشات.`
+          : `رقم تليفون ولي أمر ${student.name} مش مسجل عندي في البرنامج — مش هخمنه.`;
+      }
+      // «ولي أمر جودي دفع 300» is a payment statement, not a name ask.
+      if(student&&/ولي\s+امر/.test(t)&&!/(دفع|دفعت|سدد|حول|بعت)/.test(t)){
+        return student.parentName
+          ? `ولي أمر ${student.name} المسجل عندي: ${student.parentName}.`
+          : `اسم ولي أمر ${student.name} مش مسجل عندي في البرنامج — اللي مسجل رقم التليفون بس، ومش هعرضه كامل في الشات.`;
+      }
+      if(student&&/اخر\s+مره\s+(غابت|غاب)/.test(t)){
+        const abs50=lessonsOf.filter((l:any)=>l.date<=s.today
+          &&l.existingAttendance?.[student.id]==='absent');
+        const le50=abs50[abs50.length-1];
+        return le50
+          ? `آخر مرة ${student.name} غاب${student.gender==='male'?'':'ت'} كانت ${le50.weekday||weekdayAr(le50.date)} ${le50.date} الساعة ${le50.time}.`
+          : `مفيش غياب مسجل باين عندي لـ ${student.name} لحد دلوقتي.`;
+      }
+    }
+    // R49: آخر حصة answered NEXT, أول حصة/بدأت معايا/متوسط
+    // درجاتها/مين غاب أكتر NULL, ايميل مامتها NULL.
+    {
+      if(student&&/اخر حصه\s+(ليها|ليه|لها|له)\s+امتي/.test(t)){
+        const past49=lessonsOf.filter((l:any)=>l.date<s.today
+          ||(l.date===s.today&&(!nowTime||l.time<=nowTime)));
+        const le=past49[past49.length-1];
+        return le
+          ? `آخر حصة لـ ${student.name} كانت ${le.weekday||weekdayAr(le.date)} ${le.date} الساعة ${le.time}.`
+          : `مفيش حصة فاتت باينة عندي لـ ${student.name} لحد دلوقتي.`;
+      }
+      if(student&&/اول حصه\s+(ليها|ليه|لها|له)/.test(t)){
+        const le=lessonsOf[0];
+        return le
+          ? `أول حصة باينة عندي لـ ${student.name} كانت ${le.weekday||weekdayAr(le.date)} ${le.date} الساعة ${le.time}.`
+          : `مفيش حصص باينة عندي لـ ${student.name} دلوقتي.`;
+      }
+      if(student&&/(بدات معايا|بدا معايا|بقالها قد|بقاله قد|معايا من امتي)/.test(t)){
+        return student.joinedDate
+          ? `${student.name} بدأ${student.gender==='male'?'':'ت'} معاك من ${student.joinedDate} حسب المسجل عندي.`
+          : `تاريخ بداية ${student.name} معاك مش مسجل باين عندي دلوقتي — مش هخمنه.`;
+      }
+      if(student&&/(متوسط درجات|مجموع درجات|درجاتها عامله|درجاته عامل)/.test(t)){
+        const exam49=lessonsOf.map((l:any)=>l.grades?.[student.id]?.exam)
+          .filter((v:any)=>typeof v==='number');
+        if(!exam49.length)
+          return `مفيش درجات امتحان مسجلة باينة عندي لـ ${student.name} دلوقتي.`;
+        const sum49=exam49.reduce((a:number,b:number)=>a+b,0);
+        const avg49=Math.round((sum49/exam49.length)*10)/10;
+        if(/مجموع/.test(t))
+          return `مجموع درجات امتحان ${student.name} المسجلة ${sum49} من ${exam49.length} درجة (متوسط ${avg49}).`;
+        if(/متوسط/.test(t))
+          return `متوسط درجات امتحان ${student.name} ${avg49} من ${exam49.length} درجة مسجلة.`;
+        const last49=[...lessonsOf].reverse()
+          .find((l:any)=>l.grades?.[student.id]);
+        const g49=last49?.grades?.[student.id]||{};
+        const parts49=[g49.exam!==undefined?`امتحان ${g49.exam}`:'',
+          g49.dictation!==undefined?`إملاء ${g49.dictation}`:'',
+          g49.homework!==undefined?`واجب ${g49.homework}`:''].filter(Boolean).join('، ');
+        return `درجات ${student.name}: آخر تسجيل ${parts49} (${last49?.date})، ومتوسط الامتحان ${avg49}.`;
+      }
+      if(/^مين\s+غاب\s+اكتر/.test(t)){
+        const counts49=new Map<string,number>();
+        for(const l of [...(s.upcomingLessons||[]),...(s.recentLessons||[])])
+          if(l.status!=='cancelled'&&l.existingAttendance)
+            for(const [id,v] of Object.entries<any>(l.existingAttendance))
+              if(v==='absent')counts49.set(id,(counts49.get(id)||0)+1);
+        let best49:any=null;
+        for(const [id,n] of counts49){
+          const stu49=(s.students||[]).find((x:any)=>x.id===id&&!x.archived);
+          if(stu49&&(!best49||n>best49.n))best49={stu49,n};
+        }
+        return best49
+          ? `أكتر حد غاب حسب التسجيل: ${best49.stu49.name} (${best49.n} مرة).`
+          : 'مفيش غياب متسجل باين عندي دلوقتي.';
+      }
+      if(/^مين\s+دفع\s+اكتر/.test(t)){
+        const sums49=new Map<string,number>();
+        for(const p of (s.paymentRecords||[]))
+          if(p.student&&Number(p.paid)>0)
+            sums49.set(p.student,(sums49.get(p.student)||0)+Number(p.paid));
+        let best49:any=null;
+        for(const [name,total] of sums49)
+          if(!best49||total>best49.total)best49={name,total};
+        return best49
+          ? `أكتر حد دفع حسب التسجيل: ${best49.name} (${best49.total} جنيه لحد دلوقتي).`
+          : 'مفيش دفع مسجل باين عندي دلوقتي.';
+      }
+      if(student&&/(ايميل|بريد)/.test(t)&&/(مامت|مامه|ماما|بابت|بابا|والدتها|والدته|امها|امه|ابوها|ابوه)/.test(t))
+        return `ايميل ولي أمر ${student.name} مش مسجل عندي في البرنامج — اللي مسجل رقم التليفون بس، ومش هعرضه كامل في الشات.`;
+    }
+    // R48: بتحضر أيام ايه answered today's attendance;
+    // مدرستها/ساكنة فين/آخر مرة دفعت/مين اتأخر NULL.
+    {
+      if(student&&/(بتحضر|بيحضر)\s+ايام\s+ايه/.test(t)){
+        const slots48=(groupOf?.slots||[]).filter((sl:any)=>sl.weekday>=0);
+        if(slots48.length)
+          return `${student.name} بتحضر أيام: ${slots48.map((sl:any)=>`${WD[sl.weekday]||''}${sl.time?` ${sl.time}`:''}`.trim()).join('، ')} (${recurrenceLabelAr(groupOf.scheduleRecurrence)}).`;
+        return `مفيش مواعيد ثابتة مسجلة باينة عندي لـ ${student.name} دلوقتي.`;
+      }
+      if(student&&/(مدرستها|مدرسته|في مدرسه ايه|في مدرسة ايه)/.test(t))
+        return student.school
+          ? `مدرسة ${student.name} المسجلة عندي: ${student.school}.`
+          : `مدرسة ${student.name} مش مسجلة عندي في البرنامج — مش هخمنها.`;
+      if(student&&/(ساكنه فين|ساكن فين|عنوانها|عنوانه|سكنها|سكنه)/.test(t))
+        return student.address
+          ? `عنوان ${student.name} المسجل عندي: ${student.address}.`
+          : `عنوان ${student.name} مش مسجل عندي في البرنامج — مش هخمنه.`;
+      if(student&&/(اخر\s+(مره\s+)?(دفعت|دفع|دفعه|حولت|حول|سددت|سدد)|اخر\s+مبلغ|(دفعت|دفع|حولت|حول|سددت|سدد)\s+(كام\s+)?اخر\s+مره|اخر\s+دفع|اخر\s+(قسط|تحويل|سداد|عمليه\s+دفع)|اخر\s+مره\s+(دفعت|دفع|حولت|حول|سددت|سدد)\s+فيها|اخر\s+مره\s+.+?\s+(دفع|دفعت|حول|حولت|سدد|سددت)(?:\s|$|[؟?])|اخر\s+فلوس\s+جت\s+من|اخر\s+مره\s+وصلت\s+فلوس|اخر\s+مره\s+وصلني\s+(منها|منه)\s+فلوس|اخر\s+مره\s+اتسدد\s+فيها\s+حساب)/.test(t)){ // R58+R59+R60 آخر دفع/قسط/تحويل/سداد/حولت/سددت = last payment, never due
+        const rows48=(s.paymentRecords||[])
+          .filter((x:any)=>x.student===student.name&&Number(x.paid)>0&&x.date)
+          .sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date)));
+        if(rows48.length)
+          return `آخر مرة ${student.name} دفع${student.gender==='male'?'':'ت'} كانت ${String(rows48[0].date).slice(0,10)} بمبلغ ${rows48[0].paid} جنيه.`;
+        // Paid total with no dated record: never claim no payment,
+        // never invent the date (round-21 pin).
+        const paid48=Number(s.paidByStudent?.[student.id]||0);
+        return paid48>0
+          ? `${student.name} دفع${student.gender==='male'?'':'ت'} ${paid48} جنيه لحد دلوقتي حسب التسجيلات، بس تاريخ آخر دفعة مش باين عندي.`
+          : `مفيش دفع مسجل باين عندي لـ ${student.name} لحد دلوقتي.`;
+      }
+      if(/^مين\s+(اتاخر|اتأخر|متاخر|متأخر)(?:\s+النهارده)?\s*[؟?]?$/.test(t)){
+        const names48:string[]=[];
+        for(const l of [...(s.upcomingLessons||[]),...(s.recentLessons||[])])
+          if(l.date===s.today&&l.status!=='cancelled'&&l.existingAttendance)
+            for(const [id,st48] of Object.entries<any>(l.existingAttendance)){
+              const stu48=(s.students||[]).find((x:any)=>x.id===id&&!x.archived);
+              if(st48==='late'&&stu48&&!names48.includes(stu48.name))names48.push(stu48.name);
+            }
+        return names48.length
+          ? `اللي اتأخروا النهاردة حسب التسجيل: ${names48.join('، ')}.`
+          : 'مفيش تأخير متسجل النهاردة لسه في الحصص اللي بدأت.';
+      }
+    }
+    // R47: grade truth + student facts (level/group/mama
+    // phone/homework/taught), gendered counts, مين غايب — all
+    // NULL or wrong (طالبة count = total, عليها واجب = money).
+    {
+      const gradeRows47=(st:any)=>[...(s.upcomingLessons||[]),...(s.recentLessons||[])]
+        .filter((l:any)=>l.status!=='cancelled'&&l.grades?.[st.id]
+          &&(l.studentId===st.id||l.group===st.group))
+        .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time));
+      const gradeText47=(g:any)=>[
+        g.exam!==undefined?`امتحان ${g.exam}`:'',
+        g.dictation!==undefined?`إملاء ${g.dictation}`:'',
+        g.homework!==undefined?`واجب ${g.homework}`:''].filter(Boolean).join('، ');
+      if(/^مين\s+(?:اللي\s+)?(?:جاب|جابت|خد|خدت)\s+(?:اعلي|اعلى|أعلى|اكبر|أكبر)\s+درجه/.test(t)
+        ||/^مين\s+(?:اعلي|اعلى)\s+درجه/.test(t)){
+        let best47:any=null;
+        for(const st of (s.students||[]).filter((x:any)=>!x.archived))
+          for(const l of gradeRows47(st)){
+            const v=l.grades[st.id].exam??l.grades[st.id].dictation??l.grades[st.id].homework;
+            if(v!==undefined&&(!best47||v>best47.v))best47={st,v,date:l.date};
+          }
+        return best47
+          ? `أعلى درجة باينة عندي: ${best47.st.name} جاب${best47.st.gender==='male'?'':'ت'} ${best47.v} (${best47.date}).`
+          : 'مفيش درجات مسجلة باينة عندي دلوقتي.';
+      }
+      if(student&&/(درجتها|درجته|درجه|جابت|جاب|خدت|خد)/.test(t)
+        &&/(ايه|كام)/.test(t)&&!/كام\s+(حصه|حصص|مره)/.test(t)
+        &&(/(درجه|درجتها|درجته)/.test(t)||/(امتحان|املاء|إملاء)/.test(t))){
+        const rows47=gradeRows47(student);
+        const kindW47=/املاء|إملاء/.test(t)?'dictation':/واجب/.test(t)?'homework':'exam';
+        const withKind=rows47.find((l:any)=>l.grades[student.id][kindW47]!==undefined);
+        const row47=withKind||rows47[0];
+        if(!row47)return `مفيش درجة مسجلة باينة عندي لـ ${student.name} دلوقتي.`;
+        return `آخر درجة مسجلة لـ ${student.name}: ${gradeText47(row47.grades[student.id])} (${row47.date}).`;
+      }
+      if(student&&/(مستواها|مستواه|مستوي|مستوى)/.test(t)&&/(ايه|كام)/.test(t)){
+        return student.level
+          ? `مستوى ${student.name} المسجل عندي: ${student.level}${student.grade?`، وهي في ${student.grade}`:''}.`
+          : `مستوى ${student.name} مش مسجل عندي دلوقتي${student.grade?`، اللي مسجل إنها في ${student.grade}`:''} — مش هخمن المستوى.`;
+      }
+      if(student&&/(في\s+مجموعه\s+ايه|مجموعتها\s+ايه|مجموعته\s+ايه|في\s+جروب\s+ايه)/.test(t)){
+        return student.group
+          ? `${student.name} في مجموعة ${student.group}.`
+          : `مفيش مجموعة باينة عندي لـ ${student.name} دلوقتي.`;
+      }
+      if(student&&/رقم/.test(t)&&/(مامه|ماما|بابا|والدتها|والدته|والدها|والده|امها|امه|ابوها|ابوه)/.test(t)){
+        return student.hasParentPhone
+          ? `رقم ولي أمر ${student.name} مسجل عندي، بس مش هعرضه كامل في الشات — هتلاقيه في ملف الطالب.`
+          : `مفيش رقم ولي أمر مسجل باين عندي لـ ${student.name} دلوقتي.`;
+      }
+      if(student&&((/(واجبها|واجبه)\s+ايه/.test(t))
+        ||/^(ايه|إيه)\s+واجب\s/.test(t)
+        ||/(عليها|عليه)\s+واجب\s+ايه/.test(t))){
+        const hwRow47=[...(s.upcomingLessons||[]),...(s.recentLessons||[])]
+          .filter((l:any)=>l.status!=='cancelled'&&l.homework
+            &&(l.studentId===student.id||l.group===student.group))
+          .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+        return hwRow47
+          ? `واجب ${student.name} المسجل (${hwRow47.date}): ${hwRow47.homework}.`
+          : `مفيش واجب مسجل باين عندي لـ ${student.name} دلوقتي.`;
+      }
+      if(student&&/(خدت|خد|اتشرح|شرحت|درست|درس)/.test(t)
+        &&/(اخر\s+حصه|الحصه\s+اللي\s+فاتت)/.test(t)){
+        const row47=[...(s.upcomingLessons||[]),...(s.recentLessons||[])]
+          .filter((l:any)=>l.status!=='cancelled'&&l.explained
+            &&(l.studentId===student.id||l.group===student.group)
+            &&l.date<=s.today)
+          .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time))[0];
+        const exp47=row47?(Array.isArray(row47.explained)
+          ?row47.explained.join('، '):String(row47.explained)):'';
+        return row47&&exp47
+          ? `${student.name} آخر حصة (${row47.date}) خد${student.gender==='male'?'':'ت'}: ${exp47}.`
+          : `مفيش شرح مسجل باين عندي لآخر حصة لـ ${student.name} دلوقتي.`;
+      }
+      if(/(عندي|عندك)\s+كام\s+(طالبه|طالبات|بنت|بنات|ولد|اولاد|ولاد|ذكور|طالب|طلاب)/
+          .test(t)
+        ||/كام\s+(طالبه|طالبات|بنت|بنات|ولد|اولاد|ولاد|ذكور)\s+(عندي|عندك)/.test(t)){
+        const fem47=/(طالبه|طالبات|بنت|بنات)/.test(t);
+        const male47=/(ولد|اولاد|ولاد|ذكور)/.test(t);
+        const pool47=(s.students||[]).filter((x:any)=>!x.archived);
+        if(fem47)return `عندك ${pool47.filter((x:any)=>x.gender==='female').length} طالبة مسجلة دلوقتي.`;
+        if(male47)return `عندك ${pool47.filter((x:any)=>x.gender==='male').length} ولد مسجل دلوقتي.`;
+        return `عندك ${s.counts?.students ?? pool47.length} طالب مسجل دلوقتي.`;
+      }
+      if(/^مين\s+(غايب|غايبه|حاضر|حاضره|غاب|حضر)(?:\s+النهارده)?\s*[؟?]?\s*$/.test(t)){
+        const wantAbsent47=/(غايب|غاب)/.test(t);
+        const names47:string[]=[];
+        for(const l of [...(s.upcomingLessons||[]),...(s.recentLessons||[])])
+          if(l.date===s.today&&l.status!=='cancelled'&&l.existingAttendance)
+            for(const [id,st47] of Object.entries<any>(l.existingAttendance)){
+              const match47=wantAbsent47?st47==='absent'
+                :(st47==='present'||st47==='late');
+              const stu47=(s.students||[]).find((x:any)=>x.id===id&&!x.archived);
+              if(match47&&stu47&&!names47.includes(stu47.name))names47.push(stu47.name);
+            }
+        return names47.length
+          ? `${wantAbsent47?'اللي غايبين':'اللي حاضرين'} النهاردة حسب التسجيل: ${names47.join('، ')}.`
+          : `مفيش ${wantAbsent47?'غياب':'حضور'} متسجل النهاردة لسه في الحصص اللي بدأت.`;
+      }
+    }
+    // R46: «بتاخد أيام ايه؟» NULL, «بتاخد كام حصة في الأسبوع؟»
+    // answered the whole week's lessons; «عملت الواجب؟/مين ما
+    // عملش الواجب؟» NULL (snapshot now carries homeworkDone).
+    {
+      const sched46=/(بتاخد|بياخد|بتدرس|بيدرس|ايامها|ايامه|حصصها|حصصه)\s*(ايام|يوم)?\s*(ايه|امتي)?/.test(t)
+        &&/(ايام|يوم|امتي|ايه)/.test(t)&&/(بتاخد|بياخد|بتدرس|بيدرس|ايامها|ايامه)/.test(t);
+      const perWeek46=/(كام\s+(حصه|حصص)\s+(في\s+)?(الاسبوع|اسبوعيا)|حصص\s+(في\s+)?الاسبوع\s+كام)/.test(t);
+      if((sched46||perWeek46)&&!/(غير|زود|ضيف|شيل|الغي|اجل)/.test(t)){
+        if(!student&&candidates.length>1)
+          return `تقصد مين فيهم؟ ${candidates.map((c:any)=>c.name).join(' ولا ')}؟ اكتب الاسم الكامل وأنا أقولك أيامه.`;
+        if(student){
+          const slots46=(groupOf?.slots||[]).filter((sl:any)=>sl.weekday>=0);
+          if(!slots46.length)
+            return `مفيش مواعيد ثابتة مسجلة باينة عندي لـ ${student.name} دلوقتي${nextL?`، وحصت${student.gender==='male'?'ه':'ها'} الجاية ${nextL.weekday||weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}`:''}.`;
+          const days46=slots46.map((sl:any)=>`${WD[sl.weekday]||''}${sl.time?` ${sl.time}`:''}`.trim()).join('، ');
+          return perWeek46
+            ? `${student.name} بتاخد ${slots46.length} ${slots46.length===1?'حصة واحدة':'حصص'} في الأسبوع: ${days46} (${recurrenceLabelAr(groupOf.scheduleRecurrence)}).`
+            : `${student.name} بتاخد أيام: ${days46} (${recurrenceLabelAr(groupOf.scheduleRecurrence)})${nextL?`، وحصت${student.gender==='male'?'ه':'ها'} الجاية ${nextL.weekday||weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}`:''}.`;
+        }
+      }
+      const hwLatest46=(st:any)=>{
+        const rows=[...(s.upcomingLessons||[]),...(s.recentLessons||[])]
+          .filter((l:any)=>l.status!=='cancelled'&&l.homeworkDone
+            &&['yes','no','partial'].includes(l.homeworkDone[st.id])
+            &&(l.studentId===st.id||l.group===st.group))
+          .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time));
+        return rows[0]?{lesson:rows[0],done:rows[0].homeworkDone[st.id]}:null;
+      };
+      if(/^مين\s+(?:اللي\s+)?(?:ما\s+)?(?:عملش|عملت|عمل|خلصت|خلص|حلت|حل)\s+الواجب/.test(t)
+        ||/^(الطالبات|البنات|الطلاب|الولاد)\s+(عملوا|خلصوا|حلوا|ما عملوش)\s+الواجب/.test(t)){
+        const wantNot=/ما\s+عملش|عملش|ما عملوش/.test(t);
+        const g46=/طالبات|بنات/.test(t)?'female':/طلاب|ولاد/.test(t)?'male':null;
+        const rows=(s.students||[]).filter((x:any)=>!x.archived&&(!g46||x.gender===g46))
+          .map((st:any)=>({st,hw:hwLatest46(st)})).filter((r:any)=>r.hw);
+        const pick=rows.filter((r:any)=>wantNot?r.hw.done==='no':r.hw.done==='yes');
+        const partial=rows.filter((r:any)=>r.hw.done==='partial');
+        if(!rows.length)return 'مفيش تسجيل واجب باين عندي لأي طالب دلوقتي.';
+        return `${wantNot?'اللي ما عملوش الواجب':'اللي عملوا الواجب'} حسب آخر تسجيل: ${pick.length?pick.map((r:any)=>r.st.name).join('، '):'محدش باين'}${partial.length?`؛ وعملوا جزء منه: ${partial.map((r:any)=>r.st.name).join('، ')}`:''}.`;
+      }
+      if(student&&/(عملت|عمل|خلصت|خلص|حلت|حل|سلمت|سلم)\s+الواجب/.test(t)
+        &&/[؟?]/.test(question)&&!/(هتعمل|هيعمل|هتحل|هيحل)/.test(t)){
+        const hw46=hwLatest46(student);
+        if(!hw46)return `مفيش تسجيل واجب باين عندي لـ ${student.name} دلوقتي.`;
+        const f46=student.gender!=='male';
+        return hw46.done==='yes'
+          ? `أيوه، ${student.name} عمل${f46?'ت':''} الواجب حسب آخر تسجيل (${hw46.lesson.date}).`
+          : hw46.done==='partial'
+            ? `${student.name} عمل${f46?'ت':''} جزء من الواجب حسب آخر تسجيل (${hw46.lesson.date}).`
+            : `لا، ${student.name} ما عمل${f46?'تش':'ش'} الواجب حسب آخر تسجيل (${hw46.lesson.date}).`;
+      }
+    }
     // Round-29: «هل مجموعة X كل أسبوعين؟» was dead locally.
     if ((student || groupOf) && saidRecurrence(question) && /(هل|ايه|إيه|ولا)/.test(t)
       && !/(خلي|غير|عدل|رجع|حول)/.test(t)) {
@@ -7336,14 +18394,57 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
         ? `اللي دفعوا ${yday ? 'امبارح' : 'النهاردة'} حسب التسجيلات: ${rows.map((x: any) => `${x.student} ${x.paid} جنيه`).join('، ')}.`
         : `محدش دفع ${yday ? 'امبارح' : 'النهاردة'} حسب تسجيلات الدفع الباينة عندي.`;
     }
-    if (/^مين\s+(اللي\s+)?(دفع|سدد|حول)/.test(t) && !/مدفعش/.test(t) && !/ومين (لسه|لسا)/.test(t)) return null; // round-26 مين دفع ومين لسه is roster, not SMS scan
+    // R52: «مين اللي عليه فلوس؟» was NULL — dues roster, no SMS scan.
+    if (/^مين\s+(اللي\s+)?(عليه|عليها|عليهم)\s+(فلوس|مستحق)/.test(t)) {
+      const dues52 = [...(s.duePayments || [])].filter((x: any) => (x.remaining || 0) > 0)
+        .sort((a: any, b: any) => (b.remaining || 0) - (a.remaining || 0));
+      return dues52.length
+        ? `اللي لسه عليهم مستحق ليك: ${dues52.slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ')}.`
+        : 'مفيش مستحق باين على حد دلوقتي — الكل خالص حسب التسجيلات.';
+    }
+    if (/^مين\s+(اللي\s+)?(دفع|سدد|حول)/.test(t) && !/مدفعش/.test(t) && !/ومين (لسه|لسا|لا)/.test(t)) return null; // round-26/R45 مين دفع ومين لسه is roster, not SMS scan
+    // R45: «مين لسه ما دفعش؟ / مين دفع ومين لا؟ / الكل دفع؟» NULL.
+    if (/^مين\s+(?:لسه\s+)?(?:ما\s+)?(?:دفعش|مدفعش)(?:\s+لسه)?\s*[؟?]?\s*$/.test(t)
+      || /^مين\s+دفع\s+ومين\s+(?:لا|لسه|لسا)/.test(t)
+      || /^(?:الكل|كله|كلهم)\s+(?:دفع|دفعوا)\s*[؟?]?\s*$/.test(t)) {
+      const dues = [...(s.duePayments || [])].filter((x: any) => (x.remaining || 0) > 0)
+        .sort((a: any, b: any) => (b.remaining || 0) - (a.remaining || 0));
+      // Round-26: «مين دفع ومين لسه؟» must name who PAID too, not
+      // only who still owes (this branch runs before the R26 one).
+      if (/^مين\s+دفع\s+ومين/.test(t)) {
+        const act = (s.students || []).filter((x: any) => !x.archived);
+        const done = act.filter((x: any) => (s.paidByStudent?.[x.id] || 0) > 0 && !(s.dueByStudent?.[x.id] > 0));
+        return `اللي خلصوا دفع: ${done.length ? done.map((x: any) => x.name).join('، ') : 'محدش باين خلص بالكامل'}؛ واللي لسه عليهم مستحق: ${dues.length ? dues.slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ') : 'محدش'}.`;
+      }
+      return dues.length
+        ? `اللي لسه عليهم مستحق: ${dues.slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ')}.`
+        : 'أيوه، مفيش مستحق باين على حد دلوقتي — الكل خالص حسب التسجيلات.';
+    }
     // Round-28: age is recorded nowhere (no DOB field) — say so
     // plainly with the grade that IS recorded, never invent.
     if (student && /(عندها|عنده|عمرها|عمره)\s+كام\s+(سنه|سنين)|كام\s+(سنه|سنين)\s+(عندها|عنده)/.test(t)) {
+      // R52: age IS recorded for some students now — answer it.
+      if (typeof student.age === 'number')
+        return `عمر ${student.name} المسجل عندي: ${student.age} سنة.`;
+      if (student.birthDate)
+        return `تاريخ ميلاد ${student.name} المسجل عندي: ${student.birthDate}.`;
       const grade = student.grade || profile?.grade;
       return `عمر ${student.name} مش مسجل عندي في البرنامج${grade ? `، اللي مسجل: ${grade}` : ''} — مش هخمن السن.`;
     }
     if (/مين\s+اكبر\s+(طالب|طالبه)/.test(t)) {
+      // R52: recorded ages answer with an honest caveat when partial.
+      const aged52 = (s.students || []).filter((x: any) => !x.archived
+        && typeof x.age === 'number');
+      if (aged52.length) {
+        const topAge52 = Math.max(...aged52.map((x: any) => x.age));
+        const who52 = aged52.filter((x: any) => x.age === topAge52)
+          .map((x: any) => x.name).join('، ');
+        const all52 = aged52.length >= (s.students || [])
+          .filter((x: any) => !x.archived).length;
+        return all52
+          ? `أكبر طالب حسب العمر المسجل: ${who52} (${topAge52} سنة).`
+          : `أكبر عمر مسجل عندي: ${who52} (${topAge52} سنة) — بس عمر باقي الطلاب مش مسجل، فمش هجزم مين الأكبر سنًا.`;
+      }
       const graded = (s.students || []).filter((x: any) => !x.archived && /Grade\s*\d+/.test(String(x.grade || '')));
       const top = graded.length ? Math.max(...graded.map((x: any) => Number(String(x.grade).match(/\d+/)[0]))) : 0;
       const who = graded.filter((x: any) => Number(String(x.grade).match(/\d+/)[0]) === top)
@@ -7358,7 +18459,11 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
     if (/(^|\s)(هما|و?دول)(\s|$|[؟?])|حصتهم|دفعوا|عليهم/.test(t)
       && !(student && t.includes(norm(student.name)))) {
       if (/دفعوا|عليهم|فلوس/.test(t)) {
-        const dues = [...(s.duePayments || [])].filter((x: any) => (x.remaining || 0) > 0)
+        // R45: «الطالبات دفعوا؟» listed Omar — gender the dues.
+        const g45 = /طالبات|بنات/.test(t) ? 'female' : /الطلاب|ولاد/.test(t) ? 'male' : null;
+        const dues = [...(s.duePayments || [])].filter((x: any) => (x.remaining || 0) > 0
+          && (!g45 || (s.students || []).some((st: any) => !st.archived
+            && st.gender === g45 && (st.id === x.studentId || st.name === x.student))))
           .sort((a: any, b: any) => (b.remaining || 0) - (a.remaining || 0));
         return dues.length
           ? `اللي لسه عليهم مستحق: ${dues.slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ')}.`
@@ -7779,6 +18884,21 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
   // Round-21: «امتى آخر مرة دفعت؟» answered with the remaining
   // due — no payment date rides the snapshot, never invent one.
   if (student && /اخر مره/.test(t) && /(دفعت|دفع|سدد|حول)/.test(t)) return null;
+  // R45: حسابها كام/مطلوب منها كام/حسابها خالص/ليها فلوس
+  // عندي/دافعة مقدم were NULL — truth from data.
+  if (student && /(حساب(?:ها|ه)\s+(?:كام|خالص)|مطلوب\s+(?:منها|منه)\s+كام|(?:ليها|ليه)\s+فلوس\s+عندي|دافع(?:ه|ة)?\s+مقدم)/.test(t)) {
+    const mine45 = (s.duePayments || []).filter((x: any) => x.studentId === student.id);
+    const total45 = mine45.reduce((sum: number, x: any) => sum + (x.remaining || 0), 0);
+    const adv45 = Number(student.advanceBalance || 0);
+    const suf45 = student.gender === 'male' ? 'ه' : 'ها';
+    if (/(?:ليها|ليه)\s+فلوس\s+عندي|دافع(?:ه|ة)?\s+مقدم/.test(t))
+      return adv45 > 0
+        ? `أيوه، ${student.name} لي${suf45} رصيد مقدم ${adv45} جنيه عندك${total45 > 0 ? `، ولسه علي${suf45} مستحق ${total45} جنيه` : ''}.`
+        : `لا، مفيش رصيد مقدم باين لـ ${student.name} عندك دلوقتي${total45 > 0 ? `، ولسه علي${suf45} مستحق ${total45} جنيه` : ''}.`;
+    return total45 > 0
+      ? `${student.name} حساب${suf45} لسه عليه مستحق ${total45} جنيه ما اتدفعش.`
+      : `حساب ${student.name} خالص — مفيش مستحق باين علي${suf45} دلوقتي.`;
+  }
   if (student && /(دفعت|دفع|عليها|عليه|مستحق|باقي.*كام|كام.*باقي)/.test(t) && !/(سجل|ضيف|اعمل)/.test(t)) {
       const mine = (s.duePayments || []).filter((x: any) => x.studentId === student.id);
       const total = mine.reduce((sum: number, x: any) => sum + (x.remaining || 0), 0);
@@ -7849,8 +18969,13 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
   // correct answer was الأحد 2026-12-20). Never let the model/cache say it.
   const namedForDay = () => {
     const qTok = questionTokenSet(question);
+    // R45: any-token match listed Judy Hossam's lesson for
+    // «جودي محمود عندها حصة النهاردة؟» — full name only.
     const students = (s.students || []).filter((st: any) => !st.archived
-      && nameTokens(`${st.name || ''} ${st.nameEn || ''}`).some((tok: string) => tok.length > 2 && qTok.has(tok)));
+      && [st.name, st.nameEn].some((n: any) => n
+        && nameTokens(String(n)).filter((tok: string) => tok.length > 2)
+          .every((tok: string) => qTok.has(tok))
+        && nameTokens(String(n)).length >= 2));
     const groups = new Set(students.map((st: any) => st.group).filter(Boolean));
     (s.groups || []).forEach((g: any) => {
       if (!g.archived && nameTokens(String(g.name || '')).filter((tok: string) => tok.length > 2)
@@ -8009,7 +19134,7 @@ export function isPaymentMessagesQuestion(q: string): boolean {
 export function looksLikePastedTransfer(q: string): boolean {
   const t = String(q || '');
   return t.length >= 40 && /\d/.test(t) && !/ميعاد|حصه|حصة|جدول/.test(t)
-    && /(instapay|vodafone|فودافون كاش|انستاباي)/i.test(t)
+    && /(instapay|vodafone|فودافون كاش|انستا\s*باي)/i.test(t)
     && /(استلمت|تم اضافه|تم إضافة|رصيدك|EGP|جنيه|تحويل وارد|تم استلام)/i.test(t);
 }
 export interface DetectedSummaryLine { id: string; text: string; canConfirm: boolean; studentName?: string }

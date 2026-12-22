@@ -16,6 +16,11 @@ export interface RecipientNameResolution {
  * - If certificateName is missing for English/German certificates, flags as missing and prevents silent Arabic fallback.
  */
 const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+// R23 R39: a tatweel/diacritic-only recipient ('ــً') passed the form
+// and printed an invisible name (export fallback learned this in R38).
+const certVisibleName = (v: unknown): string =>
+  typeof v === 'string'
+    ? v.replace(/[\u200b-\u200f\u2060\ufeff\u0640\u064b-\u065f\u0670]/g, '').trim() : '';
 
 // Review23 R22: synced variants (' DE ', ' Archived ', deleted:'true',
 // padded ids) bypassed every certificate gate below — an Arabic name
@@ -23,12 +28,13 @@ const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\
 // deleted certificate was picked as latest for the parent report.
 const canonCertLanguage = (v: unknown): string => {
   if (typeof v !== 'string') return '';
-  const raw = v.trim().toLowerCase();
-  // R23 R25: full language names from sync ('arabic'/'german') fell
-  // into the wrong script branch.
-  if (raw === 'arabic' || raw === 'العربية' || raw === 'عربي') return 'ar';
-  if (raw === 'german' || raw === 'deutsch') return 'de';
-  if (raw === 'english') return 'en';
+  // R23 R25/R37: full names, 'ger'/'eng', fullwidth and ZW spellings
+  // fell into the Arabic branch — Arabic name on a German certificate.
+  const raw = v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+    .trim().toLowerCase();
+  if (['arabic', 'ara', 'العربية', 'عربي'].includes(raw)) return 'ar';
+  if (['german', 'deutsch', 'ger'].includes(raw)) return 'de';
+  if (['english', 'eng'].includes(raw)) return 'en';
   return raw.split(/[-_]/)[0];
 };
 // R23 R34: Arabic/fullwidth tombstone flags ('نعم', 'ｔｒｕｅ',
@@ -64,10 +70,16 @@ const certTombstoned = (r: any): boolean =>
  * (student/group/certificate lists) — raw .deleted/.archived===true
  * checks missed variant tombstones and hid live negated records. */
 export const isCertificateRecordGone = certTombstoned;
-const certCleanId = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const certCleanId = (v: unknown): string =>
+  typeof v === 'string'
+    // R23 R39: Arabic-digit id ('٤٢') read as a different student.
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)).trim()
+  : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
 // Arabic-Indic / Eastern Arabic digits typed on an Arabic keyboard.
 const foldCertDigits = (s: string): string =>
-  s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+  // R23 R39: fullwidth issue date ('２０２６-…') read invalid.
+  s.normalize('NFKC').replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
 
 export function resolveCertificateRecipientName(
@@ -81,7 +93,7 @@ export function resolveCertificateRecipientName(
   // If a manual custom input is given (e.g. while editing in modal)
   // R23 R24: junk-typed customInput/student fields crashed the resolver.
   if (typeof customInput === 'string') {
-    const trimmed = customInput.trim();
+    const trimmed = certVisibleName(customInput) ? customInput.replace(/[\u200b-\u200f\ufeff]/g, '').trim() : '';
     if (isLatinRequired) {
       // R23 R14: an Arabic-script custom name passed as a valid Latin
       // recipient (validateCertificateForm caught it later, but the
@@ -101,7 +113,7 @@ export function resolveCertificateRecipientName(
       };
     } else {
       // Arabic
-      const finalName = trimmed || (typeof student?.name === 'string' ? student.name : '');
+      const finalName = trimmed || (certVisibleName(student?.name) ? String(student?.name).replace(/[\u200b-\u200f\ufeff]/g, '').trim() : '');
       return {
         name: finalName,
         isMissing: !finalName,
@@ -113,7 +125,7 @@ export function resolveCertificateRecipientName(
 
   // Resolving from Student Entity
   if (isLatinRequired) {
-    const latinName = (typeof student?.certificateName === 'string' ? student.certificateName : '').trim();
+    const latinName = certVisibleName(student?.certificateName) ? String(student?.certificateName).replace(/[\u200b-\u200f\ufeff]/g, '').trim() : '';
     // R23 R14: Arabic script stored in certificateName is not a Latin
     // name — flag missing instead of printing it on a German cert.
     if (!latinName || ARABIC_SCRIPT_RE.test(latinName)) {
@@ -131,7 +143,7 @@ export function resolveCertificateRecipientName(
     };
   } else {
     // Arabic certificate
-    const arabicName = (typeof student?.name === 'string' ? student.name : '').trim();
+    const arabicName = certVisibleName(student?.name) ? String(student?.name).replace(/[\u200b-\u200f\ufeff]/g, '').trim() : '';
     return {
       name: arabicName,
       isMissing: !arabicName,
@@ -189,7 +201,7 @@ export function validateCertificateForm(input: {
   if (certTombstoned(input.student) && !editing) {
     return 'student_archived';
   }
-  const name = (typeof input.recipientName === 'string' ? input.recipientName : '').trim();
+  const name = certVisibleName(input.recipientName);
   // Team7: an Arabic certificate with an empty recipient passed
   // validation (only en/de checked the name) and saved nameless.
   if (!name) return 'recipient_name_required';
@@ -245,21 +257,24 @@ export function countStudentAttendanceForCertificate(
   const counts: StudentAttendanceCounts = { presentCount: 0, lateCount: 0, absentCount: 0 };
   // R23 R20: synced variants (' Present ', ' Completed ', padded
   // ids/map keys, archived lessons) miscounted certificate attendance.
-  const canon = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
-  const cleanId = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  // R23 R38: fullwidth status/id + Arabic status spellings miscounted;
+  // a numeric studentId matched nothing (pickLatest already handled it).
+  const canon = (v: unknown) => (typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '');
+  const cleanId = (v: unknown) => certCleanId(v);
   const sid = cleanId(studentId);
   const gid = cleanId(groupId);
   const bump = (a: string | undefined | null) => {
     const s = canon(a);
     // R23 R25: Arabic attendance spellings from synced reports.
-    if (s === 'late' || s === 'متأخر' || s === 'تأخير') counts.lateCount += 1;
-    else if (s === 'absent' || s === 'غائب' || s === 'غياب') counts.absentCount += 1;
+    if (s === 'late' || s === 'متأخر' || s === 'متاخر' || s === 'تأخير' || s === 'تاخير') counts.lateCount += 1;
+    else if (s === 'absent' || s === 'غائب' || s === 'غايب' || s === 'غياب') counts.absentCount += 1;
     // S8-155: only an explicit 'present' counts — an unknown/missing
     // status is not attendance.
     else if (s === 'present' || s === 'حاضر' || s === 'حضور') counts.presentCount += 1;
   };
   const lessonGone = (l: any): boolean =>
-    certTombstoned(l) || ['cancelled', 'canceled'].includes(canon(l?.status));
+    certTombstoned(l) || ['cancelled', 'canceled', 'ملغاة', 'ملغى', 'ملغي', 'abgesagt'].includes(canon(l?.status));
   const seenLessonIds = new Set<string>();
   (lessons || []).forEach(l => {
     // Review23 R23: string flags from sync — archived:'true' counted
@@ -272,7 +287,7 @@ export function countStudentAttendanceForCertificate(
       if (seenLessonIds.has(cleanId(l.id))) return;
       seenLessonIds.add(cleanId(l.id));
     }
-    if (canon(l.status) !== 'completed' || !l.report) return;
+    if (!['completed', 'complete', 'done', 'مكتملة', 'مكتمل', 'abgeschlossen'].includes(canon(l.status)) || !l.report) return;
     // A report WITH an attendance map names exactly who was in that
     // lesson — a student missing from it was not there (e.g. joined the
     // group later) and must not be counted. The group fallback applies
@@ -383,15 +398,11 @@ export function pickLatestStudentCertificate<T extends { studentId: string; crea
   certificates: T[] | undefined | null,
   studentId: string | undefined | null
 ): T | undefined {
-  const sid = typeof studentId === 'string' ? studentId.trim() : '';
+  const sid = certCleanId(studentId);
   if (!sid) return undefined;
   const mine = (certificates || []).filter(
-    c =>
-      c &&
-      !certTombstoned(c) &&
-      typeof c.studentId === 'string' &&
-      c.studentId.trim() === sid
-  ); // R23 R10 legacy shapes, R22 variants, R25 tombstone spellings
+    c => c && !certTombstoned(c) && certCleanId(c.studentId) === sid
+  ); // R23 R10 legacy shapes, R22 variants, R25 tombstones, R37 numeric id
   if (mine.length === 0) return undefined;
   // Review23 R6: a junk far-future createdAt (1e16, synced) pinned
   // that record as 'latest' forever and it was shared with the
@@ -401,9 +412,15 @@ export function pickLatestStudentCertificate<T extends { studentId: string; crea
     // R23 R25: ISO / numeric-string createdAt sorted as oldest, so a
     // stale certificate was shared over the real latest one.
     const raw: unknown = c.createdAt;
+    // R23 R40: Arabic/fullwidth-digit createdAt sorted as oldest, so
+    // a stale certificate was shared over the real latest one.
+    const folded = typeof raw === 'string'
+      ? raw.normalize('NFKC').trim()
+          .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+      : '';
     const v = typeof raw === 'number' ? raw
-      : typeof raw === 'string' && raw.trim()
-        ? (/^\d+$/.test(raw.trim()) ? Number(raw.trim()) : Date.parse(raw.trim()))
+      : folded
+        ? (/^\d+$/.test(folded) ? Number(folded) : Date.parse(folded))
         : NaN;
     return Number.isFinite(v) && v > 0
       && v <= Date.now() + 24 * 60 * 60 * 1000 ? v : 0;

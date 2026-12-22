@@ -389,10 +389,34 @@ export function normalizeGrade(rawGrade: string): GradeLevel | null {
 function isValidTimeStr(timeStr: string): boolean {
   if (!timeStr) return false;
   const t = normalizeDigits(timeStr).trim();
-  const m = t.match(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?$/i);
-  if (!m) return false;
+  // R41: hour-only ('8pm', '20', '٨ مساء') and seconds ('20:00:00')
+  // forms normalizeTime reads were rejected, invalidating the import.
+  const m = t.match(/^([0-1]?[0-9]|2[0-3])(?:[:h.]([0-5][0-9]))?(?::[0-5][0-9])?\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|الصبح|مساءً|مساءا|مساء|بالليل|في الليل|ظهراً|ظهرا|بعد الضهر|بعد الظهر|الفجر|in the evening|in the morning|in the afternoon|at night|noon|midday)?$/i); // R42 h/dot R43 dayparts R45 midday R47 الصبح/morning/afternoon
+  // R43: Egyptian fraction ('8 ونصف مساء') and English word
+  // ('half past eight pm') schedule times invalidated the import.
+  if (!m) return /^(\d{1,2})\s+(ونص|ونصف|والنص|والنصف|و\s+نصف|وربع|وتلت|وخمسة|وخمس\s+دقايق|وعشرة|وعشر\s+دقايق|إلا\s+ربع|الا\s+ربع|إلا\s+تلت|الا\s+تلت|إلا\s+خمسة|الا\s+خمسة|إلا\s+عشر\s+دقايق|الا\s+عشر\s+دقايق)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i.test(t)
+    || /^(half|quarter)\s+(past|to|after)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(am|pm))?$/i.test(t)
+    // R44: halb neun abends / 20 Uhr 30 / eight thirty pm.
+    || /^(halb|dreiviertel|viertel\s+(nach|vor))\s+\S+(?:\s+(abends|morgens|am|pm))?$/i.test(t)
+    || /^(fünf|fuenf|zehn|zwanzig|fünfundzwanzig)\s+(nach|vor)\s+\S+(?:\s+(abends|morgens|am|pm))?$/i.test(t) // R45 dreiviertel/nach-vor
+    || /^(واحدة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|حداشر|اتناشر)\s+(ونص|ونصف|وربع|وتلت|وخمسة|وعشرة|إلا\s+ربع|الا\s+ربع|إلا\s+تلت|الا\s+تلت|إلا\s+خمسة|الا\s+خمسة|إلا\s+عشرة|الا\s+عشرة)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i.test(t) // R45 ar word-hour
+    || /^(\d{1,2}|[a-zäöü]+)\s+uhr(?:\s+\S+)?(?:\s+(abends|morgens|am|pm))?$/i.test(t)
+    || /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(five|ten|fifteen|twenty|twenty-five|twenty five|thirty|forty|forty-five|forty five|fifty|fifty-five|fifty five))?(?:\s+o['’]clock)?\s+(am|pm)$/i.test(t) // R45 o'clock
+    // R46: Arabic compound-minute, minutes-past/to, sharp/punkt and
+    // digit-Uhr-evening schedule times invalidated the import.
+    || /^(واحدة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|حداشر|اتناشر)\s+(وخمسة\s+وعشرين|وخمسة\s+وتلاتين|وعشرين(?:\s+دقيقة)?|إلا\s+خمسة\s+وعشرين|الا\s+خمسة\s+وعشرين|إلا\s+عشرة\s+دقايق|الا\s+عشرة\s+دقايق)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i.test(t)
+    || /^(\d{1,2})\s+(وخمسة\s+وعشرين|وخمسة\s+وتلاتين|وعشرين(?:\s+دقيقة)?|إلا\s+خمسة\s+وعشرين|الا\s+خمسة\s+وعشرين|إلا\s+عشرة\s+دقايق|الا\s+عشرة\s+دقايق)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i.test(t)
+    || /^(five|ten|fifteen|twenty|twenty-five|twenty five|thirty)(?:\s+minutes)?\s+(past|to)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(am|pm))?$/i.test(t)
+    || /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+sharp$/i.test(t)
+    || /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+sharp\s+(am|pm)$/i.test(t)
+    || /^(punkt|genau)\s+\S+(?:\s+(abends|morgens|am|pm))?$/i.test(t)
+    || /^(\d{1,2}):(\d{2})\s+uhr\s+(abends|morgens|am|pm)$/i.test(t)
+    // R47: bare word-hour + الصبح, English in-the-morning, bare noon/midnight.
+    || /^(واحدة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|حداشر|اتناشر)\s+(الصبح|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|بالليل)$/i.test(t)
+    || /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(in the morning|in the afternoon)$/i.test(t)
+    || /^(noon|midday|midnight|الضهر|الظهر|منتصف الليل)$/i.test(t);
   // Review21: "19:00 PM" / "0:30 PM" are contradictions, not 19:00/12:30.
-  if (m[2]) { const h = parseInt(m[1], 10); if (h < 1 || h > 12) return false; }
+  if (m[3]) { const h = parseInt(m[1], 10); if (h < 1 || h > 12) return false; }
   return true;
 }
 
@@ -401,17 +425,132 @@ function isValidTimeStr(timeStr: string): boolean {
  */
 function normalizeTimeStr(timeStr: string): string {
   const trimmed = normalizeDigits(timeStr).trim();
-  const m = trimmed.match(/^(\d{1,2}):(\d{2})\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?$/i);
+  const m = trimmed.match(/^(\d{1,2})(?:[:h.](\d{2}))?(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|الصبح|مساءً|مساءا|مساء|بالليل|في الليل|ظهراً|ظهرا|بعد الضهر|بعد الظهر|الفجر|in the evening|in the morning|in the afternoon|at night|noon|midday)?$/i); // R41 hour-only/seconds R42 h/dot R43 dayparts R45 midday R47 الصبح/morning/afternoon
   if (m) {
     let h = parseInt(m[1], 10);
     const period = (m[3] || '').toLowerCase();
     if (period && h <= 12) {
-      const isPm = period === 'pm' || period === 'p.m.' || period.startsWith('م');
+      const isPm = period === 'pm' || period === 'p.m.' || period.startsWith('م')
+        || ['بالليل', 'في الليل', 'ظهراً', 'ظهرا', 'بعد الضهر', 'بعد الظهر', 'in the evening', 'in the afternoon', 'at night', 'noon', 'midday'].includes(period); // R45 R47
       if (isPm && h < 12) h += 12;
       if (!isPm && h === 12) h = 0;
+      if (h === 12 && ['بالليل', 'في الليل', 'at night'].includes(period)) h = 0; // R47 12 بالليل is midnight
     }
-    return `${String(h).padStart(2, '0')}:${m[2]}`;
+    return `${String(h).padStart(2, '0')}:${m[2] || '00'}`;
   }
+  // R43: fraction/word forms isValidTimeStr now accepts.
+  const frac = trimmed.match(/^(\d{1,2})\s+(ونص|ونصف|والنص|والنصف|و\s+نصف|وربع|وتلت|وخمسة|وخمس\s+دقايق|وعشرة|وعشر\s+دقايق|إلا\s+ربع|الا\s+ربع|إلا\s+تلت|الا\s+تلت|إلا\s+خمسة|الا\s+خمسة|إلا\s+عشر\s+دقايق|الا\s+عشر\s+دقايق)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i);
+  if (frac) {
+    let h = parseInt(frac[1], 10);
+    const f44 = frac[2];
+    const mins = /نص/.test(f44) ? 30 : f44.startsWith('وربع') ? 15
+      : f44.startsWith('وتلت') ? 20 : /^وخمس/.test(f44) ? 5 : /^وعشر/.test(f44) ? 10
+      : f44.includes('تلت') ? 40 : f44.includes('خمس') ? 55 : f44.includes('عشر') ? 50 : 45; // R44
+    if (mins >= 40) h -= 1;
+    const period = (frac[3] || '').toLowerCase();
+    if ((period === 'pm' || period === 'م' || period.startsWith('مساء') || period === 'بالليل') && h < 12) h += 12;
+    if ((period === 'am' || period === 'ص' || period.startsWith('صباح')) && h === 12) h = 0;
+    return `${String(h).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  }
+  const word = trimmed.match(/^(half|quarter)\s+(past|to|after)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(am|pm))?$/i);
+  if (word) {
+    const hours: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+    let h = hours[word[3].toLowerCase()];
+    const mins = word[1].toLowerCase() === 'half' ? 30 : word[2].toLowerCase() !== 'to' ? 15 : 45;
+    if (mins === 45) h -= 1;
+    if ((word[4] || '').toLowerCase() === 'pm' && h < 12) h += 12;
+    if ((word[4] || '').toLowerCase() === 'am' && h === 12) h = 0;
+    if (h < 0) h += 12;
+    return `${String(h).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  }
+  // R44: German halb/Uhr + English word-hour forms isValidTimeStr
+  // now accepts (mirrors lessonUtils.normalizeTime).
+  const deH: Record<string, number> = { eins: 1, zwei: 2, drei: 3, vier: 4, 'fünf': 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10, elf: 11, 'zwölf': 12, dreizehn: 13, vierzehn: 14, 'fünfzehn': 15, sechzehn: 16, siebzehn: 17, achtzehn: 18, neunzehn: 19, zwanzig: 20, einundzwanzig: 21, zweiundzwanzig: 22, dreiundzwanzig: 23, vierundzwanzig: 24 };
+  const deM: Record<string, number> = { null: 0, 'fünf': 5, zehn: 10, 'fünfzehn': 15, zwanzig: 20, 'fünfundzwanzig': 25, 'dreißig': 30, dreissig: 30, 'fünfunddreißig': 35, vierzig: 40, 'fünfundvierzig': 45, 'fünfzig': 50, 'fünfundfünfzig': 55 };
+  const fmt44 = (h: number, mins: number, period: string): string => {
+    if (h < 0) h += 12;
+    if (period === 'pm' && h < 12) h += 12;
+    if (period === 'am' && h === 12) h = 0;
+    return `${String(h).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  };
+  const per44 = (v?: string) => { const x = (v || '').toLowerCase(); return x === 'abends' ? 'pm' : x === 'morgens' ? 'am' : x; };
+  const halb = trimmed.match(/^(halb|dreiviertel|viertel\s+nach|viertel\s+vor)\s+(\d{1,2}|\S+?)(?:\s+(abends|morgens|am|pm))?$/i); // R45 dreiviertel
+  if (halb) {
+    const hour = /^\d/.test(halb[2]) ? parseInt(halb[2], 10) : deH[halb[2].toLowerCase()];
+    if (hour !== undefined) {
+      const kind = halb[1].toLowerCase();
+      return fmt44(kind.includes('nach') ? hour : hour - 1, kind === 'halb' ? 30 : kind.includes('nach') ? 15 : 45, per44(halb[3]));
+    }
+  }
+  // R45: German nach/vor + Arabic word-hour forms.
+  const nachVor = trimmed.match(/^(fünf|fuenf|zehn|zwanzig|fünfundzwanzig)\s+(nach|vor)\s+(\d{1,2}|\S+?)(?:\s+(abends|morgens|am|pm))?$/i);
+  if (nachVor) {
+    const hour = /^\d/.test(nachVor[3]) ? parseInt(nachVor[3], 10) : deH[nachVor[3].toLowerCase()];
+    const mins = deM[nachVor[1].toLowerCase()];
+    if (hour !== undefined && mins !== undefined) {
+      const vor = nachVor[2].toLowerCase() === 'vor';
+      return fmt44(hour - (vor ? 1 : 0), vor ? 60 - mins : mins, per44(nachVor[4]));
+    }
+  }
+  const arH: Record<string, number> = { 'واحدة': 1, 'اتنين': 2, 'تلاتة': 3, 'أربعة': 4, 'اربعة': 4, 'خمسة': 5, 'ستة': 6, 'سبعة': 7, 'تمانية': 8, 'ثمانية': 8, 'تسعة': 9, 'عشرة': 10, 'حداشر': 11, 'اتناشر': 12 };
+  const arWord = trimmed.match(/^(واحدة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|حداشر|اتناشر)\s+(ونص|ونصف|وربع|وتلت|وخمسة|وعشرة|إلا\s+ربع|الا\s+ربع|إلا\s+تلت|الا\s+تلت|إلا\s+خمسة|الا\s+خمسة|إلا\s+عشرة|الا\s+عشرة)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i);
+  if (arWord) {
+    const f = arWord[2];
+    const mins = /نص/.test(f) ? 30 : f.startsWith('وربع') ? 15 : f.startsWith('وتلت') ? 20
+      : f.startsWith('وخمس') ? 5 : f.startsWith('وعشر') ? 10
+      : f.includes('تلت') ? 40 : f.includes('خمس') ? 55 : f.includes('عشر') ? 50 : 45;
+    const period = (arWord[3] || '').toLowerCase();
+    return fmt44(arH[arWord[1]] - (mins >= 40 ? 1 : 0), mins,
+      period === 'م' || period.startsWith('مساء') || period === 'بالليل' ? 'pm'
+        : period === 'ص' || period.startsWith('صباح') ? 'am' : period);
+  }
+  const uhr = trimmed.match(/^(\d{1,2}|\S+?)\s+uhr(?:\s+(\d{1,2}|\S+?))?(?:\s+(abends|morgens|am|pm))?$/i);
+  if (uhr) {
+    const hour = /^\d/.test(uhr[1]) ? parseInt(uhr[1], 10) : deH[uhr[1].toLowerCase()];
+    const mins = !uhr[2] ? 0 : /^\d/.test(uhr[2]) ? parseInt(uhr[2], 10) : deM[uhr[2].toLowerCase()];
+    if (hour !== undefined && mins !== undefined) return fmt44(hour, mins, per44(uhr[3]));
+  }
+  const enH: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+  const enM: Record<string, number> = { five: 5, ten: 10, fifteen: 15, twenty: 20, 'twenty-five': 25, 'twenty five': 25, thirty: 30, forty: 40, 'forty-five': 45, 'forty five': 45, fifty: 50, 'fifty-five': 55, 'fifty five': 55 };
+  const en = trimmed.match(/^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(five|ten|fifteen|twenty|twenty-five|twenty five|thirty|forty|forty-five|forty five|fifty|fifty-five|fifty five))?(?:\s+o['’]clock)?\s+(am|pm)$/i); // R45 o'clock
+  if (en) return fmt44(enH[en[1].toLowerCase()], en[2] ? enM[en[2].toLowerCase()] : 0, en[3].toLowerCase());
+  // R46: compound-minute/sharp/minutes-past forms isValidTimeStr accepts.
+  const arComp46 = trimmed.match(/^(واحدة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|حداشر|اتناشر)\s+(وخمسة\s+وعشرين|وخمسة\s+وتلاتين|وعشرين(?:\s+دقيقة)?|إلا\s+خمسة\s+وعشرين|الا\s+خمسة\s+وعشرين|إلا\s+عشرة\s+دقايق|الا\s+عشرة\s+دقايق)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i)
+    || trimmed.match(/^(\d{1,2})\s+(وخمسة\s+وعشرين|وخمسة\s+وتلاتين|وعشرين(?:\s+دقيقة)?|إلا\s+خمسة\s+وعشرين|الا\s+خمسة\s+وعشرين|إلا\s+عشرة\s+دقايق|الا\s+عشرة\s+دقايق)(?:\s+(am|pm|ص|م|مساءً|مساءا|مساء|صباحاً|صباحا|صباح|بالليل))?$/i);
+  if (arComp46) {
+    const hour = /^\d/.test(arComp46[1]) ? parseInt(arComp46[1], 10) : arH[arComp46[1]];
+    const f = arComp46[2];
+    const mins = f.startsWith('وخمسة وعشرين') ? 25 : f.startsWith('وخمسة وتلاتين') ? 35
+      : f.startsWith('وعشرين') ? 20 : f.includes('خمسة وعشرين') ? 35 : 50;
+    const period = (arComp46[3] || '').toLowerCase();
+    if (hour !== undefined) return fmt44(hour - (/^(إلا|الا)/.test(f) ? 1 : 0), mins,
+      period === 'م' || period.startsWith('مساء') || period === 'بالليل' ? 'pm'
+        : period === 'ص' || period.startsWith('صباح') ? 'am' : period);
+  }
+  const minPast46 = trimmed.match(/^(five|ten|fifteen|twenty|twenty-five|twenty five|thirty)(?:\s+minutes)?\s+(past|to)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(am|pm))?$/i);
+  if (minPast46) {
+    const mins = enM[minPast46[1].toLowerCase()];
+    const to = minPast46[2].toLowerCase() === 'to';
+    return fmt44(enH[minPast46[3].toLowerCase()] - (to ? 1 : 0), to ? 60 - mins : mins, (minPast46[4] || '').toLowerCase());
+  }
+  const sharp46 = trimmed.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+sharp$/i);
+  if (sharp46) return fmt44(parseInt(sharp46[1], 10), sharp46[2] ? parseInt(sharp46[2], 10) : 0, sharp46[3].toLowerCase());
+  const wordSharp46 = trimmed.match(/^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+sharp\s+(am|pm)$/i);
+  if (wordSharp46) return fmt44(enH[wordSharp46[1].toLowerCase()], 0, wordSharp46[2].toLowerCase());
+  const punkt46 = trimmed.match(/^(?:punkt|genau)\s+(\S+?)(?:\s+(abends|morgens|am|pm))?$/i);
+  if (punkt46) {
+    const hour = /^\d/.test(punkt46[1]) ? parseInt(punkt46[1], 10) : deH[punkt46[1].toLowerCase()];
+    if (hour !== undefined) return fmt44(hour, 0, per44(punkt46[2]));
+  }
+  const digitUhr46 = trimmed.match(/^(\d{1,2}):(\d{2})\s+uhr\s+(abends|morgens|am|pm)$/i);
+  if (digitUhr46) return fmt44(parseInt(digitUhr46[1], 10), parseInt(digitUhr46[2], 10), per44(digitUhr46[3]));
+  // R47: bare noon/midnight, word-hour + الصبح/بالليل, in-the-morning.
+  if (/^(noon|midday|الضهر|الظهر)$/i.test(trimmed)) return '12:00';
+  if (/^(midnight|منتصف الليل)$/i.test(trimmed)) return '00:00';
+  const arBare47 = trimmed.match(/^(واحدة|اتنين|تلاتة|أربعة|اربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|حداشر|اتناشر)\s+(الصبح|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|بالليل)$/i);
+  if (arBare47) return fmt44(arH[arBare47[1]], 0, /^(مساء|بالليل)/.test(arBare47[2]) && arH[arBare47[1]] !== 12 ? 'pm' : 'am');
+  const enDay47 = trimmed.match(/^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(in the morning|in the afternoon)$/i);
+  if (enDay47) return fmt44(enH[enDay47[1].toLowerCase()], 0, enDay47[2].toLowerCase().includes('afternoon') ? 'pm' : 'am');
   return trimmed;
 }
 
@@ -588,7 +727,9 @@ function parseIndividualGroupBlock(
 
   const name = groupKv['name'] || '';
   const rawGrade = groupKv['grade'] || '';
-  const rawType = (groupKv['type'] || '').toLowerCase();
+  const rawType0 = (groupKv['type'] || '').trim().toLowerCase();
+  // R40: Präsenz/remote/عن بعد/في السنتر types were rejected outright.
+  const rawType = ({ 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'اوفلاين': 'offline', 'أوفلاين': 'offline', 'präsenz': 'offline', 'praesenz': 'offline', 'في السنتر': 'offline', 'سنتر': 'offline', remote: 'online', 'عن بعد': 'online', 'على الزوم': 'online', zoom: 'online', 'زوم': 'online' } as Record<string,string>)[rawType0] || rawType0; // R36
   const rawDaysKey = groupKv['days'] || '';
   const rawScheduleKey = groupKv['schedule'] || groupKv['timings'] || '';
   const rawTimeKey = groupKv['time'] || groupKv['default_time'] || '';
@@ -751,9 +892,11 @@ function parseIndividualGroupBlock(
   let mappedPaymentCycle: PaymentCycle | null = null;
 
   if (
-    cleanType === 'per_lesson' || cleanType === 'per_session' ||
+    cleanType === 'per_lesson' || cleanType === 'per_session' || cleanType === 'per-lesson' || cleanType === 'per lesson' || cleanType === 'per-session' ||
     cleanType.includes('بالحصة') || cleanType.includes('لكل حصة') || cleanType.includes('حصة بحصة') ||
-    cleanType === 'حصة' || cleanType === 'درس' || cleanType.includes('جلسة')
+    cleanType === 'حصة' || cleanType === 'درس' || cleanType.includes('جلسة') ||
+    // R40: German per-lesson spellings were rejected outright.
+    cleanType === 'pro stunde' || cleanType === 'je stunde' || cleanType === 'einzelstunde' || cleanType === 'pro lesson'
   ) {
     mappedPaymentCycle = 'per_lesson';
   } else if (
@@ -772,7 +915,7 @@ function parseIndividualGroupBlock(
   ) {
     mappedPaymentCycle = '12_lessons';
   } else if (
-    cleanType === 'monthly' || cleanType === 'package' ||
+    cleanType === 'monthly' || cleanType === 'package' || cleanType === 'monatlich' ||
     cleanType.includes('شهر') || cleanType.includes('باقة')
   ) {
     mappedPaymentCycle = 'monthly';
