@@ -52,10 +52,21 @@ async function main(): Promise<void> {
   const p = await import('../shared/parentPortalToken');
 
   await check('portal normalize: non-boolean revoked never resurrects, junk stamps dropped', () => {
-    for (const revoked of ['true', 1, 'yes', null, undefined]) {
+    // TEST-FIX2 stale pin: R38 parses variant spellings to their
+    // boolean instead of dropping the doc (revoked:'false' made a
+    // live link invisible/404). Truthy variants normalize to a
+    // REVOKED doc — never resurrect to active; junk still rejects.
+    for (const revoked of ['true', 1, 'yes']) {
+      assert.equal(p.normalizeParentPortalTokenDoc(doc({ revoked }))?.revoked, true,
+        `revoked=${String(revoked)} stays revoked, never active`);
+      assert.equal(p.isLivePortalTokenDocForStudent(doc({ revoked: revoked as any }), 's1'), false);
+    }
+    for (const revoked of [null, undefined]) {
       assert.equal(p.normalizeParentPortalTokenDoc(doc({ revoked })), null,
         `revoked=${String(revoked)} is malformed, not active`);
     }
+    assert.equal(p.normalizeParentPortalTokenDoc(doc({ revoked: 'false' as any }))?.revoked, false,
+      "revoked:'false' is a live link, not invisible");
     const n = p.normalizeParentPortalTokenDoc(doc({
       studentIds: ['s1', 's2'],
       lastSnapshotAt: '  not-a-date  ',

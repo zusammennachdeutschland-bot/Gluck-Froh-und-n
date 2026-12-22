@@ -38,12 +38,16 @@ async function main(): Promise<void> {
     assert.equal(neg.status, 'incompatible', `protocolVersion ${bad} must be refused`);
     assert.equal(neg.negotiatedVersion, 0);
   }
-  for (const badMin of [NaN, Infinity, 1.5, -2, '2']) {
+  for (const badMin of [NaN, Infinity, 1.5, -2]) {
     const neg = negotiateProtocol({ protocolVersion: 2, minSupportedVersion: badMin } as any);
     assert.equal(neg.status, 'incompatible', `minSupportedVersion ${badMin} must be refused`);
   }
   // Genuine headers still negotiate; missing header stays legacy v1.
   assert.equal(negotiateProtocol({ protocolVersion: 2, minSupportedVersion: 1 } as any).status, 'compatible');
+  // R42: numeric-string shapes are parsed, then boundary-enforced —
+  // '2' negotiates, '99' still demands an upgrade (not ignored).
+  assert.equal(negotiateProtocol({ protocolVersion: 2, minSupportedVersion: '2' } as any).status, 'compatible');
+  assert.equal(negotiateProtocol({ protocolVersion: 2, minSupportedVersion: '99' } as any).status, 'upgrade_required');
   assert.equal(negotiateProtocol(undefined).isLegacy, true);
   assert.equal(negotiateProtocol({ protocolVersion: 0 } as any).status, 'upgrade_required');
   // Adapt must not crash on a missing records map or count a string

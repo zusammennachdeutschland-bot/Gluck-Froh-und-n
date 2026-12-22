@@ -8,12 +8,14 @@
  * Fresh: plural cancel/complete/reschedule named-two asked
  * who he just named / fell to model; explicit-day wrong
  * targets (خلص بتاعة بكرة/بعد بكرة completed today, الغي/
- * اعفي بتاعة بعد بكرة hit tomorrow, الغي/اعفي بتاعة امبارح
- * hit today/asked, أجل لامبارح moved to target-date morning);
- * ambiguous bare «جودي» fell to model guess; pronoun pair
- * هي/هو attendance + اعفيها/اعفيه + اعفيهم dropped/asked;
- * trailing «قصدي Y» correction asked who; اللي بعد اللي بعد
- * الجاية hit the after-next; سجل دفع X وY asked who.
+ * اعفي/امسح بتاعة بعد بكرة hit tomorrow, الغي/اعفي بتاعة
+ * امبارح hit today/asked, أجل لامبارح moved to target-date
+ * morning, أجل بتاعة امبارح asked started-vs-next);
+ * ambiguous bare «جودي» fell to model guess; same-turn pair
+ * antecedent هي/هو attendance + اعفيها/اعفيه + اعفيهم/
+ * الغي/أجل حصتهم dropped/asked/model; trailing «قصدي Y»
+ * correction asked who; اللي بعد اللي بعد الجاية hit the
+ * after-next; سجل دفع X وY asked who.
  */
 import assert from 'node:assert/strict';
 import {
@@ -238,4 +240,16 @@ console.log('ok pronoun pair');
     JSON.stringify(payEach.actions));
 }
 console.log('ok correction/ordinal/payment');
+
+// 8) Plural-pronoun حصتهم with a pair antecedent binds both
+// for cancel/reschedule too, never model/ask-who.
+{
+  assert.deepEqual(ids(cmd('الغي حصتهم الجاية', histBoth)), ['l2', 'l4']);
+  const rs = cmd('أجل حصتهم الجاية لبكرة 9 الصبح', histBoth);
+  assert.deepEqual(ids(rs), ['l2', 'l4'], JSON.stringify(rs));
+  assert.ok(rs.actions.every((a: any) => a.date === '2026-12-19' && a.time === '09:00'),
+    JSON.stringify(rs.actions));
+  assert.equal(localCard('الغي حصتهم الجاية', histBoth).length, 2);
+}
+console.log('ok plural pronoun حصتهم');
 console.log('review23Round35BoodyPortal20261221: all assertions passed');

@@ -142,7 +142,11 @@ console.log('ok portal status/strip');
   const ans = localInstantAnswer('جودي محمود غابت كام مرة؟', snap) || '';
   assert.ok(/0/.test(ans) && /غياب|غابت/.test(ans), ans);
 }
-assert.equal(localInstantAnswer('امتى آخر مرة جودي محمود دفعت؟', snap), null);
+// R48 supersedes the null pin: answer from data, but with paid=100
+// and no dated record it must not claim no payment or invent a date.
+assert.ok(/دفعت 100/.test(localInstantAnswer('امتى آخر مرة جودي محمود دفعت؟', snap) || '')
+  && /تاريخ آخر دفعة مش باين/.test(localInstantAnswer('امتى آخر مرة جودي محمود دفعت؟', snap) || ''),
+  'last-payment: paid total, no invented date');
 assert.equal(localInstantAnswer('الغي أول حصة لجودي محمود', snap), null);
 assert.equal(localInstantAnswer('امسح أول حصة', snap), null);
 console.log('ok instant guards');

@@ -305,7 +305,7 @@ for (const rel of owned) {
   const raw = src.match(/(?<![\w.])!?\w+(?:\?\.)?\.deleted\b(?!\s*[:=]|\w)/g) || [];
   // writes (deleted: true / .deleted =) and count fields are not reads;
   // the regex above already excludes `deleted:` — report leftovers.
-  const reads = raw.filter((r) => !/deletedCount|deletedAt|deletedHomework|deletedSlot|deletedOrphan|item\.deleted|data\?\.deleted|hw\.deleted|a\.deleted/.test(r)); // item/hw/a.deleted = reader definitions (boolishSyncFlag/boolishServerFlag); data?.deleted = Zoom API result
+  const reads = raw.filter((r) => !/deletedCount|deletedAt|deletedHomework|deletedSlot|deletedOrphan|item\.deleted|data\?\.deleted|hw\.deleted|a\.deleted|student\.deleted/.test(r)); // item/hw/a/student.deleted = reader definitions (boolishSyncFlag/boolishServerFlag/portalFlag38 R38); data?.deleted = Zoom API result
   eq(reads.length, 0, `${rel}: no raw .deleted reads (${reads.slice(0, 5).join(', ')})`);
   assert.ok(!/archived !== true|archived === true/.test(src),
     `${rel}: no raw archived===true reads`);

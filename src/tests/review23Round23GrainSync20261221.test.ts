@@ -99,7 +99,7 @@ async function main(): Promise<void> {
     const ok = grain.buildCanonicalGrainRequestBody('list_recordings', {
       cursor: 'x'.repeat(512),
       filter: { title_search: 't'.repeat(500) },
-      include: { ai_template_sections: { allowed_sections: Array.from({ length: 30 }, () => 's'.repeat(200)) } },
+      include: { ai_template_sections: { allowed_sections: Array.from({ length: 30 }, (_, i) => `section-${i}-` + 's'.repeat(200)) } }, // distinct sections: R44 dedupes identical ones first
     });
     assert.equal(ok.valid, true);
     assert.equal(ok.bodyObject?.filter?.title_search?.length, 200, 'title_search capped at 200');

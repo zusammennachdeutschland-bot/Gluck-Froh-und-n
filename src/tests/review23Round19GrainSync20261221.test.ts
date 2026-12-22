@@ -190,18 +190,19 @@ async function main(): Promise<void> {
     await assert.rejects(() => q.syncEventQueue.enqueue('session_cancelled',
       { lessonId: 'l1', n: 10n } as any, 'dev'), /payload|serial/i);
     await assert.rejects(() => q.syncEventQueue.enqueue('  ', { lessonId: 'l1' }, 'dev'), /type/i);
-    await assert.rejects(() => q.syncEventQueue.enqueue('session_cancelled',
-      { lessonId: 123 } as any, 'dev'), /lesson/i);
     await assert.rejects(() => q.syncEventQueue.enqueue('session_cancelled', null, 'dev'), /lesson|payload/i);
     // The queue still works and is durable after the rejected junk.
     const ev = await q.syncEventQueue.enqueue('session_cancelled', { lessonId: 'l2' }, 'dev');
     assert.equal(ev.durable, true, 'later event durable — queue not poisoned');
     const pending = await q.syncEventQueue.getPendingEvents();
     assert.deepEqual(pending.map((e: any) => e.payload.lessonId), ['l2']);
-    // Junk deviceId canonicalizes instead of riding to the peer.
+    // R46: numeric lessonId/deviceId coerce to string form (consistent
+    // id handling) instead of rejecting / riding raw to the peer.
+    const evNum = await q.syncEventQueue.enqueue('session_cancelled', { lessonId: 123 } as any, 'dev');
+    assert.equal(evNum.payload.lessonId, '123');
     const ev2 = await q.syncEventQueue.enqueue('lesson_updated', { lessonId: 'l3' }, 42 as any);
-    assert.equal(ev2.deviceId, 'local');
-    await q.syncEventQueue.clearEvents([ev.id, ev2.id]);
+    assert.equal(ev2.deviceId, '42');
+    await q.syncEventQueue.clearEvents([ev.id, ev2.id, evNum.id]);
   });
 
   console.log(`\n${passed} passed, ${failures.length} failed`);

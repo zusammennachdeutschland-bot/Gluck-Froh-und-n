@@ -217,7 +217,7 @@ eq(d.matchingGroupRows[0].weekday, 3, 'diagnostics arabic weekday kept');
 // --- 5) raw-read zero sweep in owned files touched ---
 for (const rel of ['../services/parentPortalSnapshotPublisher.ts']) {
   const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
-    .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && !/goneFlag34|archivedFlag34|bool34\(item\./.test(l)).join('\n');
+    .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && !/goneFlag34|archivedFlag34|bool34\(item\.|tok34\(item\.|stamp34\(item\./.test(l)).join('\n');
   assert.ok(!/\.deleted\b(?!\s*[:=])/.test(src),
     `${rel}: no raw .deleted reads outside gone helper`);
   assert.ok(!/status === '(completed|cancelled|scheduled|paid|partial|exempted)'/.test(src),

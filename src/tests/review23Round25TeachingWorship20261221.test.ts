@@ -82,9 +82,15 @@ check('certificates: tombstone spellings, string counts, ISO latest, junk fields
     issueDate: '٢٠٢٦-١٢-٠١', today: '2026-12-21',
   } as any), null, 'Arabic-digit issue date refused');
   // Junk-typed ids/names must not crash the form/reopen paths.
+  // R37: numeric ids are real ids now — 5 -> 6 is a student change
+  // (stronger), while the numeric/string twin 5/'5' is the same student.
   assert.equal(validateCertificateForm({
     language: 'de', student: {}, recipientName: 'Ali', issueDate: '2026-12-01',
     isEditingExisting: true, originalStudentId: 5, studentId: 6, today: '2026-12-21',
+  } as any), 'student_changed');
+  assert.equal(validateCertificateForm({
+    language: 'de', student: {}, recipientName: 'Ali', issueDate: '2026-12-01',
+    isEditingExisting: true, originalStudentId: 5, studentId: '5', today: '2026-12-21',
   } as any), null);
   assert.equal(resolveInitialCertificateRecipientName(
     { language: 'arabic', recipientName: 42 } as any, { name: 'علي' },
