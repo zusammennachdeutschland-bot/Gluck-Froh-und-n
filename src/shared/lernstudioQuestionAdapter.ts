@@ -91,6 +91,32 @@ function resolveRng(seed?: string | number, rng?: () => number): () => number {
   return Math.random;
 }
 
+// R23 R37: synced spellings (mode 'verb-conjugation', lang 'ｄｅ'/'ger',
+// setKind 'Verb-Group', includeVerbExercises:'لا') dealt an empty pool,
+// Arabic prompts on a German game, or verb exercises the teacher turned off.
+const qaKey = (v: unknown): string =>
+  typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_')
+    : '';
+const qaLang = (v: unknown): string => {
+  const k = qaKey(v).split('_')[0];
+  if (['de', 'ger', 'deutsch', 'german'].includes(k)) return 'de';
+  if (['en', 'eng', 'english'].includes(k)) return 'en';
+  return 'ar';
+};
+const QA_MODES: GameQuestionModeFilter[] = [
+  'mixed', 'de_to_ar', 'ar_to_de', 'article', 'audio',
+  'verb_conjugation', 'verb_sentence', 'grammar',
+];
+const qaMode = (v: unknown): GameQuestionModeFilter => {
+  const k = qaKey(v) as GameQuestionModeFilter;
+  return QA_MODES.includes(k) ? k : 'mixed';
+};
+const qaOff = (v: unknown): boolean =>
+  v === false || v === 0 ||
+  ['false', 'no', 'off', '0', '٠', 'لا', 'nein'].includes(qaKey(v));
+
 function buildDistinctSentencePermutations(
   words: string[],
   rng: () => number,
@@ -333,9 +359,8 @@ export function getGameCompatibilityForSet(
 ): ResolvedGameCompatibility {
   // R18: padded/cased game id bypassed every dynamic gate (a grammar
   // set read playable for Memory); 'de-DE' reasons fell back to Arabic.
-  const gameMode = String(gameId || '').trim().toLowerCase() as LernstudioGameMode;
-  const safeLang = (typeof language === 'string' ? language : 'ar')
-    .trim().toLowerCase().split(/[-_]/)[0] || 'ar';
+  const gameMode = qaKey(gameId) as LernstudioGameMode;
+  const safeLang = qaLang(language);
   const pickReason = (rule: GameCompatibilityRule) =>
     safeLang === 'de' ? rule.reasonDe : safeLang === 'en' ? rule.reasonEn : rule.reasonAr;
 
@@ -444,7 +469,10 @@ export function extractGermanArticle(german: string): 'der' | 'die' | 'das' | nu
   // Review23 R4: one synced item with a missing german crashed the
   // whole question pool (cleanGermanNoun already guarded, this didn't).
   // R23 R32: ZWSP-prefixed 'der Hund' kept its article everywhere.
-  const match = String(german || '').replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
+  // R23 R39: fullwidth printed article ('ｄｅｒ Hund') extracted null,
+  // so article games skipped the noun and noun keys kept the article.
+  const match = String(german || '').normalize('NFKC')
+    .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
     .trim().match(/^(der|die|das)\b/i);
   if (match) {
     return match[1].toLowerCase() as 'der' | 'die' | 'das';
@@ -464,7 +492,10 @@ export function resolveItemArticle(
   if (!item) return null;
   const printed = extractGermanArticle(item.german || '');
   if (printed) return printed;
-  const field = typeof item.article === 'string' ? item.article.trim().toLowerCase() : '';
+  const rawField = typeof item.article === 'string'
+    ? item.article.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  // R39: Arabic transliteration field ('دير') from AI/sync too.
+  const field = ({ 'دير': 'der', 'دي': 'die', 'داس': 'das' } as Record<string, string>)[rawField] || rawField;
   return field === 'der' || field === 'die' || field === 'das'
     ? (field as 'der' | 'die' | 'das')
     : null;
@@ -476,7 +507,8 @@ export function resolveItemArticle(
 export function cleanGermanNoun(german: string): string {
   // Team7: trim FIRST — ' der Hund' kept its article, so noun keys and
   // article-twin checks missed it.
-  return String(german || '').replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
+  return String(german || '').normalize('NFKC')
+    .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
     .trim().replace(/^(der|die|das)\s+/i, '').trim();
 }
 
@@ -607,7 +639,7 @@ export function isPlayableDynamicQuestion(q: GameQuestion): boolean {
   // R18: junk-typed options/pieces (string) crashed or counted as
   // playable; NFD correct answer never matched its NFC option.
   const key = (o: unknown) => String(o || '').trim().toLowerCase().normalize('NFC');
-  if (q.grammarType === 'sentence_ordering' || q.type === 'sentence_builder') {
+  if (qaKey(q.grammarType) === 'sentence_ordering' || qaKey(q.type) === 'sentence_builder') {
     return Boolean(Array.isArray(q.sentencePieces) && q.sentencePieces.filter((x) => String(x || '').trim()).length >= 2) ||
       Boolean(Array.isArray(q.options) && new Set(q.options.map(key).filter(Boolean)).size >= 2);
   }
@@ -641,11 +673,11 @@ export function buildDynamicQuestionPool(
     return pool;
   }
 
-  const safeLang = (language || 'ar').toLowerCase();
-  const modeFilter: GameQuestionModeFilter = poolOptions?.questionModeFilter || 'mixed';
+  const safeLang = qaLang(language);
+  const modeFilter: GameQuestionModeFilter = qaMode(poolOptions?.questionModeFilter);
   const rng = resolveRng(poolOptions?.seed, poolOptions?.rng);
   const subjectPool =
-    poolOptions?.subjectPoolMode === 'pronouns_only'
+    qaKey(poolOptions?.subjectPoolMode) === 'pronouns_only'
       ? PRONOUN_ONLY_SUBJECT_PROMPTS
       : SUBJECT_PROMPTS;
 
@@ -794,7 +826,7 @@ export function buildDynamicQuestionPool(
   items.forEach((item, index) => {
     // Review23 R4: a junk item (no German) must not crash the pool.
     if (!item || typeof item.german !== 'string' || !item.german.trim()) return;
-    const itemIsVerb = isItemVerb(item) || set.setKind === 'verb_group';
+    const itemIsVerb = isItemVerb(item) || qaKey(set.setKind) === 'verb_group';
     const verbEntry = itemIsVerb ? resolveVerbFromLernstudioItem(item) : null;
     const article = itemIsVerb ? null : resolveItemArticle(item);
     const nounOnly = cleanGermanNoun(item.german);
@@ -808,7 +840,7 @@ export function buildDynamicQuestionPool(
     if (
       verbEntry &&
       (modeFilter === 'mixed' || modeFilter === 'verb_conjugation') &&
-      poolOptions?.includeVerbExercises !== false
+      !qaOff(poolOptions?.includeVerbExercises)
     ) {
       const chosenPrompt = subjectPool[(index * 5 + Math.floor(rng() * subjectPool.length)) % subjectPool.length];
       const conjEx = buildVerbConjugationExercise(verbEntry, chosenPrompt, 4);
@@ -860,7 +892,7 @@ export function buildDynamicQuestionPool(
       verbEntry &&
       verbEntry.exampleGerman &&
       (modeFilter === 'mixed' || modeFilter === 'verb_sentence') &&
-      poolOptions?.includeVerbExercises !== false
+      !qaOff(poolOptions?.includeVerbExercises)
     ) {
       const gapEx = buildVerbSentenceGapExercise(
         verbEntry,
@@ -1281,11 +1313,8 @@ export function generateMemoryCardsForSet(
 export function isArticleGameSupported(set: LernstudioSet): boolean {
   if (!set || typeof set !== 'object') return false;
   // R23 R25: hasArticles:'false' (truthy) and padded setKind bypassed.
-  const hasArticles: unknown = set.hasArticles;
-  if (hasArticles === false || hasArticles === 0 ||
-      (typeof hasArticles === 'string' && hasArticles.trim().toLowerCase() === 'false')) return false;
-  const kind = typeof set.setKind === 'string'
-    ? set.setKind.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  if (qaOff(set.hasArticles)) return false;
+  const kind = qaKey(set.setKind);
   if (kind === 'verb_group') return false;
   // Review21: count distinct, unambiguous nouns only — the same noun
   // twice (or der See + die See) is not two sortable items.
@@ -1318,11 +1347,7 @@ export function extractSortingItems(
   const articlesByNoun = new Map<string, Set<string>>();
   // Review23 R2: AI/synced sets carry 'Der'/'DER' in the field — the
   // lowercase includes() check silently dropped those nouns.
-  const articleOf = (it: LernstudioItem) =>
-    extractGermanArticle(it.german)
-    || (typeof it.article === 'string'
-      ? (it.article.trim().toLowerCase() as 'der' | 'die' | 'das')
-      : it.article);
+  const articleOf = (it: LernstudioItem) => resolveItemArticle(it); // R39 fullwidth/Arabic field
   // R23 R25: NFD / punctuated twins ('Hund.') keyed separately and
   // both dealt; junk items crashed the loop.
   const nounKeyOf = (german: string) =>
@@ -1382,7 +1407,7 @@ export function buildSentenceGameQuestions(
   language: string = 'ar',
   rng: () => number = Math.random
 ): SentenceGameQuestion[] {
-  const safeLang = (language || 'ar').toLowerCase();
+  const safeLang = qaLang(language);
   const results: SentenceGameQuestion[] = [];
   // R23 R31: tombstoned items dealt into games/homework pools.
   const items = (Array.isArray(set.items) ? set.items : [])

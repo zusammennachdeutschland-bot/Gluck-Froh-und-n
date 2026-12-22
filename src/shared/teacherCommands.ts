@@ -611,10 +611,17 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       if (!(CREATE_LEARNING_SET_TYPES as readonly string[]).includes(String(p.type))) {
         return missing('type');
       }
-      const levelStr = typeof p.level === 'string' ? p.level.trim() : '';
-      if (levelStr === 'A1' || levelStr === 'A2' || LEARNING_SET_SCHOOL_GRADES.includes(levelStr)) {
+      // R39: fullwidth/Arabic-digit level ('ａ２'/'A٢') refused a valid
+      // set; 'ｂ１' missed the above-A2 reason. Canonicalise first.
+      const levelStr = typeof p.level === 'string'
+        ? p.level.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+            .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+            .trim() : '';
+      const cefr = levelStr.toUpperCase();
+      if (cefr === 'A1' || cefr === 'A2'
+        || LEARNING_SET_SCHOOL_GRADES.some((g) => g.toLowerCase() === levelStr.toLowerCase())) {
         // allowed
-      } else if (levelStr === 'B1' || levelStr === 'B2' || levelStr === 'C1' || levelStr === 'C2') {
+      } else if (cefr === 'B1' || cefr === 'B2' || cefr === 'C1' || cefr === 'C2') {
         return { ok: false, reason: 'level_above_a2' };
       } else {
         return missing('level');
@@ -632,7 +639,10 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
             return { ok: false, reason: `missing_field:words.${f}` };
           }
         }
-        if (wr.wordType !== undefined && wr.wordType !== 'noun' && wr.wordType !== 'verb') {
+        const wt = typeof wr.wordType === 'string'
+          ? wr.wordType.normalize('NFKC').trim().toLowerCase() : wr.wordType;
+        if (wr.wordType !== undefined && wt !== 'noun' && wt !== 'verb'
+          && wt !== 'اسم' && wt !== 'فعل') { // R39 variant wordType refused
           return { ok: false, reason: 'missing_field:words.wordType' };
         }
         if (wr.conjugation !== undefined) {

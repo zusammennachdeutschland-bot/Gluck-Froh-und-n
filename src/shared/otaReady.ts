@@ -45,8 +45,11 @@ export function isOtaErrorFallbackText(text: string | null | undefined): boolean
   // bundle. The fallback heading is the first text painted in #root,
   // so anchor at the start (after whitespace). Non-strings never throw.
   if (typeof text !== 'string') return false;
-  const trimmed = text.trimStart();
-  return OTA_ERROR_FALLBACK_MARKERS.some((m) => trimmed.startsWith(m));
+  // R40: ZW/fullwidth heading confirmed a crashed bundle ready.
+  const trimmed = text.normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff\u0640\u064b-\u0652]/g, '').trimStart().toLowerCase(); // R45 case/tatweel
+  return OTA_ERROR_FALLBACK_MARKERS.some((m) => trimmed.startsWith(
+    m.replace(/[\u0640\u064b-\u0652]/g, '').toLowerCase()));
 }
 
 let confirmPromise: Promise<boolean> | null = null;
@@ -65,8 +68,13 @@ export function isOtaRootReady(root: {
   // loop into its fail-open catch — unreadable DOM is not ready.
   let text: string;
   try {
-    if (!root || root.childElementCount === 0) return false;
-    text = (root.textContent || '').trim();
+    const childCount45 = typeof root?.childElementCount === 'string'
+      ? Number((root.childElementCount as unknown as string).normalize('NFKC')
+          .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+            (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim())
+      : root?.childElementCount;
+    if (!root || !Number.isFinite(childCount45) || (childCount45 as number) <= 0) return false; // R45
+    text = String(root.textContent || '').trim();
   } catch { return false; }
   if (isOtaErrorFallbackText(text)) return false;
   // Team23: ANY loading screen still up means not ready — the shell

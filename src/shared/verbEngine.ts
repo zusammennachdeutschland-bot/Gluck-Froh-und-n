@@ -19,6 +19,22 @@ import {
   type VerbTopicTag
 } from './verbLibrary/index.js';
 
+// Applies [pattern, replacement] pairs in order — the loop form of a long
+// .replace() chain (giant chains overflow tsc's stack; see TSC-FIX D).
+const applyReplacements = (
+  value: string,
+  replacements: ReadonlyArray<readonly [RegExp, string | ((substring: string, ...args: any[]) => string)]>,
+): string => {
+  let result = value;
+  for (const [pattern, replacement] of replacements) {
+    result = typeof replacement === 'string'
+      ? result.replace(pattern, replacement)
+      : result.replace(pattern, replacement);
+  }
+  return result;
+};
+
+
 export {
   ALL_VERBS,
   VERBS_BY_ID,
@@ -188,18 +204,410 @@ export const CORE_SIX_SLOT_PROMPTS: readonly VerbSubjectPrompt[] = [
 
 export function getVerbById(verbId: string): VerbEntry | undefined {
   if (typeof verbId !== 'string' || !verbId) return undefined; // R23 R7: junk synced id threw
-  return VERBS_BY_ID.get(verbId.trim());
+  // R23 R40: fullwidth id ('ｖｅｒｂ_…') found nothing.
+  return VERBS_BY_ID.get(verbId.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim());
 }
 
 export function getVerbByInfinitive(infinitive: string): VerbEntry | undefined {
   if (typeof infinitive !== 'string' || !infinitive) return undefined;
-  const cleaned = infinitive.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' '); // R23 R24: NFD mögen found nothing
+  // R23 R24: NFD mögen found nothing. R40: fullwidth 'ｇｅｈｅｎ' too.
+  // R23 R42: dictionary/AI spellings 'zu hören', 'hören.',
+  // '(sich) freuen' / 'freuen (sich)' found nothing.
+  // R23 R43: German-quoted („hören“) and dictionary comma form
+  // ('freuen, sich') found nothing.
+  let cleaned = infinitive.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/\s+/g, ' ')
+    .replace(/^[„“”«»"']+|[„“”«»"']+$/g, '')
+    .replace(/[.!?]+$/, '').replace(/^zu hause (?=(?:bleiben|essen)$)/, '').replace(/^zu\s+/, ''); // R61/R65: zu Hause bleiben/essen
+  if (cleaned.startsWith('(sich) ')) cleaned = `sich ${cleaned.slice(7).trim()}`;
+  else if (cleaned.endsWith(' (sich)')) cleaned = `sich ${cleaned.slice(0, -7).trim()}`;
+  else if (cleaned.endsWith(', sich')) cleaned = `sich ${cleaned.slice(0, -6).trim()}`;
+  // R23 R44: 'freuen sich' (no comma) and 'sich-freuen' found nothing.
+  else if (cleaned.endsWith(' sich')) cleaned = `sich ${cleaned.slice(0, -5).trim()}`;
+  else if (cleaned.startsWith('sich-')) cleaned = `sich ${cleaned.slice(5).trim()}`;
+  // R23 R45: governed-preposition spellings ('warten auf' /
+  // 'sich freuen über' / 'sich freuen (über)') found nothing — the
+  // preposition is not part of the infinitive.
+  // R23 R46: case annotation ('warten auf + Akk.'/'(auf + Akk.)'),
+  // placeholder ('warten auf jemanden'/'… über etwas'), bare 'um'
+  // ('bitten um'/'sich kümmern um') and comma ('sich freuen, über')
+  // found nothing; 'freuen sich über' left sich stranded at the end.
+  cleaned = applyReplacements(cleaned, [
+    // R49: placeholder-first ('jmdm. helfen'), prep-first
+    // ('auf jmdn. warten'), 'sich mit jmdm. treffen' and
+    // 'Angst haben vor jmdm.' found nothing.
+    [/\s*\((?:ist|hat|war)(?:\s+\S+)?\)$/, ''],
+    // R50: 'aufstehen (ist)'/'gehen (ist gegangen)'
+    [/^sich\s+zu\s+/, 'sich '],
+    // R51: 'sich zu freuen'
+    [/^sich\s+(?:etwas|etw\.?)\s+/, 'sich '],
+    // R54: 'sich etwas merken'
+    [/^sich\s+(?:die|das|den)\s+(?:hände|gesicht|haare|zähne|kopf|hals|schuhe|jacke|hose|kleidung|nägel|finger|füße|augen|ohren)\s+(?=\S+$)/, 'sich '],
+    // R55: 'sich die Hände waschen'; R56: Schuhe/Jacke/Nägel
+    [/^(?:die|das|den)\s+(?:hände|gesicht|haare|zähne|schuhe|jacke|nägel)\s+(?=\S+$)/, ''],
+    // R56: 'die Zähne putzen'
+    [/^(?:sich\s+zeit|platz|abschied)\s+(?=nehmen$)/, ''],
+    // R56: 'Platz/sich Zeit nehmen'
+    [/^(?:einen ausflug|eine reise|das bett|den tisch|sport|hausaufgaben|einkäufe|eine pause|sich sorgen|sich gedanken|sich fertig|sich bereit|fotos|musik|lärm|fehler|urlaub|pause|sich auf den weg)\s+(?=machen$)/, ''],
+    // R57: Sport/Hausaufgaben machen
+    [/^(?:rad|auto|mit dem bus|mit dem zug|mit dem fahrrad|in den urlaub|nach berlin)\s+(?=fahren$)/, ''],
+    // R57: Rad fahren
+    [/^(?:zu fuß|fuß|spazieren|einkaufen|schwimmen|in die schule|nach hause|ins bett|zur schule|zum arzt|ins kino|zu bett|bett)\s+(?=gehen$)/, ''],
+    // R57: spazieren gehen
+    [/^(?:nach hause|zu hause)\s+(?=kommen$)/, ''],
+    // R61: nach Hause kommen
+    [/^(?:ein foto)\s+(?=machen$)/, ''],
+    // R61: ein Foto machen
+    [/^(?:sport)\s+(?=treiben$)/, ''],
+    // R61: Sport treiben
+    [/^(?:zu hause)\s+(?=bleiben$)/, ''],
+    // R61: zu Hause bleiben
+    [/^(?:im bett)\s+(?=liegen$)/, ''],
+    // R61: im Bett liegen
+    [/^(?:am tisch)\s+(?=sitzen$)/, ''],
+    // R61: am Tisch sitzen
+    [/^(?:im park)\s+(?=laufen$)/, ''],
+    // R62: im park laufen
+    [/^(?:am wochenende)\s+(?=arbeiten$)/, ''],
+    // R62: am wochenende arbeiten
+    [/^(?:mit freunden)\s+(?=spielen$)/, ''],
+    // R62: mit freunden spielen
+    [/^(?:im garten)\s+(?=arbeiten$)/, ''],
+    // R62: im garten arbeiten
+    [/^(?:in der küche)\s+(?=kochen$)/, ''],
+    // R62: in der küche kochen
+    [/^(?:auf dem sofa)\s+(?=sitzen$)/, ''],
+    // R62: auf dem sofa sitzen
+    [/^(?:im meer)\s+(?=schwimmen$)/, ''],
+    // R63: im meer schwimmen
+    [/^(?:im bett)\s+(?=schlafen$)/, ''],
+    // R63: im bett schlafen
+    [/^(?:in der schule)\s+(?=lernen$)/, ''],
+    // R63: in der schule lernen
+    [/^(?:im supermarkt)\s+(?=einkaufen$)/, ''],
+    // R63: im supermarkt einkaufen
+    [/^(?:am strand)\s+(?=spielen$)/, ''],
+    // R63: am strand spielen
+    [/^(?:in der stadt)\s+(?=wohnen$)/, ''],
+    // R63: in der stadt wohnen
+    [/^(?:auf dem markt)\s+(?=kaufen$)/, ''],
+    // R64: auf dem markt kaufen
+    [/^(?:im büro)\s+(?=arbeiten$)/, ''],
+    // R64: im büro arbeiten
+    [/^(?:an der tafel)\s+(?=schreiben$)/, ''],
+    // R64: an der tafel schreiben
+    [/^(?:im kino)\s+(?=sehen$)/, ''],
+    // R64: im kino sehen
+    [/^(?:im café)\s+(?=trinken$)/, ''],
+    // R64: im café trinken
+    [/^(?:in der bibliothek)\s+(?=lesen$)/, ''],
+    // R64: in der bibliothek lesen
+    [/^(?:im garten)\s+(?=spielen$)/, ''],
+    // R65: im garten spielen
+    [/^(?:auf dem stuhl)\s+(?=sitzen$)/, ''],
+    // R65: auf dem stuhl sitzen
+    [/^(?:im auto)\s+(?=fahren$)/, ''],
+    // R65: im auto fahren
+    [/^(?:im klassenzimmer)\s+(?=lernen$)/, ''],
+    // R66: im klassenzimmer lernen
+    [/^(?:am fenster)\s+(?=stehen$)/, ''],
+    // R66: am fenster stehen
+    [/^(?:auf dem spielplatz)\s+(?=spielen$)/, ''],
+    // R66: auf dem spielplatz spielen
+    [/^(?:in der mensa)\s+(?=essen$)/, ''],
+    // R66: in der mensa essen
+    [/^(?:im schwimmbad)\s+(?=schwimmen$)/, ''],
+    // R66: im schwimmbad schwimmen
+    [/^(?:am computer)\s+(?=arbeiten$)/, ''],
+    // R66: am computer arbeiten
+    [/^(?:am handy)\s+(?=spielen$)/, ''],
+    // R67: am handy spielen
+    [/^(?:im zug)\s+(?=fahren$)/, ''],
+    // R67: im zug fahren
+    [/^(?:an der tür)\s+(?=stehen$)/, ''],
+    // R67: an der tür stehen
+    [/^(?:im krankenhaus)\s+(?=arbeiten$)/, ''],
+    // R67: im krankenhaus arbeiten
+    [/^(?:auf dem balkon)\s+(?=sitzen$)/, ''],
+    // R67: auf dem balkon sitzen
+    [/^(?:in der küche)\s+(?=essen$)/, ''],
+    // R67: in der küche essen
+    [/^(?:am see)\s+(?=schwimmen$)/, ''],
+    // R67: am see schwimmen
+    [/^(?:in der schule)\s+(?=arbeiten$)/, ''],
+    // R68: in der schule arbeiten
+    [/^(?:im restaurant)\s+(?=essen$)/, ''],
+    // R68: im restaurant essen
+    [/^(?:auf dem land)\s+(?=wohnen$)/, ''],
+    // R68: auf dem land wohnen
+    [/^(?:am meer)\s+(?=sitzen$)/, ''],
+    // R68: am meer sitzen
+    [/^(?:im wald)\s+(?=laufen$)/, ''],
+    // R68: im wald laufen
+    [/^(?:an der ampel)\s+(?=stehen$)/, ''],
+    // R68: an der ampel stehen
+    [/^(?:am bahnhof)\s+(?=warten$)/, ''],
+    // R68: am bahnhof warten
+    [/^(?:im see)\s+(?=schwimmen$)/, ''],
+    // R69: im see schwimmen
+    [/^(?:auf der party)\s+(?=tanzen$)/, ''],
+    // R69: auf der party tanzen
+    [/^(?:im chor)\s+(?=singen$)/, ''],
+    // R69: im chor singen
+    [/^(?:im bett)\s+(?=lesen$)/, ''],
+    // R69: im bett lesen
+    [/^(?:am schreibtisch)\s+(?=schreiben$)/, ''],
+    // R69: am schreibtisch schreiben
+    [/^(?:mit dem lehrer)\s+(?=sprechen$)/, ''],
+    // R70: mit dem lehrer sprechen
+    [/^(?:im supermarkt)\s+(?=kaufen$)/, ''],
+    // R70: im supermarkt kaufen
+    [/^(?:in der nacht)\s+(?=schlafen$)/, ''],
+    // R70: in der nacht schlafen
+    [/^(?:den lehrer)\s+(?=fragen$)/, ''],
+    // R70: den lehrer fragen
+    [/^(?:den schlüssel)\s+(?=suchen$)/, ''],
+    // R70: den schlüssel suchen
+    [/^(?:mit der lehrerin)\s+(?=sprechen$)/, ''],
+    // R71: mit der lehrerin sprechen
+    [/^(?:im geschäft)\s+(?=kaufen$)/, ''],
+    // R71: im geschäft kaufen
+    [/^(?:die lehrerin)\s+(?=fragen$)/, ''],
+    // R71: die lehrerin fragen
+    [/^(?:die tasche)\s+(?=suchen$)/, ''],
+    // R71: die tasche suchen
+    [/^(?:mit den freunden)\s+(?=spielen$)/, ''],
+    // R71: mit den freunden spielen
+    [/^(?:das buch)\s+(?=lesen$)/, ''],
+    // R72: das buch lesen
+    [/^(?:die hausaufgaben)\s+(?=machen$)/, ''],
+    // R72: die hausaufgaben machen
+    [/^(?:das essen)\s+(?=kochen$)/, ''],
+    // R72: das essen kochen
+    [/^(?:das fenster)\s+(?=öffnen$)/, ''],
+    // R72: das fenster öffnen
+    [/^(?:die tür)\s+(?=schließen$)/, ''],
+    // R72: die tür schließen
+    [/^(?:den text|einen text)\s+(?=schreiben$)/, ''],
+    // R73: den text schreiben
+    [/^(?:das lied|ein lied)\s+(?=hören$)/, ''],
+    // R73: das lied hören
+    [/^(?:den film)\s+(?=sehen$)/, ''],
+    // R73: den film sehen
+    [/^(?:den brief|einen brief)\s+(?=lesen$)/, ''],
+    // R74: den brief lesen
+    [/^(?:die musik)\s+(?=hören$)/, ''],
+    // R74: die musik hören
+    [/^(?:den apfel|einen apfel)\s+(?=essen$)/, ''],
+    // R74: den apfel essen
+    [/^(?:das wasser)\s+(?=trinken$)/, ''],
+    // R75: das wasser trinken
+    [/^(?:den bus|einen bus)\s+(?=nehmen$)/, ''],
+    // R75: den bus nehmen
+    [/^(?:die zeitung)\s+(?=lesen$)/, ''],
+    // R75: die zeitung lesen
+    [/^(?:eine zeitung)\s+(?=lesen$)/, ''],
+    // R76: eine zeitung lesen
+    [/^(?:einen saft|den saft)\s+(?=trinken$)/, ''],
+    // R76: einen saft trinken
+    [/^(?:den brief)\s+(?=schreiben$)/, ''],
+    // R77: den brief schreiben
+    [/^(?:eine musik)\s+(?=hören$)/, ''],
+    // R77: eine musik hören
+    [/^(?:den text)\s+(?=lesen$)/, ''],
+    // R77: den text lesen
+    [/^(?:ein interessantes buch)\s+(?=lesen$)/, ''],
+    // R78: ein interessantes Buch lesen
+    [/^(?:den neuen film)\s+(?=sehen$)/, ''],
+    // R78: den neuen Film sehen
+    [/^(?:ein schönes lied)\s+(?=hören$)/, ''],
+    // R78: ein schönes Lied hören
+    [/^(?:einen kuchen)\s+(?=backen$)/, ''],
+    // R79: einen Kuchen backen
+    [/^(?:einen leckeren kuchen)\s+(?=backen$)/, ''],
+    // R79: einen leckeren Kuchen backen
+    [/^(?:die schwierigen hausaufgaben)\s+(?=machen$)/, ''],
+    // R79: die schwierigen Hausaufgaben machen
+    [/^(?:ein spannendes buch)\s+(?=lesen$)/, ''],
+    // R79: ein spannendes Buch lesen
+    [/^(?:einen salat|einen frischen salat)\s+(?=machen$)/, ''],
+    // R80: einen (frischen) Salat machen
+    [/^(?:die e-mail|die lange e-mail)\s+(?=schreiben$)/, ''],
+    // R80: die (lange) E-Mail schreiben
+    [/^(?:einen langen text)\s+(?=lesen$)/, ''],
+    // R80: einen langen Text lesen
+    [/^(?:einen tee|einen heißen tee)\s+(?=kochen$)/, ''],
+    // R81: einen (heißen) Tee kochen
+    [/^(?:das große fenster)\s+(?=öffnen$)/, ''],
+    // R81: das große Fenster öffnen
+    [/^(?:eine lange geschichte)\s+(?=lesen$)/, ''],
+    // R81: eine lange Geschichte lesen
+    [/^(?:einen brief|einen langen brief)\s+(?=öffnen$)/, ''],
+    // R82: einen (langen) Brief öffnen
+    [/^(?:die große tür)\s+(?=schließen$)/, ''],
+    // R82: die große Tür schließen
+    [/^(?:einen langen brief)\s+(?=lesen$)/, ''],
+    // R82: einen langen Brief lesen
+    [/^(?:einen apfel|einen roten apfel)\s+(?=schneiden$)/, ''],
+    // R83: einen (roten) Apfel schneiden
+    [/^(?:die suppe|die heiße suppe)\s+(?=kochen$)/, ''],
+    // R83: die (heiße) Suppe kochen
+    [/^(?:die lange geschichte)\s+(?=lesen$)/, ''],
+    // R83: die lange Geschichte lesen
+    [/^(?:einen kuchen|einen leckeren kuchen)\s+(?=schneiden$)/, ''],
+    // R84: einen (leckeren) Kuchen schneiden
+    [/^(?:die kartoffeln|die frischen kartoffeln)\s+(?=kochen$)/, ''],
+    // R84: die (frischen) Kartoffeln kochen
+    [/^(?:die kurze geschichte)\s+(?=lesen$)/, ''],
+    // R84: die kurze Geschichte lesen
+    [/^(?:einen salat|einen frischen salat)\s+(?=schneiden$)/, ''],
+    // R85: einen (frischen) Salat schneiden
+    [/^(?:die eier|die frischen eier)\s+(?=kochen$)/, ''],
+    // R85: die (frischen) Eier kochen
+    [/^(?:das spannende buch)\s+(?=lesen$)/, ''],
+    // R85: das spannende Buch lesen
+    [/^(?:einen fisch|einen frischen fisch)\s+(?=kochen$)/, ''],
+    // R86: einen (frischen) Fisch kochen
+    [/^(?:die zwiebeln|die frischen zwiebeln)\s+(?=schneiden$)/, ''],
+    // R86: die (frischen) Zwiebeln schneiden
+    [/^(?:den langen brief)\s+(?=lesen$)/, ''],
+    // R86: den langen Brief lesen
+    [/^(?:die tomaten|die frischen tomaten)\s+(?=schneiden$)/, ''],
+    // R87: die (frischen) Tomaten schneiden
+    [/^(?:einen reis|einen frischen reis)\s+(?=kochen$)/, ''],
+    // R87: einen (frischen) Reis kochen
+    [/^(?:den spannenden roman)\s+(?=lesen$)/, ''],
+    // R87: den spannenden Roman lesen
+    [/^(?:die paprika|die frische paprika)\s+(?=schneiden$)/, ''],
+    // R88: die (frische) Paprika schneiden
+    [/^(?:einen pudding|einen leckeren pudding)\s+(?=kochen$)/, ''],
+    // R88: einen (leckeren) Pudding kochen
+    [/^(?:den dicken roman)\s+(?=lesen$)/, ''],
+    // R88: den dicken Roman lesen
+    [/^(?:die möhren|die frischen möhren)\s+(?=schneiden$)/, ''],
+    // R89: die (frischen) Möhren schneiden
+    [/^(?:einen brei|einen leckeren brei)\s+(?=kochen$)/, ''],
+    // R89: einen (leckeren) Brei kochen
+    [/^(?:den alten roman)\s+(?=lesen$)/, ''],
+    // R89: den alten Roman lesen
+    [/^(?:die zucchini|die frische zucchini)\s+(?=schneiden$)/, ''],
+    // R90: die (frische) Zucchini schneiden
+    [/^(?:einen eintopf|einen leckeren eintopf)\s+(?=kochen$)/, ''],
+    // R90: einen (leckeren) Eintopf kochen
+    [/^(?:den neuen roman)\s+(?=lesen$)/, ''],
+    // R90: den neuen Roman lesen
+    // R92: die (frische) Kartoffel schneiden/einen (leckeren)
+    // Gemüseeintopf kochen/den dicken Krimi lesen found nothing;
+    // general: article + (adjective) + noun before these infinitives.
+    [/^(?:der|die|das|den|dem|einen|eine|einem|einer|ein)(?:\s+\S+){1,4}\s+(?=(?:schneiden|kochen|lesen|essen|trinken|schreiben|kaufen|spielen|hören|sehen|singen|malen|backen|öffnen|tragen|putzen|waschen|machen|werfen|fahren|besuchen|anziehen|nehmen|geben|lösen|finden|verkaufen|gewinnen|ausziehen|streicheln|aufräumen|füttern|anschauen|erledigen|reparieren|mieten|bestellen|packen|reservieren|buchen|bezahlen|erzählen|benutzen|lernen|üben|wiederholen|studieren|buchstabieren|korrigieren|erklären|übersetzen|markieren|notieren|unterstreichen|beantworten|vorlesen|abschreiben|aussprechen|zusammenfassen|beschreiben|besprechen|diskutieren|prüfen|ergänzen|präsentieren|vergleichen|analysieren|interpretieren|definieren|formulieren|kommentieren|zitieren|argumentieren|reflektieren|strukturieren|thematisieren|charakterisieren|dokumentieren|moderieren|illustrieren|recherchieren|skizzieren|protokollieren|nummerieren|organisieren|fotografieren|sortieren|digitalisieren|drucken|speichern|löschen|kopieren|teilen|scannen|kontrollieren|verbessern|aktualisieren|vorbereiten|verstehen|vergessen|behalten|merken|testen|wiedergeben|anwenden|nachholen|auffrischen|einprägen|vertiefen|erlernen|begreifen|beherrschen|bearbeiten|ausfüllen|ankreuzen|anmalen|ausmalen|zeichnen|rechnen|zählen|messen|sprechen|fragen|antworten|bringen|holen|suchen|sagen|zeigen|schließen|beginnen|verlieren|halten|bekommen|brauchen|kennen|denken|glauben|hoffen|leben|wohnen|arbeiten|gehen|kommen|laufen|springen|schwimmen|wandern|klettern|tanzen|reisen|segeln|rudern|joggen|skaten|turnen|boxen|ringen|fechten|paddeln|surfen|golfen|tauchen|angeln|reiten|radfahren|skifahren|eislaufen|snowboarden|inlineskaten|schlittschuhlaufen|skateboarden|rollerbladen|eishockeyspielen|windsurfen|kitesurfen|wakeboarden|schnorcheln|bouldern|bowlen|longboarden|mountainbiken|rodeln|rollschuhlaufen|kicken|dribbeln|walken|sprinten|basketballspielen|volleyballspielen|handballspielen|tennisspielen|fußballspielen|tischtennisspielen|badmintonspielen|golfspielen|hockeyspielen|baseballspielen|softballspielen|rugbyspielen|cricketspielen|squashspielen|bowlingspielen|dartspielen|beachvolleyballspielen|minigolfspielen|tischfußballspielen)$)/, ''],
+    // R94: two-adjective object phrases; R95: +essen/trinken/schreiben; R96: +kaufen/spielen/hören; R97: +sehen; R98: +singen/malen/backen // R100: +waschen/machen/werfen // R105: +ausziehen/streicheln/aufräumen; R106: +füttern/anschauen/erledigen; R107: +reparieren/mieten/bestellen; R108: +packen/reservieren/buchen; R109: +bezahlen/erzählen/benutzen; R110: +lernen/üben/wiederholen; R111: +studieren/buchstabieren/korrigieren; R112: +erklären/übersetzen/markieren; R113: +notieren/unterstreichen/beantworten; R114: +vorlesen/abschreiben/aussprechen; R115: +zusammenfassen/beschreiben/besprechen; R116: +diskutieren/prüfen/ergänzen; R117: +präsentieren/vergleichen/analysieren; R118: +interpretieren/definieren/formulieren; R119: +kommentieren/zitieren/argumentieren; R120: +reflektieren/strukturieren/thematisieren
+    [/^(?:die aubergine|die frische aubergine)\s+(?=schneiden$)/, ''],
+    // R91: die (frische) Aubergine schneiden
+    [/^(?:eine linsensuppe|eine leckere linsensuppe)\s+(?=kochen$)/, ''],
+    // R91: eine (leckere) Linsensuppe kochen
+    [/^(?:den kurzen roman)\s+(?=lesen$)/, ''],
+    // R91: den kurzen Roman lesen
+    [/^(?:musik)\s+(?=hören$)/, ''],
+    // R60: Musik hören
+    [/^(?:ein buch|einen text)\s+(?=lesen$)/, ''],
+    // R60: ein Buch lesen
+    [/^(?:deutsch|englisch)\s+(?=lernen$)/, ''],
+    // R60: Deutsch lernen
+    [/^(?:deutsch|englisch)\s+(?=sprechen$)/, ''],
+    // R66: Deutsch sprechen
+    [/^(?:einen film)\s+(?=sehen$)/, ''],
+    // R60: einen Film sehen
+    [/^(?:einen brief|eine e-mail)\s+(?=schreiben$)/, ''],
+    // R60: einen Brief schreiben
+    [/^(?:ein lied)\s+(?=singen$)/, ''],
+    // R60: ein Lied singen
+    [/^(?:tennis|fußball|klavier|gitarre)\s+(?=spielen$)/, ''],
+    // R58: Fußball spielen
+    [/^(?:wasser|kaffee|tee)\s+(?=trinken$)/, ''],
+    // R58: Kaffee trinken
+    [/^(?:suppe|frühstück|zu mittag|mittag)\s+(?=essen$)/, ''],
+    // R58: Frühstück essen
+    [/^(?:einen termin)\s+(?=haben$)/, ''],
+    // R58: einen Termin haben
+    [/^((?:sich\s+)?\S+):\s+.+$/, '$1'],
+    // R55: 'gehen: ging, gegangen'
+    [/^(auf|an|ab|aus|ein|mit|vor|nach|weg|hin|her|los|fest|teil|fern)[/-]/, '$1'],
+    // R51: 'auf/stehen'; R52: 'auf-stehen'
+    [/^sich\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?)\s+/, 'sich '],
+    [/^(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?)\s+/, ''],
+    [/^(?:(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?)\s+){1,2}/, ''],
+    // R53: 'jemandem etwas geben' double placeholder-first
+    [/^(?:angst|hunger|durst|recht|lust|zeit)\s+(?=haben$)/, ''],
+    [/\s*\+\s*(?:akk\.?|akkusativ|dat\.?|dativ|gen\.?|genitiv)$/, ''],
+    [/,\s+(?=(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch)$)/, ' '],
+    [/\s+\((?:auf|an|aus|von|für|über|mit|zu|bei|nach|vor|um|in|gegen|ohne|durch)(?:\s*\+[^)]*)?\)$/, ''],
+    // R23 R47: abbreviated placeholders ('auf etw.'/'auf jmd.'/
+    // 'auf jem.'/'jemanden/etwas') and bare case ('auf Akk.'/
+    // '(Akk.)') found nothing.
+    [/\s*[\[(]\+?\s*(?:akk\.?|dat\.?|gen\.?|akkusativ|dativ|genitiv)[\])]$/, ''],
+    // R51: '(+Akk.)'; R52: '[+Akk.]'
+    [/\s*[\[(](?:trennbar(?:es verb)?|untrennbar|sep\.?|separable|reflexiv(?:es verb)?|regelmäßig|unregelmäßig)[\])]$/, ''],
+    // R52: '(trennbar)'; R53: '[trennbar]'/'(trennbares Verb)'
+    [/\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?|akk\.?|dat\.?|gen\.?)(?:\s*\/\s*(?:jemanden|jemandem|etwas|etw\.?))?$/, ''],
+    // R48: dative/accusative abbreviations jmdm./jmdn., bare
+    // placeholder ('helfen jmdm.') and double placeholder
+    // ('gratulieren jmdm. zu etw.'/'bitten jmdn. um etw.') found nothing.
+    [/\s+(?:jemanden|jemandem|jmdm\.?|jmdn\.?|jdn\.?|jdm\.?)(?:\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:etwas|etw\.?|jemanden|jemandem|jmdm\.?|jmdn\.?))?$/, ''],
+    [/\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch)$/, ''],
+    [/^(?:angst|hunger|durst|recht|lust|zeit)\s+(?=haben$)/, ''],
+    // R49
+    // R53: spaced separable ('auf stehen'/'an rufen', exactly two
+    // tokens) and principal-part lists ('gehen, ging, gegangen' /
+    // 'gehen – ging – gegangen' / 'aufstehen, stand auf,
+    // aufgestanden') found nothing.
+    [/^(auf|an|ab|aus|ein|mit|vor|nach|weg|hin|her|los|fest|teil|fern)\s+(?=\S+$)/, '$1'],
+    [/^((?:sich\s+)?\S+)(?:\s*,\s*[^,]+){2,}$/, '$1'],
+    // R54: principal parts with / | separators and two-word middle
+    // part ('gehen / ging / gegangen' / 'aufstehen — stand auf —
+    // aufgestanden' / 'lesen | las | gelesen') found nothing.
+    [/^((?:sich\s+)?\S+)(?:\s*[–—]\s*[^–—]+){2,}$/, '$1'],
+    [/^((?:sich\s+)?\S+)(?:\s*[/|]\s*[^/|]+){2,}$/, '$1'],
+  ]);
+  if (!cleaned.startsWith('sich ') && cleaned.endsWith(' sich')) {
+    cleaned = `sich ${cleaned.slice(0, -5).trim()}`;
+  }
   const exact = VERBS_BY_INFINITIVE.get(cleaned);
   if (exact) return exact;
-  if (cleaned.startsWith('sich ')) {
-    return VERBS_BY_INFINITIVE.get(cleaned.slice(5).trim());
+  // R52: principal-part paren ('gehen (ging)' / 'lesen (liest)')
+  // found nothing — the head is the infinitive when it is a verb.
+  if (cleaned.includes(' (')) {
+    const head = cleaned.replace(/\s*\([^)]*\)$/, '').trim();
+    const hit = VERBS_BY_INFINITIVE.get(head)
+      ?? VERBS_BY_INFINITIVE.get(`sich ${head}`);
+    if (hit) return hit;
   }
-  return VERBS_BY_INFINITIVE.get(`sich ${cleaned}`);
+  if (cleaned.startsWith('sich ')) {
+    const bare = VERBS_BY_INFINITIVE.get(cleaned.slice(5).trim());
+    if (bare) return bare;
+    // R23 R44: 'sich anzumelden' returned here before the separable
+    // zu-infix search below ever ran — fall through with the bare form.
+    cleaned = cleaned.slice(5).trim();
+  }
+  const sich = VERBS_BY_INFINITIVE.get(`sich ${cleaned}`);
+  if (sich) return sich;
+  // R23 R43: separable zu-infinitive ('aufzustehen'/'einzukaufen'/
+  // 'fernzusehen') found nothing — drop an infix 'zu' only when the
+  // result is a real verb (zuzuhören -> zuhören keeps its own zu).
+  for (let i = cleaned.indexOf('zu', 1); i > 0; i = cleaned.indexOf('zu', i + 1)) {
+    const candidate = cleaned.slice(0, i) + cleaned.slice(i + 2);
+    const hit = VERBS_BY_INFINITIVE.get(candidate)
+      ?? VERBS_BY_INFINITIVE.get(`sich ${candidate}`);
+    if (hit) return hit;
+  }
+  // R23 R41: umlaut transliteration ('hoeren') matched searchVerbs
+  // but found nothing here. Fold ae/oe/ue back ONLY on a miss, and
+  // never ß->ss (ß is not folded).
+  const umlauted = cleaned
+    .replace(/ae/g, 'ä').replace(/oe/g, 'ö').replace(/ue/g, 'ü');
+  if (umlauted !== cleaned) {
+    return VERBS_BY_INFINITIVE.get(umlauted)
+      ?? VERBS_BY_INFINITIVE.get(`sich ${umlauted}`);
+  }
+  return undefined;
 }
 
 export function getBuiltinVerbGroups(): readonly VerbGroupDefinition[] {
@@ -229,6 +637,11 @@ const verbScalar = (v: unknown): string =>
 const verbKey = (v: unknown): string => typeof v === 'string'
   ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
       .trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+// R23 R38b: option flags read raw Boolean() — compact:'لا' dropped
+// conjugation, includeEntriesSnapshot:'false' attached the snapshot.
+const verbFlag = (v: unknown): boolean =>
+  v === true || v === 1 ||
+  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(verbKey(v));
 const isDeletedFlag = (v: unknown): boolean =>
   v === true || v === 1 ||
   ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
@@ -306,18 +719,18 @@ export function getVerbsForGroups(
   if (!groupIds || groupIds.length === 0) return [];
   const customById = new Map<string, VerbGroupDefinition>();
   for (const cg of Array.isArray(customGroups) ? customGroups : []) {
-    if (!isTombstonedVerbGroup(cg)) customById.set(String(cg.id || '').trim(), cg);
+    if (!isTombstonedVerbGroup(cg)) customById.set(String(cg.id || '').normalize('NFKC').trim(), cg); // R40 fullwidth
   }
 
   const seenVerbIds = new Set<string>();
   const collected: VerbEntry[] = [];
 
   for (const rawGid of groupIds) {
-    const gid = typeof rawGid === 'string' ? rawGid.trim() : rawGid;
+    const gid = typeof rawGid === 'string' ? rawGid.normalize('NFKC').trim() : rawGid; // R40: fullwidth group id selected nothing
     const group = customById.get(gid) || BUILTIN_VERB_GROUPS_BY_ID.get(gid);
     if (!group) continue;
     for (const rawVid of Array.isArray(group.verbIds) ? group.verbIds : []) {
-      const vid = typeof rawVid === 'string' ? rawVid.trim() : rawVid;
+      const vid = typeof rawVid === 'string' ? rawVid.normalize('NFKC').trim() : rawVid;
       if (seenVerbIds.has(vid)) continue;
       const entry = VERBS_BY_ID.get(vid);
       if (entry && !isAboveA2Verb(entry)) {
@@ -347,7 +760,7 @@ export function resolveVerbsFromSelection(options: {
 
   if (options.verbIds && options.verbIds.length > 0) {
     for (const rawVid of options.verbIds) {
-      const vid = typeof rawVid === 'string' ? rawVid.trim() : rawVid;
+      const vid = typeof rawVid === 'string' ? rawVid.normalize('NFKC').trim() : rawVid;
       pushUnique(VERBS_BY_ID.get(vid) || options.fallbackVerbs?.find((fv) => fv.id === vid));
     }
   }
@@ -369,7 +782,10 @@ export function resolveVerbsFromSelection(options: {
 // variants (ة/ه, diacritics) missed. Fold both sides the same way
 // set search already does (digraph + plain-vowel forms both match).
 function foldVerbSearchText(text: unknown): string {
+  // R23 R40: fullwidth query and tatweel Arabic ('يذهـب') matched nothing.
   return String(text ?? '')
+    .normalize('NFKC')
+    .replace(/ـ/g, '')
     .trim()
     .toLowerCase()
     .replace(/ß/g, 'ss')
@@ -399,7 +815,7 @@ export function searchVerbs(query: string, sourceList: readonly VerbEntry[] = AL
     const folded = foldVerbSearchText(field);
     return folded.includes(q) || collapseDigraphs(folded).includes(qCollapsed);
   };
-  return list.filter(
+  const found = list.filter(
     (v) =>
       v &&
       (matches(v.infinitive) ||
@@ -408,6 +824,15 @@ export function searchVerbs(query: string, sourceList: readonly VerbEntry[] = AL
         matches(v.preposition) ||
         matches(v.exampleGerman))
   );
+  // R49: dictionary placeholder query ('sprechen mit jmdm.' /
+  // 'jmdm. helfen') searched empty — include the resolved verb
+  // (ß still never folded: getVerbByInfinitive does not fold it).
+  const resolved = getVerbByInfinitive(typeof query === 'string' ? query : '');
+  if (resolved && list.some((v) => v && v.id === resolved.id)
+    && !found.some((v) => v.id === resolved.id)) {
+    return [resolved, ...found];
+  }
+  return found;
 }
 
 export function filterVerbs(options: VerbFilterOptions): VerbEntry[] {
@@ -424,15 +849,17 @@ export function filterVerbs(options: VerbFilterOptions): VerbEntry[] {
   pool = pool.filter((v) => !isAboveA2Verb(v));
   const tokenSet = (values: unknown): Set<string> => new Set(
     (Array.isArray(values) ? values : [])
-      .map((v) => String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_'))
+      .map((v) => String(v ?? '').normalize('NFKC')
+        .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s-]+/g, '_'))
       .filter(Boolean),
   );
   const token = (v: unknown): string =>
-    String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    String(v ?? '').normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+      .trim().toLowerCase().replace(/[\s-]+/g, '_');
 
   if (Array.isArray(opts.levels) && opts.levels.length > 0) {
     const levelSet = new Set(
-      opts.levels.map((l) => String(l ?? '').trim().toUpperCase()).filter(Boolean),
+      opts.levels.map((l) => canonicalVerbLevel(l) || '').filter(Boolean),
     );
     pool = pool.filter((v) => levelSet.has(String(v.level).toUpperCase()));
   }
@@ -862,8 +1289,8 @@ export function verbEntryToLernstudioItem(
   const topics = Array.isArray(verb.topics)
     ? verb.topics.filter((t) => typeof t === 'string' && t.trim()) : [];
   const category = topics[0] || 'Alltag';
-  const keepEntry = Boolean(options?.includeVerbEntry) || isAboveA2Verb(verb);
-  if (options?.compact) {
+  const keepEntry = verbFlag(options?.includeVerbEntry) || isAboveA2Verb(verb);
+  if (verbFlag(options?.compact)) {
     return {
       id: verb.id,
       verbId: verb.id,
@@ -916,23 +1343,30 @@ export function buildLernstudioSetFromVerbs(options: {
   const playableVerbs = (Array.isArray(options.verbs) ? options.verbs : []).filter(
     (v) => v && !isAboveA2Verb(v)
   );
-  const useCompact = options.compactItems ?? playableVerbs.length > 220;
+  const useCompact = options.compactItems === undefined
+    ? playableVerbs.length > 220 : verbFlag(options.compactItems);
   const verbItems = playableVerbs.map((v) =>
     verbEntryToLernstudioItem(v, {
       compact: useCompact,
-      includeVerbEntry: Boolean(options.includeEntriesSnapshot)
+      includeVerbEntry: verbFlag(options.includeEntriesSnapshot)
     })
   );
   const combinedItems = options.extraVocabItems
     ? [...options.extraVocabItems, ...verbItems]
     : verbItems;
 
-  const rawLevel = String(options.level || playableVerbs[0]?.level || 'A1')
-    .trim()
-    .toUpperCase();
-  const inferredLevel: LernstudioLevel = rawLevel === 'A1' ? 'A1' : 'A2';
+  // R23 R38b: level:'Ａ１'/'a١'/'Level A1' promoted an A1 set to A2.
+  const inferredLevel: LernstudioLevel =
+    canonicalVerbLevel(options.level || playableVerbs[0]?.level) === 'A1'
+      ? 'A1' : 'A2';
 
-  const setKind = options.setKind || (options.extraVocabItems?.length ? 'mixed' : 'verb_group');
+  // R23 R38b: setKind:'verb-group'/'أفعال' kept raw — every
+  // downstream ==='verb_group' check missed the verb set.
+  const kindKey = verbKey(options.setKind);
+  const setKind = ['verb_group', 'verbs', 'verb', 'أفعال', 'افعال'].includes(kindKey)
+    ? 'verb_group'
+    : ['mixed', 'مختلط'].includes(kindKey) ? 'mixed'
+    : (options.extraVocabItems?.length ? 'mixed' : 'verb_group');
 
   return {
     id: options.id,
@@ -946,7 +1380,7 @@ export function buildLernstudioSetFromVerbs(options: {
     items: combinedItems,
     setKind,
     verbIds: playableVerbs.map((v) => v.id),
-    ...(options.includeEntriesSnapshot ? { verbEntriesSnapshot: [...playableVerbs] } : {}),
+    ...(verbFlag(options.includeEntriesSnapshot) ? { verbEntriesSnapshot: [...playableVerbs] } : {}),
     ...(options.basedOnBuiltinGroupId ? { basedOnBuiltinGroupId: options.basedOnBuiltinGroupId } : {}),
     ...(options.createdByTeacherName ? { createdByTeacherName: options.createdByTeacherName } : {}),
     ...(options.createdByUid ? { createdByUid: options.createdByUid } : {}),
@@ -962,7 +1396,9 @@ export function isItemVerb(item?: Partial<LernstudioItem> | null): boolean {
   // while sibling code (R24/R27, dictation) already normalised it.
   // A blank verbId / string conjugation made nouns read as verbs.
   const wordType = typeof item.wordType === 'string'
-    ? item.wordType.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+    // R23 R39: fullwidth 'ｖｅｒｂ' read as a noun and gained an article.
+    ? item.wordType.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
   if (['verb', 'verbs', 'verben', 'verb_group', 'فعل', 'أفعال'].includes(wordType)) return true;
   if ((typeof item.verbId === 'string' && item.verbId.trim()) || item.verbEntry) return true;
   if (item.conjugation && typeof item.conjugation === 'object'

@@ -20,6 +20,13 @@ import {
   renderPaginatedWorksheetHtml
 } from './lernstudioWorksheetBuilder';
 
+// R23 R37: Boolean('false') labelled the student PDF TeacherKey /
+// نموذج المعلم in Downloaded Files (worksheet body was fixed in R35).
+const pdfFlag = (v: unknown): boolean =>
+  v === true || v === 1 ||
+  (typeof v === 'string' && ['true', 'yes', 'on', '1', '١', 'نعم']
+    .includes(v.normalize('NFKC').trim().toLowerCase()));
+
 export interface WorksheetOptions {
   schoolName?: string;
   teacherName?: string;
@@ -551,7 +558,7 @@ export async function downloadOrSaveLernstudioWorksheet(
   preRendered?: WorksheetRenderResult
 ): Promise<WorksheetRenderResult> {
   const result = preRendered || (await renderWorksheetWithDiagnostics(set, options));
-  const isTeacher = Boolean(options.includeAnswerKey);
+  const isTeacher = pdfFlag(options.includeAnswerKey);
   const cleanTitle = (set.title || set.topic || 'Worksheet')
     .replace(/\s*\((Copy|Kopie|نسخة)\)/gi, '')
     .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_');
@@ -619,7 +626,7 @@ export async function printLernstudioWorksheetDirectly(
 
   // Desktop / Web browser iframe print
   const fullHtml = buildWorksheetHtml(set, options);
-  const isTeacher = Boolean(options.includeAnswerKey);
+  const isTeacher = pdfFlag(options.includeAnswerKey);
   const cleanTitle = (set.title || set.topic || 'Worksheet')
     .replace(/\s*\((Copy|Kopie|نسخة)\)/gi, '')
     .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_');

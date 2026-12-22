@@ -1527,9 +1527,13 @@ export function matchesGradeFilter(set: Partial<LernstudioSet>, gradeFilterId: s
   // lowercase stored level 'a1' matched nothing. Level token must be
   // bounded (A1.2 still counts, A10 does not), case-insensitive.
   const levelMatches = (level: string) => {
-    if (str(set.level).trim().toUpperCase() === level) return true;
+    // R23 R38: fullwidth/Arabic-digit stored level matched no chip.
+    const foldedLevel = str(set.level).normalize('NFKC')
+      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+      .replace(/[\u200b-\u200f\ufeff\s_-]+/g, '').trim().toUpperCase();
+    if (foldedLevel === level) return true;
     const re = new RegExp(`(?:^|[^a-z0-9])${level.toLowerCase()}(?![0-9])`);
-    return re.test(str(set.grade).toLowerCase());
+    return re.test(str(set.grade).normalize('NFKC').toLowerCase());
   };
   if (gradeFilterId === 'level_a1') return levelMatches('A1');
   if (gradeFilterId === 'level_a2') return levelMatches('A2');

@@ -85,8 +85,15 @@ export function isMirrorProvider(value: unknown): value is MirrorProvider {
 // R23R16: case/whitespace variants ('Both', ' DAILYMOTION ') reset
 // the provider to youtube on read and on write.
 function normalizeMirrorProvider(value: unknown): MirrorProvider {
-  const t = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  return isMirrorProvider(t) ? t : DEFAULT_MIRROR_PROVIDER;
+  // R41: fullwidth/ZW/Arabic provider spellings reset to youtube.
+  const t = typeof value === 'string'
+    ? value.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
+        .replace(/[\s-]+/g, '_')
+    : '';
+  const ar41: Record<string, MirrorProvider> = {
+    'يوتيوب': 'youtube', 'دايلي_موشن': 'dailymotion', 'ديلي_موشن': 'dailymotion',
+    'الاتنين': 'both', 'الاثنين': 'both', 'كلاهما': 'both' };
+  return ar41[t] || (isMirrorProvider(t) ? t : DEFAULT_MIRROR_PROVIDER);
 }
 
 /**

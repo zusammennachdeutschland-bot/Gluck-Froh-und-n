@@ -154,6 +154,30 @@ const hwDeletedOnly = (raw: any): boolean =>
   hwStamp(raw?.deletedAt) ||
   ['deleted', 'is_deleted', 'revoked', 'محذوف', 'gelöscht']
     .includes(hwKey(raw?.status));
+// R23 R37: the writers below still read raw deleted/isActive/status, so
+// deleted:'false' deleted live homework and status:'مغلق' kept its link.
+const hwClosedLike = (raw: any): boolean =>
+  hwFlagOrNull(raw?.isActive) === false ||
+  ['closed', 'inactive', 'مغلق', 'geschlossen'].includes(hwKey(raw?.status));
+// R23 R38: homework modal read raw isActive/status/allowReplay/
+// cloudSynced, so isActive:'لا' showed open + toggle closed it again.
+export const isHomeworkClosedLike = hwClosedLike;
+export const homeworkFlagValue = hwFlagOrNull;
+// R23 R38b: submission status read raw everywhere ('مكتملة' /
+// ' Completed ' / fullwidth counted not-completed, completedAt:'false'
+// counted completed) — one canonical reader for sync + modal + cloud.
+const HW_COMPLETED_STATUSES = ['completed', 'complete', 'done', 'finished',
+  'مكتملة', 'مكتمل', 'تم', 'abgeschlossen', 'fertig'];
+const HW_IN_PROGRESS_STATUSES = ['in_progress', 'inprogress', 'started',
+  'جارية', 'جاري', 'قيد_التنفيذ', 'in_bearbeitung'];
+export const isHomeworkSubmissionCompleted = (sub: any): boolean =>
+  !!sub && typeof sub === 'object' &&
+  (HW_COMPLETED_STATUSES.includes(hwKey(sub.status)) ||
+    (!hwKey(sub.status) && hwStamp(sub.completedAt)));
+export const isHomeworkSubmissionInProgress = (sub: any): boolean =>
+  !!sub && typeof sub === 'object' &&
+  HW_IN_PROGRESS_STATUSES.includes(hwKey(sub.status)) &&
+  !isHomeworkSubmissionCompleted(sub);
 const hwTimeMs = (v: unknown): number => {
   const n = hwNumber(v);
   if (Number.isFinite(n) && n > 0) return n;
@@ -692,11 +716,6 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
     Number.isFinite(reopenedAtMs) &&
     reopenedAtMs >= autoCloseAtMs &&
     reopenedAtMs <= Date.now();
-  const autoCloseOverrides =
-    autoClosed && !manuallyReopenedAfterAutoClose && !hwFlag((hw as any).deleted) &&
-    hwCleanStr(hw.status).toLowerCase() !== 'deleted'
-      ? { isActive: false, status: 'closed' as const }
-      : {};
   // R23 R35: variant tombstones/closures survived normalization raw,
   // so every downstream === reader saw a live assignment. Canonicalise
   // once here (deleted wins over closed; negated flags stay live).
@@ -718,6 +737,15 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
         : hwFlagOrNull(hw.isActive) === true
           ? { isActive: true }
           : {};
+  // Merge-back 2026-12-22: autoClose spreads AFTER tombstone (checkpoint:
+  // expired closes even if isActive:true), so it must never fire on a
+  // tombstone — variant-deleted + expired would flip status to 'closed'.
+  const autoCloseOverrides =
+    autoClosed && !manuallyReopenedAfterAutoClose && !hwDeletedCanon &&
+    !hwFlag((hw as any).deleted) &&
+    hwCleanStr(hw.status).toLowerCase() !== 'deleted'
+      ? { isActive: false, status: 'closed' as const }
+      : {};
 
   if (mode === 'open') {
     const copy: HomeworkAssignment = {
@@ -749,7 +777,7 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
     // branch too — legacy duplicates generated duplicate question ids.
     ...hwWithDedupedTypes,
     ...tombstoneOverrides,
-    ...autoCloseOverrides,
+    ...autoCloseOverrides, // checkpoint: expired closes even if isActive:true
     ...(normalizedSnapshot ? { setSnapshot: normalizedSnapshot } : {}),
     ...normalizedOriginalShortId,
     audienceMode: 'group',
@@ -1173,8 +1201,7 @@ function pickBetterSubmission(a: HomeworkSubmission, b: HomeworkSubmission): Hom
   // R23 R28: ' Completed ' read as not-completed and lost to a newer
   // in-progress twin; cloudSynced:'false' read as synced.
   const isCompleted = (x: HomeworkSubmission) =>
-    hwCleanStr(x.status).toLowerCase() === 'completed' ||
-    (!hwCleanStr(x.status) && Boolean(x.completedAt));
+    isHomeworkSubmissionCompleted(x);
   const aCompleted = isCompleted(a);
   const bCompleted = isCompleted(b);
   const withSync = (winner: HomeworkSubmission) => ({
@@ -1984,7 +2011,7 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
         return { ok: false, reason, droppedCount, bytesAttempted };
       }
       // S7-38: quota shrink drops synced tail first, pending last.
-      const pendingOnly = attempt.filter((a) => a.cloudSynced === false);
+      const pendingOnly = attempt.filter((a) => hwFlagOrNull(a.cloudSynced) === false);
       attempt = pendingOnly.length > 0 && pendingOnly.length < attempt.length
         ? pendingOnly
         : attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
@@ -2345,7 +2372,7 @@ export function saveLocalAssignment(
     return failSave('لا يمكن حفظ واجب تابع لحساب آخر.');
   }
 
-  if ((hw as any).deleted) {
+  if (hwDeletedOnly(hw)) {
     if (hw.shortId) markShortIdRevokedLocally(hw.shortId);
     deleteLocalAssignment(hw.id, false);
     return true;
@@ -2372,9 +2399,9 @@ export function saveLocalAssignment(
     resolvedShortId ||
     undefined;
 
-  if ((hw.isActive === false || hw.status === 'closed') && resolvedShortId) {
+  if (hwClosedLike(hw) && resolvedShortId) {
     markShortIdRevokedLocally(resolvedShortId);
-  } else if (hw.isActive === true && hw.status !== 'closed' && resolvedShortId) {
+  } else if (hwFlagOrNull(hw.isActive) === true && !hwClosedLike(hw) && resolvedShortId) {
     clearShortIdRevokedLocally(resolvedShortId);
   }
 
@@ -2388,11 +2415,11 @@ export function saveLocalAssignment(
   });
   const resolvedCloudSynced = syncCloud
     ? false
-    : (hw.cloudSynced ?? existing?.cloudSynced ?? true);
+    : (hwFlagOrNull(hw.cloudSynced) ?? hwFlagOrNull(existing?.cloudSynced) ?? true);
   const resolvedCreatePending =
     (hw as any).cloudCreatePending !== undefined
-      ? Boolean((hw as any).cloudCreatePending)
-      : resolvedCloudSynced === false && Boolean((existing as any)?.cloudCreatePending);
+      ? hwFlag((hw as any).cloudCreatePending)
+      : resolvedCloudSynced === false && hwFlag((existing as any)?.cloudCreatePending);
 
   const initialRecord: HomeworkAssignment = {
     ...normalizedHw,
@@ -2404,7 +2431,7 @@ export function saveLocalAssignment(
   const metadataChanged =
     !existing ||
     existing.cloudSynced !== initialRecord.cloudSynced ||
-    Boolean((existing as any).cloudCreatePending) !== Boolean((initialRecord as any).cloudCreatePending);
+    hwFlag((existing as any).cloudCreatePending) !== hwFlag((initialRecord as any).cloudCreatePending);
 
   // 2026-12-11: the write result used to be discarded and the read-back
   // check below threw a GUESSED "(مساحة التخزين ممتلئة؟)" for every
@@ -2669,8 +2696,8 @@ export async function updateHomeworkAssignmentMetadata(
   // closed) and the new close moment is in the future or gone.
   if (
     updates.deadline !== undefined &&
-    (existing.isActive === false || existing.status === 'closed') &&
-    (existing.status as string) !== 'deleted' &&
+    hwClosedLike(existing) &&
+    !hwDeletedOnly(existing) &&
     isHomeworkAutoClosedAfterDueDate(existing)
   ) {
     const nextCloseAtMs = getHomeworkAutoCloseAtMs(updated);
@@ -2881,8 +2908,8 @@ export async function restoreOriginalHomeworkShortLink(
     shortId: targetShortId,
     originalShortId: storedOriginalShortId || targetShortId,
     ownerUid: activeUid,
-    isActive: existing.isActive !== false && existing.status !== 'closed',
-    status: existing.isActive === false || existing.status === 'closed' ? 'closed' : 'active',
+    isActive: !hwClosedLike(existing),
+    status: hwClosedLike(existing) ? 'closed' : 'active',
     updatedAt: Date.now(),
     cloudSynced: true,
     cloudCreatePending: false
@@ -3150,8 +3177,8 @@ export async function regenerateHomeworkShortLink(
         shortId: candidateShortId,
         originalShortId: preservedOriginalShortId || candidateShortId,
         ownerUid: activeUid,
-        isActive: existing.isActive !== false && existing.status !== 'closed',
-        status: existing.isActive === false || existing.status === 'closed' ? 'closed' : 'active',
+        isActive: !hwClosedLike(existing),
+        status: hwClosedLike(existing) ? 'closed' : 'active',
         updatedAt: Date.now(),
         cloudSynced: true,
         cloudCreatePending: false
@@ -3766,8 +3793,8 @@ export function deleteLocalAssignment(
   const activeUid = getCurrentHomeworkOwnerUid();
   const scopeUid = getActiveHomeworkScopeUid();
   const safeId = sanitizeDocId(assignmentId);
-  const isManual = syncCloud === true || options?.isManualDelete === true;
-  const shouldRevokeShortId = isManual || options?.markShortIdRevoked === true;
+  const isManual = hwFlag(syncCloud) || hwFlag(options?.isManualDelete);
+  const shouldRevokeShortId = isManual || hwFlag(options?.markShortIdRevoked);
 
   const existing = getLocalAssignments(scopeUid).find(
     (a) => a.id === assignmentId || sanitizeDocId(a.id) === safeId
@@ -3926,7 +3953,7 @@ export function applyCloudAssignmentsSnapshot(
     if (authUid && hw.ownerUid && hw.ownerUid !== authUid) {
       return;
     }
-    if ((hw as any).deleted) {
+    if (hwDeletedOnly(hw)) {
       const existedLocally = getLocalAssignments(scopeUid).some(
         (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
       );
@@ -3945,8 +3972,7 @@ export function applyCloudAssignmentsSnapshot(
     const cleanShortId = hw.shortId?.trim();
     const shouldRestoreShortId = Boolean(
       cleanShortId &&
-        hw.isActive !== false &&
-        hw.status !== 'closed' &&
+        !hwClosedLike(hw) &&
         isShortIdRevokedLocally(cleanShortId)
     );
 
@@ -3983,7 +4009,7 @@ export function applyCloudAssignmentsSnapshot(
     const localExisting = getLocalAssignments(scopeUid).find(
       (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
     );
-    if (localExisting && localExisting.cloudSynced === false) {
+    if (localExisting && hwFlagOrNull(localExisting.cloudSynced) === false) {
       const localUpdated = Number((localExisting as any).updatedAt) || Date.parse(String((localExisting as any).updatedAt || '')) || 0;
       const cloudUpdated = Number((hw as any).updatedAt) || Date.parse(String((hw as any).updatedAt || '')) || 0;
       if (!(cloudUpdated > localUpdated)) return;
@@ -4230,7 +4256,7 @@ function areSubmissionsSemanticallyEqualLocal(
   if (Number(a.goldEarned || 0) !== Number(b.goldEarned || 0)) return false;
   if (Number(a.maxStreak || 0) !== Number(b.maxStreak || 0)) return false;
   if (Number((a as any).xpEarned || 0) !== Number((b as any).xpEarned || 0)) return false;
-  if (Boolean(a.completedStudyPhase) !== Boolean(b.completedStudyPhase)) return false;
+  if (hwFlag(a.completedStudyPhase) !== hwFlag(b.completedStudyPhase)) return false;
   if (a.completedAt && b.completedAt && String(a.completedAt) !== String(b.completedAt)) return false;
   if (a.startedAt && b.startedAt && String(a.startedAt) !== String(b.startedAt)) return false;
   if (
@@ -4251,7 +4277,7 @@ function areSubmissionsSemanticallyEqualLocal(
           w: r?.germanWord || '',
           s: String(r?.studentAnswer ?? ''),
           c: String(r?.correctAnswer ?? ''),
-          ok: Boolean(r?.isCorrect)
+          ok: hwFlag(r?.isCorrect)
         }))
       : [];
   return stableLocalJson(normResp(a.responses)) === stableLocalJson(normResp(b.responses));
@@ -4299,10 +4325,10 @@ export function saveLocalSubmission(sub: HomeworkSubmission, syncCloud = true): 
       return false;
     }
     const existingIsCompleted =
-      existing.status === 'completed' || (!existing.status && Boolean(existing.completedAt));
+      isHomeworkSubmissionCompleted(existing);
     if (existingIsCompleted) {
       const incomingIsCompleted =
-        sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
+        isHomeworkSubmissionCompleted(sub);
       if (!incomingIsCompleted || !areSubmissionsSemanticallyEqualLocal(existing, sub)) {
         return false;
       }
@@ -4347,11 +4373,11 @@ export function saveLocalSubmission(sub: HomeworkSubmission, syncCloud = true): 
   const mergedRecord: HomeworkSubmission = existing
     ? pickBetterSubmission(existing, {
         ...validatedSub,
-        cloudSynced: syncCloud ? false : (validatedSub.cloudSynced ?? existing.cloudSynced ?? true)
+        cloudSynced: syncCloud ? false : (hwFlagOrNull(validatedSub.cloudSynced) ?? hwFlagOrNull(existing.cloudSynced) ?? true)
       })
     : {
         ...validatedSub,
-        cloudSynced: syncCloud ? false : (validatedSub.cloudSynced ?? true)
+        cloudSynced: syncCloud ? false : (hwFlagOrNull(validatedSub.cloudSynced) ?? true)
       };
 
   if (syncCloud) {
@@ -4444,10 +4470,10 @@ export async function saveSubmissionWithConfirmation(
       throw new Error('غير مصرح بتعديل هذه المحاولة من جلسة مختلفة.');
     }
     const existingIsCompleted =
-      existing.status === 'completed' || (!existing.status && Boolean(existing.completedAt));
+      isHomeworkSubmissionCompleted(existing);
     if (existingIsCompleted) {
       const incomingIsCompleted =
-        sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
+        isHomeworkSubmissionCompleted(sub);
       if (!incomingIsCompleted || !areSubmissionsSemanticallyEqualLocal(existing, sub)) {
         const conflictErr: any = new Error('تم إنهاء هذه المحاولة مسبقاً ولا يمكن تعديلها أو الكتابة فوقها.');
         conflictErr.status = 409;
@@ -4677,7 +4703,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
         // newly-created ones.
         const pendingAssignments = getLocalAssignments(scopeAtStart).filter(
           (assignment) =>
-            assignment.cloudSynced === false &&
+            hwFlagOrNull(assignment.cloudSynced) === false &&
             assignment.ownerUid === authUidAtStart
         );
         for (const assignment of pendingAssignments) {
@@ -4715,7 +4741,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
           if (sub.ownerUid && sub.ownerUid !== authUidAtStart) {
             continue;
           }
-          if (sub.cloudSynced === false) {
+          if (hwFlagOrNull(sub.cloudSynced) === false) {
             const retryKey = `sub::${sub.id}`;
             if (shouldSkipDueToBackoff(retryKey)) continue;
 
@@ -4752,7 +4778,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
         }
       } else {
         const studentPendingSubs = getLocalSubmissions(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-          (s) => s.cloudSynced === false
+          (s) => hwFlagOrNull(s.cloudSynced) === false
         );
         for (const sub of studentPendingSubs) {
           if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
@@ -4823,10 +4849,10 @@ export function getPendingHomeworkSyncCount(explicitUid?: string | null): number
   const pendingDeletes = getPendingHomeworkDeletes(scopeUid).length;
   if (scopeUid === UNAUTHENTICATED_HOMEWORK_SCOPE) {
     const pendingHw = getLocalAssignments(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-      (a) => a.cloudSynced === false
+      (a) => hwFlagOrNull(a.cloudSynced) === false
     ).length;
     const pendingStudentSubs = getLocalSubmissions(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-      (s) => s.cloudSynced === false
+      (s) => hwFlagOrNull(s.cloudSynced) === false
     ).length;
     return pendingDeletes + pendingHw + pendingStudentSubs;
   }
@@ -4834,10 +4860,10 @@ export function getPendingHomeworkSyncCount(explicitUid?: string | null): number
   const activeIds = new Set(
     activeAssignments.flatMap((a) => [a.id, sanitizeDocId(a.id)])
   );
-  const pendingHw = activeAssignments.filter((a) => a.cloudSynced === false).length; // S7-30 edits count too
+  const pendingHw = activeAssignments.filter((a) => hwFlagOrNull(a.cloudSynced) === false).length; // S7-30 edits count too
   const pendingSubs = getLocalSubmissions(scopeUid).filter(
     (s) =>
-      s.cloudSynced === false &&
+      hwFlagOrNull(s.cloudSynced) === false &&
       (activeIds.has(s.assignmentId) || activeIds.has(sanitizeDocId(s.assignmentId)))
   ).length;
   return pendingDeletes + pendingHw + pendingSubs;
@@ -4897,10 +4923,10 @@ export function getHomeworkSummaryStats(
       };
 
       const completedSubs = validGroupSubs.filter(
-        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+        (s) => isHomeworkSubmissionCompleted(s)
       );
       const inProgressSubs = validGroupSubs.filter(
-        (s) => s.status === 'in_progress' && !s.completedAt
+        (s) => isHomeworkSubmissionInProgress(s)
       );
 
       const uniqueCompletedStudents = new Set(completedSubs.map(resolveSubStudentId));
@@ -4912,10 +4938,10 @@ export function getHomeworkSummaryStats(
       totalInProgress += uniqueInProgressStudents.size;
     } else {
       const completedSubs = allHwSubs.filter(
-        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+        (s) => isHomeworkSubmissionCompleted(s)
       );
       const inProgressSubs = allHwSubs.filter(
-        (s) => s.status === 'in_progress' && !s.completedAt
+        (s) => isHomeworkSubmissionInProgress(s)
       );
 
       const uniqueCompletedParticipants = new Set(
@@ -5323,7 +5349,7 @@ export function buildLegacyHomeworkShareUrl(hw: HomeworkAssignment, overrideDoma
   if (hw.blooketMode) params.set('bm', hw.blooketMode);
   if (hw.contentSource) params.set('cs', hw.contentSource);
   if (hw.verbSubjectPoolMode) params.set('vsp', hw.verbSubjectPoolMode);
-  if (hw.includeGrammarStudy === false) params.set('igs', '0');
+  if (hwFlagOrNull(hw.includeGrammarStudy) === false) params.set('igs', '0');
   if (hw.title) params.set('t', hw.title);
   if (hw.selectedItemIds && hw.selectedItemIds.length > 0) {
     params.set('ids', hw.selectedItemIds.join(','));
@@ -5905,9 +5931,9 @@ function buildEnrichedTeacherAssignmentsList(
       };
 
       const completedSubs = validGroupSubs.filter(
-        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+        (s) => isHomeworkSubmissionCompleted(s)
       );
-      const inProgressSubs = validGroupSubs.filter((s) => s.status === 'in_progress');
+      const inProgressSubs = validGroupSubs.filter((s) => isHomeworkSubmissionInProgress(s));
 
       const uniqueCompletedStudents = new Set(completedSubs.map(resolveSubStudentId));
       const uniqueInProgressStudents = new Set(
@@ -5928,23 +5954,23 @@ function buildEnrichedTeacherAssignmentsList(
       return {
         ...hw,
         audienceMode: 'group' as HomeworkAudienceMode,
-        status: hw.status || (hw.isActive !== false ? 'active' : 'closed'),
+        status: hw.status || (!hwClosedLike(hw) ? 'active' : 'closed'),
         submissionCount: validGroupSubs.length,
         completedStudentsCount: uniqueCompletedStudents.size,
         inProgressStudentsCount: uniqueInProgressStudents.size,
         assignedStudentsCount: groupRoster.length,
         avgAccuracy: avgScore,
         avgScore,
-        cloudSynced: hw.cloudSynced !== false,
+        cloudSynced: hwFlagOrNull(hw.cloudSynced) !== false,
         recentSubmissions: validGroupSubs
       };
     }
 
     // Open mode ('open')
     const completedSubs = allHwSubs.filter(
-      (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+      (s) => isHomeworkSubmissionCompleted(s)
     );
-    const inProgressSubs = allHwSubs.filter((s) => s.status === 'in_progress');
+    const inProgressSubs = allHwSubs.filter((s) => isHomeworkSubmissionInProgress(s));
 
     const uniqueParticipants = new Set(allHwSubs.map((s) => getSubmissionIdentityKey(s)));
     const uniqueCompletedParticipants = new Set(completedSubs.map((s) => getSubmissionIdentityKey(s)));
@@ -5968,14 +5994,14 @@ function buildEnrichedTeacherAssignmentsList(
     return {
       ...hw,
       audienceMode: 'open' as HomeworkAudienceMode,
-      status: hw.status || (hw.isActive !== false ? 'active' : 'closed'),
+      status: hw.status || (!hwClosedLike(hw) ? 'active' : 'closed'),
       submissionCount: allHwSubs.length,
       completedStudentsCount: uniqueCompletedParticipants.size,
       inProgressStudentsCount: uniqueInProgressParticipants.size,
       assignedStudentsCount: uniqueParticipants.size,
       avgAccuracy: avgScore,
       avgScore,
-      cloudSynced: hw.cloudSynced !== false,
+      cloudSynced: hwFlagOrNull(hw.cloudSynced) !== false,
       recentSubmissions: allHwSubs
     };
   });
@@ -6066,7 +6092,7 @@ async function runTeacherAssignmentsCloudSyncCore(
       const isMissingFromCloud =
         !cloudAssignmentIds.has(localHw.id) && !cloudAssignmentIds.has(sanitizeDocId(localHw.id));
       if (isMissingFromCloud) {
-        if (localHw.cloudSynced === true && !(localHw as any).cloudCreatePending) {
+        if (hwFlag(localHw.cloudSynced) && !hwFlag((localHw as any).cloudCreatePending)) {
           if (!isListAuthoritative) {
             continue;
           }
@@ -6099,7 +6125,7 @@ async function runTeacherAssignmentsCloudSyncCore(
             if (presence === 'exists_active' || presence === 'uncertain') {
               if (presence === 'exists_active') {
                 clearAssignmentDeletedLocally(localHw.id, scopeAtStart);
-                if (localHw.shortId && localHw.isActive !== false && localHw.status !== 'closed') {
+                if (localHw.shortId && !hwClosedLike(localHw)) {
                   clearShortIdRevokedLocally(localHw.shortId);
                 }
               }
@@ -6117,7 +6143,7 @@ async function runTeacherAssignmentsCloudSyncCore(
             assignmentsChangedDuringSync = true;
             continue;
           }
-        } else if ((localHw as any).cloudCreatePending === true || localHw.cloudSynced === false) {
+        } else if (hwFlag((localHw as any).cloudCreatePending) || hwFlagOrNull(localHw.cloudSynced) === false) {
           const { cloudCreatePending: _pending, ...cleanForCloud } = localHw as any;
           const ok = await activeSaveAssignmentToCloud(cleanForCloud as HomeworkAssignment).catch(() => false);
           if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
@@ -6128,7 +6154,7 @@ async function runTeacherAssignmentsCloudSyncCore(
             saveLocalAssignment({ ...localHw, ownerUid: authUidAtStart, cloudSynced: true, cloudCreatePending: false } as HomeworkAssignment, false);
           }
         }
-      } else if (localHw.cloudSynced === false || (localHw as any).cloudCreatePending === true) {
+      } else if (hwFlagOrNull(localHw.cloudSynced) === false || hwFlag((localHw as any).cloudCreatePending)) {
         // S7-30: present in cloud but locally edited offline — push the
         // edit; never just mark it synced (the edit would be lost).
         const { cloudCreatePending: _pendingEdit, ...cleanEditForCloud } = localHw as any;
@@ -6188,7 +6214,7 @@ async function runTeacherAssignmentsCloudSyncCore(
         if (localSub.ownerUid && localSub.ownerUid !== authUidAtStart) {
           continue;
         }
-        if (!cloudSubmissionIds.has(localSub.id) || localSub.cloudSynced === false) {
+        if (!cloudSubmissionIds.has(localSub.id) || hwFlagOrNull(localSub.cloudSynced) === false) {
           const ok = await activeSaveSubmissionToCloud({ ...localSub, ownerUid: authUidAtStart }).catch(() => false);
           if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
             return false;
@@ -6502,9 +6528,9 @@ function computeAssignmentDetailsObject(
         );
 
       const completedAttempts = studentSubs.filter(
-        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+        (s) => isHomeworkSubmissionCompleted(s)
       );
-      const inProgressAttempts = studentSubs.filter((s) => s.status === 'in_progress');
+      const inProgressAttempts = studentSubs.filter((s) => isHomeworkSubmissionInProgress(s));
 
       let status: 'not_started' | 'in_progress' | 'completed' = 'not_started';
       if (inProgressAttempts.length > 0 && completedAttempts.length === 0) {
@@ -6537,7 +6563,7 @@ function computeAssignmentDetailsObject(
       const lastActivity = latestAttempt
         ? latestAttempt.updatedAt || latestAttempt.completedAt || latestAttempt.startedAt
         : null;
-      const allSynced = studentSubs.every((s) => s.cloudSynced !== false);
+      const allSynced = studentSubs.every((s) => hwFlagOrNull(s.cloudSynced) !== false);
 
       studentStatusSummary.push({
         studentId: st.id,
@@ -6597,9 +6623,9 @@ function computeAssignmentDetailsObject(
       );
 
       const completedAttempts = sortedSubs.filter(
-        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+        (s) => isHomeworkSubmissionCompleted(s)
       );
-      const inProgressAttempts = sortedSubs.filter((s) => s.status === 'in_progress');
+      const inProgressAttempts = sortedSubs.filter((s) => isHomeworkSubmissionInProgress(s));
 
       const status: 'not_started' | 'in_progress' | 'completed' =
         completedAttempts.length > 0 ? 'completed' : 'in_progress';
@@ -6632,7 +6658,7 @@ function computeAssignmentDetailsObject(
       const lastActivity = latestAttempt
         ? latestAttempt.updatedAt || latestAttempt.completedAt || latestAttempt.startedAt
         : null;
-      const allSynced = sortedSubs.every((s) => s.cloudSynced !== false);
+      const allSynced = sortedSubs.every((s) => hwFlagOrNull(s.cloudSynced) !== false);
 
       studentStatusSummary.push({
         studentId: participantIdentifier,
@@ -6736,14 +6762,14 @@ function computeAssignmentDetailsObject(
     .sort((a, b) => a.accuracyPercent - b.accuracyPercent);
 
   const totalAssigned = studentStatusSummary.length;
-  const completedCount = studentStatusSummary.filter((s) => s.status === 'completed').length;
-  const inProgressCount = studentStatusSummary.filter((s) => s.status === 'in_progress').length;
+  const completedCount = studentStatusSummary.filter((s) => isHomeworkSubmissionCompleted(s)).length;
+  const inProgressCount = studentStatusSummary.filter((s) => isHomeworkSubmissionInProgress(s)).length;
   const notStartedCount = studentStatusSummary.filter((s) => s.status === 'not_started').length;
   const completionPercentage =
     totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 0;
 
   const completedSubsList = validSubsForStats.filter(
-    (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
+    (s) => isHomeworkSubmissionCompleted(s)
   );
   const scoringPool = completedSubsList.length > 0 ? completedSubsList : validSubsForStats;
   const averageScorePercentage =

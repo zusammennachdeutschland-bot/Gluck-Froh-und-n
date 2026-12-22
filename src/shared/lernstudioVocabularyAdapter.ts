@@ -1,6 +1,7 @@
 import { GrammarExercise, LernstudioItem, LernstudioSet } from '../types/lernstudio';
 import { getItemTranslation } from './lernstudioTranslations';
 import { createSeededRandom, seededShuffle } from './lernstudioWorksheetBuilder';
+import { isItemVerb } from './verbEngine';
 
 export { createSeededRandom, seededShuffle };
 
@@ -439,11 +440,14 @@ export function getSetVocabularyItems(
       // and validated, verbs never gain one.
       article: (() => {
         // R23 R24: padded/cased wordType let a verb gain a noun article.
-        if ((typeof (item as any).wordType === 'string' && (item as any).wordType.trim().toLowerCase() === 'verb') || (item as any).verbId) return undefined;
-        const printed = item.german.trim().match(/^(der|die|das)\s+/i)?.[1].toLowerCase();
-        const field = typeof item.article === 'string'
-          ? item.article.trim().toLowerCase()
+        // R23 R39: Arabic/fullwidth wordType ('فعل'/'ｖｅｒｂ') did too —
+        // delegate to isItemVerb; fullwidth printed/field article lost.
+        if (isItemVerb(item as any)) return undefined;
+        const printed = item.german.normalize('NFKC').trim().match(/^(der|die|das)\s+/i)?.[1].toLowerCase();
+        const rawField = typeof item.article === 'string'
+          ? item.article.normalize('NFKC').trim().toLowerCase()
           : '';
+        const field = ({ 'دير': 'der', 'دي': 'die', 'داس': 'das' } as Record<string, string>)[rawField] || rawField;
         const resolved = printed || field;
         return resolved === 'der' || resolved === 'die' || resolved === 'das'
           ? (resolved as 'der' | 'die' | 'das')

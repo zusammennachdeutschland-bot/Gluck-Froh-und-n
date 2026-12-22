@@ -67,15 +67,23 @@ export function resolvePortalPaymentPresentation(
   // Team E 2026-12-21: a corrupt snapshot amount/cycle (NaN/Infinity
   // from a bad publish) must degrade to the honest fee-not-set state,
   // never NaN% progress or a NaN amount line for parents.
+  // R38: a recorded string amount ('400', Arabic digits) read as
+  // fee-not-set 0 for parents.
+  const rawAmount = typeof input.amountDue === 'string'
+    ? Number((input.amountDue as unknown as string).replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[,٬\s]/g, ''))
+    : input.amountDue;
   const amountDue =
-    typeof input.amountDue === 'number' && Number.isFinite(input.amountDue)
-      ? Math.max(0, input.amountDue)
+    typeof rawAmount === 'number' && Number.isFinite(rawAmount)
+      ? Math.max(0, rawAmount)
       : 0;
   // Review23 round20: the server passes snapshot status through raw, so
   // ' Paid '/'PARTIAL' from a corrupt/legacy publish was unrecognized —
   // settled parents got an amount line + "I paid" button, and a partial
   // could render neutral. Normalize once for every comparison below.
-  const status = typeof input.status === 'string' ? input.status.trim().toLowerCase() : '';
+  const rawStatus = typeof input.status === 'string' ? input.status.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/[.!؟?،,؛;:]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي') : ''; // R39
+  // R38: مسددة/خالصة/مجاناً snapshot status showed settled parents
+  // an amount + "I paid" button; جزئية could render neutral.
+  const status = ({ 'مسددة': 'paid', 'مسدد': 'paid', 'مسدده': 'paid', 'خالصة': 'paid', 'خالص': 'paid', 'دفعها': 'paid', 'مدفوعة': 'paid', 'مدفوعه': 'paid', 'مدفوع': 'paid', settled: 'paid', 'مجاناً': 'exempted', 'مجانا': 'exempted', 'مجاني': 'exempted', 'معفاة': 'exempted', 'معفية': 'exempted', 'معفي': 'exempted', free: 'exempted', waived: 'exempted', 'جزئية': 'partial', 'جزئيه': 'partial', 'جزئي': 'partial', 'نصف_مدفوع': 'partial', 'غير_مسددة': 'pending', 'مستحقة': 'pending', 'آجل': 'pending', 'تم_التحصيل': 'paid', 'محصله': 'paid', 'قبضت': 'paid', 'مدفوع_بالكامل': 'paid', fully_paid: 'paid', payment_received: 'paid', prepaid: 'paid', 'معفيه': 'exempted', 'إعفاء_كامل': 'exempted', 'خصم_كامل': 'exempted', free_of_charge: 'exempted', no_charge: 'exempted', 'بدون_فلوس': 'exempted', 'على_حسابي': 'exempted', 'دفع_جزء': 'partial', 'جزء_مدفوع': 'partial', 'دفعه_جزئيه': 'partial', part_paid: 'partial', 'مش_دافع': 'pending', 'ما_دفعش': 'pending', 'مديون': 'pending', 'مديونه': 'pending', 'عليه_فلوس': 'pending', outstanding: 'pending', overdue: 'pending', 'خالصه': 'paid', 'معفاه': 'exempted', 'bezahlt': 'paid', 'vorausbezahlt': 'paid', 'unbezahlt': 'not_paid', 'nicht_bezahlt': 'not_paid', 'offen': 'not_paid', 'fällig': 'not_paid', 'faellig': 'not_paid', 'befreit': 'exempted', 'kostenlos': 'exempted', 'gratis': 'exempted', 'teilzahlung': 'partial', 'teilweise_bezahlt': 'partial', 'anzahlung': 'advance_payment', 'abgesagt': 'cancelled', 'ausgefallen': 'cancelled', 'stattgefunden': 'completed', 'abgeschlossen': 'completed', 'geplant': 'scheduled', 'anwesend': 'present', 'abwesend': 'absent', 'krank': 'absent', 'entschuldigt': 'absent', 'verspätet': 'late', 'präsenz': 'offline', 'praesenz': 'offline', 'المكتمله': 'completed', 'الحاضر': 'present', 'الحاضره': 'present', 'الغائبه': 'absent', 'المتأخر': 'late', 'المعلق': 'pending', 'المؤرشف': 'archived', 'المحذوف': 'deleted', 'النشط': 'active', 'المجدوله': 'scheduled', 'الجاريه': 'in_progress', 'الجزئي': 'partial', 'مدفوعين': 'paid', 'مسددين': 'paid', 'حاضرين': 'present', 'غائبين': 'absent', 'مكتملين': 'completed', 'ملغيين': 'cancelled', 'معفيين': 'exempted', 'متأخرين': 'late', 'استلمت': 'paid', 'وصلني': 'paid', 'تم_الاستلام': 'paid', 'وصل_المبلغ': 'paid', 'دفع_كامل': 'paid', 'سداد_كامل': 'paid', 'تم_الدفع_بنجاح': 'paid', 'خدت_الفلوس': 'paid', 'لسه_ما_دفعش': 'not_paid', 'لسا_مدفعش': 'not_paid', 'باقي_عليه': 'not_paid', 'عليه_مبلغ': 'not_paid', 'دفع_النص': 'partial', 'دفعت_النص': 'partial', 'دفع_نصف_المبلغ': 'partial', 'مجامله': 'exempted', 'دخل': 'income', 'إيراد': 'income', 'ايراد': 'income', 'أرباح': 'income', 'ارباح': 'income', 'einnahmen': 'income', 'einnahme': 'income', 'مصروف': 'expense', 'مصروفات': 'expense', 'مصاريف': 'expense', 'خساره': 'expense', 'ausgaben': 'expense', 'ausgabe': 'expense', 'تحويل': 'transfer', 'überweisung': 'transfer', 'ueberweisung': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'bar': 'cash', 'بنك': 'bank', 'سنوي': 'yearly', 'يومي': 'daily', 'كل_شهر': 'monthly', 'كل_أسبوع': 'weekly', 'كل_اسبوع': 'weekly', 'كل_يوم': 'daily', 'كل_سنه': 'yearly', 'نصف_شهري': 'semimonthly', 'fortnightly': 'biweekly', 'every_two_weeks': 'biweekly', 'täglich': 'daily', 'wöchentlich': 'weekly', 'monatlich': 'monthly', 'jährlich': 'yearly', 'vierteljährlich': 'quarterly', 'halbjährlich': 'semiannual' } /* R39 folded */ as Record<string, string>)[rawStatus] || rawStatus;
   const isSettled = status === 'paid' || status === 'exempted';
   // Team13: only the two recorded timings are kept — a corrupt value
   // read as "not on_completion" here while Finance read it as

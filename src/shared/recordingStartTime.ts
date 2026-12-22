@@ -49,7 +49,7 @@ function numericValue(val: unknown): number | null {
 }
 
 const ISO_RE =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$/;
 
 export function parseRecordingStartMs(raw: unknown, nowMs: number = Date.now()): number {
   const now = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
@@ -75,7 +75,8 @@ export function parseRecordingStartMs(raw: unknown, nowMs: number = Date.now()):
     return 0;
   }
   if (typeof raw !== 'string' || !raw.trim()) return 0;
-  const trimmed = foldDigits(raw.trim());
+  // R38: fullwidth T/colon/Z, NBSP separator (NFKC folds both).
+  const trimmed = foldDigits(raw.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim());
   if (/^\d+(\.\d+)?$/.test(trimmed)) return epochMs(Number(trimmed), now);
   const m = ISO_RE.exec(trimmed);
   if (!m) return 0;

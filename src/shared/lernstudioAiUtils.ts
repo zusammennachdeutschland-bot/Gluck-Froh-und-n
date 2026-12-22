@@ -26,6 +26,24 @@ import {
 import { sanitizeSeriesEdition } from './seriesMeta';
 import { buildMissingLetterMask } from './lernstudioVocabularyAdapter';
 
+// R23 R37: difficulty 'Hard'/'صعب'/fullwidth demoted to medium/easy,
+// hasArticles:'false' enabled the article game, setKind 'Verb-Group'
+// was dropped before resolveSetKindFromContent could read it.
+const aiKey = (v: unknown): string =>
+  typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_')
+    : '';
+const canonDifficulty = (v: unknown): LernstudioDifficulty => {
+  const k = aiKey(v);
+  if (['hard', 'صعب', 'schwer'].includes(k)) return 'hard';
+  if (['easy', 'سهل', 'leicht'].includes(k)) return 'easy';
+  return 'medium';
+};
+const aiFlag = (v: unknown): boolean =>
+  v === true || v === 1 ||
+  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(aiKey(v));
+
 export interface PromptGenConfig {
   topic: string;
   grade?: string;
@@ -230,23 +248,17 @@ export function generateLernstudioPrompt(config: PromptGenConfig): string {
     : raw.itemCount;
   const itemCount: number | 'auto' = Number.isFinite(countNum) && countNum > 0
     ? Math.min(50, Math.max(1, Math.round(countNum))) : 'auto';
-  const difficultyKey = typeof raw.difficulty === 'string'
-    ? raw.difficulty.trim().toLowerCase() : '';
+  const difficultyKey = aiKey(raw.difficulty);
   const cfg: PromptGenConfig = {
     ...raw,
     topic: typeof raw.topic === 'string' ? raw.topic : '',
     grade: typeof raw.grade === 'string' ? raw.grade : undefined,
     level: clampLernstudioLevel(raw.level),
-    difficulty: (['hard', 'صعب'].includes(difficultyKey) ? 'hard'
-      : ['medium', 'متوسط'].includes(difficultyKey) ? 'medium'
-      : 'easy') as PromptGenConfig['difficulty'],
+    difficulty: difficultyKey ? canonDifficulty(difficultyKey) : 'easy',
     itemCount,
     teacherName: typeof raw.teacherName === 'string' ? raw.teacherName : undefined,
     setMode,
-    includeVerbConjugation: raw.includeVerbConjugation === true
-      || raw.includeVerbConjugation === 1
-      || (typeof raw.includeVerbConjugation === 'string'
-        && ['true', 'yes', 'on', '1', 'نعم'].includes(raw.includeVerbConjugation.trim().toLowerCase())),
+    includeVerbConjugation: aiFlag(raw.includeVerbConjugation),
   };
   if (cfg.setMode === 'auto') {
     return generateUniversalSmartLernstudioPrompt(cfg.teacherName);
@@ -1186,9 +1198,7 @@ export function validateAndParseLernstudioJson(
     const title = capStr(parsed.title || parsed.grammarContent?.lessonTitle || parsed.topic || 'مجموعة جديدة', 200);
     const topic = capStr(parsed.topic || parsed.grammarContent?.grammarTopic || title, 200);
     const level: LernstudioLevel = clampLernstudioLevel(parsed.level);
-    const difficulty: LernstudioDifficulty = ['easy', 'medium', 'hard'].includes(parsed.difficulty)
-      ? parsed.difficulty
-      : 'medium';
+    const difficulty: LernstudioDifficulty = canonDifficulty(parsed.difficulty);
     const { series, edition } = sanitizeSeriesEdition(parsed.series, parsed.edition);
 
     const grammarContentRaw = parsed.grammarContent
@@ -1326,7 +1336,7 @@ export function validateAndParseLernstudioJson(
     );
     const hasArticles =
       parsed.hasArticles !== undefined
-        ? Boolean(parsed.hasArticles) && itemsWithRealArticles.length >= 1
+        ? aiFlag(parsed.hasArticles) && itemsWithRealArticles.length >= 1
         : itemsWithRealArticles.length >= 2;
 
     const rawTeacherName =
@@ -1335,7 +1345,8 @@ export function validateAndParseLernstudioJson(
       typeof rawTeacherName === 'string' && rawTeacherName.trim() ? rawTeacherName.trim() : undefined;
 
     const validSetKinds: LernstudioSetKind[] = ['vocab', 'verb_group', 'grammar', 'mixed'];
-    const rawKind = validSetKinds.includes(parsed.setKind) ? (parsed.setKind as LernstudioSetKind) : undefined;
+    const kindKey = aiKey(parsed.setKind) as LernstudioSetKind;
+    const rawKind = validSetKinds.includes(kindKey) ? kindKey : undefined;
     const hasGrammarContent = Boolean(
       grammarContent &&
         ((grammarContent.exercises?.length || 0) > 0 ||
@@ -1446,7 +1457,9 @@ export function validateLernstudioSetForWorksheet(set: Partial<LernstudioSet>): 
     ['archived', 'is_archived', 'deleted', 'is_deleted',
       'محذوف', 'مؤرشف', 'gelöscht', 'archiviert'].includes(wsKey(setAny.status));
   if (gone) warnings.push('المجموعة مؤرشفة/محذوفة — لا تُستخدم في ورقة عمل جديدة.');
-  const levelMatch = String(setAny.level || '').trim().toUpperCase().match(/^([ABC])([12])/);
+  const levelMatch = String(setAny.level || '').normalize('NFKC')
+    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
+    .trim().toUpperCase().match(/([ABC])[\s_-]*([12])/);
   if (levelMatch && !(levelMatch[1] === 'A')) {
     warnings.push('مستوى المجموعة أعلى من A2 — برنامج الأطفال بحد أقصى A2.');
   }
