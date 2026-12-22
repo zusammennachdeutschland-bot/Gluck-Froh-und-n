@@ -41,9 +41,70 @@ import { AFRICA_CAIRO_VTIMEZONE_LINES } from '../utils/schoolScheduleIcsUtils';
 // Round30: separator spellings ('needs-update', 'in progress') and US
 // 'canceled' canonicalize like backupEngine does for imported rows.
 const normStatusTok = (v: unknown): string => {
-  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
-  return t === 'canceled' ? 'cancelled' : t;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
+    : '';
+  // R39: Arabic connection/sync statuses read disconnected/unsynced.
+  const ar39: Record<string,string> = { 'متصل':'connected', 'غير_متصل':'disconnected',
+    'يحتاج_تحقق':'needs_verification', 'يحتاج_إعادة_اتصال':'reconnect_required',
+    'منتهي':'expired', 'ملغي':'cancelled', 'خطأ':'error', 'متزامن':'synced',
+    'يحتاج_تحديث':'needs_update' };
+  return ar39[t] || (t === 'canceled' ? 'cancelled' : t);
 };
+// R39: persisted meta text/stamp shapes — padded ids rode API calls,
+// epoch/{seconds} lastVerifiedAt dropped (stale-verification reads).
+const metaText39 = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() ? v.trim() : undefined;
+const metaStampIso39 = (v: unknown): string | undefined => {
+  const fold = (x: string) => x.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const asNum = (x: unknown): number | null =>
+    typeof x === 'number' && Number.isFinite(x) ? x
+    : typeof x === 'string' && /^\d+(\.\d+)?$/.test(fold(x.trim())) ? Number(fold(x.trim())) : null;
+  let ms: number | null = null;
+  const rawNum = asNum(v);
+  if (rawNum !== null) ms = rawNum >= 1e9 && rawNum <= 4.2e9 ? rawNum * 1000 : rawNum;
+  else if (typeof v === 'string' && v.trim()) { const t = Date.parse(fold(v.trim())); ms = Number.isFinite(t) ? t : null; }
+  else if (v && typeof v === 'object') {
+    const sec = asNum((v as any).seconds) ?? asNum((v as any)._seconds);
+    if (sec !== null && sec > 0) ms = sec * 1000;
+  }
+  return ms !== null && ms > 0 && ms <= Date.now() + 5 * 60_000 ? new Date(ms).toISOString() : undefined;
+};
+// R38: scopeVerified 'نعم'/1/fullwidth read unverified (reverify loop).
+const boolishFlag38 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  return undefined;
+};
+// R43: Arabic/Persian/fullwidth digits in Zoom ids / Retry-After /
+// timeouts were stripped or read NaN (live guard failed, hammering).
+export const foldCalDigits43 = (v: unknown): string =>
+  String(v ?? '').normalize('NFKC')
+    .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+const calNum43 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = foldCalDigits43(v).trim();
+  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+/** Retry-After: delta-seconds (any digit shape) or HTTP-date. */
+export function parseCalendarRetryAfterMs43(v: unknown, nowMs = Date.now()): number {
+  const secs = calNum43(v);
+  if (secs !== null) return secs > 0 ? secs * 1000 : 0;
+  if (typeof v === 'string' && v.trim()) {
+    const at = Date.parse(foldCalDigits43(v).trim());
+    if (Number.isFinite(at)) return Math.max(0, at - nowMs);
+  }
+  return 0;
+}
+const calZoomId43 = (v: unknown): string => foldCalDigits43(v).replace(/[^0-9]/g, '');
 // Round27: variant recurrence repeated weekly in RRULE.
 const isBiweeklyTok = (v: unknown): boolean => { const r = normStatusTok(v); return r === 'biweekly_a' || r === 'biweekly_b'; };
 
@@ -227,7 +288,7 @@ function withCalendarTimeout<T>(
   code: string,
   message: string
 ): Promise<T> {
-  const effectiveTimeoutMs = Math.max(25, Number(timeoutMs) || 12_000);
+  const effectiveTimeoutMs = Math.max(25, calNum43(timeoutMs) || 12_000); // R43
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -356,19 +417,19 @@ function readPersistedConnectionMeta(): Omit<GoogleCalendarConnectionState, 'has
 
     return {
       status: hydratedStatus,
-      accountEmail: typeof parsed.accountEmail === 'string' ? parsed.accountEmail : undefined,
-      firebaseOwnerEmail: typeof parsed.firebaseOwnerEmail === 'string' ? parsed.firebaseOwnerEmail : undefined,
-      calendarId: typeof parsed.calendarId === 'string' ? parsed.calendarId : undefined,
-      calendarSummary: typeof parsed.calendarSummary === 'string' ? parsed.calendarSummary : undefined,
-      calendarTimeZone: typeof parsed.calendarTimeZone === 'string' ? parsed.calendarTimeZone : undefined,
-      calendarAccessRole: typeof parsed.calendarAccessRole === 'string' ? parsed.calendarAccessRole : undefined,
+      accountEmail: metaText39(parsed.accountEmail),
+      firebaseOwnerEmail: metaText39(parsed.firebaseOwnerEmail),
+      calendarId: metaText39(parsed.calendarId),
+      calendarSummary: metaText39(parsed.calendarSummary),
+      calendarTimeZone: metaText39(parsed.calendarTimeZone),
+      calendarAccessRole: metaText39(parsed.calendarAccessRole),
       scopeVerified: hydratedStatus === 'needs_verification'
-        ? (parsed.scopeVerified === true || normStatusTok(parsed.scopeVerified) === 'true') // Round30 'false' string
+        ? boolishFlag38(parsed.scopeVerified) === true // R38 variants
         : false,
       readVerified: false,
       writeVerified: false,
       platform,
-      lastVerifiedAtIso: typeof parsed.lastVerifiedAtIso === 'string' ? parsed.lastVerifiedAtIso : undefined,
+      lastVerifiedAtIso: metaStampIso39(parsed.lastVerifiedAtIso),
       lastMessage:
         hydratedStatus === 'needs_verification'
           ? 'Verifying Google Calendar authorization...'
@@ -404,9 +465,9 @@ function persistAndEmitConnectionMeta(
     calendarSummary: next.calendarSummary,
     calendarTimeZone: next.calendarTimeZone,
     calendarAccessRole: next.calendarAccessRole,
-    scopeVerified: Boolean(next.scopeVerified),
-    readVerified: Boolean(next.readVerified),
-    writeVerified: Boolean(next.writeVerified),
+    scopeVerified: boolishFlag38(next.scopeVerified) === true, // R39 'false' string
+    readVerified: boolishFlag38(next.readVerified) === true,
+    writeVerified: boolishFlag38(next.writeVerified) === true,
     platform: getCurrentPlatformTag(),
     lastVerifiedAtIso: next.lastVerifiedAtIso,
     lastMessage: sanitizeDiagnosticText(next.lastMessage),
@@ -881,8 +942,8 @@ export async function verifyGoogleCalendarAuthorization(
   error?: string;
 }> {
   const fetchFn = (...args: Parameters<typeof fetch>) => (customCalendarFetchForTesting || fetch)(...args);
-  const checkStaleEpoch = () =>
-    typeof options.epoch === 'number' && options.epoch !== calendarAuthEpoch;
+  const epoch44 = calNum43((options as any).epoch); // R44 string/Arabic epoch
+  const checkStaleEpoch = () => epoch44 !== null && epoch44 !== calendarAuthEpoch;
 
   if (checkStaleEpoch()) {
     return {
@@ -902,7 +963,7 @@ export async function verifyGoogleCalendarAuthorization(
 
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const timeoutMs = Math.max(25, Number(calendarAuthTimeouts.verifyFetchMs) || 12_000);
+  const timeoutMs = Math.max(25, calNum43(calendarAuthTimeouts.verifyFetchMs) || 12_000); // R43
 
   try {
     const fetchPromise = fetchFn(
@@ -1262,7 +1323,7 @@ async function executeAndroidNativeCalendarOAuth(
   // (which launch /__/auth/handler in an external browser without window.opener and hang on a white screen).
   const silentOnly = Boolean(options.silentOnly);
   const allowStale401Retry = options.allowStale401Retry !== false;
-  const opEpoch = typeof options.opEpoch === 'number' ? options.opEpoch : calendarAuthEpoch;
+  const opEpoch = calNum43((options as any).opEpoch) ?? calendarAuthEpoch; // R44
 
   const cancelledStaleResult = (): GoogleCalendarTokenResult => ({
     ok: false,
@@ -1436,7 +1497,7 @@ async function executeAndroidNativeCalendarOAuth(
       };
     }
 
-    if (nativeRes.scopeVerified !== true) {
+    if (boolishFlag38(nativeRes.scopeVerified) !== true) { // R40 'نعم'
       recordCalendarOAuthStage('calendar_oauth_error', {
         ok: false,
         code: 'SCOPE_NOT_GRANTED',
@@ -1506,12 +1567,12 @@ async function executeAndroidNativeCalendarOAuth(
         return cancelledStaleResult();
       }
       recordCalendarOAuthStage('calendar_oauth_android_stale_token_cleared', {
-        ok: Boolean(clearRes?.cleared),
+        ok: boolishFlag38(clearRes?.cleared) === true, // R40 'false'
         detail: finalized.expired
           ? 'Awaited Play Services token clear after 401; retrying once'
           : 'Awaited Play Services token clear after 403 scope error; retrying once'
       });
-      lastInvalidatedAccessToken = clearRes?.cleared ? null : accessToken;
+      lastInvalidatedAccessToken = boolishFlag38(clearRes?.cleared) === true ? null : accessToken;
       return executeAndroidNativeCalendarOAuth(forcePrompt, {
         silentOnly,
         allowStale401Retry: false,
@@ -1524,7 +1585,7 @@ async function executeAndroidNativeCalendarOAuth(
     if (opEpoch !== calendarAuthEpoch) {
       return cancelledStaleResult();
     }
-    const isTimeout = Boolean(err?.timedOut) || String(err?.code || '') === 'AUTH_TIMEOUT';
+    const isTimeout = boolishFlag38(err?.timedOut) === true // R40 'false' || String(err?.code || '') === 'AUTH_TIMEOUT';
     if (isTimeout) {
       invokeNativeCancelCalendarAuthorization().catch(() => {});
     }
@@ -1760,7 +1821,7 @@ async function executeWebCalendarOAuth(
       };
     }
 
-    const isTimeout = Boolean(err?.timedOut) || String(err?.code || '') === 'AUTH_TIMEOUT';
+    const isTimeout = boolishFlag38(err?.timedOut) === true // R40 'false' || String(err?.code || '') === 'AUTH_TIMEOUT';
     const code = String(err?.code || (isTimeout ? 'AUTH_TIMEOUT' : 'WEB_CALENDAR_AUTH_ERROR'));
     const msg =
       sanitizeDiagnosticText(err?.message) ||
@@ -2354,7 +2415,12 @@ function resolveCalendarTimezone(value: unknown): string {
 }
 
 function resolveCalendarDurationMinutes(value: unknown): number {
-  const n = Number(value);
+  // R41: Arabic/string duration read NaN -> invented 60.
+  const fold41 = (x: string) => x.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const n = typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d+(\.\d+)?$/.test(fold41(value.trim()))
+      ? Number(fold41(value.trim())) : NaN;
   if (!Number.isFinite(n) || n <= 0) return 60;
   return Math.min(720, Math.max(15, Math.round(n)));
 }
@@ -2511,8 +2577,20 @@ export function generateSessionsIcsContent(
     }
     lines.push(foldIcsLine(`DESCRIPTION:${escapeIcsText(descriptionLines.join('\n'))}`));
     // Broad-build #5 sibling: NaN updatedAt/version must not emit SEQUENCE:NaN.
-    const seqUpdatedAt = Number((s as any).updatedAt || 0);
-    const seqVersion = Number(s.version || 1);
+    // R41: ISO/Arabic updatedAt + Arabic version read 0 — calendar
+    // clients kept the stale event (SEQUENCE never advanced).
+    const seqStampIso = metaStampIso39((s as any).updatedAt);
+    const seqUpdatedAt = seqStampIso ? Date.parse(seqStampIso) : 0;
+    const seqVersionRaw = (s as any).version;
+    const seqVersion = typeof seqVersionRaw === 'number' ? seqVersionRaw
+      : typeof seqVersionRaw === 'string'
+        && /^\d+(\.\d+)?$/.test(seqVersionRaw.normalize('NFKC')
+          .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+            (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim())
+        ? Number(seqVersionRaw.normalize('NFKC')
+          .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+            (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim())
+        : 1;
     // Review23 round6: fractional version emitted SEQUENCE:0.5 and a
     // huge updatedAt overflowed the RFC 5545 integer range.
     lines.push(`SEQUENCE:${Math.min(2147483647, Math.max(Number.isFinite(seqUpdatedAt) ? Math.floor(seqUpdatedAt / 1000) : 0, Number.isFinite(seqVersion) ? Math.floor(seqVersion) - 1 : 0, 0))}`);
@@ -2660,12 +2738,14 @@ async function fetchCalendarWithRetry(params: {
   baseDelayMs?: number;
 }): Promise<{ res: Response; classified403?: ReturnType<typeof classifyGoogleCalendar403Error> }> {
   // Team29: NaN bounds silently disabled retries/pagination guards.
-  const maxRetries = Number.isFinite(params.maxRetries)
-    ? Math.max(0, Math.min(4, Math.floor(params.maxRetries as number)))
+  const maxRetries44 = calNum43((params as any).maxRetries); // R44 string/Arabic, bool->default
+  const maxRetries = maxRetries44 !== null
+    ? Math.max(0, Math.min(4, Math.floor(maxRetries44)))
     : 3;
+  const baseDelay44 = calNum43((params as any).baseDelayMs); // R44
   const baseDelayMs =
-    typeof params.baseDelayMs === 'number' && Number.isFinite(params.baseDelayMs)
-      ? Math.max(0, params.baseDelayMs)
+    baseDelay44 !== null
+      ? Math.max(0, baseDelay44)
       : customCalendarFetchForTesting
       ? 0
       : 450;
@@ -2696,7 +2776,7 @@ async function fetchCalendarWithRetry(params: {
       if (isTransient403RateLimit(classified403) && attempt < maxRetries) {
         attempt++;
         const retryAfterHeader = res.headers?.get?.('Retry-After');
-        const retryAfterMs = retryAfterHeader ? Math.min(4000, Number(retryAfterHeader) * 1000 || 0) : 0;
+        const retryAfterMs = Math.min(4000, parseCalendarRetryAfterMs43(retryAfterHeader)); // R43
         const waitMs = Math.max(retryAfterMs, baseDelayMs * attempt);
         if (waitMs > 0) await sleepCalendarMs(waitMs);
         continue;
@@ -2707,7 +2787,7 @@ async function fetchCalendarWithRetry(params: {
     if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
       attempt++;
       const retryAfterHeader = res.headers?.get?.('Retry-After');
-      const retryAfterMs = retryAfterHeader ? Math.min(4000, Number(retryAfterHeader) * 1000 || 0) : 0;
+      const retryAfterMs = Math.min(4000, parseCalendarRetryAfterMs43(retryAfterHeader)); // R43
       const waitMs = Math.max(retryAfterMs, baseDelayMs * attempt);
       if (waitMs > 0) await sleepCalendarMs(waitMs);
       continue;
@@ -2985,10 +3065,9 @@ export async function syncSessionsToGoogleCalendar(params: {
   // Glück sessions. Team29: also when the stored event id was lost
   // after a successful create (status past never-synced) — the
   // deterministic/property lookup in the delete loop finds it.
+  const removeDeleted44 = boolishFlag38((params as any).removeDeletedSessions); // R44 'false' deleted anyway
   const shouldRemoveDeleted =
-    typeof params.removeDeletedSessions === 'boolean'
-      ? params.removeDeletedSessions
-      : !params.targetSessionIds;
+    removeDeleted44 !== undefined ? removeDeleted44 : !params.targetSessionIds;
 
   const deletedTargets = shouldRemoveDeleted
     ? workingSessions.filter((s) => {
@@ -3601,15 +3680,17 @@ export async function syncSessionsToGoogleCalendar(params: {
       completedWorkItems++;
       const classified403: ReturnType<typeof classifyGoogleCalendar403Error> | undefined = err?.classified403;
       const errMsg = sanitizeDiagnosticText(err?.message) || 'Calendar sync failed.';
+      const errStatus44 = calNum43(err?.status); // R44 Arabic/string status
       const errCode =
         classified403?.code ||
-        (typeof err?.code === 'string' ? err.code : undefined) ||
-        (err?.status ? `HTTP_${err.status}` : undefined);
+        (typeof err?.code === 'string' && err.code.trim() ? err.code.trim()
+          : calNum43(err?.code) !== null ? String(calNum43(err?.code)) : undefined) ||
+        (errStatus44 ? `HTTP_${errStatus44}` : undefined);
       errors.push({
         sessionId,
         title: sessionTitle,
         error: errMsg,
-        ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+        ...(errStatus44 !== null ? { status: errStatus44 } : {}), // R44
         ...(errCode ? { code: errCode } : {})
       });
       const failIdx = workingSessions.findIndex((s) => s.id === session.id);
@@ -3785,9 +3866,10 @@ export async function syncSessionsToGoogleCalendar(params: {
           }
         }
       } catch (err: any) {
+        const errStatus44 = calNum43(err?.status); // R44 Arabic/string status
         lookupFailure = {
           error: sanitizeDiagnosticText(err?.message) || 'Failed to look up deleted Calendar event.',
-          ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+          ...(errStatus44 !== null ? { status: errStatus44 } : {}), // R44
           authExpired: err?.status === 401,
           rateLimited: err?.status === 429
         };
@@ -4041,7 +4123,8 @@ function extractZoomReferencesFromText(texts: string[]): {
     /(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\.)*zoom\.(?:us|com)\/wc\/([0-9]{8,15})\/join/gi;
   const explicitIdRegex = /(?:zoom\s+meeting\s+id|meeting\s+id)\s*[:#]\s*([0-9][0-9\s-]{7,18}[0-9])/gi;
 
-  for (const text of texts) {
+  for (const rawText43 of texts) {
+    const text = foldCalDigits43(rawText43); // R43 Arabic-digit ids/urls
     if (!text) continue;
     let m: RegExpExecArray | null;
     urlRegex.lastIndex = 0;
@@ -4107,7 +4190,7 @@ function parseGoogleCalendarCleanupEvent(raw: any): GoogleCalendarCleanupEvent |
 
   const { meetingIds, normalizedUrls } = extractZoomReferencesFromText(textsToInspect);
   if (privateExtendedProperties.zoomMeetingId) {
-    const propDigits = privateExtendedProperties.zoomMeetingId.replace(/[^0-9]/g, '');
+    const propDigits = calZoomId43(privateExtendedProperties.zoomMeetingId); // R43
     if (propDigits.length >= 8 && propDigits.length <= 15 && !meetingIds.includes(propDigits)) {
       meetingIds.push(propDigits);
     }
@@ -4151,13 +4234,12 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
   const maxPages = Number.isFinite(params.maxPages)
     ? Math.max(1, Math.min(100, Math.floor(params.maxPages as number)))
     : 50;
-  const maxRetries = Number.isFinite(params.maxRetries)
-    ? Math.max(0, Math.min(4, Math.floor(params.maxRetries as number)))
+  const maxRetries44 = calNum43((params as any).maxRetries); // R44 string/Arabic, bool->default
+  const maxRetries = maxRetries44 !== null
+    ? Math.max(0, Math.min(4, Math.floor(maxRetries44)))
     : 3;
-  const baseDelayMs =
-    typeof params.retryDelayMs === 'number' && Number.isFinite(params.retryDelayMs)
-      ? Math.max(0, params.retryDelayMs)
-      : 450;
+  const retryDelay44 = calNum43((params as any).retryDelayMs); // R44
+  const baseDelayMs = retryDelay44 !== null ? Math.max(0, retryDelay44) : 450;
 
   const byId = new Map<string, GoogleCalendarCleanupEvent>();
   const seenTokens = new Set<string>();
@@ -4216,7 +4298,7 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
         if (isTransient403RateLimit(classified) && attempt < maxRetries) {
           attempt++;
           const retryAfterHeader = res.headers?.get?.('Retry-After');
-          const retryAfterMs = retryAfterHeader ? Math.min(4000, Number(retryAfterHeader) * 1000 || 0) : 0;
+          const retryAfterMs = Math.min(4000, parseCalendarRetryAfterMs43(retryAfterHeader)); // R43
           await sleepCalendarMs(Math.max(retryAfterMs, baseDelayMs * attempt));
           continue;
         }
@@ -4233,7 +4315,7 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
       if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
         attempt++;
         const retryAfterHeader = res.headers?.get?.('Retry-After');
-        const retryAfterMs = retryAfterHeader ? Math.min(4000, Number(retryAfterHeader) * 1000 || 0) : 0;
+        const retryAfterMs = Math.min(4000, parseCalendarRetryAfterMs43(retryAfterHeader)); // R43
         await sleepCalendarMs(Math.max(retryAfterMs, baseDelayMs * attempt));
         continue;
       }
@@ -4336,7 +4418,7 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
     }
     deterministicEventIdToSessionId.set(deriveDeterministicGoogleEventId(sessionId), sessionId);
     if (s.zoomMeetingId) {
-      const clean = String(s.zoomMeetingId).replace(/[^0-9]/g, '');
+      const clean = calZoomId43(s.zoomMeetingId); // R43
       if (clean.length >= 8 && clean.length <= 15) sessionZoomIdToSessionId.set(clean, sessionId);
     }
   }
@@ -4348,7 +4430,7 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
   const normalizeZoomIdSet = (ids?: Set<string>): Set<string> =>
     new Set(
       [...(ids || [])]
-        .map((id) => String(id || '').replace(/[^0-9]/g, ''))
+        .map((id) => calZoomId43(id)) // R43
         .filter((id) => id.length >= 8 && id.length <= 15)
     );
   const targetZoomMeetingIds = normalizeZoomIdSet(params.targetZoomMeetingIds);
@@ -4393,6 +4475,9 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
   }
 
   for (const evt of uniqueCalendarEvents) {
+    // R43: extracted ids may carry Arabic/fullwidth digits (older
+    // parse / synced event rows) — compare in canonical digits.
+    evt.extractedZoomMeetingIds = (evt.extractedZoomMeetingIds || []).map((id) => calZoomId43(id));
     const isRecurringSeries = Boolean(evt.recurrence && evt.recurrence.length > 0);
     // Team29: recurring exception instances (moved occurrences) were
     // matched for deletion despite the master-series comment — when
@@ -4567,13 +4652,12 @@ export async function deleteGoogleCalendarEventForCleanup(params: {
     return { ok: false, status: 400, eventId: '', deleted: false, error: 'Missing Google Calendar eventId.' };
   }
 
-  const maxRetries = Number.isFinite(params.maxRetries)
-    ? Math.max(0, Math.min(4, Math.floor(params.maxRetries as number)))
+  const maxRetries44 = calNum43((params as any).maxRetries); // R44 string/Arabic, bool->default
+  const maxRetries = maxRetries44 !== null
+    ? Math.max(0, Math.min(4, Math.floor(maxRetries44)))
     : 3;
-  const baseDelayMs =
-    typeof params.retryDelayMs === 'number' && Number.isFinite(params.retryDelayMs)
-      ? Math.max(0, params.retryDelayMs)
-      : 450;
+  const retryDelay44 = calNum43((params as any).retryDelayMs); // R44
+  const baseDelayMs = retryDelay44 !== null ? Math.max(0, retryDelay44) : 450;
   const url = `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`;
 
   let currentToken = params.accessToken;
@@ -4635,7 +4719,7 @@ export async function deleteGoogleCalendarEventForCleanup(params: {
       if (isTransient403RateLimit(classified) && attempt < maxRetries) {
         attempt++;
         const retryAfterHeader = res.headers?.get?.('Retry-After');
-        const retryAfterMs = retryAfterHeader ? Math.min(4000, Number(retryAfterHeader) * 1000 || 0) : 0;
+        const retryAfterMs = Math.min(4000, parseCalendarRetryAfterMs43(retryAfterHeader)); // R43
         await sleepCalendarMs(Math.max(retryAfterMs, baseDelayMs * attempt));
         continue;
       }
@@ -4699,7 +4783,7 @@ export async function deleteGoogleCalendarEventForCleanup(params: {
     if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
       attempt++;
       const retryAfterHeader = res.headers?.get?.('Retry-After');
-      const retryAfterMs = retryAfterHeader ? Math.min(4000, Number(retryAfterHeader) * 1000 || 0) : 0;
+      const retryAfterMs = Math.min(4000, parseCalendarRetryAfterMs43(retryAfterHeader)); // R43
       await sleepCalendarMs(Math.max(retryAfterMs, baseDelayMs * attempt));
       continue;
     }

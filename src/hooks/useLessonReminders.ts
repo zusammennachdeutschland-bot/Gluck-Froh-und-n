@@ -4,6 +4,14 @@ import { useApp } from '../context/AppContext';
 import { sendSystemNotification, getNotificationPermission, requestNotificationPermission, instantLessonReminderNotificationId, getCairoNowParts } from '../services/notificationService';
 import { parseTime, isValidTimeString } from '../utils/timeUtils';
 import { getLessonsForDate } from '../utils/dailyLessonUtils';
+// R38: مجدولة/قادمة lessons never reminded, مكالمة/فيديو labelled
+// حضوري, ملغاة/تم الإلغاء past lessons rang as pending, and a
+// string-flag archived student ('نعم'/1) still reminded.
+const normRemTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/[.!؟?،,؛;:]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي') : ''; // R39 folding
+  return ({ 'geplant': 'scheduled', 'المجدوله': 'scheduled', 'abgesagt': 'cancelled', 'ausgefallen': 'cancelled', 'stattgefunden': 'completed', 'abgeschlossen': 'completed', 'المكتمله': 'completed', /* R40 */ 'مجدولة': 'scheduled', 'مجدوله': 'scheduled', 'مجدول': 'scheduled', 'قادمة': 'scheduled', 'قادمه': 'scheduled', 'مقررة': 'scheduled', upcoming: 'scheduled', 'ملغاة': 'cancelled', 'ملغاه': 'cancelled', 'اتلغت': 'cancelled', 'تم_الإلغاء': 'cancelled', 'إلغاء': 'cancelled', 'ألغيت': 'cancelled', canceled: 'cancelled', 'مكتملة': 'completed', 'مكتمله': 'completed', 'اكتملت': 'completed', 'انتهت': 'completed', 'خلصت': 'completed', 'مؤرشف': 'archived', 'مؤرشفة': 'archived', 'مؤرشفه': 'archived', 'أونلاين': 'online', 'اونلاين': 'online', 'اون_لاين': 'online', 'مكالمة': 'online', 'مكالمه': 'online', 'فيديو': 'online', 'زوم': 'online', zoom: 'online', video: 'online', 'عن_بعد': 'online', 'حضوري': 'offline', 'حضورية': 'offline', 'محجوزة': 'scheduled', 'محجوزه': 'scheduled', 'محددة': 'scheduled', 'محدده': 'scheduled', 'مخططة': 'scheduled', booked: 'scheduled', planned: 'scheduled', 'لغيت': 'cancelled', 'لغيتها': 'cancelled', 'ألغيتها': 'cancelled', 'اتكنسلت': 'cancelled', 'كنسلت': 'cancelled', 'ملغيه': 'cancelled', 'الملغية': 'cancelled', 'تم_إلغاؤها': 'cancelled', 'خلصنا': 'completed', 'خلصنا_الحصه': 'completed', 'الحصه_خلصت': 'completed', 'منتهيه': 'completed', 'على_الزوم': 'online', 'عن_طريق_الزوم': 'online', teams: 'online', 'تيمز': 'online', skype: 'online', 'مكالمه_صوتيه': 'online', 'في_السنتر': 'offline', 'بالسنتر': 'offline', 'حضوريه': 'offline', 'مقرره': 'scheduled', 'مخططه': 'scheduled' } as Record<string, string>)[t] || t; // R39
+};
+const flagOn = (v: unknown): boolean => v === true || v === 1 || ['true','yes','on','y','1','نعم','ايوه','أيوه'].includes(String(v ?? '').trim().toLowerCase());
 
 export const useLessonReminders = () => {
   const {
@@ -90,7 +98,7 @@ export const useLessonReminders = () => {
             : todaysLessons;
           const upcomingLessons = scanLessons.filter(l => {
             if (!l || l.deleted || !l.time || typeof l.time !== 'string') return false;
-            if ((l.date !== todayStr && l.date !== tomorrowStr) || l.status !== 'scheduled') return false;
+            if ((l.date !== todayStr && l.date !== tomorrowStr) || normRemTok(l.status) !== 'scheduled') return false;
             // R17-12: 12-hour/Arabic times ("5:00 PM") read as 05:00 /
             // NaN by the raw split parse, so no reminder ever fired.
             // Team37: corrupt "25:99" clamped to 23:59 and rang then.
@@ -126,10 +134,10 @@ export const useLessonReminders = () => {
                   ? `⏰ Nächste Lektion in Kürze: ${displayName}`
                   : `⏰ Upcoming Lesson Reminder: ${displayName}`;
                 const body = language === 'ar'
-                  ? `تبدأ الساعة ${upcoming.time} (${upcoming.type === 'online' ? 'أونلاين' : 'حضوري'}).`
+                  ? `تبدأ الساعة ${upcoming.time} (${normRemTok(upcoming.type) === 'online' ? 'أونلاين' : 'حضوري'}).`
                   : language === 'de'
-                  ? `Startet um ${upcoming.time} Uhr (${upcoming.type === 'online' ? 'Online' : 'Präsenz'}).`
-                  : `Starts at ${upcoming.time} (${upcoming.type === 'online' ? 'Online' : 'Offline/In-person'}).`;
+                  ? `Startet um ${upcoming.time} Uhr (${normRemTok(upcoming.type) === 'online' ? 'Online' : 'Präsenz'}).`
+                  : `Starts at ${upcoming.time} (${normRemTok(upcoming.type) === 'online' ? 'Online' : 'Offline/In-person'}).`;
 
                 const sent = await sendSystemNotification(
                   title,
@@ -164,7 +172,7 @@ export const useLessonReminders = () => {
           // gated the upcoming-lesson reminders above, so turning
           // notifications off still left the daily pending alert firing.
           const archivedStudentIds = new Set(
-            (students || []).filter(st => st && (st.deleted || (st.status === 'archived' || (st as any).archived === true))).map(st => st.id)
+            (students || []).filter(st => st && (flagOn(st.deleted) || normRemTok(st.status) === 'archived' || flagOn((st as any).archived))).map(st => st.id)
           );
           // Team37: non-urgent past-pending alert rang at any hour
           // the app was open (03:00 included). Quiet hours 21:30–
@@ -172,7 +180,7 @@ export const useLessonReminders = () => {
           // written, so it surfaces in the morning instead.
           const inQuietHours = nowMins < 390 || nowMins >= 1290;
           const pastPending = inQuietHours ? [] : notificationSettings.masterEnabled === false ? [] : lessons?.filter(
-            l => l && !l.deleted && l.status !== 'cancelled' && l.date && l.date < todayStr && isPendingStatus(l.status)
+            l => l && !flagOn(l.deleted) && normRemTok(l.status) !== 'cancelled' && normRemTok(l.status) !== 'completed' && l.date && l.date < todayStr && isPendingStatus(normRemTok(l.status) as any)
               // FIX165-A: same phantom rule — an archived student's
               // unstarted 1:1 lesson is not a report owed.
               && !(l.studentId && archivedStudentIds.has(l.studentId)

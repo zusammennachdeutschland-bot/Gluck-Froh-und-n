@@ -191,6 +191,35 @@ function zoomRateLimited(res: Response, uid: string, scope: string): boolean {
   return true;
 }
 
+// R38: synced/vault flag spellings ('false'/'لا'/'نعم'/1/fullwidth).
+const boolishFlag38 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  return undefined;
+};
+// R41: numeric request/upstream shapes (Arabic/fullwidth/string);
+// boolean never invents 1 (basic-plan type, duration, page_size).
+const numShape41 = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+};
+// R43: meeting ids in Arabic/fullwidth digits were stripped to a
+// different (or empty) id; fold digits, keep only real digits.
+const zoomMeetingId43 = (v: unknown): string =>
+  String(v ?? '').normalize('NFKC')
+    .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)))
+    .replace(/[^0-9]/g, '');
+const isCloudRecording43 = (v: unknown): boolean =>
+  typeof v === 'string' && v.normalize('NFKC').trim().toLowerCase() === 'cloud';
 function isZoomVercelRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
@@ -673,7 +702,7 @@ async function performZoomFetch(
     const retryableStatus =
       resp.status === 429 || (resp.status >= 500 && allowAmbiguousRetry);
     if (retryableStatus && retriesLeft > 0) {
-      const parsedRetrySec = retryAfter ? Number(retryAfter) : NaN;
+      const parsedRetrySec = retryAfter ? (numShape41(retryAfter) ?? NaN) : NaN; // R41
       const backoffMs = Number.isFinite(parsedRetrySec) && parsedRetrySec > 0
         ? Math.min(5000, Math.max(250, parsedRetrySec * 1000))
         : Math.min(4000, 350 * Math.pow(2, attempt));
@@ -704,7 +733,7 @@ async function performZoomFetch(
  * revoked token kept replaying until a 401 forced refresh). Zoom
  * S2S tokens live ~1h; clamp to [120s, 2h], default 1h. */
 export function parseZoomTokenExpiresInSec(raw: unknown): number {
-  const n = Number(raw);
+  const n = numShape41(raw) ?? NaN; // R41
   if (!Number.isFinite(n) || n <= 0) return 3600;
   return Math.min(7200, Math.max(120, Math.floor(n)));
 }
@@ -807,7 +836,7 @@ async function probeZoomHostUserProfile(
   try {
     const u = JSON.parse(res.bodyText);
     // Zoom user.type: 1 = Basic (free 40m group cap), 2 = Licensed, 3 = On-Prem
-    const userType = Number(u.type);
+    const userType = numShape41(u.type) ?? NaN; // R41
     const planType: 'basic' | 'licensed' | 'unknown' =
       userType === 1 ? 'basic' : userType >= 2 ? 'licensed' : 'unknown';
     return {
@@ -937,7 +966,7 @@ export function registerZoomServerRoutes(
       maskedClientId: entry.maskedClientId,
       defaultTimezone: entry.defaultTimezone || 'Africa/Cairo',
       planType: entry.planType || 'unknown',
-      isBasicPlan: Boolean(entry.isBasicPlan),
+      isBasicPlan: boolishFlag38(entry.isBasicPlan) === true,
       maxMeetingMinutes: entry.isBasicPlan ? 40 : null,
       hostEmail: entry.hostEmail || null,
       updatedAt: entry.updatedAt
@@ -1076,7 +1105,7 @@ export function registerZoomServerRoutes(
       maskedClientId: encrypted.maskedClientId,
       defaultTimezone: finalCreds.defaultTimezone,
       planType: finalCreds.planType,
-      isBasicPlan: Boolean(finalCreds.isBasicPlan),
+      isBasicPlan: boolishFlag38(finalCreds.isBasicPlan) === true,
       maxMeetingMinutes: finalCreds.isBasicPlan ? 40 : null,
       hostEmail: finalCreds.hostEmail || null
     });
@@ -1283,13 +1312,13 @@ export function registerZoomServerRoutes(
 
     const topic = String(req.body?.topic || '').trim().slice(0, 200);
     const startTime = String(req.body?.startTime || '').trim().slice(0, 64);
-    const duration = Math.max(15, Math.min(300, Number(req.body?.duration) || 60));
+    const duration = Math.max(15, Math.min(300, numShape41(req.body?.duration) || 60));
     const timezone = String(req.body?.timezone || creds.defaultTimezone || 'Africa/Cairo').trim().slice(0, 64) || 'Africa/Cairo';
     if (!isValidIanaTimezone(timezone)) {
       return res.status(400).json({ error: `Invalid timezone: ${timezone}.`, code: 'INVALID_TIMEZONE' });
     }
-    const weeklyDay = Math.max(1, Math.min(7, Number(req.body?.weeklyDay) || 2));
-    const repeatInterval = Number(req.body?.repeatInterval) === 2 ? 2 : 1;
+    const weeklyDay = Math.max(1, Math.min(7, numShape41(req.body?.weeklyDay) || 2));
+    const repeatInterval = numShape41(req.body?.repeatInterval) === 2 ? 2 : 1;
 
     if (!topic || !startTime) {
       return res.status(400).json({ error: 'topic and startTime are required to create a Zoom meeting.' });
@@ -1312,8 +1341,8 @@ export function registerZoomServerRoutes(
         participant_video: true,
         join_before_host: false,
         mute_upon_entry: true,
-        waiting_room: req.body?.waitingRoom === true,
-        auto_recording: req.body?.autoRecording === 'cloud' ? 'cloud' : 'none'
+        waiting_room: boolishFlag38(req.body?.waitingRoom) === true, // R38
+        auto_recording: isCloudRecording43(req.body?.autoRecording) ? 'cloud' : 'none' // R43 variant
       }
     };
 
@@ -1357,7 +1386,7 @@ export function registerZoomServerRoutes(
         topic: String(m.topic || topic),
         timezone: String(m.timezone || timezone),
         hostEmail: creds.hostEmail || undefined,
-        planWarning40Min: Boolean(creds.isBasicPlan && duration >= 41)
+        planWarning40Min: boolishFlag38(creds.isBasicPlan) === true && duration >= 41
       });
     } catch {
       return res.status(502).json({ error: 'Invalid JSON returned by Zoom API.' });
@@ -1400,7 +1429,7 @@ export function registerZoomServerRoutes(
       rawType === 'live' || rawType === 'upcoming' || rawType === 'upcoming_meetings' || rawType === 'scheduled'
         ? rawType
         : 'scheduled';
-    const parsedSize = Number(req.query?.page_size || 300);
+    const parsedSize = numShape41(req.query?.page_size) ?? 300; // R41
     const pageSize = Number.isFinite(parsedSize) ? Math.max(1, Math.min(300, Math.floor(parsedSize))) : 300;
     const nextPageToken = String(req.query?.next_page_token || '').trim().slice(0, 500);
 
@@ -1423,7 +1452,7 @@ export function registerZoomServerRoutes(
       try {
         const errObj = JSON.parse(apiRes.bodyText);
         msg = errObj.message || msg;
-        if (typeof errObj.code === 'number') zoomCode = errObj.code;
+        zoomCode = numShape41(errObj.code) ?? undefined; // R43 string/Arabic code
       } catch {}
       const outStatus =
         apiRes.status === 401 || apiRes.status === 403 || apiRes.status === 404 || apiRes.status === 429 || apiRes.status === 400
@@ -1455,13 +1484,13 @@ export function registerZoomServerRoutes(
       const meetings = rawMeetings
         .filter((m: any) => m && m.id !== undefined && m.id !== null)
         .map((m: any) => ({
-          id: String(m.id).replace(/[^0-9]/g, '') || String(m.id),
+          id: zoomMeetingId43(m.id) || String(m.id), // R43
           uuid: typeof m.uuid === 'string' ? m.uuid : undefined,
           hostId: typeof m.host_id === 'string' ? m.host_id : undefined,
           topic: typeof m.topic === 'string' ? m.topic : '',
-          type: Number(m.type) || 2,
+          type: numShape41(m.type) || 2, // R41
           startTime: typeof m.start_time === 'string' ? m.start_time : undefined,
-          duration: typeof m.duration === 'number' ? m.duration : undefined,
+          duration: numShape41(m.duration) ?? undefined, // R41
           timezone: typeof m.timezone === 'string' ? m.timezone : undefined,
           createdAt: typeof m.created_at === 'string' ? m.created_at : undefined,
           joinUrl: typeof m.join_url === 'string' ? m.join_url : undefined,
@@ -1476,9 +1505,9 @@ export function registerZoomServerRoutes(
       return res.status(200).json({
         meetings,
         nextPageToken: typeof parsed?.next_page_token === 'string' ? parsed.next_page_token : '',
-        pageCount: typeof parsed?.page_count === 'number' ? parsed.page_count : 1,
-        pageSize: typeof parsed?.page_size === 'number' ? parsed.page_size : pageSize,
-        totalRecords: typeof parsed?.total_records === 'number' ? parsed.total_records : meetings.length,
+        pageCount: numShape41(parsed?.page_count) ?? 1, // R41
+        pageSize: numShape41(parsed?.page_size) ?? pageSize,
+        totalRecords: numShape41(parsed?.total_records) ?? meetings.length,
         hostEmail: creds.hostEmail || null,
         hostScope: 'single_connected_host'
       });
@@ -1497,7 +1526,7 @@ export function registerZoomServerRoutes(
     // Review13 #35: same per-uid limit as sibling meeting routes.
     if (zoomRateLimited(res, authResult.uid, 'meetings-patch')) return;
 
-    const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
+    const meetingId = zoomMeetingId43(req.params?.meetingId); // R43
     if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
@@ -1548,7 +1577,7 @@ export function registerZoomServerRoutes(
     const has = (k: string) => body[k] !== undefined && body[k] !== null && body[k] !== '';
     const topic = String(body.topic || '').trim().slice(0, 200);
     const startTime = String(body.startTime || '').trim();
-    const duration = Math.max(15, Math.min(300, Number(body.duration) || 60));
+    const duration = Math.max(15, Math.min(300, numShape41(body.duration) || 60));
 
     const patchBody: Record<string, any> = { settings: {} };
     if (topic) patchBody.topic = topic;
@@ -1562,8 +1591,8 @@ export function registerZoomServerRoutes(
       patchBody.timezone = patchTz;
     }
     if (has('weeklyDay') || has('repeatInterval')) {
-      const weeklyDay = Math.max(1, Math.min(7, Number(body.weeklyDay) || 2));
-      const repeatInterval = Number(body.repeatInterval) === 2 ? 2 : 1;
+      const weeklyDay = Math.max(1, Math.min(7, numShape41(body.weeklyDay) || 2));
+      const repeatInterval = numShape41(body.repeatInterval) === 2 ? 2 : 1;
       patchBody.type = 8;
       patchBody.recurrence = {
         type: 2,
@@ -1572,15 +1601,15 @@ export function registerZoomServerRoutes(
         end_times: 50
       };
     }
-    if (typeof body.waitingRoom === 'boolean') {
-      patchBody.settings.waiting_room = body.waitingRoom;
+    if (boolishFlag38(body.waitingRoom) !== undefined) { // R38 'true' string
+      patchBody.settings.waiting_room = boolishFlag38(body.waitingRoom);
     }
     // OLD-ZOOM-REC: a pre-existing meeting updated via PATCH must get cloud
     // auto-recording like a newly created one, or its recording never arrives
     // via Grain. Only ever ADD it: when the caller does not ask for 'cloud',
     // leave the setting untouched — never send 'none', which would switch off
     // recording on a meeting that already had it.
-    if (req.body?.autoRecording === 'cloud') {
+    if (isCloudRecording43(req.body?.autoRecording)) { // R43
       patchBody.settings.auto_recording = 'cloud';
     }
     if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
@@ -1621,7 +1650,7 @@ export function registerZoomServerRoutes(
       updated: true,
       zoomMeetingId: meetingId,
       topic: topic || undefined,
-      planWarning40Min: Boolean(creds.isBasicPlan && duration >= 41)
+      planWarning40Min: boolishFlag38(creds.isBasicPlan) === true && duration >= 41
     });
   });
 
@@ -1634,7 +1663,7 @@ export function registerZoomServerRoutes(
     }
     if (zoomRateLimited(res, authResult.uid, 'meetings-get')) return;
 
-    const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
+    const meetingId = zoomMeetingId43(req.params?.meetingId); // R43
     if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
@@ -1691,13 +1720,11 @@ export function registerZoomServerRoutes(
       const rawRecurrence = m.recurrence && typeof m.recurrence === 'object' ? m.recurrence : undefined;
       const recurrence = rawRecurrence
         ? {
-            type: typeof rawRecurrence.type === 'number' ? rawRecurrence.type : undefined,
+            type: numShape41(rawRecurrence.type) ?? undefined, // R43
             repeatInterval:
-              typeof rawRecurrence.repeat_interval === 'number'
-                ? rawRecurrence.repeat_interval
-                : typeof rawRecurrence.repeatInterval === 'number'
-                ? rawRecurrence.repeatInterval
-                : undefined,
+              numShape41(rawRecurrence.repeat_interval)
+              ?? numShape41(rawRecurrence.repeatInterval)
+              ?? undefined, // R43
             weeklyDays:
               rawRecurrence.weekly_days !== undefined && rawRecurrence.weekly_days !== null
                 ? String(rawRecurrence.weekly_days)
@@ -1710,7 +1737,7 @@ export function registerZoomServerRoutes(
         ? m.occurrences.slice(0, 200).map((occ: any) => ({
             occurrenceId: occ?.occurrence_id !== undefined ? String(occ.occurrence_id) : undefined,
             startTime: typeof occ?.start_time === 'string' ? occ.start_time : undefined,
-            duration: typeof occ?.duration === 'number' ? occ.duration : undefined,
+            duration: numShape41(occ?.duration) ?? undefined, // R43
             status: typeof occ?.status === 'string' ? occ.status : undefined
           }))
         : undefined;
@@ -1718,13 +1745,13 @@ export function registerZoomServerRoutes(
         exists: true,
         zoomMeetingId: String(m.id || meetingId),
         uuid: typeof m.uuid === 'string' ? m.uuid : undefined,
-        type: typeof m.type === 'number' ? m.type : undefined,
+        type: numShape41(m.type) ?? undefined, // R43
         topic: String(m.topic || ''),
         joinUrl: String(m.join_url || ''),
         startUrl: typeof m.start_url === 'string' ? m.start_url : undefined,
         meetingPasscode: typeof m.password === 'string' ? m.password : undefined,
         startTime: typeof m.start_time === 'string' ? m.start_time : undefined,
-        duration: typeof m.duration === 'number' ? m.duration : undefined,
+        duration: numShape41(m.duration) ?? undefined, // R43
         timezone: typeof m.timezone === 'string' ? m.timezone : undefined,
         recurrence,
         occurrences,
@@ -1744,7 +1771,7 @@ export function registerZoomServerRoutes(
     }
     if (zoomRateLimited(res, authResult.uid, 'meetings-delete')) return;
 
-    const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
+    const meetingId = zoomMeetingId43(req.params?.meetingId); // R43
     if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
@@ -1792,7 +1819,7 @@ export function registerZoomServerRoutes(
       try {
         const errObj = JSON.parse(apiRes.bodyText);
         msg = errObj.message || msg;
-        if (typeof errObj.code === 'number') zoomCode = errObj.code;
+        zoomCode = numShape41(errObj.code) ?? undefined; // R43 string/Arabic code
       } catch {}
       const outStatus =
         apiRes.status === 401 || apiRes.status === 403 || apiRes.status === 429 || apiRes.status === 400

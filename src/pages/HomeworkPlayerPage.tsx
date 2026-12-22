@@ -103,7 +103,8 @@ import {
   clearFirestoreReadQuotaFlag,
   checkHomeworkAnswerRemotely,
   resolveUrlFallbackSet,
-  resolveFallbackAttemptLimits
+  resolveFallbackAttemptLimits,
+  homeworkFlagValue
 } from '../shared/homeworkStorageSync';
 import { inAppConfirm } from '../shared/inAppDialog';
 import { storage } from '../services/storageService';
@@ -2145,7 +2146,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   const isAttemptLimitReached = useMemo(() => {
     const completedCount = studentCompletedAttempts.length;
     if (completedCount === 0) return false;
-    if (assignment?.allowReplay === false && completedCount >= 1) {
+    if (homeworkFlagValue(assignment?.allowReplay) === false && completedCount >= 1) {
       return true;
     }
     const maxAttempts = typeof assignment?.maxAttempts === 'number' ? assignment.maxAttempts : 0;
@@ -2461,7 +2462,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       );
     }).length;
     const currentMaxAttempts =
-      assignment?.allowReplay === false
+      homeworkFlagValue(assignment?.allowReplay) === false
         ? 1
         : typeof assignment?.maxAttempts === 'number' && assignment.maxAttempts > 0
         ? assignment.maxAttempts
@@ -2540,7 +2541,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     setOpenParticipantId(saved.openParticipantId || '');
     setCurrentAttemptNumber(saved.attemptNumber || 1);
     setStartTime(saved.startTime || new Date().toISOString());
-    setCompletedStudyPhase(Boolean(saved.completedStudyPhase));
+    setCompletedStudyPhase(homeworkFlagValue(saved.completedStudyPhase) === true);
     setResponses(latestResponsesRef.current);
     syncGamificationState(restoredGam);
 
@@ -3622,7 +3623,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                   <div className="space-y-2">
                     <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold text-center">
                       لقد أتممت المحاولات المسموحة لهذا الواجب ({studentCompletedAttempts.length} /{' '}
-                      {assignment?.allowReplay === false ? 1 : assignment?.maxAttempts}).
+                      {homeworkFlagValue(assignment?.allowReplay) === false ? 1 : assignment?.maxAttempts}).
                     </div>
                     {lastCompletedAttempt && (
                       <button
@@ -3700,7 +3701,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 <div className="space-y-2">
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold text-center">
                     لقد أتممت المحاولات المسموحة لهذا الواجب ({studentCompletedAttempts.length} /{' '}
-                    {assignment?.allowReplay === false ? 1 : assignment?.maxAttempts}).
+                    {homeworkFlagValue(assignment?.allowReplay) === false ? 1 : assignment?.maxAttempts}).
                   </div>
                   {lastCompletedAttempt && (
                     <button

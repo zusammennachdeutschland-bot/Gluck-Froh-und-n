@@ -1477,11 +1477,24 @@ export function getCertificateDefaultText(typeKey: CertificateTypeKey, lang: Cer
   // R23 R19: '__proto__'/'constructor' resolved through the prototype
   // chain (truthy, no titles -> crash); a padded/cased stored type or
   // lang missed its config; '__proto__' lang returned an object title.
-  const cleanType = typeof typeKey === 'string' ? typeKey.trim().toLowerCase() : '';
+  // R23 R36: hyphen/space/fullwidth type spellings and locale or
+  // Arabic/German lang names ('ar-EG', 'العربية') fell back to a
+  // German achievement certificate.
+  const cleanType = typeof typeKey === 'string'
+    ? typeKey.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
+        .trim().toLowerCase().replace(/[\s-]+/g, '_')
+    : '';
   const config = Object.prototype.hasOwnProperty.call(CERTIFICATE_TYPES_CONFIG, cleanType)
     ? CERTIFICATE_TYPES_CONFIG[cleanType as CertificateTypeKey]
     : CERTIFICATE_TYPES_CONFIG.achievement;
-  const cleanLang = typeof lang === 'string' ? lang.trim().toLowerCase() : 'de';
+  const rawLang = typeof lang === 'string'
+    ? lang.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
+    : 'de';
+  const cleanLang =
+    /^(ar|arabic|العربية|عربي)([-_]|$)/.test(rawLang) ? 'ar'
+    : /^(en|english|الإنجليزية|انجليزي)([-_]|$)/.test(rawLang) ? 'en'
+    : /^(de|deu|ger|deutsch|german|الألمانية|الماني)([-_]|$)/.test(rawLang) ? 'de'
+    : rawLang;
   const pick = (record: Record<CertificateLanguage, string>): string =>
     Object.prototype.hasOwnProperty.call(record, cleanLang) &&
     typeof record[cleanLang as CertificateLanguage] === 'string'

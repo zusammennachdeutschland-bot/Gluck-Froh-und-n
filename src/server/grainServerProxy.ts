@@ -54,6 +54,17 @@ export function writeFileAtomicSync(filePath: string, data: string): void {
   }
 }
 
+// R38: synced/vault flag spellings ('false'/'لا'/'نعم'/1/fullwidth).
+const boolishFlag38 = (v: unknown): boolean | undefined => {
+  if (typeof v === 'boolean') return v;
+  if (v === 1) return true;
+  if (v === 0) return false;
+  const t = typeof v === 'string'
+    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
+  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
+  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
+  return undefined;
+};
 function isVercelRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
@@ -313,11 +324,17 @@ export async function readBoundedUpstreamText(
   // Round8: NaN/Infinity maxBytes made `total > maxBytes` forever
   // false — the unbounded read this helper exists to prevent.
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) maxBytes = UPSTREAM_BODY_MAX_BYTES;
-  const declared = Number(
-    typeof response?.headers?.get === 'function'
-      ? response.headers.get('content-length')
-      : response?.headers?.['content-length']
-  );
+  // R43: Arabic/fullwidth content-length read NaN, cap bypassed.
+  const declaredRaw = typeof response?.headers?.get === 'function'
+    ? response.headers.get('content-length')
+    : response?.headers?.['content-length'];
+  const declaredText = typeof declaredRaw === 'string'
+    ? declaredRaw.normalize('NFKC').trim()
+      .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+        (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)))
+    : '';
+  const declared = typeof declaredRaw === 'number' ? declaredRaw
+    : /^\d+$/.test(declaredText) ? Number(declaredText) : NaN;
   if (Number.isFinite(declared) && declared > maxBytes) return null;
   const reader = response?.body?.getReader?.();
   if (reader) {
@@ -1014,12 +1031,14 @@ export function sanitizeGrainRecordingFilter(rawFilter: unknown): Record<string,
   const afterDt = normalizeGrainIso8601Timestamp(f.after_datetime);
   if (afterDt) out.after_datetime = afterDt;
 
-  if (f.attendance === 'hosted' || f.attendance === 'attended') {
-    out.attendance = f.attendance;
+  // R43: padded/case/fullwidth enum variants dropped the filter.
+  const enum43 = (v: unknown) => typeof v === 'string'
+    ? v.normalize('NFKC').trim().toLowerCase() : '';
+  if (enum43(f.attendance) === 'hosted' || enum43(f.attendance) === 'attended') {
+    out.attendance = enum43(f.attendance);
   }
-
-  if (f.participant_scope === 'internal' || f.participant_scope === 'external') {
-    out.participant_scope = f.participant_scope;
+  if (enum43(f.participant_scope) === 'internal' || enum43(f.participant_scope) === 'external') {
+    out.participant_scope = enum43(f.participant_scope);
   }
 
   if (typeof f.title_search === 'string' && f.title_search.trim()) {
@@ -1045,7 +1064,7 @@ export function sanitizeGrainRecordingInclude(rawInclude: unknown): Record<strin
   const out: Record<string, any> = {};
 
   for (const key of DOCUMENTED_BOOLEAN_INCLUDE_KEYS) {
-    if (typeof inc[key] === 'boolean' && inc[key] === true) {
+    if (boolishFlag38(inc[key]) === true) { // R38 include 'true' dropped
       out[key] = true;
     }
   }
@@ -1054,22 +1073,24 @@ export function sanitizeGrainRecordingInclude(rawInclude: unknown): Record<strin
   if (inc.ai_template_sections && typeof inc.ai_template_sections === 'object' && !Array.isArray(inc.ai_template_sections)) {
     const ats = inc.ai_template_sections as Record<string, unknown>;
     const cleanAts: Record<string, any> = {};
-    if (ats.format === 'json' || ats.format === 'markdown' || ats.format === 'text') {
-      cleanAts.format = ats.format;
+    const format43 = typeof ats.format === 'string'
+      ? ats.format.normalize('NFKC').trim().toLowerCase() : ''; // R43
+    if (format43 === 'json' || format43 === 'markdown' || format43 === 'text') {
+      cleanAts.format = format43;
     } else {
       cleanAts.format = 'json';
     }
     if (Array.isArray(ats.allowed_sections)) {
-      const sections = ats.allowed_sections
+      const sections = [...new Set(ats.allowed_sections // R43 dedupe padded
         .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-        .slice(0, 20) // #35 bounded count + length
-        .map((s) => s.trim().slice(0, 100));
+        .map((s) => s.normalize('NFKC').trim().slice(0, 100)))]
+        .slice(0, 20); // #35 bounded count + length
       if (sections.length > 0) {
         cleanAts.allowed_sections = sections;
       }
     }
     out.ai_template_sections = cleanAts;
-  } else if (inc.ai_template_sections === true) {
+  } else if (boolishFlag38(inc.ai_template_sections) === true) {
     out.ai_template_sections = { format: 'json' };
   }
 
@@ -1106,7 +1127,8 @@ export function buildWhitelistedGrainTarget(options: {
     };
   }
 
-  const operation = String(options.operation || '').trim() as GrainAllowedOperation;
+  const operation = String(options.operation || '').normalize('NFKC')
+    .trim().toLowerCase() as GrainAllowedOperation; // R43 variant
   if (!ALLOWED_OPERATIONS.has(operation)) {
     return {
       valid: false,

@@ -25,7 +25,7 @@ import {
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
 import { captureWipePreservedBackups, restoreWipePreservedBackups, getSanitizeCorruptKeys } from '../services/dataSanitizer';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize, normalizeRecordedToken } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { GlobalToast } from '../shared/components/GlobalToast';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson } from '../utils/scheduleUtils';
@@ -143,13 +143,13 @@ import { hasArabicText, toEnglishGroupName, englishizeGroupNames, normalizeSearc
 // archive/restore writes set/clear BOTH markers (normalizeArchivedUpdate
 // at the updateStudent/updateGroup choke points, explicit archived
 // true/false at the direct writes) so the two never drift apart again.
-const isArchivedRecord = (x: any): boolean => !!x && (x['status'] === 'archived' || x.archived === true);
+const isArchivedRecord = (x: any): boolean => !!x && (normalizeRecordedToken(x['status']) === 'archived' || x.archived === true || x.archived === 1 || ['true','yes','on','y','1','نعم','ايوه','أيوه'].includes(String(x.archived ?? '').trim().toLowerCase())); // R38 raw archived flag/status
 const normalizeArchivedUpdate = (updates: any, existing: any): any => {
   if (!updates || typeof updates !== 'object') return updates;
-  if (updates.status === 'archived' || (updates.status === undefined && updates.archived === true)) {
+  if (normalizeRecordedToken(updates.status) === 'archived' || (updates.status === undefined && updates.archived === true)) {
     return { ...updates, status: 'archived', archived: true };
   }
-  if (updates.status === 'active' || (updates.status === undefined && updates.archived === false && isArchivedRecord(existing))) {
+  if (normalizeRecordedToken(updates.status) === 'active' || (updates.status === undefined && updates.archived === false && isArchivedRecord(existing))) {
     return { ...updates, status: 'active', archived: false };
   }
   if (updates.status === undefined && updates.archived === false) {
@@ -362,7 +362,9 @@ export const resolveSavePrevLessonContribution = (
  * left untouched, never re-billed.
  */
 export const isAdvanceOrExemptionRecord = (p: any): boolean =>
-  !!p && (p.paymentType === 'advance_payment' || p.paymentType === 'exemption' || p.status === 'exempted');
+  // R38: إعفاء/مقدم/عربون/مجاناً records read as real billings and
+  // minted twin records on report re-save.
+  !!p && (normalizeRecordedToken(p.paymentType) === 'advance_payment' || normalizeRecordedToken(p.paymentType) === 'exemption' || normalizeRecordedToken(p.paymentType) === 'exempted' || normalizeRecordedToken(p.status) === 'exempted' || normalizeRecordedToken(p.status) === 'exemption'); // R39 either field
 
 export const findAlreadyBilledPaymentRecord = (
   payments: Array<PaymentRecord | undefined | null>,
@@ -400,9 +402,9 @@ export const applyAbsentLessonPaymentReversal = (
   const next = payments.map(p => {
     if (!p || p.deleted || p.studentId !== opts.studentId) return p;
     if (!(p.lessonId === opts.lessonId || (p.lessonIds || []).includes(opts.lessonId))) return p;
-    if (p.paymentType === 'exemption' || p.status === 'exempted') return p;
+    if (normalizeRecordedToken(p.paymentType) === 'exemption' || normalizeRecordedToken(p.status) === 'exempted') return p; // R38
     const remainingIds = (p.lessonIds || []).filter(id => id !== opts.lessonId);
-    if (p.paymentType === 'advance_payment') {
+    if (normalizeRecordedToken(p.paymentType) === 'advance_payment') { // R38
       return {
         ...p,
         lessonId: p.lessonId === opts.lessonId ? (remainingIds[0] || undefined) : p.lessonId,
@@ -548,12 +550,21 @@ export const deriveGroupLessonPaymentStatus = (
     const sp = studentPayments[id];
     // S8-99: an exempted entry is settled — it must not keep the group
     // lesson 'partial' forever.
-    return sp?.paymentStatus === 'paid' || sp?.status === 'paid'
-      || sp?.paymentStatus === 'exempted' || sp?.status === 'exempted';
+    // R38: مسددة/خالصة/مجاناً entries kept the group lesson
+    // partial/pending forever.
+    return ['paid', 'exempted'].includes(normalizeRecordedToken(sp?.paymentStatus))
+      || ['paid', 'exempted'].includes(normalizeRecordedToken(sp?.status));
   }).length;
   if (paidCount === groupStudentIds.length) return 'paid';
   if (paidCount > 0) return 'partial';
-  return 'pending';
+  // R39: a partial entry (دفع جزء) with nobody fully paid derived
+  // 'pending', hiding money already collected.
+  const anyPartial = groupStudentIds.some(id => {
+    const sp = studentPayments[id];
+    return normalizeRecordedToken(sp?.paymentStatus) === 'partial'
+      || normalizeRecordedToken(sp?.status) === 'partial';
+  });
+  return anyPartial ? 'partial' : 'pending';
 };
 
 /**
@@ -592,7 +603,7 @@ export const applyCycleExemptionToLesson = (
   const updatedStudentPayments = clearStudentEntry(lesson.studentPayments as any);
   const updatedReportStudentPayments = clearStudentEntry(lesson.report?.studentPayments as any);
   const anyReportEntryStillPaid = updatedReportStudentPayments
-    ? Object.values(updatedReportStudentPayments).some((sp: any) => sp?.paymentStatus === 'paid' || sp?.status === 'paid')
+    ? Object.values(updatedReportStudentPayments).some((sp: any) => normalizeRecordedToken(sp?.paymentStatus) === 'paid' || normalizeRecordedToken(sp?.status) === 'paid') // R38
     : false;
   const reportTotalPaid = updatedReportStudentPayments
     ? Object.values(updatedReportStudentPayments).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0)

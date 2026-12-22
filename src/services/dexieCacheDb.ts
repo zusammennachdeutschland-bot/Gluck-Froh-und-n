@@ -71,8 +71,9 @@ export function dexieCacheAvailable(): boolean {
  * keep the DB enabled.
  */
 function noteDexieError(error: unknown): void {
-  const name = (error as { name?: string } | null)?.name;
-  if (name === 'VersionError' || name === 'InvalidStateError' || name === 'SecurityError') {
+  const name = String((error as { name?: string } | null)?.name ?? '')
+    .normalize('NFKC').replace(/[\u200b-\u200f\ufeff\s_-]/g, '').toLowerCase(); // R45 variants
+  if (name === 'versionerror' || name === 'invalidstateerror' || name === 'securityerror') {
     dbUnavailable = true;
     try {
       db?.close();
@@ -223,10 +224,35 @@ export interface DexieTombstone {
   nonce?: string;
 }
 
+// R41: tombstone stamp shapes (string/Arabic/fullwidth digits, ISO,
+// epoch-s, {seconds}) — typeof-number read a real delete as no
+// tombstone and the deleted cache resurrected. Bool never a stamp.
+const tombstoneStampMs41 = (v: unknown): number => {
+  const fold = (s: string) => s.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
+    (c) => String(c.charCodeAt(0) - (c.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
+  const asNum = (x: unknown): number | null =>
+    typeof x === 'number' && Number.isFinite(x) ? x
+    : typeof x === 'string' && /^\d+(\.\d+)?$/.test(fold(x.trim())) ? Number(fold(x.trim())) : null;
+  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
+    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  const direct = asNum(v);
+  if (direct !== null) return norm(direct);
+  if (typeof v === 'string' && v.trim()) {
+    const ms = Date.parse(fold(v.trim()));
+    return Number.isFinite(ms) ? norm(ms) : 0;
+  }
+  if (v && typeof v === 'object') {
+    const sec = asNum((v as any).seconds) ?? asNum((v as any)._seconds);
+    if (sec !== null && sec > 0) return norm(sec * 1000);
+  }
+  return 0;
+};
+
 async function dexieCacheTombstoneToken(key: string): Promise<string> {
   const tomb = await dexieCacheGet<DexieTombstone>(TOMBSTONE_PREFIX + key);
-  if (!tomb || typeof tomb.deletedAtMs !== 'number' || !Number.isFinite(tomb.deletedAtMs)) return '';
-  return `${tomb.deletedAtMs}:${typeof tomb.nonce === 'string' ? tomb.nonce : ''}`;
+  const tombMs41 = tombstoneStampMs41(tomb?.deletedAtMs); // R41
+  if (!tomb || tombMs41 <= 0) return '';
+  return `${tombMs41}:${typeof tomb.nonce === 'string' ? tomb.nonce : ''}`;
 }
 
 function jsonEquals(a: unknown, b: unknown): boolean {
@@ -354,8 +380,9 @@ export async function dexieCacheTombstoneAtMs(key: string): Promise<number> {
   const tomb = await dexieCacheGet<DexieTombstone>(TOMBSTONE_PREFIX + key);
   // Team27: an Infinity/future tombstone outranked every genuine
   // rewrite forever in migration.
-  return typeof tomb?.deletedAtMs === 'number' && Number.isFinite(tomb.deletedAtMs)
-    ? Math.min(Math.max(0, tomb.deletedAtMs), Date.now() + 5 * 60_000)
+  const tombMs41 = tombstoneStampMs41(tomb?.deletedAtMs); // R41
+  return tombMs41 > 0
+    ? Math.min(tombMs41, Date.now() + 5 * 60_000)
     : 0;
 }
 
@@ -379,8 +406,8 @@ function safeLocalStorage(): Storage | null {
 export function safeLocalStorageWrite(key: string, value: string): boolean {
   try {
     const storage = safeLocalStorage();
-    if (!storage) return false;
-    storage.setItem(key, value);
+    if (!storage || typeof key !== 'string' || !key) return false;
+    storage.setItem(key, typeof value === 'string' ? value : String(value ?? ''));
     return true;
   } catch {
     return false;
@@ -441,7 +468,7 @@ export async function migrateLocalStorageJsonToDexie(
     if (!testStore && existing !== null && existing !== undefined) {
       const database = getDb();
       try {
-        rowUpdatedAtMs = (await database?.cache.get(key))?.updatedAtMs ?? 0;
+        rowUpdatedAtMs = tombstoneStampMs41((await database?.cache.get(key))?.updatedAtMs); // R43 ISO/Arabic row stamp
       } catch {
         rowUpdatedAtMs = 0;
       }

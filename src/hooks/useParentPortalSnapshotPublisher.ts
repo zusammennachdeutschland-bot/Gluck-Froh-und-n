@@ -61,6 +61,8 @@ import {
 } from '../shared/parentPortalService';
 import {
   getFamilyStudentIds,
+  isPortalStudentGoneRecord,
+  isRevokedPortalTokenDoc,
   isValidParentPortalTokenFormat,
   pickReusableParentPortalToken,
   type ParentPortalTokenDoc
@@ -273,7 +275,7 @@ export function useParentPortalSnapshotPublisher(): void {
           // Round-6: legacy archived:true (status left 'active') is
           // archived too — Boody/sibling logic already treated it so,
           // but this sweep published its snapshot and kept the link live.
-          if (student.deleted || student.status === 'archived' || (student as any).archived === true) {
+          if (isPortalStudentGoneRecord(student)) { // R38 variant deleted/archived spellings
             // Review #26 (2026-12-06): an archived student does not exist
             // right now — their portal link must be revoked (the server
             // 404s the token), not left live with frozen data. The archive
@@ -311,7 +313,7 @@ export function useParentPortalSnapshotPublisher(): void {
                   continue;
                 }
                 const live = docs.some(
-                  (d) => d && !d.revoked && getFamilyStudentIds(d).includes(student.id)
+                  (d) => d && !isRevokedPortalTokenDoc(d) && getFamilyStudentIds(d).includes(student.id)
                 );
                 if (!live) {
                   // Review22 P2: no live token does not mean no
@@ -357,7 +359,7 @@ export function useParentPortalSnapshotPublisher(): void {
           // no retry (the entry is gone, retrying cannot heal it).
           if (serverTokens && !serverTokensFailed) {
             const liveDoc = serverTokens.find(
-              (d) => d && !d.revoked && d.token === token && getFamilyStudentIds(d).includes(student.id)
+              (d) => d && !isRevokedPortalTokenDoc(d) && d.token === token && getFamilyStudentIds(d).includes(student.id)
             );
             if (!liveDoc) {
               removeLocalParentPortalToken(student.id);
@@ -427,7 +429,7 @@ export function useParentPortalSnapshotPublisher(): void {
           const currentStudent = (dataRef.current.students || []).find(
             (st) => st?.id === student.id
           );
-          if (!currentStudent || currentStudent.deleted || currentStudent.status === 'archived' || (currentStudent as any).archived === true) {
+          if (!currentStudent || isPortalStudentGoneRecord(currentStudent)) { // R38
             continue;
           }
           const currentLocalToken = getLocalParentPortalToken(student.id);
@@ -448,7 +450,7 @@ export function useParentPortalSnapshotPublisher(): void {
               const freshDocs = await loadServerTokens(true);
               if (!serverTokensFailed) {
                 tokenDead = !freshDocs.some(
-                  (d) => d && !d.revoked && d.token === token && getFamilyStudentIds(d).includes(student.id)
+                  (d) => d && !isRevokedPortalTokenDoc(d) && d.token === token && getFamilyStudentIds(d).includes(student.id)
                 );
               }
             } catch {
