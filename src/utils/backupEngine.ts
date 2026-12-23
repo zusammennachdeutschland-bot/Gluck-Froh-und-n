@@ -11443,6 +11443,26 @@ export async function executeAtomicBackupCommit(
         } else {
           await store.removeItem(entry.key);
         }
+        // Team7 (2026-12-22): a rollback write can be silently
+        // dropped on the full store that just failed the commit —
+        // claiming the key rolled back left half-restored data
+        // behind a "nothing changed" message. Verify like the
+        // commit phase does; an unverified rollback is a rollback
+        // error, never a rolled-back key.
+        if (entry.rollbackPersist && entry.verify && snap.existed) {
+          // Custom persist stores a transformed shape: its own
+          // verify() is the only honest read-back for it.
+          const ok = await entry.verify(snap.value);
+          if (!ok) throw new Error(`rollback readback verification failed for key: ${entry.key}`);
+        } else if (!entry.rollbackPersist && snap.existed && store.verifyDurableReadBackValue) {
+          const ok = await store.verifyDurableReadBackValue(entry.key, snap.value);
+          if (!ok) throw new Error(`rollback readback verification failed for key: ${entry.key}`);
+        } else if (!entry.rollbackPersist && !snap.existed && store.verifyDurableReadBackValue) {
+          const stillThere = await store.getItem(entry.key);
+          if (stillThere !== null && stillThere !== undefined) {
+            throw new Error(`rollback removal verification failed for key: ${entry.key}`);
+          }
+        }
         rolledBackKeys.push(entry.key);
       } catch (rbErr: any) {
         rollbackErrors.push(`${entry.key}: ${rbErr?.message || 'rollback failed'}`);

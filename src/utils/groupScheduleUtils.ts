@@ -2,6 +2,7 @@ import { Group, Student } from '../types';
 import { getDayNumber, getGroupScheduleSlots, isDateMatchingGroupRecurrence } from './scheduleUtils';
 import { isValidTimeString, parseTime, parseHumanNumber } from './timeUtils';
 import { isGoneEntityRow } from './lessonUtils'; // R34 one gone reading
+import { studentBelongsToGroup } from './studentGroups';
 const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
 
 export interface GroupScheduleMatchResult {
@@ -256,7 +257,10 @@ export function getStudentsForGroup(students: Student[] = [], groupId?: string):
   // Review23 round6: null rows crashed; duplicate rows listed twice.
   const seen = new Set<string>();
   return (students || []).filter((s) => {
-    if (!s || trimId34(s.groupId) !== trimId34(groupId) || isGoneEntityRow(s)) return false; // R34 padded/gone
+    // Team2 2026-12-22: extra-group membership is real — a student
+    // whose second group this is belongs on its roster (Lernstudio
+    // board/game counts missed them; only primary was read).
+    if (!s || !studentBelongsToGroup(s, groupId) || isGoneEntityRow(s)) return false; // R34 padded/gone
     const sid = trimId34(s.id);
     if (sid) {
       if (seen.has(sid)) return false; // R34 padded dup listed twice

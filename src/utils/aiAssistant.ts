@@ -20,7 +20,7 @@ export type AssistantAction =
   | { type: 'unarchive_group'; groupId: string; label: string }
   | { type: 'add_todo'; text: string; dueDate?: string; label: string }
   | { type: 'cancel_lesson'; lessonId: string; label: string }
-  | { type: 'add_lesson'; groupId: string; date: string; time: string; durationMinutes?: number; label: string }
+  | { type: 'add_lesson'; groupId: string; date: string; time: string; durationMinutes?: number; price?: number; label: string }
   | { type: 'record_payment'; paymentId: string; amount: number; method: string; label: string }
   | { type: 'reschedule_lesson'; lessonId: string; date: string; time: string; durationMinutes?: number; label: string }
   | { type: 'change_group_time'; groupId: string; weekday: number; time: string; moveFromWeekday?: number; addSlot?: boolean; label: string }
@@ -501,7 +501,7 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('unarchive_group'), ...zGroupRef, label: zLabel }),
   z.object({ type: z.literal('add_todo'), text: zName, dueDate: z.string().max(10).optional(), label: zLabel }),
   z.object({ type: z.literal('cancel_lesson'), lessonId: zId, label: zLabel }),
-  z.object({ type: z.literal('add_lesson'), ...zGroupRef, date: zDate, time: zTime, durationMinutes: z.number().int().min(15).max(240).optional(), label: zLabel }),
+  z.object({ type: z.literal('add_lesson'), ...zGroupRef, date: zDate, time: zTime, durationMinutes: z.number().int().min(15).max(240).optional(), price: zPrice.optional(), label: zLabel }),
   z.object({ type: z.literal('record_payment'), paymentId: zId, amount: zMoney, method: z.enum(['cash', 'vodafone_cash', 'instapay', 'bank_transfer', 'paypal']).optional(), label: zLabel }),
   z.object({ type: z.literal('reschedule_lesson'), lessonId: zId, date: zDate, time: zTime, durationMinutes: z.number().int().min(15).max(240).optional(), label: zLabel }),
   z.object({ type: z.literal('change_group_time'), ...zGroupRef, weekday: zWeekday, time: zTime, moveFromWeekday: zWeekday.optional(), addSlot: z.boolean().optional(), label: zLabel }),
@@ -2678,7 +2678,7 @@ export function buildAssistantPrompt(question: string, snapshot: any, memory: an
 لو طلب تحضير حصة أو تقرير أو رسالة ولي أمر أو متابعة واجب، اكتب المسودة كاملة جاهزة للنسخ في draft من البيانات الحقيقية فقط.
 ${actionSchema}رد JSON فقط: {"reply":"...","draft":null أو {"kind":"lesson_plan|parent_report|parent_message|homework_followup","title":"عنوان قصير","text":"المسودة كاملة"},"actions":[{"type":"${ALL_ACTION_TYPES.join('|')}","label":"وصف التنفيذ بالعربي",...الحقول}],"followUps":["متابعة","متابعة"]}
 actions لحد 3 خطوات مترابطة بالترتيب، أو فاضية لو مفيش تنفيذ.
-حقول الإجراء: navigate{tab,sub اختياري} من ${TABS.map(t=>t+'='+TAB_LABELS_AR[t]).join(',')} والـsub بس من: ${Object.entries(TAB_SUBS).map(([t,subs])=>t+':'+subs.join('/')).join('، ')} — navigate للفتح بس لما يطلب فتح صفحة صراحة، وممنوع تستخدمها بديل عن تنفيذ طلب تعديل/إضافة أبدًا، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، reschedule_lesson{lessonId,date,time} لتغيير حصة واحدة بس، change_group_time{groupId من البيانات,weekday رقم اليوم 0=الأحد لحد 6=السبت,time,moveFromWeekday لو بينقل اليوم نفسه,addSlot:true لو قال زود/ضيف يوم جديد فالأيام القديمة تفضل} لتغيير ميعاد المجموعة الثابت فيتغير في كل حتة (الجدول والحصص الجاية وزوم والتقويم)، add_lesson{groupId من البيانات,date,time}، add_student{name,groupId من البيانات,grade} مثال: ضيف عبدالرحمن مدحت تاسع لمجموعة مالك فوزان => add_student بالاسم والصف والمجموعة، مش navigate، add_group{name,grade,groupType online|offline,days أرقام أيام الأسبوع,time,sessionCount 1 أو 4 أو 8 أو 12,price لو قال السعر بس}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}، forget{text}.
+حقول الإجراء: navigate{tab,sub اختياري} من ${TABS.map(t=>t+'='+TAB_LABELS_AR[t]).join(',')} والـsub بس من: ${Object.entries(TAB_SUBS).map(([t,subs])=>t+':'+subs.join('/')).join('، ')} — navigate للفتح بس لما يطلب فتح صفحة صراحة، وممنوع تستخدمها بديل عن تنفيذ طلب تعديل/إضافة أبدًا، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، reschedule_lesson{lessonId,date,time} لتغيير حصة واحدة بس، change_group_time{groupId من البيانات,weekday رقم اليوم 0=الأحد لحد 6=السبت,time,moveFromWeekday لو بينقل اليوم نفسه,addSlot:true لو قال زود/ضيف يوم جديد فالأيام القديمة تفضل} لتغيير ميعاد المجموعة الثابت فيتغير في كل حتة (الجدول والحصص الجاية وزوم والتقويم)، add_lesson{groupId من البيانات,date,time,price لو قال سعر الحصة دي بس زي «بسعر 100»}، add_student{name,groupId من البيانات,grade} مثال: ضيف عبدالرحمن مدحت تاسع لمجموعة مالك فوزان => add_student بالاسم والصف والمجموعة، مش navigate، add_group{name,grade,groupType online|offline,days أرقام أيام الأسبوع,time,sessionCount 1 أو 4 أو 8 أو 12,price لو قال السعر بس}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}، forget{text}.
 عندك صلاحية كاملة على البرنامج: إضافة وتعديل ونقل وأرشفة وحذف طلاب ومجموعات، إلغاء وحذف وإكمال وتأجيل حصص وتغيير مواعيد، دفع وفلوس ومهام — كل تنفيذ لازم يعدي على تأكيد المعلم، والحذف بالذات وضّح في وصفه إنه حذف.
 حقول زيادة: update_student{studentId,name,grade,notes,scheduleRecurrence weekly|biweekly_a|biweekly_b لو قال الطالب لوحده كل أسبوع/كل أسبوعين,extraGroupIds:[groupIds] لو الطالب في مجموعتين/بيحضر مجموعة تانية كمان — دي المجموعات الإضافية بس والمجموعة الأساسية زي ما هي، و[] لو شاله من المجموعات الإضافية}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,pricePerSession,sessionCount,scheduleRecurrence weekly|biweekly_a|biweekly_b لو قال كل أسبوع/كل أسبوعين,removeWeekday لو قال شيل يوم من المواعيد}، open_student{studentId}، open_group{groupId}، open_modal{modal من add_student,add_group,add_lesson,add_quick_lesson,start_lesson,backup,search,trash,notifications,sync,reorder_nav}، unarchive_student{studentId}، unarchive_group{groupId}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
 إجراءات إضافية: set_appearance{theme light|dark|amoled|tinted,language ar|en|de,accent}، refresh_data لفحص واسترجاع الحصص الناقصة، sync_now للمزامنة، backup_now/export_backup للنسخة الاحتياطية، restore_item{itemType student|group|lesson|payment|set,itemId من trash}، delete_set{setId من sets}، duplicate_group{groupId}، add_certificate{studentId,title}، add_school_note{text}، advance_payment{studentId,amount,lessons}، exempt_lesson{lessonId}، update_payment_plan{studentId,plan per_lesson|4_lessons|8_lessons|12_lessons|custom_bundle,bundleSize,price}، open_lesson{lessonId}، add_finance_account{name}، mark_notifications_read.
@@ -3448,6 +3448,11 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           || parseWeekdayClock(question).time === undefined)))) action = null;
       // Round-14: duration only when Abdo said it («ساعة ونص»);
       // an invented 90 is stripped, the lesson itself is kept.
+      // Team 4 live (2026-12-22): «حصة سريعة بسعر 100» — the said
+      // price rides the lesson (amountDue); an invented price is
+      // stripped, the lesson itself is kept.
+      if (action && action.type === 'add_lesson' && action.price !== undefined
+        && !(Number(action.price) > 0 && priceInContext(question, action.price))) delete action.price;
       if (action && action.type === 'add_lesson' && action.durationMinutes !== undefined
         && parseDurationMinutes(question) !== action.durationMinutes
         && parseClockRange(question)?.durationMinutes !== action.durationMinutes) delete action.durationMinutes; // round-18 range
@@ -4667,8 +4672,8 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           action.notes!==undefined&&`الملاحظات: ${scrubPortalUrls(scrubPhones(String(st.notes||'—'))).slice(0,60)} ← ${scrubPortalUrls(scrubPhones(String(action.notes||'—'))).slice(0,60)}`].filter(Boolean);
           if(bits.length)label+=` — ${bits.join('، ')}`;}
         if(action.type==='update_payment_plan'&&action.price!==undefined)label+=` — السعر ${action.price} جنيه`;
-        if(action.type==='add_lesson'&&gr){const fee=gr.pricePerSession||(gr.price&&gr.sessionCount?Math.round(gr.price/gr.sessionCount):0);
-          label+=fee?` — المستحق ${fee} جنيه`:' — ⚠️ سعر المجموعة مش متسجل، المستحق هيبقى صفر لحد ما يتظبط';}
+        if(action.type==='add_lesson'&&gr){const fee=action.price!==undefined?action.price:(gr.pricePerSession||(gr.price&&gr.sessionCount?Math.round(gr.price/gr.sessionCount):0));
+          label+=action.price!==undefined?` — بسعر ${action.price} جنيه (المستحق للحصة دي)`:fee?` — المستحق ${fee} جنيه`:' — ⚠️ سعر المجموعة مش متسجل، المستحق هيبقى صفر لحد ما يتظبط';}
         if(action.type==='add_student'&&action.parentPhone)label+=` — رقم ولي الأمر بينتهي بـ ${String(action.parentPhone).replace(/\D/g,'').slice(-2)}`;
         // conflict warning (deterministic)
         const cDate=action.date; const cTime=action.time;
@@ -5122,6 +5127,21 @@ export function isSameBoodyRequest(actions:any[], pending:any[]):boolean{
   const want=pending.map((a:any)=>canon(a)).sort();
   return actions.map((a:any)=>canon(a)).sort().every((x,i)=>x===want[i]);
 }
+/** Confirmation-card reply classifier (team 4, 2026-12-22).
+ * Voice transcripts arrive punctuated («نفذ.» / «تمام!») and Abdo
+ * says «يلا نفذها» / «نفذ خلاص» / «ماشي» — the view's anchored
+ * regexes missed all of those, so the reply fell through to the
+ * model pipeline with the card still pending. Trailing punctuation
+ * is stripped first; «weak» (تمام/ايوه/ماشي/أوكي…) NEVER executes
+ * a destructive card, only an explicit نفذ/أكد does. */
+export function classifyBoodyConfirm(text:string):'explicit'|'weak'|'cancel'|null{
+  const t=String(text||'').trim().replace(/^(يا\s+بودي[،,]?\s+)/,'')
+    .replace(/[.!؟?…،,؛:]+$/,'').replace(/\s+/g,' ').trim();
+  if(/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|أكدها|نفذ|نفذها|نفذ الكارت|نفذ يا بودي|يلا نفذ|يالا نفذ|يلا نفذها|يالا نفذها|ماشي نفذ|ماشي نفذها|تمام نفذ|تمام نفذها|تمام كده نفذ|ايوه نفذ|ايوا نفذ|اه نفذ|ايوه اعملها|ايوا اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|خلاص نفذها|نفذ خلاص|أوكي نفذ|اوكي نفذ|اعملها)$/.test(t))return 'explicit';
+  if(/^(ايوه|ايوا|أيوه|أيوا|اه|تمام|تمام كده|ماشي|أوكي|اوكي|طيب|حاضر)$/.test(t))return 'weak';
+  if(/^(لا|لأ|الغاء|إلغاء|كنسل|كنسلها|الغي الكارت|مش عايز|مش عايزها|مش عايز انفذ|مش عايز أنفذ|لا متعملش|متعملش|بلاش|لا بلاش|لأ بلاش|سيبها|سيبه|وقف)$/.test(t.replace(/[،,]\s*/g,' ')))return 'cancel';
+  return null;
+}
 /** Same-message correction: «مش جودي محمود، جودي حسام الدين…» —
  * the LAST named student after the negation is the target, never
  * the negated first one or stale history (audit P0 2026-12-20). */
@@ -5294,6 +5314,130 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
       return {kind:'actions',actions:[],reply:opts
         ?`تقصد أنهي حصة بالظبط؟ اللي باين عندي: ${opts}. قولي اسم الجروب وأنا أجهز كارت التأكيد.`
         :'مفيش حصة جاية متسجلة عندي أمسحها — قولي اسم الجروب واليوم وأنا أراجع.'} as LocalCommandResult;
+    }
+  }
+  // ===== Team 4 real-use corrections (2026-12-22) =====
+  // Plausible Egyptian commands that executed the wrong thing or
+  // fell to the model. Each rebuilds a command the base parser
+  // already handles safely (card + validation unchanged).
+  {
+    const histSt4=(g?:'f'|'m')=>deriveConversationState(history,snapshot,q,g).student;
+    const lastUser4=[...history].reverse().find((h:any)=>h?.role==='user')?.text||'';
+    // 1) Verb correction: «قصدي أجلها مش الغيها» executed the
+    // NEGATED cancel; «قصدي امسحها مش الغيها» carded
+    // delete_STUDENT. The pronoun is the LESSON, never the student.
+    const vc4=t.replace(/[.!؟?…]+$/,'').match(/^(?:لا\s+)?(?:قصدي\s+|اقصد\s+)?(اجلها|اجله|الغيها|الغيه|امسحها|امسحه|احذفها|احذفه|اعفيها|اعفيه)(?:\s+مش\s+(?:اجلها|اجله|الغيها|الغيه|امسحها|امسحه|احذفها|احذفه|اعفيها|اعفيه))?$/);
+    if(vc4&&(/قصدي|اقصد/.test(t)||/\sمش\s/.test(t))){
+      const verb4=vc4[1];
+      const st4=histSt4(/ها$/.test(verb4)?'f':'m');
+      if(!st4)return {kind:'actions',actions:[],reply:'قصدك حصة مين بالظبط؟ قولي اسم الطالب الكامل وأنا أجهز كارت التأكيد.'} as LocalCommandResult;
+      const base4=/^اجل/.test(verb4)?`أجل حصة ${st4.name} الجاية`
+        :/^الغي/.test(verb4)?`الغي حصة ${st4.name} الجاية`
+        :/^اعفي/.test(verb4)?`اعفي ${st4.name} من حصت${st4.gender==='male'?'ه':'ها'} الجاية`
+        :`امسح حصة ${st4.name} الجاية`;
+      const rebuilt4=parseLocalCommand(base4,snapshot,null,history);
+      if(rebuilt4)return rebuilt4;
+    }
+    // 2) Day correction follow-up: «قصدي بكرة مش النهاردة» /
+    // «مش النهاردة، بكرة الساعة 10» fell to the model (the time
+    // correction already worked). Rebuild the last lesson command
+    // with the corrected day; the negated day never survives.
+    {
+      const day4=t.replace(/[.!؟?…]+$/,'').match(/^(?:لا\s+)?(?:قصدي\s+|اقصد\s+)?(بعد بكره|بكره|النهارده)(?:\s+مش\s+(?:بعد بكره|بكره|النهارده))?$/)
+        ||t.match(/^مش\s+(?:بعد بكره|بكره|النهارده)[،,]?\s+(بعد بكره|بكره|النهارده)(\s+.*)?$/);
+      const lu4=norm(String(lastUser4));
+      if(day4&&lastUser4&&/حصه/.test(lu4)&&/(اعمل|ضيف|سجل|زود|سريعه|الغي|امسح|اجل)/.test(lu4)){
+        const dayAr4={'بكره':'بكرة','بعد بكره':'بعد بكرة','النهارده':'النهاردة'}[day4[1]]||day4[1];
+        const tail4=(day4[2]||'').trim();
+        const stripped4=String(lastUser4).replace(/\s*(بعد\s+بكرة|بكرة|بكره|النهاردة|النهارده)(?=\s|$)/g,'').trim();
+        const rebuilt4=parseLocalCommand(`${stripped4} ${dayAr4}${tail4?' '+tail4:''}`,snapshot,null,history);
+        if(rebuilt4)return rebuilt4;
+      }
+    }
+    // 3) «أخر حصة X نص ساعة» (delay) was read as «آخر حصة» (LAST
+    // lesson) and moved next week's lesson. أخرها pronoun too.
+    {
+      const delay4=t.match(/^اخر\s+(حصه\s+.+?)\s+(نص ساعه|ساعه|ربع ساعه|تلت ساعه|لبكره|لبعد بكره)$/);
+      const delayP4=t.match(/^اخر(ها|ه)\s+(نص ساعه|ساعه|ربع ساعه|تلت ساعه|لبكره|لبعد بكره)$/);
+      if(delay4){
+        const rebuilt4=parseLocalCommand(`اجل ${delay4[1]} ${delay4[2]}`,snapshot,null,history);
+        if(rebuilt4)return rebuilt4;
+      }else if(delayP4){
+        const st4=histSt4(delayP4[1]==='ها'?'f':'m');
+        if(st4){
+          const rebuilt4=parseLocalCommand(`اجل حصه ${st4.name} ${delayP4[2]}`,snapshot,null,history);
+          if(rebuilt4)return rebuilt4;
+        }
+      }
+    }
+    // 4) «غير معاد/انقل حصة X ليوم الاتنين 9 ونص» carded
+    // change_group_time: the standing weekly time moved and the
+    // named day was dropped. Singular حصة + a day/clock is ONE
+    // lesson (reschedule); مجموعة/مواعيد/كل أسبوع stays standing.
+    {
+      const gm4=t.match(/^(?:غير معاد|انقل|حرك)\s+حصه\s+(.+)$/);
+      if(gm4&&!/(مجموعه|مواعيد|الثابت|كل اسبوع|علي طول|دايما|دائما)/.test(t)
+        &&/(ليوم|لليوم|الساعه|بكره|النهارده|بعد بكره)/.test(t)){
+        const rebuilt4=parseLocalCommand(`اجل حصه ${gm4[1]}`,snapshot,null,history);
+        if(rebuilt4)return rebuilt4;
+      }
+    }
+    // 5) «دفع باقي الفلوس» completed nothing («دفع الباقي» works).
+    if(/دفع[ت]?\s+(باقي الفلوس|باقي المبلغ|بقيه الفلوس|باقي الحساب|باقي المستحق)/.test(t)){
+      const rebuilt4=parseLocalCommand(
+        q.replace(/باقي الفلوس|باقي المبلغ|بقية الفلوس|باقي الحساب|باقي المستحق/,'الباقي'),
+        snapshot,null,history);
+      if(rebuilt4?.kind==='actions'&&rebuilt4.actions.length)return rebuilt4;
+    }
+    // 6) Negation-with-alternative payment: «متسجلش دفعة لعمر،
+    // سجلها لمالك 100 جنيه» refused honestly instead of carding
+    // the alternative. Only the alternative ever executes.
+    {
+      const negPay4=t.match(/^(?:لا\s+)?متسجلش\s+(?:دفعه|الدفعه)\s+ل.+?[،,]\s*سجلها\s+ل(.+)$/);
+      if(negPay4){
+        const rebuilt4=parseLocalCommand(`سجل دفعه ل${negPay4[1]}`,snapshot,null,history);
+        if(rebuilt4)return rebuilt4;
+      }
+    }
+    // 8) Live Team A (2026-12-22): «ضيف له حصة سريعة بكره 9:30
+    // بسعر 100» returned null and the model misread it as adding
+    // a student to a group. The «بسعر N» tail killed the whole
+    // add-lesson parse (named or pronoun); «بـ100 جنيه» parsed
+    // but silently dropped the price. Strip the price, reparse,
+    // attach it to the lesson card (executor amountDue).
+    {
+      const price4=arabicDigits(t).match(/(?:^|\s)(?:بسعر|سعرها|سعره|ب)\s*(\d+(?:\.\d+)?)\s*(?:جنيه)?(?=\s|$)/);
+      if(price4&&/حصه/.test(t)&&/(اعمل|ضيف|سجل|زود|سريعه)/.test(t)){
+        const stripped4=arabicDigits(t).replace(price4[0],' ').replace(/\s+/g,' ').trim();
+        const rebuilt4=parseLocalCommand(stripped4,snapshot,null,history);
+        if(rebuilt4?.kind==='actions'&&rebuilt4.actions.length){
+          const priceNum4=Number(price4[1]);
+          for(const a4 of rebuilt4.actions as any[])
+            if(a4.type==='add_lesson'&&priceNum4>0){a4.price=priceNum4;
+              if(!/بسعر/.test(a4.label||''))a4.label=`${a4.label||'إضافة حصة'} — بسعر ${priceNum4} جنيه`;}
+          return rebuilt4;
+        }
+        if(rebuilt4)return rebuilt4;
+      }
+    }
+    // 7) «خلصت حصة X» for a lesson that has not started fell to
+    // the model (false-success risk). Refuse locally, like the
+    // absence guard; a started lesson falls through to the card.
+    {
+      const comp4=t.match(/^خلصت\s+حصه\s+.+$/)||t.match(/^حصه\s+.+\s+خلصت$/)
+        ||t.match(/^خلصت\s+(حصتها|حصته)$/);
+      if(comp4){
+        const pron4=/حصتها/.test(t)?'f' as const:/حصته/.test(t)?'m' as const:undefined;
+        const st4=resolveStudentMention(q,snapshot).student||histSt4(pron4);
+        if(st4){
+          const next4=[...(snapshot.upcomingLessons||[])]
+            .filter((l:any)=>!['completed','cancelled'].includes(l.status)
+              &&(l.group===st4.group||l.studentId===st4.id))
+            .sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+          if(next4&&!lessonStarted33(next4,snapshot))
+            return {kind:'actions',actions:[],reply:`حصة ${st4.name} ${next4.date} الساعة ${next4.time} لسه ما بدأتش، فمش هعلمها كمكتملة من دلوقتي.`} as LocalCommandResult;
+        }
+      }
     }
   }
   // ===== Round-36: question+command, declarative past, payment
@@ -18038,7 +18182,9 @@ export function collectLiveProgramData(d: any = {}, now = new Date()): LiveProgr
       stale: weatherIsStale(w, now.getTime()),
     };
     const opts = { cityId: settings.cityId, asrMethod: settings.asrMethod };
-    const next = getNextPrayer(now, opts);
+    // Sunrise is a marker, not a prayer: after Fajr Boody used to
+    // report «الصلاة الجاية الشروق» from this live data.
+    const next = getNextPrayer(now, { ...opts, includeSunrise: false });
     prayer = {
       nextLabelAr: next.labelAr, nextTime: formatPrayerTime24(next.time),
       minutesUntil: next.minutesUntil, isTomorrow: next.isTomorrow,
@@ -18150,6 +18296,72 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
     const lastH=history[history.length-1] as any;
     if(lastH?.role==='user'&&norm(String(lastH.text||'').trim())===t)
       history=history.slice(0,-1);
+  }
+  // Team 4 (2026-12-22): «فاضل كام حصة النهاردة؟» answered the
+  // day TOTAL (incl. already-started/completed), and «مين حصته
+  // النهاردة؟» fell to the model. Answer from today's real +
+  // projected lessons (upcomingLessons carries both), naming what
+  // already started so the count is never misleading.
+  {
+    // Live Team A (2026-12-22): with a student in history,
+    // «حصص النهاردة إيه؟» answered THAT student's next lesson
+    // (29/12) and «مين دفع؟» answered only for her («مفيش مستحق»)
+    // while Finance showed 100 due. General questions with no
+    // student named in the question itself never inherit the
+    // history student — answer the whole day / whole ledger here,
+    // before the named-student block below.
+    if(!resolveStudentMention(question,s).student){
+      const dayQ4=t.match(/^(?:حصص|ايه حصص|عندي كام حصه|كام حصه عندي|عندي ايه|جدول)\s*(النهارده|اليوم|بكره)?\s*(ايه)?\s*[؟?]?$/)
+        ||t.match(/^(?:حصص|جدول)\s+(النهارده|اليوم|بكره)\s*[؟?]?$/);
+      if(dayQ4&&(dayQ4[1]||/حصص/.test(t))){
+        const isTom4=dayQ4[1]==='بكره';
+        const date4=isTom4?s.tomorrow:s.today;
+        const list4=[...(s.upcomingLessons||[]),...(s.recentLessons||[])]
+          .filter((l:any,idx:number,arr:any[])=>l.date===date4&&l.status!=='cancelled'
+            &&arr.findIndex((x:any)=>x.id===l.id)===idx)
+          .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)));
+        const wd4=isTom4?s.tomorrowWeekday:s.todayWeekday;
+        if(!list4.length)return `${isTom4?'بكرة':'النهاردة'} ${wd4} ${date4} مفيش حصص متسجلة.`;
+        return `${isTom4?'بكرة':'النهاردة'} ${wd4} ${date4} عندك ${list4.length} حصة: ${list4.map((l:any)=>`${l.group} ${l.time}${l.status==='completed'?' (خلصت)':''}`).join('، ')}.`;
+      }
+      if(/^(مين|من)\s+(اللي\s+)?دفع(\s+ومين\s+(اللي\s+)?مدفعش)?\s*[؟?]?$/.test(t)
+        ||/^حد\s+دفع\s*[؟?]?$/.test(t)){
+        const sums4=new Map<string,number>();
+        for(const p4 of (s.paymentRecords||[]))
+          if(p4.student&&Number(p4.paid)>0)
+            sums4.set(p4.student,(sums4.get(p4.student)||0)+Number(p4.paid));
+        const paidList4=[...sums4.entries()].sort((a,b)=>b[1]-a[1])
+          .slice(0,6).map(([name,total])=>`${name} ${total} جنيه`).join('، ');
+        const owing4=(s.dueCyclesDetail||[]).length
+          ?[...s.dueCyclesDetail].sort((a:any,b:any)=>(b.amountDue||0)-(a.amountDue||0))
+            .slice(0,6).map((x:any)=>`${x.student} ${x.amountDue} جنيه`).join('، ')
+          :[...(s.duePayments||[])].sort((a:any,b:any)=>(b.remaining||0)-(a.remaining||0))
+            .slice(0,6).map((x:any)=>`${x.student} ${x.remaining} جنيه`).join('، ');
+        if(!paidList4&&!owing4)return 'مفيش دفع ولا مستحق مسجل باين عندي دلوقتي.';
+        return `${paidList4?`اللي دفعوا حسب التسجيل: ${paidList4}.`:'مفيش دفع مسجل باين عندي دلوقتي.'}${owing4?` ولسه عليهم مستحق: ${owing4}.`:' ومفيش مستحق باين على حد.'}`;
+      }
+    }
+    const seen4=new Set<string>();
+    const todayAll4=[...(s.upcomingLessons||[]),...(s.recentLessons||[])]
+      .filter((l:any)=>l.date===s.today&&l.status!=='cancelled'&&!seen4.has(l.id)&&seen4.add(l.id))
+      .sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time)));
+    const today4=todayAll4.filter((l:any)=>l.status!=='completed');
+    const nowT4=String(s.now||'').slice(11,16);
+    if(/^(فاضل|باقي|متبقي|لسه فاضل)\s+كام\s+حصه\s+(النهارده|اليوم)/.test(t)
+      ||/^كام\s+حصه\s+فاضله?\s+(النهارده|اليوم)/.test(t)){
+      const left4=today4.filter((l:any)=>!nowT4||l.time>nowT4);
+      const started4=today4.filter((l:any)=>nowT4&&l.time<=nowT4);
+      if(!left4.length)
+        return started4.length
+          ? `مفيش حصص فاضلة النهاردة بعد دلوقتي — اللي بدأت ولسه مش متعلمة كمكتملة: ${started4.map((l:any)=>`${l.group} ${l.time}`).join('، ')}.`
+          : 'مفيش حصص فاضلة النهاردة.';
+      return `فاضل ${left4.length} حصة النهاردة: ${left4.map((l:any)=>`${l.group} ${l.time}`).join('، ')}.${started4.length?` (${started4.map((l:any)=>`${l.group} ${l.time}`).join('، ')} بدأت ولسه مش متعلمة كمكتملة.)`:''}`;
+    }
+    if(/^مين\s+(حصته|حصتها|عنده حصه|عندها حصه)\s+(النهارده|اليوم)/.test(t)
+      ||/^مين\s+اللي\s+عنده\s+حصه\s+(النهارده|اليوم)/.test(t)){
+      if(!todayAll4.length)return 'مفيش حصص النهاردة حسب الجدول والحصص المتسجلة.';
+      return `حصص النهاردة: ${todayAll4.map((l:any)=>`${l.group} ${l.time}${l.status==='completed'?' (خلصت)':nowT4&&l.time<=nowT4?' (بدأت)':''}`).join('، ')}.`;
+    }
   }
   // ---- Named-student answers from data, never navigation ----
   // Screenshot 2026-12-20: «مظهرتش ليه في الكالندر» / «في جودي محمود

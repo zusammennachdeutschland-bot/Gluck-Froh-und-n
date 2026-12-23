@@ -116,7 +116,7 @@ export function isLessonCompatibleWithGroupSchedule(
  * - Deduplicates by `${groupId}_${isoDate}_${normalizeTime(time)}` using pickAuthoritativeLesson.
  * - Skips deleted lessons and (by default) cancelled lessons.
  */
-export function getLessonsForDate(
+function getLessonsForDateRaw(
   dateInput: string,
   allLessons: Lesson[],
   groups: Group[],
@@ -284,6 +284,48 @@ export function getLessonsForDate(
     const tB = normalizeTime(b.time) || b.time || '00:00';
     return tA.localeCompare(tB) || String(a.id || '').localeCompare(String(b.id || ''));
   });
+}
+
+
+// Hang hunt 2026-12-22: several home widgets resolve the SAME day
+// from the full lesson history on every data change (today x3,
+// tomorrow, reminders), each re-normalizing every stored row.
+// Share one result per input-array identity + options that affect
+// the result; a copy is returned so callers cannot pollute it.
+const lessonsForDateCache = new WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, Map<string, Lesson[]>>>>>>();
+const EMPTY_DAY_INPUT: any[] = [];
+export function getLessonsForDate(
+  dateInput: string,
+  allLessons: Lesson[],
+  groups: Group[],
+  groupWeeklySessions?: GroupWeeklySession[],
+  options?: GetLessonsForDateOptions
+): Lesson[] {
+  if (!Array.isArray(allLessons) || !Array.isArray(groups)) {
+    return getLessonsForDateRaw(dateInput, allLessons, groups, groupWeeklySessions, options);
+  }
+  const sessionsKey = Array.isArray(groupWeeklySessions) ? groupWeeklySessions : EMPTY_DAY_INPUT;
+  const studentsKey = Array.isArray(options?.students) ? options.students : EMPTY_DAY_INPUT;
+  const dismissedKey = Array.isArray(options?.dismissedLessonIds) ? options.dismissedLessonIds : EMPTY_DAY_INPUT;
+  const key = [dateInput, flagTrue(options?.includeCancelled) ? '1' : '0',
+    options?.defaultZoomLink || '', allLessons.length, groups.length,
+    sessionsKey.length, studentsKey.length, dismissedKey.length].join('\u0000');
+  let byGroups = lessonsForDateCache.get(allLessons);
+  if (!byGroups) { byGroups = new WeakMap(); lessonsForDateCache.set(allLessons, byGroups); }
+  let bySessions = byGroups.get(groups);
+  if (!bySessions) { bySessions = new WeakMap(); byGroups.set(groups, bySessions); }
+  let byStudents = bySessions.get(sessionsKey);
+  if (!byStudents) { byStudents = new WeakMap(); bySessions.set(sessionsKey, byStudents); }
+  let byDismissed = byStudents.get(studentsKey);
+  if (!byDismissed) { byDismissed = new WeakMap(); byStudents.set(studentsKey, byDismissed); }
+  let byKey = byDismissed.get(dismissedKey);
+  if (!byKey) { byKey = new Map(); byDismissed.set(dismissedKey, byKey); }
+  const hit = byKey.get(key);
+  if (hit) return [...hit];
+  const result = getLessonsForDateRaw(dateInput, allLessons, groups, groupWeeklySessions, options);
+  if (byKey.size >= 32) byKey.clear();
+  byKey.set(key, result);
+  return [...result];
 }
 
 /**

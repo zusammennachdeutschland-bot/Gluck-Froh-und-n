@@ -194,6 +194,8 @@ export const BOODY_MODAL_COVERAGE: readonly BoodyFeatureCoverage[] = [
 export const BOODY_FEATURE_FILE_COVERAGE: Readonly<Record<string, BoodyFileCoverage>> = {
   // Student in two groups (2026-12-22): Boody sets extraGroupIds via
   // update_student (same action as the edit-modal multi-select).
+  'src/services/sync/revisionCounterCoalescer.ts': { labelAr: 'تجميع عدّاد مراجعة المزامنة', actions: ['sync_now', 'app_command'], access: 'execute' },
+  'src/services/sync/trashCount.ts': { labelAr: 'عدّ المحذوفات الموحد', actions: ['open_modal', 'restore_item'], access: 'execute' },
   'src/utils/studentGroups.ts': { labelAr: 'طالب في مجموعتين (مجموعات إضافية)', actions: ['update_student', 'move_student'], access: 'execute' },
   'src/services/integrationSyncState.ts': { labelAr: 'مزامنة حالة تكاملات جوجل وزوم وGrain', actions: ['app_command', 'sync_now'], access: 'execute' },
   'src/utils/boodyParity.ts': { labelAr: 'أفعال بودي الشاملة app_command', actions: ['app_command'], access: 'execute' },

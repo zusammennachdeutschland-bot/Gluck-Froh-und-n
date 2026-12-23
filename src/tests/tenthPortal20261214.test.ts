@@ -120,12 +120,15 @@ async function run() {
 
   // ---- Source pins: management create/regenerate publish + search label ----
   const mgmt = src('../pages/ParentPortalManagementPage.tsx');
-  // Integrator: create/regenerate now also pass the student's
-  // status/deleted so an archived/deleted student cannot get a link.
-  assert.ok(mgmt.includes('const token = await createFor(studentId, currentStudent(studentId)?.status, currentStudent(studentId)?.deleted, (currentStudent(studentId) as any)?.archived === true);') &&
-    mgmt.includes('await publishNow(studentId, token)'),
+  // Integrator: create/regenerate pass status + isDeletedRecord /
+  // isArchivedRecord (covers deleted/archived variants, stronger than
+  // raw .deleted / .archived===true) so a gone student cannot get a
+  // link, and publish immediately (ok checked, republish on failure).
+  assert.ok(mgmt.includes('const token = await createFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));') &&
+    mgmt.includes('const { ok } = await publishNow(studentId, token);'),
     'creating a link publishes the snapshot immediately');
-  assert.ok(mgmt.includes('const token = await regenerateFor(studentId, currentStudent(studentId)?.status, currentStudent(studentId)?.deleted, (currentStudent(studentId) as any)?.archived === true);'),
+  assert.ok(mgmt.includes('const token = await regenerateFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));') &&
+    mgmt.includes('const { ok } = await publishNow(studentId, token);'),
     'regenerate re-stamps via publish');
   assert.ok(mgmt.includes('aria-label={t(\'search\')'), 'search input has a label, not placeholder-only');
 

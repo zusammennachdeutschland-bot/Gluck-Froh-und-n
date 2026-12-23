@@ -3,6 +3,7 @@ import { formatLocalDate, normalizeDateToISO, parseLocalDate, parseHumanNumber }
 import { isPendingStatus, normalizeTime, isGoneLessonRow, isGoneEntityRow, recordedStamp } from './lessonUtils';
 import { getProjectedLessonsForRange, isStudentMatchingLessonWeek, isPhantomLesson } from './scheduleUtils';
 import { getLessonsForDate, isLessonCompatibleWithGroupSchedule } from './dailyLessonUtils';
+import { studentBelongsToGroup } from './studentGroups'; // Team2 two-groups roster
 
 export interface DateRangeResult {
   startDateStr: string;
@@ -385,7 +386,7 @@ export const countUniqueStudentsForLessons = (
     if (lesson.groupId && trimId34(lesson.groupId) !== 'quick_group') {
       const targetGroup = groupsById.get(trimId34(lesson.groupId));
       const groupId = targetGroup ? trimId34(targetGroup.id) : trimId34(lesson.groupId);
-      const groupStudents = activeStudents.filter(s => trimId34(s.groupId) === groupId); // R34 padded
+      const groupStudents = activeStudents.filter(s => studentBelongsToGroup(s, groupId)); // Team2 extra-group members attend too
       groupStudents.forEach(s => {
         if (!lesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date)) {
           uniqueStudentKeys.add(`id:${trimId34(s.id)}`); // R34
