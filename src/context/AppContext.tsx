@@ -15512,18 +15512,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [lessons, groups, students, payments, financeTransactions, updateFullLessonsStorage]);
 
   // Automated Daily Maintenance: Rolling 14-day future window & settled historical cleanup (>30 days)
+  // Hang hunt 2026-12-23 (2:44 am countdown frozen ~10 s): this
+  // fired 5 s after the first open of a new day, synchronously
+  // analyzing the FULL lesson history on the main thread while
+  // Abdo watched the prayer countdown. It is daily housekeeping,
+  // never urgent: defer to idle (60 s cap so a busy session still
+  // gets it, a short session retries next open — the date gate
+  // only advances on a completed run). The in-memory attempted
+  // gate also stops the retry storm when the localStorage date
+  // gate cannot be written (full storage) or invariance fails:
+  // before, every lessons-identity change re-armed the analysis.
+  const dailyCleanupAttemptedDateRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isInitializedRef.current || !lessons || lessons.length === 0) return;
     const todayStr = formatLocalDateStr(new Date());
+    if (dailyCleanupAttemptedDateRef.current === todayStr) return;
     // Team24: bare getItem — blocked localStorage threw in this
     // effect on every lessons change and daily cleanup never ran.
     let lastCleanDate: string | null = null;
     try { lastCleanDate = localStorage.getItem(LAST_CLEANUP_DATE_KEY); } catch { lastCleanDate = null; }
     if (lastCleanDate !== todayStr) {
-      const timer = setTimeout(() => {
+      let cancelled = false;
+      const run = () => {
+        if (cancelled) return;
+        dailyCleanupAttemptedDateRef.current = todayStr;
         executeSmartLessonCleanup(false).catch(err => console.warn('Daily auto-cleanup error:', err));
-      }, 5000);
-      return () => clearTimeout(timer);
+      };
+      const ric = typeof window !== 'undefined'
+        ? (window as any).requestIdleCallback as
+          | ((cb: () => void, opts?: { timeout: number }) => number) | undefined
+        : undefined;
+      let idleId: number | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (typeof ric === 'function') idleId = ric(run, { timeout: 60000 });
+      else timer = setTimeout(run, 30000);
+      return () => {
+        cancelled = true;
+        if (idleId !== undefined && typeof window !== 'undefined') {
+          (window as any).cancelIdleCallback?.(idleId);
+        }
+        if (timer !== undefined) clearTimeout(timer);
+      };
     }
   }, [isInitializedRef.current, lessons?.length, executeSmartLessonCleanup]);
 

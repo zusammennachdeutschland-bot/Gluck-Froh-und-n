@@ -7774,7 +7774,11 @@ export const doesLessonMatchScope = (
   const targetGroupName = String(options?.group?.name || targetLesson.groupName || '').trim().toLowerCase();
   const targetStudentId = trimId(targetLesson.studentId) || trimId(options?.student?.id);
   const rawTargetStudentName = targetLesson.studentName || (targetLesson as any).quickStudentName || options?.student?.name;
-  const targetStudentName = rawTargetStudentName ? normalizeName(rawTargetStudentName) : '';
+  // Hang hunt 2026-12-23: normalizeName ran per candidate even
+  // when a target group decides the match on ids alone (scope
+  // builds filter the full history per group). Only the groupless
+  // name scope below reads it — compute it there.
+  let targetStudentName: string | undefined;
 
   if (targetGroupId) {
     if (trimId(candidate.groupId) === targetGroupId) return true;
@@ -7803,6 +7807,9 @@ export const doesLessonMatchScope = (
     }
   }
 
+  if (targetStudentName === undefined) {
+    targetStudentName = rawTargetStudentName ? normalizeName(rawTargetStudentName) : '';
+  }
   if (targetStudentName && !trimId(candidate.groupId)) {
     const cName = normalizeName(candidate.studentName || (candidate as any).quickStudentName);
     if (cName && (cName === targetStudentName || cName.includes(targetStudentName) || targetStudentName.includes(cName))) {
@@ -9098,9 +9105,17 @@ const normalizeTimeSlow = (t: string): string => {
   return '';
 };
 
+// Hang hunt 2026-12-23: pure, called per candidate in scope
+// filters — cache by raw string (bounded, cleared whole).
+const normalizeNameCache = new Map<string, string>();
 export const normalizeName = (name?: string): string => {
   if (!name) return '';
-  return name.trim().toLowerCase().replace(/[_–—\-]+/g, ' ').replace(/\s+/g, ' ');
+  const hit = normalizeNameCache.get(name);
+  if (hit !== undefined) return hit;
+  const out = name.trim().toLowerCase().replace(/[_–—\-]+/g, ' ').replace(/\s+/g, ' ');
+  if (normalizeNameCache.size >= 2048) normalizeNameCache.clear();
+  normalizeNameCache.set(name, out);
+  return out;
 };
 
 /**
