@@ -28,7 +28,7 @@ const applyReplacements = (
  * DD-MM-YYYY and Arabic-Indic labels ("٠١.١٢.٢٠٢٦") that round3
  * taught the overdue/signature surfaces — a paid cycle re-billed in
  * full and un-pay left the lesson paid. Returns ISO or ''. */
-export const extractLessonLabelIsoDate = (label: unknown): string => {
+const extractLessonLabelIsoDateRaw = (label: unknown): string => {
   // R50: backslash/semicolon/colon/spaced numeric labels
   // ('حصة 21\\12\\2026', 'حصة 21 / 12 / 2026') extracted nothing.
   const cleaned50 = applyReplacements(normalizeDigits(String(label || '').replace(/[\u2013\u2014]/g, '-')), [
@@ -316,6 +316,31 @@ export const extractLessonLabelIsoDate = (label: unknown): string => {
   // extracted nothing — normalizeDateToISO validates the capture.
   const alt46 = cleaned50.match(/(\d{8}|\d{4}[|,]\d{1,2}[|,]\d{1,2}|\d{1,2}[|,]\d{1,2}[|,]\d{2,4}|\d{4}[_ ]\d{1,2}[_ ]\d{1,2}|\d{1,2}[_ ]\d{1,2}[_ ]\d{2,4}|\d{1,2}[/.\s-]+(?:xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)[/.\s-]+\d{2,4}|(?:xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)[/.\s-]+\d{1,2}[/.\s-]+\d{2,4}|\d{4}[/.\s-]+(?:xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)[/.\s-]+\d{1,2}|\d{1,2}\s+من\s+\S+\s+\d{2,4})/i);
   return alt46 ? normalizeDateToISO(alt46[1]) : '';
+};
+
+
+// Hang regression 2026-12-22: the raw extractor runs ~250us of
+// synthetic-round regex chains per call (desktop; several x on the
+// phone WebView) and due-cycle computation calls it per payment
+// lesson-date label, per student surface, on every array-identity
+// change during startup hydration. Labels repeat (same lesson dates
+// across students/records), and the function is pure, so memoize
+// primitive inputs in a bounded cache. Objects bypass (identity /
+// custom toString could collide); cache clears wholesale at the cap
+// instead of growing with imported junk labels.
+const extractLessonLabelIsoDateCache = new Map<string, string>();
+export const extractLessonLabelIsoDate = (label: unknown): string => {
+  const kind = typeof label;
+  if (kind !== 'string' && kind !== 'number' && kind !== 'boolean' && label !== null && label !== undefined) {
+    return extractLessonLabelIsoDateRaw(label);
+  }
+  const key = kind + ':' + String(label);
+  const hit = extractLessonLabelIsoDateCache.get(key);
+  if (hit !== undefined) return hit;
+  const value = extractLessonLabelIsoDateRaw(label);
+  if (extractLessonLabelIsoDateCache.size >= 4096) extractLessonLabelIsoDateCache.clear();
+  extractLessonLabelIsoDateCache.set(key, value);
+  return value;
 };
 
 // Round11: a recorded price/fee stored as a string ("400", legacy
@@ -9187,6 +9212,28 @@ export const selectDueCycleForQuickPay = (
   return pool.find(c => String(c.status || '').trim().toLowerCase() === 'due') || pool[0];
 };
 
+// Hang hunt 2026-12-22: entry normalization + active filtering ran
+// over the FULL collections on every raw call. The portal publish
+// pass calls this once per student (71x) with the SAME
+// groups/lessons/payments array identities, so it re-normalized
+// thousands of rows 71 times — and the fresh activeLessons array
+// each time also defeated resolveLessonCycleNumber's scope cache.
+// Cache the prepared collections by input identity (+length, the
+// same mutation guard as the wrapper cache below); the derivation
+// never mutates these rows. Students are not cached (callers pass
+// a fresh [student] array per call).
+const duePreparedCache = new WeakMap<object, Map<string, { len: number; value: any }>>();
+const duePrepared = <T,>(kind: string, input: unknown, compute: () => T): T => {
+  if (!Array.isArray(input)) return compute();
+  let byKind = duePreparedCache.get(input);
+  if (!byKind) { byKind = new Map(); duePreparedCache.set(input, byKind); }
+  const hit = byKind.get(kind);
+  if (hit && hit.len === input.length) return hit.value as T;
+  const value = compute();
+  byKind.set(kind, { len: input.length, value });
+  return value;
+};
+
 const calculateDuePaymentCyclesRaw = (
   students: Student[],
   groups: Group[],
@@ -9316,25 +9363,37 @@ const calculateDuePaymentCyclesRaw = (
       normCopy(s, ['status', 'paymentPlan', 'paymentDueTiming']), ['id', 'groupId'])),
       ['customBundlePrice', 'pricePerLesson']),
     ['bundleSize', 'startingSessionNumber']));
-  groups = rows(groups).map(g => normCountFields(
-    normMoneyFields(normFlags(normIds(
-      normCopy(g, ['status', 'type', 'paymentCycle', 'paymentModel', 'paymentType', 'billingType', 'paymentPlan']), ['id'])),
-      ['monthlyPackagePrice', 'pricePerSession']),
-    ['sessionCount']));
-  lessons = rows(lessons).map(normLesson);
-  payments = rows(payments).map(p => {
-    let out: any = normFlags(normIds(
-      normCopy(p, ['status', 'paymentType']), ['id', 'studentId', 'groupId', 'lessonId']));
-    out = normCountFields(out, ['bundleSize']);
-    if (Array.isArray(out.lessonIds)
-      && out.lessonIds.some((id: any) => typeof id !== 'string' || id.trim() !== id)) {
-      out = setField(out, 'lessonIds', out.lessonIds.map((id: any) => trimId(id)).filter(Boolean));
-    }
-    return out;
+  const preparedGroups = duePrepared('groups', groups, () => {
+    const normalized = rows(groups).map(g => normCountFields(
+      normMoneyFields(normFlags(normIds(
+        normCopy(g, ['status', 'type', 'paymentCycle', 'paymentModel', 'paymentType', 'billingType', 'paymentPlan']), ['id'])),
+        ['monthlyPackagePrice', 'pricePerSession']),
+      ['sessionCount']));
+    return { normalized, active: normalized.filter(g => isLiveActiveRecord(g)) };
   });
+  groups = preparedGroups.normalized;
+  const preparedLessons = duePrepared('lessons', lessons, () => {
+    const normalized = rows(lessons).map(normLesson);
+    return { normalized, active: normalized.filter(l => !isDeletedRecord(l)) };
+  });
+  lessons = preparedLessons.normalized;
+  const preparedPayments = duePrepared('payments', payments, () => {
+    const normalized = rows(payments).map(p => {
+      let out: any = normFlags(normIds(
+        normCopy(p, ['status', 'paymentType']), ['id', 'studentId', 'groupId', 'lessonId']));
+      out = normCountFields(out, ['bundleSize']);
+      if (Array.isArray(out.lessonIds)
+        && out.lessonIds.some((id: any) => typeof id !== 'string' || id.trim() !== id)) {
+        out = setField(out, 'lessonIds', out.lessonIds.map((id: any) => trimId(id)).filter(Boolean));
+      }
+      return out;
+    });
+    return { normalized };
+  });
+  payments = preparedPayments.normalized;
   const activeStudents = students.filter(s => isLiveActiveRecord(s));
-  const activeGroups = groups.filter(g => isLiveActiveRecord(g));
-  const activeLessons = lessons.filter(l => !isDeletedRecord(l));
+  const activeGroups = preparedGroups.active;
+  const activeLessons = preparedLessons.active;
   // Team13 2026-12-21: corrupt money on a record must never invent or
   // hide debt. A negative amountPaid/discount inflated the due amount
   // ABOVE the recorded gross (600 record, -100 paid, -50 discount →
@@ -9344,7 +9403,7 @@ const calculateDuePaymentCyclesRaw = (
   // Sanitize copies (inputs untouched): recorded numeric strings keep
   // their recorded value, non-finite/negative money reads as 0.
   const saneMoney = recordedMoney;
-  const activePayments = payments.filter(p => !isDeletedRecord(p)).map(p => ({
+  const activePayments = duePrepared('activePayments', payments, () => payments.filter(p => !isDeletedRecord(p)).map(p => ({
     ...p,
     amountDue: saneMoney(p.amountDue),
     amountPaid: saneMoney(p.amountPaid),
@@ -9352,7 +9411,7 @@ const calculateDuePaymentCyclesRaw = (
     bundleSize: recordedCount(p.bundleSize) || undefined,
     ...((p as any).advanceAmount !== undefined
       ? { advanceAmount: saneMoney((p as any).advanceAmount) } : {}),
-  }));
+  })));
 
   // Perf 2026-12-22: the per-student derivation below used to filter
   // ALL lessons/payments for every student (current-group lessons,
@@ -9361,46 +9420,77 @@ const calculateDuePaymentCyclesRaw = (
   // the indexes once; every original predicate still rechecks its
   // candidate pool, and pools are restored to original lesson order so
   // side-effect order (settled/non-billable slots) is unchanged.
-  const activeLessonById = new Map<string, Lesson>();
-  const lessonByIdAll = new Map<string, Lesson>();
-  const groupById = new Map<string, Group>();
-  const studentById = new Map<string, Student>();
-  for (const l of activeLessons) if (!activeLessonById.has(l.id)) activeLessonById.set(l.id, l);
-  for (const l of lessons) if (!lessonByIdAll.has(l.id)) lessonByIdAll.set(l.id, l);
-  for (const g of groups) if (!groupById.has(g.id)) groupById.set(g.id, g);
-  for (const st of students) if (!studentById.has(st.id)) studentById.set(st.id, st);
-  const activePaymentsByStudentId = new Map<string, typeof activePayments>();
-  for (const p of activePayments) pushBucket(activePaymentsByStudentId, p.studentId, p);
-  const activeLessonsByGroupId = new Map<string, Lesson[]>();
-  const activeLessonsByStudentId = new Map<string, Lesson[]>();
-  const activeLessonsByStudentKey = new Map<string, Lesson[]>();
-  const activeLessonsByStudentName = new Map<string, Lesson[]>();
-  const grouplessLessonsByStudentName = new Map<string, Lesson[]>();
-  const activeLessonOrder = new Map<Lesson, number>();
-  activeLessons.forEach((l, idx) => {
-    if (!activeLessonOrder.has(l)) activeLessonOrder.set(l, idx);
-    if (l.groupId) pushBucket(activeLessonsByGroupId, l.groupId, l);
-    if (l.studentId) pushBucket(activeLessonsByStudentId, l.studentId, l);
-    if (l.studentName) {
-      pushBucket(activeLessonsByStudentName, l.studentName, l);
-      if (!l.groupId) pushBucket(grouplessLessonsByStudentName, l.studentName, l);
-    }
-    // Keys doesLessonIncludeMovedStudent can match on: trimmed
-    // studentId plus every per-student map key (trimmed).
-    const keys = new Set<string>();
-    if (trimId(l.studentId)) keys.add(trimId(l.studentId));
-    const maps = [
-      l.studentPayments, l.report?.studentPayments, l.report?.studentAttendance,
-      l.report?.studentHomeworkDone, l.report?.studentDictationGrade,
-      l.report?.studentExamGrade, l.report?.studentNotes,
-      l.report?.studentPerformance, l.report?.studentScores, l.attendance,
-    ];
-    for (const map of maps) {
-      if (map && typeof map === 'object') {
-        for (const k of Object.keys(map)) if (k.trim()) keys.add(k.trim());
+  // Hang hunt 2026-12-22: indexes are read-only after construction;
+  // cache them on the prepared collection identities so the portal
+  // per-student pass (same arrays 71x) builds them once.
+  const lessonIndexes = duePrepared('lessonIndexes', activeLessons, () => {
+    const activeLessonById = new Map<string, Lesson>();
+    const lessonByIdAll = new Map<string, Lesson>();
+    const groupById = new Map<string, Group>();
+    for (const l of activeLessons) if (!activeLessonById.has(l.id)) activeLessonById.set(l.id, l);
+    for (const l of lessons) if (!lessonByIdAll.has(l.id)) lessonByIdAll.set(l.id, l);
+    for (const g of groups) if (!groupById.has(g.id)) groupById.set(g.id, g);
+    const activePaymentsByStudentId = new Map<string, typeof activePayments>();
+    for (const p of activePayments) pushBucket(activePaymentsByStudentId, p.studentId, p);
+    const activeLessonsByGroupId = new Map<string, Lesson[]>();
+    const activeLessonsByStudentId = new Map<string, Lesson[]>();
+    const activeLessonsByStudentKey = new Map<string, Lesson[]>();
+    const activeLessonsByStudentName = new Map<string, Lesson[]>();
+    const grouplessLessonsByStudentName = new Map<string, Lesson[]>();
+    const activeLessonOrder = new Map<Lesson, number>();
+    activeLessons.forEach((l, idx) => {
+      if (!activeLessonOrder.has(l)) activeLessonOrder.set(l, idx);
+      if (l.groupId) pushBucket(activeLessonsByGroupId, l.groupId, l);
+      if (l.studentId) pushBucket(activeLessonsByStudentId, l.studentId, l);
+      if (l.studentName) {
+        pushBucket(activeLessonsByStudentName, l.studentName, l);
+        if (!l.groupId) pushBucket(grouplessLessonsByStudentName, l.studentName, l);
       }
+      // Keys doesLessonIncludeMovedStudent can match on: trimmed
+      // studentId plus every per-student map key (trimmed).
+      const keys = new Set<string>();
+      if (trimId(l.studentId)) keys.add(trimId(l.studentId));
+      const maps = [
+        l.studentPayments, l.report?.studentPayments, l.report?.studentAttendance,
+        l.report?.studentHomeworkDone, l.report?.studentDictationGrade,
+        l.report?.studentExamGrade, l.report?.studentNotes,
+        l.report?.studentPerformance, l.report?.studentScores, l.attendance,
+      ];
+      for (const map of maps) {
+        if (map && typeof map === 'object') {
+          for (const k of Object.keys(map)) if (k.trim()) keys.add(k.trim());
+        }
+      }
+      keys.forEach(k => pushBucket(activeLessonsByStudentKey, k, l));
+    });
+    const lessonsByIsoDate = new Map<string, typeof activeLessons>();
+    for (const l of activeLessons) {
+      const iso = normalizeDateToISO(l.date || '');
+      if (iso) { const a = lessonsByIsoDate.get(iso); if (a) a.push(l); else lessonsByIsoDate.set(iso, [l]); }
     }
-    keys.forEach(k => pushBucket(activeLessonsByStudentKey, k, l));
+    return { activeLessonById, activeLessonsByGroupId, activeLessonsByStudentId,
+      activeLessonsByStudentKey, activeLessonsByStudentName,
+      grouplessLessonsByStudentName, activeLessonOrder, lessonsByIsoDate };
+  });
+  const { activeLessonById, activeLessonsByGroupId, activeLessonsByStudentId,
+    activeLessonsByStudentKey, activeLessonsByStudentName,
+    grouplessLessonsByStudentName, activeLessonOrder, lessonsByIsoDate } = lessonIndexes;
+  const lessonByIdAll = duePrepared('lessonByIdAll', lessons, () => {
+    const map = new Map<string, Lesson>();
+    for (const l of lessons) if (!map.has(l.id)) map.set(l.id, l);
+    return map;
+  });
+  const groupById = duePrepared('groupById', groups, () => {
+    const map = new Map<string, Group>();
+    for (const g of groups) if (!map.has(g.id)) map.set(g.id, g);
+    return map;
+  });
+  const studentById = new Map<string, Student>();
+  for (const st of students) if (!studentById.has(st.id)) studentById.set(st.id, st);
+  const activePaymentsByStudentId = duePrepared('paymentsByStudent', activePayments, () => {
+    const map = new Map<string, typeof activePayments>();
+    for (const pmt of activePayments) pushBucket(map, pmt.studentId, pmt);
+    return map;
   });
   const lessonPool = (buckets: (Lesson[] | undefined)[]): Lesson[] => {
     const seen = new Set<Lesson>();
@@ -9426,13 +9516,7 @@ const calculateDuePaymentCyclesRaw = (
   // Map studentId -> Set of lesson IDs already attached to an existing open/partial PaymentRecord
   const studentBilledPendingLessons = new Map<string, Set<string>>();
 
-  // Perf 2026-12-22: lessonDates fallback below filtered ALL lessons
-  // per payment date; index by normalized date once.
-  const lessonsByIsoDate = new Map<string, typeof activeLessons>();
-  for (const l of activeLessons) {
-    const iso = normalizeDateToISO(l.date || '');
-    if (iso) { const a = lessonsByIsoDate.get(iso); if (a) a.push(l); else lessonsByIsoDate.set(iso, [l]); }
-  }
+  // lessonsByIsoDate: cached with lessonIndexes above.
   activePayments.forEach(p => {
     const ids: string[] = [];
     if (p.lessonIds && p.lessonIds.length > 0) {
@@ -10750,7 +10834,11 @@ const calculateDuePaymentCyclesRaw = (
       // B2: a purged (ghost) student's record is not due either when
       // a student list is known — Reports already excludes it; the
       // due list/banner/reminders resurrected it forever.
-      if (students.length > 0 && !st) return;
+      // Live Team A 2026-12-22: cleanup deleting the LAST student
+      // left an empty roster, and the length guard let the record
+      // resurrect (100 due). A record naming a student who is not on
+      // the roster is ghost debt regardless of roster size.
+      if (p.studentId && !st) return;
       // Advance-remainder credit for a future cycle: not a debt.
       if (['pending', 'not_yet'].includes(normToken(p.status)) && recordedMoney(p.amountPaid) > 0 && pLessonIds.length === 0 && (p.lessonDates || []).length === 0) return;
       const isMovedOldGroupRecord = Boolean(st && p.groupId && st.groupId && p.groupId !== st.groupId);
@@ -10870,9 +10958,11 @@ const calculateDuePaymentCyclesRaw = (
       list.push({
         id: p.id,
         studentId: p.studentId || '',
-        studentName: p.studentName || st?.name || 'Schüler',
+        // Live Team A: live names beat the record's stale snapshot
+        // (renamed student/group showed the old name on the due row).
+        studentName: st?.name || p.studentName || 'Schüler',
         groupId: p.groupId || grp?.id || '',
-        groupName: p.groupName || grp?.name || 'Gruppe',
+        groupName: grp?.name || p.groupName || 'Gruppe',
         cycleLength: effectiveCycleLength,
         amountDue: share.amount,
         originalAmountDue: grossAmountDue,
@@ -11243,6 +11333,72 @@ export const getStudentCyclePricing = (
   return { cycleLength, amountDue, pricePerSession, isCustomOverride: false };
 };
 
+
+/**
+ * Hang hunt 2026-12-22: AppContext enrichedStudents filtered ALL
+ * lessons for EVERY student (71 x full RAM window) on any
+ * students/groups/lessons/payments change, and minted a fresh
+ * student object each time. Same derivation, indexed once:
+ * completed lessons bucketed by group / studentId / studentName
+ * (name only where the original predicate consulted it — a lesson
+ * with a studentId never matched by name). Bucket entries carry
+ * their original index so a lesson matching both group and student
+ * counts once, exactly like the single filter pass did.
+ */
+export function enrichStudentsWithPackageProgress(
+  students: Student[],
+  groups: Group[],
+  lessons: Lesson[],
+  payments: PaymentRecord[],
+): Student[] {
+  const studentPaidLessons = new Map<string, Set<string>>();
+  (payments || []).forEach(p => {
+    if (p && p.status === 'paid' && p.lessonIds && p.lessonIds.length > 0 && p.studentId) {
+      let set = studentPaidLessons.get(p.studentId);
+      if (!set) { set = new Set<string>(); studentPaidLessons.set(p.studentId, set); }
+      p.lessonIds.forEach(id => set!.add(id));
+    }
+  });
+  type Entry = { l: Lesson; idx: number };
+  const byGroup = new Map<string, Entry[]>();
+  const byStudentId = new Map<string, Entry[]>();
+  const byStudentName = new Map<string, Entry[]>();
+  (lessons || []).forEach((l, idx) => {
+    if (!l || l.status !== 'completed') return;
+    const entry = { l, idx };
+    const gKey = l.groupId || '';
+    const ga = byGroup.get(gKey); if (ga) ga.push(entry); else byGroup.set(gKey, [entry]);
+    if (l.studentId) {
+      const a = byStudentId.get(l.studentId); if (a) a.push(entry); else byStudentId.set(l.studentId, [entry]);
+    } else if (l.studentName) {
+      const a = byStudentName.get(l.studentName); if (a) a.push(entry); else byStudentName.set(l.studentName, [entry]);
+    }
+  });
+  const groupById = new Map<string, Group>();
+  (groups || []).forEach(g => { if (g && !groupById.has(g.id)) groupById.set(g.id, g); });
+  return (students || []).map(st => {
+    const grp = groupById.get(st.groupId as string);
+    const { cycleLength } = getStudentCyclePricing(st, grp);
+    const paidIds = studentPaidLessons.get(st.id);
+    const seen = new Set<number>();
+    let unbilledCompletedCount = 0;
+    const consider = (entry: Entry) => {
+      if (seen.has(entry.idx)) return;
+      seen.add(entry.idx);
+      const l = entry.l;
+      const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
+      if (att === 'absent') return;
+      if (paidIds && paidIds.has(l.id)) return;
+      unbilledCompletedCount++;
+    };
+    if (grp) (byGroup.get(grp.id || '') || []).forEach(consider);
+    (byStudentId.get(st.id) || []).forEach(consider);
+    if (st.name) (byStudentName.get(st.name) || []).forEach(consider);
+    const packageProgress = unbilledCompletedCount === 0 ? 0 : (unbilledCompletedCount % cycleLength || cycleLength);
+    return { ...st, packageProgress, totalLessonsCount: cycleLength };
+  });
+}
+
 /**
  * A group has NO usable price when it sets neither a package price nor a
  * per-lesson price. getStudentCyclePricing then returns 0 (never an invented
@@ -11375,12 +11531,21 @@ export const getReportUnpaidContributions = (
     // Team7 2026-12-21: judge by whether a student list was GIVEN,
     // not by how many are live — when every student was archived the
     // live set was empty and their debt resurrected in Reports.
-    if (Array.isArray(students) && students.length > 0 && (!trimId(p.studentId) || !liveStudentIds.has(trimId(p.studentId)))) continue;
+    // Live Team A: empty roster after cleanup is still a known
+    // roster — a record naming a student not on it is ghost debt.
+    if (Array.isArray(students) && trimId(p.studentId) && !liveStudentIds.has(trimId(p.studentId))) continue;
+    if (Array.isArray(students) && students.length > 0 && !trimId(p.studentId)) continue;
     const ids = realIdsOf(p);
     // Future-cycle advance remainder: pending cash with no lessons.
+    // Money unity 2026-12-22 (team 3/12): mirror the Finance banner
+    // rule — the orphan-remainder shape is advanceAmount cash with
+    // NO lessons, and a remainder that later gains lessonDates labels
+    // is still credit. Reports counted its net (400-50=350) as unpaid
+    // debt while the overview correctly showed 0 due.
     if (['pending', 'not_yet'].includes(normToken(p.status))
-      && recordedMoney(p.amountPaid) > 0 && ids.length === 0
-      && (p.lessonDates || []).length === 0) continue;
+      && ids.length === 0
+      && (recordedMoney((p as any).advanceAmount) > 0
+        || (recordedMoney(p.amountPaid) > 0 && (p.lessonDates || []).length === 0))) continue;
     const net = getPaymentRecordNetRemaining(p);
     if (net <= 0) continue;
     let amount = net;

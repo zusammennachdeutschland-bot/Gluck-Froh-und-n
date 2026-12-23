@@ -1226,7 +1226,7 @@ export function isSweepableStaleAutoLesson(
  * Merges with explicit stored lessons, giving full priority to explicit records (including past/completed,
  * custom edits, reschedule, attendance, notes, and deletions).
  */
-export function getProjectedLessonsForRange(
+function getProjectedLessonsForRangeRaw(
   startDateStr: string,
   endDateStr: string,
   groups: Group[],
@@ -1646,6 +1646,41 @@ export function getProjectedLessonsForRange(
     };
 
     const computedSessionById = new Map<string, { num: number; total: number }>();
+    // Hang hunt 2026-12-22: numbering filtered the FULL basis per
+    // group (and again for deleted rows) — 35 groups x full history
+    // on every projection. Bucket once; bucket order = basis order,
+    // so the per-group sort sees the identical input sequence.
+    const basisByGroupId = new Map<string, Lesson[]>();
+    const basisGrouplessByName = new Map<string, Lesson[]>();
+    for (const l of allActiveBasis) {
+      const gid = trimId(l.groupId);
+      if (gid) {
+        const a = basisByGroupId.get(gid); if (a) a.push(l); else basisByGroupId.set(gid, [l]);
+      } else {
+        const nm = String(l.groupName || '').trim().toLowerCase();
+        if (nm) { const a = basisGrouplessByName.get(nm); if (a) a.push(l); else basisGrouplessByName.set(nm, [l]); }
+      }
+    }
+    const deletedByGroupId = new Map<string, Lesson[]>();
+    const deletedGrouplessByName = new Map<string, Lesson[]>();
+    for (const l of basisRaw) {
+      if (!l || !isGoneRec(l) || normToken(l.status) === 'cancelled') continue;
+      const gid = trimId(l.groupId);
+      if (gid) {
+        const a = deletedByGroupId.get(gid); if (a) a.push(l); else deletedByGroupId.set(gid, [l]);
+      } else {
+        const nm = String(l.groupName || '').trim().toLowerCase();
+        if (nm) { const a = deletedGrouplessByName.get(nm); if (a) a.push(l); else deletedGrouplessByName.set(nm, [l]); }
+      }
+    }
+    // Merge two basis-ordered buckets back into basis order.
+    const basisOrder = new Map<Lesson, number>();
+    allActiveBasis.forEach((l, i) => { if (!basisOrder.has(l)) basisOrder.set(l, i); });
+    const mergeBasisBuckets = (a: Lesson[] | undefined, b: Lesson[] | undefined): Lesson[] => {
+      if (!a?.length) return b ? [...b] : [];
+      if (!b?.length) return [...a];
+      return [...a, ...b].sort((x, y) => (basisOrder.get(x) ?? 0) - (basisOrder.get(y) ?? 0));
+    };
     activeGroups.forEach(grp => {
       const isPerLesson = Boolean(
         normToken(grp.paymentCycle).replace(/[\s-]+/g, '_') === 'per_lesson' ||
@@ -1654,9 +1689,10 @@ export function getProjectedLessonsForRange(
       ); // R31 variant cycle/count
       const total = isPerLesson ? 1 : (countNum(grp.sessionCount) > 1 ? countNum(grp.sessionCount) : 4);
       const grpNameLower = String(grp.name || '').trim().toLowerCase();
-      const grpLessons = allActiveBasis
-        .filter(l => trimId(l.groupId) === trimId(grp.id) || (!trimId(l.groupId) && grpNameLower && String(l.groupName || '').trim().toLowerCase() === grpNameLower))
-        .sort(cmpChrono);
+      const grpLessons = mergeBasisBuckets(
+        basisByGroupId.get(trimId(grp.id)),
+        grpNameLower ? basisGrouplessByName.get(grpNameLower) : undefined,
+      ).sort(cmpChrono);
       if (grpLessons.length === 0) return;
 
       const hasValidAnchor = Boolean(
@@ -1687,8 +1723,10 @@ export function getProjectedLessonsForRange(
       // Deleted (non-cancelled) group lessons still occupy their
       // stored number — they are the gap that makes anchor+index
       // duplicate. Cancelled lessons free theirs, so they don't count.
-      const deletedGrpLessons = basisRaw.filter(l => l && isGoneRec(l) && normToken(l.status) !== 'cancelled' // R31
-        && (trimId(l.groupId) === trimId(grp.id) || (!trimId(l.groupId) && grpNameLower && String(l.groupName || '').trim().toLowerCase() === grpNameLower)));
+      const deletedGrpLessons = [
+        ...(deletedByGroupId.get(trimId(grp.id)) || []),
+        ...(grpNameLower ? (deletedGrouplessByName.get(grpNameLower) || []) : []),
+      ];
       const anchorLesson = anchorIndex >= 0 && anchorIndex < grpLessons.length ? grpLessons[anchorIndex] : null;
       let prevStoredNum = 0;
       grpLessons.forEach((l, idx) => {
@@ -1740,3 +1778,46 @@ export function getProjectedLessonsForRange(
   return uniqueLessons;
 }
 
+
+// Hang hunt 2026-12-22: home alone projects today/tomorrow/week/
+// month + Boody 21d on every data change, each scanning the full
+// lesson history. Share one result per input-array identity (same
+// guard as calculateDuePaymentCycles: lengths in the key catch
+// push/splice). A copy is returned so a caller pushing/sorting its
+// result (aiMeetingExportService pushes) cannot pollute the cache.
+type ProjectionCacheEntry = Map<string, Lesson[]>;
+const projectionCache = new WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, ProjectionCacheEntry>>>>();
+const EMPTY_PROJECTION_INPUT: Lesson[] = [];
+export function getProjectedLessonsForRange(
+  startDateStr: string,
+  endDateStr: string,
+  groups: Group[],
+  explicitLessons: Lesson[],
+  defaultZoomLink?: string,
+  groupWeeklySessions?: GroupWeeklySession[],
+  numberingBasisLessons?: Lesson[]
+): Lesson[] {
+  if (!Array.isArray(groups) || !Array.isArray(explicitLessons)) {
+    return getProjectedLessonsForRangeRaw(startDateStr, endDateStr, groups, explicitLessons, defaultZoomLink, groupWeeklySessions, numberingBasisLessons);
+  }
+  const sessionsKey = Array.isArray(groupWeeklySessions) ? groupWeeklySessions : EMPTY_PROJECTION_INPUT;
+  const basisKey = Array.isArray(numberingBasisLessons) ? numberingBasisLessons : EMPTY_PROJECTION_INPUT;
+  const key = [startDateStr, endDateStr, defaultZoomLink || '',
+    groups.length, explicitLessons.length, sessionsKey.length, basisKey.length].join('\u0000');
+  let byExplicit = projectionCache.get(groups);
+  if (!byExplicit) { byExplicit = new WeakMap(); projectionCache.set(groups, byExplicit); }
+  let bySessions = byExplicit.get(explicitLessons);
+  if (!bySessions) { bySessions = new WeakMap(); byExplicit.set(explicitLessons, bySessions); }
+  let byBasis = bySessions.get(sessionsKey);
+  if (!byBasis) { byBasis = new WeakMap(); bySessions.set(sessionsKey, byBasis); }
+  // Several ranges share the same inputs on home (today/tomorrow/
+  // week/month/Boody-21d) — one entry per range, bounded.
+  let byRange = byBasis.get(basisKey);
+  if (!byRange) { byRange = new Map(); byBasis.set(basisKey, byRange); }
+  const hit = byRange.get(key);
+  if (hit) return [...hit];
+  const result = getProjectedLessonsForRangeRaw(startDateStr, endDateStr, groups, explicitLessons, defaultZoomLink, groupWeeklySessions, numberingBasisLessons);
+  if (byRange.size >= 32) byRange.clear();
+  byRange.set(key, result);
+  return [...result];
+}

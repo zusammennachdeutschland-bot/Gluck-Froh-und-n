@@ -748,3 +748,41 @@ export interface SchoolTimeMetrics {
   freeMinutesInsideSchool: number; // Empty minutes (school presence minus classes)
   lessonsWithSubjectCount: number; // Scheduled non-empty lessons
 }
+
+/**
+ * Sandbox 2026-12-22: deleting an HOD teacher removed the teacher,
+ * their teacherSchedules entry and custom sessions — but NOT their
+ * rows in the shared `schedule` mirror (rename cleaned it, delete
+ * did not), so the deleted teacher kept appearing in the master
+ * timetable / exports. One pure planner for the whole cascade;
+ * attendance/visit/complaint history intentionally stays.
+ */
+export function planHodTeacherDeletion(
+  settings: {
+    teachers?: any[];
+    teacherSchedules?: Record<string, any>;
+    schedule?: Record<string, any[]>;
+    customTimedSessions?: CustomTimedSession[];
+  } | null | undefined,
+  teacherId: string,
+  hodIdentity?: HodLegacyIdentity,
+): {
+  teachers: any[];
+  teacherSchedules: Record<string, any>;
+  schedule: Record<string, any[]>;
+  customTimedSessions: CustomTimedSession[];
+} {
+  const id = String(teacherId || '').trim();
+  const teachers = (settings?.teachers || []).filter((t: any) => t?.id !== id);
+  const teacherSchedules = { ...(settings?.teacherSchedules || {}) };
+  delete teacherSchedules[id];
+  const schedule: Record<string, any[]> = {};
+  for (const [dayKey, rows] of Object.entries(settings?.schedule || {})) {
+    schedule[dayKey] = (Array.isArray(rows) ? rows : [])
+      .filter((r: any) => String(r?.teacherId || '').trim() !== id);
+  }
+  const knownIds = (settings?.teachers || []).map((t: any) => t?.id).filter(Boolean);
+  const customTimedSessions = (settings?.customTimedSessions || [])
+    .filter((cs) => !customSessionBelongsToTeacher(cs, id, knownIds, hodIdentity));
+  return { teachers, teacherSchedules, schedule, customTimedSessions };
+}

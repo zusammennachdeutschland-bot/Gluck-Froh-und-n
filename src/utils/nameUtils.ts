@@ -332,7 +332,15 @@ const GROUP_WORD_MAP: Record<string, string> = {
   'ثالثة': '3', 'الثالثة': '3',
   'رابعة': '4', 'الرابعة': '4',
   'خامسة': '5', 'الخامسة': '5',
-  'سادسة': '6', 'السادسة': '6'
+  'سادسة': '6', 'السادسة': '6',
+  // Team2 2026-12-22: everyday group-name words the letter fallback
+  // mangled (مجموعة بنات -> "Group Bnat", حصة مراجعة -> "Lesson Mragaa").
+  'مراجعة': 'Revision', 'المراجعة': 'Revision',
+  'بنات': 'Girls', 'البنات': 'Girls',
+  'أولاد': 'Boys', 'الأولاد': 'Boys', 'اولاد': 'Boys',
+  'مساء': 'Evening', 'مساءً': 'Evening', 'المساء': 'Evening',
+  'صباح': 'Morning', 'صباحاً': 'Morning', 'الصباح': 'Morning',
+  'مدرسة': 'School', 'المدرسة': 'School'
 };
 
 /** Built-in multi-word phrases, longest first at match time. The exact

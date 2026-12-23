@@ -1,6 +1,7 @@
 import { Group, Lesson, Student } from '../types';
 import { isStudentMatchingLessonWeek } from './scheduleUtils';
 import { isGoneEntityRow } from './lessonUtils'; // R34
+import { studentBelongsToGroup } from './studentGroups'; // Team2 two-groups roster
 const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
 import {
   buildWhatsAppUrl,
@@ -306,7 +307,7 @@ export const resolveLessonCommunicationTargets = (params: {
 
   const activeStudents = (students || []).filter(s => s && !isArchived21(s)); // R34
   const groupStudents = targetGroup
-    ? activeStudents.filter(s => trimId34(s.groupId) === trimId34(targetGroup.id)) // R34 padded
+    ? activeStudents.filter(s => studentBelongsToGroup(s, targetGroup.id)) // Team2 extra-group members attend too
     : [];
   const scheduledStudents = groupStudents.filter(
     s => !lesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date)

@@ -79,6 +79,17 @@ export const isValidTimeString = (time?: string | null): boolean => {
 export function parseHumanNumber(val: unknown): number {
   if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
   if (typeof val !== 'string') return NaN;
+  // Hang regression 2026-12-22: plain stored amounts ('150', '-400',
+  // '150.50') are the overwhelmingly common input in render loops;
+  // the full human-format chain below costs ~35us each. Fast path
+  // only where semantics are identical: a 3-digit fraction after a
+  // 1-3 digit integer part is thousands grouping below ('1.500' =
+  // 1500), so those stay on the slow path.
+  const plain = /^\s*([+-]?\d+)(?:\.(\d+))?\s*$/.exec(val);
+  if (plain && !(plain[2] !== undefined && plain[2].length === 3 && plain[1].replace(/^[+-]/, '').length <= 3)) {
+    const fast = Number(val.trim());
+    return Number.isFinite(fast) ? fast : NaN;
+  }
   let t = normalizeDigits(val).trim().replace(/٫/g, '.').replace(/٬/g, ',')
     .replace(/−/g, '-'); // R43: unicode minus read as +400
   t = t.replace(/(EGP|LE|جنيه|ج\.?م\.?|pounds?)/gi, '').trim();
@@ -215,7 +226,7 @@ const isValidCalendarDate = (year: number, month: number, day: number): boolean 
 /**
  * Normalizes any date string (DD/MM/YYYY, YYYY-MM-DD, ISO string) into canonical YYYY-MM-DD format.
  */
-export const normalizeDateToISO = (dateStr: string): string => {
+const normalizeDateToISORaw = (dateStr: string): string => {
   if (!dateStr || typeof dateStr !== 'string') return '';
 
   // Fast path for canonical ASCII YYYY-MM-DD without allocating Date objects or running regexes
@@ -1102,6 +1113,23 @@ export const normalizeDateToISO = (dateStr: string): string => {
   if (!Number.isNaN(parsed.getTime())) return formatLocalDate(parsed);
   return '';
 };
+
+// Hang regression 2026-12-22: non-ISO stored dates ('21/12/2026')
+// cost ~49us of synthetic-round regex chains per call and this is
+// called in loops over lessons/payments (490 call sites) on every
+// startup recompute. Pure string->string, dates repeat heavily:
+// bounded memo. Canonical ISO already fast-paths inside the raw fn.
+const normalizeDateToISOCache = new Map<string, string>();
+export const normalizeDateToISO = (dateStr: string): string => {
+  if (!dateStr || typeof dateStr !== 'string') return '';
+  const hit = normalizeDateToISOCache.get(dateStr);
+  if (hit !== undefined) return hit;
+  const value = normalizeDateToISORaw(dateStr);
+  if (normalizeDateToISOCache.size >= 4096) normalizeDateToISOCache.clear();
+  normalizeDateToISOCache.set(dateStr, value);
+  return value;
+};
+
 
 /**
  * Safely parses a 'YYYY-MM-DD' or 'DD/MM/YYYY' date string into a local Date object at 00:00:00 local time.

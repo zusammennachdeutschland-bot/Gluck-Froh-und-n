@@ -46,6 +46,33 @@ export function studentBelongsToGroup(
   return getStudentGroupIds(student).includes(gid);
 }
 
+/**
+ * Team2 2026-12-22: the student's PRIMARY group is archived/deleted
+ * but they still belong to another live group — they must not be
+ * archived/unlinked into invisibility with it. Promote the first
+ * live extra group to primary; the lost group stays in the extra
+ * list so restoring it revives the membership automatically.
+ * Returns null when no live extra group remains (the caller then
+ * archives/unlinks exactly as before).
+ */
+export function promoteExtraGroupAfterPrimaryLoss(
+  student: StudentGroupMembership | null | undefined,
+  losingGroupId: unknown,
+  liveGroupIds: ReadonlySet<string> | readonly string[],
+): { groupId: string; extraGroupIds: string[] } | null {
+  if (!student) return null;
+  const losing = trimId(losingGroupId);
+  if (!losing || trimId(student.groupId) !== losing) return null;
+  const live = liveGroupIds instanceof Set ? liveGroupIds : new Set(liveGroupIds || []);
+  const extras = normalizeExtraGroupIds(student.extraGroupIds, losing);
+  const promoted = extras.find((id) => id !== losing && live.has(id));
+  if (!promoted) return null;
+  return {
+    groupId: promoted,
+    extraGroupIds: normalizeExtraGroupIds([...extras, losing], promoted),
+  };
+}
+
 /** Toggle one extra group (primary can never be toggled as extra). */
 export function toggleExtraGroupId(
   extra: readonly string[] | null | undefined,

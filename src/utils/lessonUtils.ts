@@ -7836,8 +7836,13 @@ const getLessonCycleScopeCache = (
   if (!Array.isArray(allLessons) || allLessons.length < 256) return null;
   const targetGroupId = trimId(lesson.groupId) || trimId(options?.group?.id);
   const targetGroupName = String(options?.group?.name || lesson.groupName || '').trim().toLowerCase();
-  const targetStudentId = trimId(lesson.studentId) || trimId(options?.student?.id);
-  const rawTargetStudentName = lesson.studentName || (lesson as any).quickStudentName || options?.student?.name;
+  // Hang hunt 2026-12-22: with a target group, doesLessonMatchScope
+  // decides ONLY on groupId/groupName — student fields in the key
+  // made every student in the same group rebuild (filter+sort) the
+  // identical scope, so due-cycle bundle expansion paid one full
+  // collection scan per student (71) instead of one per group (~35).
+  const targetStudentId = targetGroupId ? '' : (trimId(lesson.studentId) || trimId(options?.student?.id));
+  const rawTargetStudentName = targetGroupId ? '' : (lesson.studentName || (lesson as any).quickStudentName || options?.student?.name);
   const targetStudentName = rawTargetStudentName ? normalizeName(rawTargetStudentName) : '';
   // doesLessonMatchScope only consults options.students for the target
   // student's group when there is no target group id.
@@ -7882,6 +7887,37 @@ const getLessonCycleScopeCache = (
 export const isQuickLessonRow = (lesson: Partial<Lesson> | null | undefined): boolean =>
   Boolean(lesson) && (flagTrue((lesson as any).isQuickLesson)
     || trimId((lesson as any).groupId) === 'quick_group');
+
+/**
+ * Team2 2026-12-22 live: a quick lesson survived student+group
+ * deletion as a scheduled orphan. Quick lessons carry only a
+ * student NAME and the quick_group sentinel, so the deleted-student
+ * cleanup (studentId match + no groupId) and the group sweep
+ * (groupId === group) both missed it. A future lesson belongs to a
+ * deleted student when it is their 1:1/quick lesson by id, or a
+ * name-only quick lesson in their name with no other live student
+ * carrying that name. Real group lessons stay (they belong to the
+ * group); history/completed stays.
+ */
+export const isFutureLessonOfDeletedStudent = (
+  lesson: Partial<Lesson> | null | undefined,
+  deletedStudentIds: ReadonlySet<string>,
+  deletedStudentNames: ReadonlySet<string>,
+  liveStudentNames: ReadonlySet<string>,
+  todayStr: string,
+): boolean => {
+  if (!lesson || isGoneLessonRow(lesson)) return false;
+  const status = normToken(lesson.status);
+  if (status !== 'scheduled' && status !== 'in_progress' && status !== 'pending_action') return false;
+  if ((normalizeDateToISO(lesson.date || '') || lesson.date || '') < todayStr) return false;
+  const quick = isQuickLessonRow(lesson);
+  if (trimId(lesson.studentId) && deletedStudentIds.has(trimId(lesson.studentId))) {
+    return quick || !trimId(lesson.groupId);
+  }
+  if (!quick) return false;
+  const name = String(lesson.studentName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return Boolean(name) && deletedStudentNames.has(name) && !liveStudentNames.has(name);
+};
 
 export const resolveLessonCycleNumber = (
   lesson: Partial<Lesson> | null | undefined,
@@ -8493,6 +8529,18 @@ export const resequenceScheduledLessonsAfterChange = (
     // restore of a soft-deleted lesson never passes this (delete never
     // shifted anything, so there is nothing to shift back).
     uncancelShiftUp?: boolean;
+    // Team2 2026-12-22: a NEW lesson inserted mid-cycle (extra
+    // revision lesson, makeup for a cancelled slot whose tail
+    // already compacted) is the same shape as an un-cancel: it
+    // takes the number its chronological neighbours imply and the
+    // tail shifts up one. Without it assign gave the extra lesson
+    // the smallest unused number (6/8 sitting third) or a duplicate
+    // (3/4 twice in a full cycle). addLesson passes this for every
+    // created lesson; the guard below shifts ONLY when the next
+    // active lesson already holds the inserted number, so a
+    // gap-fill (next = successor), an append, and an existing-lesson
+    // duplicate return are all untouched.
+    insertShiftUp?: boolean;
     // Team10 replacement 2026-12-21: the pivot was ALREADY cancelled
     // before this update (reschedule/re-cancel/group-move of a
     // cancelled lesson, or cancel+group-move seen from the NEW
@@ -8624,7 +8672,8 @@ export const resequenceScheduledLessonsAfterChange = (
   };
   if (!rederive && !isPerLesson && !isOutsideCycle(changedLesson as Partial<Lesson>)) {
     const isCancel = !options?.suppressCancelCompaction && !isGoneLessonRow(changedLesson) && normToken(changedLesson.status) === 'cancelled'; // R31
-    const isUncancel = Boolean(options?.uncancelShiftUp) && normToken(changedLesson.status) !== 'cancelled' && !isGoneLessonRow(changedLesson); // R31
+    const isInsert = Boolean(options?.insertShiftUp) && normToken(changedLesson.status) !== 'cancelled' && !isGoneLessonRow(changedLesson); // Team2
+    const isUncancel = (Boolean(options?.uncancelShiftUp) || isInsert) && normToken(changedLesson.status) !== 'cancelled' && !isGoneLessonRow(changedLesson); // R31
     if (isCancel || isUncancel) {
       // Scope list WITH cancelled/deleted lessons (they still held
       // numbers in the cycle, so the backward chain below must see them).
@@ -8683,6 +8732,13 @@ export const resequenceScheduledLessonsAfterChange = (
         if (prevStored >= 1 && pivotNum !== succNum(prevStored)) pivotNum = succNum(prevStored);
         else if (!prevRow && pivotNum !== predNum(nextStored)) pivotNum = predNum(nextStored);
       }
+      // Team2 insert: the inserted lesson's number comes from its
+      // chronological neighbours, never from its stored assign
+      // value (smallest-unused / duplicate — see insertShiftUp).
+      if (isInsert && !options?.uncancelShiftUp) {
+        if (prevStored >= 1) pivotNum = succNum(prevStored);
+        else if (nextStored >= 1) pivotNum = predNum(nextStored);
+      }
       // Legacy pivot with no stored number: derive it from its
       // neighbours so the freed/retaken number still shifts the tail
       // (previously compaction silently skipped and left a gap).
@@ -8714,9 +8770,15 @@ export const resequenceScheduledLessonsAfterChange = (
           expected = succNum(stored);
         }
       }
-      const shiftApplies = !nextIsActiveStored || (isCancel
-        ? nextStored !== pivotNum && (nextStored === succNum(pivotNum) || !tailChainContainsPivot)
-        : nextStored === pivotNum || (nextStored !== succNum(pivotNum) && !tailChainContainsPivot));
+      // Team2 insert guard is strict: shift ONLY on a real duplicate
+      // (next active lesson already holds the inserted number).
+      // Gap-fill / append / existing-lesson returns never shift and
+      // never rewrite the pivot's stored number.
+      const shiftApplies = (isInsert && !options?.uncancelShiftUp)
+        ? (nextIsActiveStored && nextStored === pivotNum)
+        : !nextIsActiveStored || (isCancel
+          ? nextStored !== pivotNum && (nextStored === succNum(pivotNum) || !tailChainContainsPivot)
+          : nextStored === pivotNum || (nextStored !== succNum(pivotNum) && !tailChainContainsPivot));
       if (pivotNum >= 1 && shiftApplies) {
         if (isUncancel && storedPivot && validStoredNum(storedPivot) !== pivotNum) {
           const idx = allLessons.indexOf(storedPivot);

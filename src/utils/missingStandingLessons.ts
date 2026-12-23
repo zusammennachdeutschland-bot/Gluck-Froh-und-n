@@ -77,8 +77,20 @@ export function findMissingStandingLessons(
   const teacherDeleted = trimSet(opts.teacherDeletedIds);
   const out: MissingStandingLesson[] = [];
   const bySlot = new Map<string, any[]>();
+  // Team2 2026-12-22: a legacy name-only lesson (groupId '' +
+  // groupName, the shape scope/projection numbering already honour)
+  // sitting live on the slot means the slot is NOT missing — the
+  // heal restored a deleted duplicate beside it on pull-to-refresh.
+  const liveNameOnlySlots = new Set<string>();
   for (const l of lessons || []) {
-    if (!trimId(l?.groupId) || !l.date || !l.time) continue;
+    if (!l?.date || !l.time) continue;
+    if (!trimId(l.groupId)) {
+      const nm = String(l.groupName || '').trim().toLowerCase();
+      if (nm && !isGoneLessonRow(l)) {
+        liveNameOnlySlots.add(`${nm}_${normalizeDateToISO(l.date) || l.date}_${normTime(l.time)}`);
+      }
+      continue;
+    }
     const key = `${trimId(l.groupId)}_${normalizeDateToISO(l.date) || l.date}_${normTime(l.time)}`;
     bySlot.set(key, [...(bySlot.get(key) || []), l]);
   }
@@ -108,6 +120,7 @@ export function findMissingStandingLessons(
         seenSlotTimes.add(time);
         const rows = bySlot.get(`${trimId(group.id)}_${date}_${time}`) || [];
         if (rows.some(l => !isGoneLessonRow(l))) continue; // live incl. cancelled/completed: present/handled R31
+        if (liveNameOnlySlots.has(`${String(group.name || '').trim().toLowerCase()}_${date}_${time}`)) continue; // Team2 name-only live row
         const lessonId = `l_auto_${trimId(group.id)}_${date}_${time.replace(':', '')}`;
         // Review22 P1: a slot tombstone means the teacher moved this
         // occurrence off the slot (updateLesson/Boody reschedule) —
