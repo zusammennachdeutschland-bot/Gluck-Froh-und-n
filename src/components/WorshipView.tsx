@@ -7,7 +7,7 @@ import {
   ListChecks, ShieldCheck, CircleDot, Settings,
 } from 'lucide-react';
 import {
-  EGYPTIAN_CITIES, cairoMinutesOfDay, formatCountdown, formatPrayerTimeAr,
+  EGYPTIAN_CITIES, formatCountdown, formatPrayerTimeAr,
   getCityById, getHijriDate, getNextPrayer, getPrayerTimesForDate,
 } from '../services/worship/prayerTimes';
 import {
@@ -410,6 +410,16 @@ export const WorshipView: React.FC = () => {
                 <span className="text-sm">{formatPrayerTimeAr(p.time)}</span>
               </div>
             ))}
+            {next.isTomorrow && (
+              // After Isha the header counts down to tomorrow's
+              // Fajr but the list showed only today's (all past)
+              // times with nothing highlighted — same row the
+              // home card already shows.
+              <div className="flex items-center justify-between py-2 min-h-[44px] text-primary font-black">
+                <span className="text-sm font-bold">{next.labelAr} (بكرة)</span>
+                <span className="text-sm">{formatPrayerTimeAr(next.time)}</span>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -421,6 +431,7 @@ export const WorshipView: React.FC = () => {
       {section === 'hisn' && (
         <HisnSection
           todayKey={todayKey}
+          prayerOpts={opts}
           onAzkarProgress={(progress, event) => {
             const morning = azkarCompletion(progress, 'morning').percent >= 100;
             const evening = azkarCompletion(progress, 'evening').percent >= 100;
@@ -1209,6 +1220,7 @@ const RaceSection: React.FC<{
  */
 const HisnSection: React.FC<{
   todayKey: string;
+  prayerOpts: { cityId: string; asrMethod: WorshipSettings['asrMethod'] };
   onAzkarProgress?: (
     progress: AzkarProgress,
     event?: {
@@ -1216,10 +1228,18 @@ const HisnSection: React.FC<{
       completedPeriod?: 'morning' | 'evening';
     },
   ) => void;
-}> = ({ todayKey, onAzkarProgress }) => {
-  // Cairo hour (P3-12), not device-local.
-  const hour = Math.floor(cairoMinutesOfDay() / 60);
-  const [categoryId, setCategoryId] = useState(hour >= 12 ? 'evening' : 'morning');
+}> = ({ todayKey, prayerOpts, onAzkarProgress }) => {
+  // Default period follows the real prayer day, not noon: evening
+  // azkar start after Asr, morning after Fajr. The old hour>=12
+  // opened evening azkar at 13:00 (Asr 14:41 in Dec, 16:32 in Jun)
+  // and morning azkar at 01:00, hours before Fajr.
+  const [categoryId, setCategoryId] = useState(() => {
+    const now = new Date();
+    const today = getPrayerTimesForDate(now, prayerOpts);
+    return now.getTime() >= today.times.asr.getTime()
+      || now.getTime() < today.times.fajr.getTime()
+      ? 'evening' : 'morning';
+  });
   const [progress, setProgress] = useState<AzkarProgress>(() => loadAzkarProgress());
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>({});
   const [saveFailed, setSaveFailed] = useState(false);

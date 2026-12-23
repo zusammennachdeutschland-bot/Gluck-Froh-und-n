@@ -14,7 +14,7 @@ import {
   DollarSign, CheckCircle2, Clock, Send, Search,
   Check, CheckCheck, X, Sparkles, History, Calendar, AlertCircle, TrendingUp, ChevronRight,
   Landmark, Wallet, CreditCard, Layers, BookOpen, ChevronDown, Coins, ShieldX, ShieldCheck, Minus, Plus,
-  Users, Filter, AtSign, Globe
+  Users, Filter, AtSign, Globe, Percent
 } from 'lucide-react';
 import { Pagination } from '../common/Pagination';
 import { GroupProfileModal } from '../GroupProfileModal';
@@ -144,6 +144,11 @@ export const FinanceStudentPayments: React.FC = () => {
   const [exemptModalCycle, setExemptModalCycle] = useState<DuePaymentCycle | null>(null);
   const [exemptModalLesson, setExemptModalLesson] = useState<Lesson | null>(null);
   const [exemptNotes, setExemptNotes] = useState('');
+  // Sandbox 2026-12-22: partial payment / discount on a due cycle had
+  // NO manual entry (only full PAID, advance, or full exemption).
+  const [partialModalCycle, setPartialModalCycle] = useState<DuePaymentCycle | null>(null);
+  const [partialCash, setPartialCash] = useState('');
+  const [partialDiscount, setPartialDiscount] = useState('');
 
   // Set default account ID
   React.useEffect(() => {
@@ -315,8 +320,8 @@ export const FinanceStudentPayments: React.FC = () => {
   // overview share, and every total below sums the same shares, so
   // the two surfaces cannot disagree again.
   const dueShares = useMemo(
-    () => computeStudentDueShares(dueCycles, payments),
-    [dueCycles, payments]
+    () => computeStudentDueShares(dueCycles, payments, students),
+    [dueCycles, payments, students]
   );
   const standaloneDueCycles = useMemo<DuePaymentCycle[]>(() => dueShares.standaloneShares.map(({ payment: rec, amountDue }) => {
     const student = students.find(st => st.id === rec.studentId);
@@ -326,9 +331,9 @@ export const FinanceStudentPayments: React.FC = () => {
     return {
       id: rec.id,
       studentId: rec.studentId || student?.id || '',
-      studentName: rec.studentName || student?.name || '',
+      studentName: student?.name || rec.studentName || '', // Live Team A: live name, not stale snapshot
       groupId: rec.groupId || student?.groupId || '',
-      groupName: rec.groupName || grp?.name || '',
+      groupName: grp?.name || rec.groupName || '',
       cycleLength: Math.max(1, money21(rec.bundleSize) || lessonIds.length || 1),
       amountDue,
       originalAmountDue: money21(rec.amountDue),
@@ -970,6 +975,33 @@ export const FinanceStudentPayments: React.FC = () => {
     setAdvanceModalOpen(false);
   };
 
+  const handleConfirmPartialCycle = async () => {
+    if (!partialModalCycle) return;
+    const cash = Math.max(0, Number(partialCash) || 0);
+    const discount = Math.max(0, Number(partialDiscount) || 0);
+    if (cash <= 0 && discount <= 0) return;
+    const res = await markCyclePaymentPaid({
+      studentId: partialModalCycle.studentId,
+      studentName: partialModalCycle.studentName,
+      groupId: partialModalCycle.groupId,
+      groupName: partialModalCycle.groupName,
+      amountDue: money21(partialModalCycle.amountDue),
+      amountPaid: cash,
+      discountAmount: discount,
+      lessonDates: partialModalCycle.lessonDates,
+      lessonIds: partialModalCycle.lessonIds,
+      existingPaymentRecordId: partialModalCycle.existingPaymentRecordId,
+      bundleSize: freshShareBundleSize(partialModalCycle),
+      notes: discount > 0 ? `سداد جزئي ${cash} + خصم ${discount}` : `سداد جزئي ${cash}`,
+      accountId: getCardAccountId(partialModalCycle.id, partialModalCycle.groupId),
+    });
+    if (res.ok) {
+      setPartialModalCycle(null);
+      setPartialCash('');
+      setPartialDiscount('');
+    }
+  };
+
   const handleConfirmExemptCycle = () => {
     if (!exemptModalCycle) return;
     exemptCyclePayment({
@@ -1437,6 +1469,18 @@ export const FinanceStudentPayments: React.FC = () => {
                         title={_t('تسجيل حصص مدفوعة مقدماً', 'Pay lessons in advance', 'Vorauszahlung')}
                       >
                         <Coins className="w-4 h-4 shrink-0" />
+                      </button>
+
+                      {/* Partial / discount button (Icon only) */}
+                      <button
+                        type="button"
+                        disabled={!!item.needsPricingReview}
+                        onClick={() => { setPartialModalCycle(item); setPartialCash(''); setPartialDiscount(''); }}
+                        className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center disabled:opacity-40"
+                        title={_t('سداد جزئي أو خصم', 'Partial payment or discount', 'Teilzahlung oder Rabatt')}
+                        aria-label={_t('سداد جزئي أو خصم', 'Partial payment or discount', 'Teilzahlung oder Rabatt')}
+                      >
+                        <Percent className="w-4 h-4 shrink-0" />
                       </button>
 
                       {/* Exempt button (Icon only) */}
@@ -2616,6 +2660,48 @@ export const FinanceStudentPayments: React.FC = () => {
                 <span>{t('auto_cancel')}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* PARTIAL / DISCOUNT MODAL */}
+      {partialModalCycle && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-md shadow-2xl p-4 sm:p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-surface-border pb-3">
+              <h3 className="text-sm font-black text-text-main">
+                {_t('سداد جزئي أو خصم', 'Partial payment or discount', 'Teilzahlung oder Rabatt')}
+              </h3>
+              <button type="button" onClick={() => setPartialModalCycle(null)} className="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-text-muted font-bold">
+              {partialModalCycle.studentName} — {partialModalCycle.groupName}: {_t('المستحق', 'Due', 'Fällig')} {money21(partialModalCycle.amountDue)} {currency}
+            </p>
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-bold text-text-main">{_t('المبلغ المدفوع الآن', 'Cash paid now', 'Jetzt bezahlt')}</span>
+                <input type="number" min={0} inputMode="decimal" value={partialCash}
+                  onChange={(e) => setPartialCash(e.target.value)}
+                  className="w-full px-3 py-2.5 min-h-[44px] bg-background border border-surface-border rounded-xl text-sm font-black font-mono focus:outline-none focus:ring-2 focus:ring-primary" />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-bold text-text-main">{_t('خصم من المستحق', 'Discount off the due', 'Rabatt')}</span>
+                <input type="number" min={0} inputMode="decimal" value={partialDiscount}
+                  onChange={(e) => setPartialDiscount(e.target.value)}
+                  className="w-full px-3 py-2.5 min-h-[44px] bg-background border border-surface-border rounded-xl text-sm font-black font-mono focus:outline-none focus:ring-2 focus:ring-primary" />
+              </label>
+              <p className="text-[11px] text-text-muted font-bold">
+                {_t('المتبقي بعد التسجيل:', 'Remaining after:', 'Rest danach:')}{' '}
+                {Math.max(0, money21(partialModalCycle.amountDue) - (Number(partialCash) || 0) - (Number(partialDiscount) || 0))} {currency}
+              </p>
+            </div>
+            <button type="button" onClick={handleConfirmPartialCycle}
+              disabled={(Number(partialCash) || 0) <= 0 && (Number(partialDiscount) || 0) <= 0}
+              className="w-full py-2.5 min-h-[44px] bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs cursor-pointer transition-all disabled:opacity-50">
+              {_t('تسجيل السداد / الخصم', 'Record payment / discount', 'Erfassen')}
+            </button>
           </div>
         </div>
       )}

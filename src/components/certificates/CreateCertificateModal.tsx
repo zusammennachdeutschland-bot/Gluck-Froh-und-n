@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
 import { useLocalToast } from '../../shared/useLocalToast';
 import { useApp } from '../../context/AppContext';
+import { studentBelongsToGroup } from '../../utils/studentGroups'; // Team2 two-groups roster
 import { CertificateRecord, CertificateTypeKey, CertificateTemplateId, CertificateLanguage, AICertificateBackground } from '../../types';
 import {
   CERTIFICATE_CATEGORIES_CONFIG,
@@ -129,7 +130,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     return activeStudents
       .filter(s => {
         // Group filter
-        if (filterGroupId !== 'all' && s.groupId !== filterGroupId) {
+        if (filterGroupId !== 'all' && !studentBelongsToGroup(s, filterGroupId)) {
           return false;
         }
         // Day filter
@@ -1193,7 +1194,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       {/* Floating Live Preview Modal */}
       {showPreviewModal && (
         <div onClick={() => setShowPreviewModal(false)} className="fixed inset-0 z-60 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl w-full max-w-4xl p-4 shadow-2xl space-y-4 my-auto">
+          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl w-full max-w-6xl p-4 shadow-2xl space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-surface-border dark:border-slate-800 pb-3">
               <span className="font-black text-sm text-text-main">{_t('معاينة الشهادة الحية', 'Live Certificate Preview', 'Live-Zertifikatsvorschau')}</span>
               <button onClick={() => setShowPreviewModal(false)} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer">
@@ -1202,7 +1203,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
             </div>
 
             <div className="w-full overflow-x-auto flex justify-center py-2 bg-slate-100 dark:bg-slate-950/50 rounded-2xl">
-              <div className="max-w-2xl w-full">
+              <div className="max-w-4xl w-full">
                 <CertificateRenderer certificate={currentCertificateData} />
               </div>
             </div>

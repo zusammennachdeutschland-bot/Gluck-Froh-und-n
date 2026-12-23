@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { Sparkles, Copy, Check, X, AlertCircle, FileSpreadsheet, CheckCircle2, Edit3, ArrowRight, Search } from 'lucide-react';
 import { useLocalToast } from '../../shared/useLocalToast';
 import { isCertificateRecordGone } from '../../utils/certificateUtils';
+import { studentBelongsToGroup } from '../../utils/studentGroups'; // Team2 two-groups roster
 
 interface AINameTransliterationModalProps {
   onClose: () => void;
@@ -32,7 +33,7 @@ export const AINameTransliterationModal: React.FC<AINameTransliterationModalProp
 
   const filteredStudents = students.filter(s => {
     if (isCertificateRecordGone(s)) return false; // R23 R34 variant tombstones
-    if (selectedGroupId !== 'all' && s.groupId !== selectedGroupId) return false;
+    if (selectedGroupId !== 'all' && !studentBelongsToGroup(s, selectedGroupId)) return false;
     if (filterMode === 'missing_only' && s.certificateName && s.certificateName.trim().length > 0) return false;
     if (searchQuery.trim().length > 0) {
       const q = (searchQuery || '').toLowerCase();

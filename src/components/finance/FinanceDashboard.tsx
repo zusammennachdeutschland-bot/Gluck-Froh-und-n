@@ -14,7 +14,7 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc, resolveInstallmentRemainingAmount, isFinanceRecurringActive, financeRecurringType, isFinanceRecurringEnded, installmentBookAmount, isDeletedFinanceRecord } from '../../services/financeService'; // R23R24
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, buildDueForecastCycles, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc, resolveInstallmentRemainingAmount, isFinanceRecurringActive, financeRecurringType, isFinanceRecurringEnded, installmentBookAmount, isDeletedFinanceRecord } from '../../services/financeService'; // R23R24
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 import { dedupeInvestmentPeriodTransactions } from './FinanceAccounts';
@@ -152,17 +152,20 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   }, [students, groups, lessons, payments]);
 
   const { totalStudentsNeedingPayment, totalAmountDueFromStudents } = useMemo(() => {
-    return calculateStudentDueBannerTotals(dueCycles, payments);
-  }, [dueCycles, payments]);
+    return calculateStudentDueBannerTotals(dueCycles, payments, students);
+  }, [dueCycles, payments, students]);
 
   // --------------------------------------------------------------------------
   // 0.5 MONTHLY INCOME FORECAST (I5 — DISPLAY ONLY)
   // Due payment cycles grouped by the month their cycle completed.
   // Pure aggregation — never changes any payment record or status.
   // --------------------------------------------------------------------------
+  // Money unity 2026-12-22: forecast from the shared due shares —
+  // standalone open records are expected income too, and overlapping
+  // cycles prorate exactly like the overview total above.
   const incomeForecast = useMemo(() => {
-    return calculateMonthlyIncomeForecast(dueCycles);
-  }, [dueCycles]);
+    return calculateMonthlyIncomeForecast(buildDueForecastCycles(dueCycles, payments, students));
+  }, [dueCycles, payments, students]);
 
   const forecastTotal = useMemo(() => {
     return incomeForecast.reduce((sum, m) => sum + m.totalAmount, 0);

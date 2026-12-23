@@ -528,9 +528,9 @@ export const StageCommunicationView: React.FC = () => {
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
       {toastMsg && (
-        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 bg-emerald-700 text-white px-5 py-3 rounded-xl shadow-2xl font-bold text-[11px] animate-bounce border border-emerald-500">
-          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
-          <span>{toastMsg}</span>
+        <div aria-hidden="true" className="fixed top-[calc(0.75rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] flex items-center gap-2.5 bg-emerald-700 text-white px-5 py-3 rounded-xl shadow-2xl font-bold text-[11px] animate-bounce border border-emerald-500">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
+          <span className="min-w-0 break-words">{toastMsg}</span>
         </div>
       )}
 

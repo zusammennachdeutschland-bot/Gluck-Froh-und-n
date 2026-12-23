@@ -38,7 +38,12 @@ export function isBoodySilenceHallucination(text: string): boolean {
     .replace(/ة/g, 'ه').replace(/ى/g, 'ي')
     .replace(/[.!؟?،,؛:«»"']/g, ' ').replace(/\s+/g, ' ').trim();
   if (!t) return true;
-  return /^(شكرا (لكم |لك )?علي المشاهده|شكرا علي المتابعه|اشتركوا في القناه( وفعلوا زر الجرس)?|لا تنسوا الاشتراك( في القناه)?|فعلوا زر الجرس|الي اللقاء|مع السلامه|thank you for watching|thanks for watching|please subscribe|subscribe to (the|my) channel|music|موسيقي)$/.test(t)
+  // Team 4 (2026-12-22): more whole-transcript outros Whisper
+  // emits on silence («شكرا على حسن استماعكم», «إلى اللقاء في
+  // فيديو جديد», the «ترجمة نانسي قنقر» credit, Quran-intro
+  // hallucination). Still whole-match only — a real command
+  // containing any of these words passes untouched.
+  return /^(شكرا (لكم |لك )?علي المشاهده|شكرا للمشاهده|شكرا علي المتابعه|شكرا (لكم )?علي حسن (استماعكم|المتابعه|المشاهده)|اشتركوا في القناه( وفعلوا زر الجرس)?|لا تنسوا الاشتراك( في القناه)?|فعلوا زر الجرس|الي اللقاء( في (فيديو|حلقه) (جديد|جديده|قادم|قادمه))?|نراكم في الحلقه القادمه|مع السلامه|ترجمه \S+ قنقر|اعوذ بالله من الشيطان الرجيم بسم الله الرحمن الرحيم|thank you for watching|thanks for watching|please subscribe|subscribe to (the|my) channel|music|موسيقي)$/.test(t)
     || /^(\[.*\]|\*.*\*)$/.test(t);
 }
 

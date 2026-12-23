@@ -169,7 +169,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
 
   return (
     <div onClick={closeUnlessExporting} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto">
-      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[96dvh]">
+      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-6xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[96dvh]">
         
         {/* Header */}
         <div className="flex items-center justify-between px-3.5 py-2.5 sm:px-6 sm:py-3.5 border-b border-surface-border dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 shrink-0">
@@ -229,7 +229,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
         <div className="flex-1 min-h-0 overflow-auto p-2 sm:p-4 md:p-6 flex flex-col bg-slate-100/90 dark:bg-slate-950/90">
           <div
             className={`m-auto shrink-0 transition-all duration-200 shadow-2xl rounded-2xl overflow-hidden ${
-              zoomLevel === 'large' ? 'w-[700px] max-w-none' : 'w-full max-w-3xl'
+              zoomLevel === 'large' ? 'w-[700px] max-w-none' : 'w-full max-w-4xl'
             }`}
           >
             <CertificateRenderer certificate={certificate} elementId={elementId} />

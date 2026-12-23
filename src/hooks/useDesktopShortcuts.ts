@@ -26,6 +26,24 @@ export function topmostOpenAddModal(open: Record<AddModalKind, boolean>): AddMod
   return null;
 }
 
+/**
+ * Sandbox 2026-12-22: on an Arabic keyboard layout (Abdo's PC) Alt+L
+ * reports e.key='ل' and Ctrl+K reports 'ن'; on macOS Alt+1 reports
+ * '¡'. Every shortcut was dead there. Fall back to the physical key
+ * (e.code: KeyL / Digit1 / Numpad1) when e.key is not the Latin
+ * letter/digit the shortcut names.
+ */
+export function resolveShortcutKey(e: { key?: string; code?: string }): string {
+  const key = typeof e?.key === 'string' ? e.key.toLowerCase() : '';
+  if (/^[a-z0-9]$/.test(key)) return key;
+  const code = typeof e?.code === 'string' ? e.code : '';
+  const letter = /^Key([A-Z])$/.exec(code);
+  if (letter) return letter[1].toLowerCase();
+  const digit = /^(?:Digit|Numpad)([0-9])$/.exec(code);
+  if (digit) return digit[1];
+  return key;
+}
+
 export function useDesktopShortcuts() {
   const {
     setActiveTab,
@@ -64,7 +82,7 @@ export function useDesktopShortcuts() {
             '.fixed.inset-0:not([data-loading-screen]):not([data-drill-in-page])',
           )).some((el) => !el.querySelector('[data-drill-in-page]'));
 
-        const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+        const keyLower = resolveShortcutKey(e);
 
         // Global Search: Ctrl+K / Cmd+K
         if ((e.ctrlKey || e.metaKey) && keyLower === 'k') {

@@ -65,7 +65,8 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
   // data via syncDataSource), the homework pending count (homework
   // records ride the same outbox), and opening the panel.
   const pendingP2PChanges = useMemo(
-    () => (getPendingOutbox ? getPendingOutbox().totalCount : 0),
+    // summaryOnly: badge needs the count, not thousands of titles.
+    () => (getPendingOutbox ? getPendingOutbox(true).totalCount : 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [getPendingOutbox, pendingHwCount, isOpen]
   );

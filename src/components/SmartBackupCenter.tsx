@@ -177,11 +177,18 @@ export async function saveBackupFileHonestly(
  * newest entry cannot be stored.
  */
 export function persistRestoreHistoryBestEffort(logs: RestoreHistoryEntry[]): boolean {
+  // Team7: silent-drop store returned true with no log stored;
+  // verify read-back so the shrink/evict ladder actually runs.
+  const writeVerified = (entries: RestoreHistoryEntry[]): boolean => {
+    const text = JSON.stringify(entries);
+    localStorage.setItem('dl_restore_history', text);
+    return localStorage.getItem('dl_restore_history') === text;
+  };
   const attempts = [logs, logs.slice(0, 5), logs.slice(0, 1)];
   for (let i = 0; i < attempts.length; i++) {
     try {
-      localStorage.setItem('dl_restore_history', JSON.stringify(attempts[i]));
-      return true;
+      if (writeVerified(attempts[i])) return true;
+      throw new Error('restore history silently dropped');
     } catch {
       if (i === 0 && Capacitor.isNativePlatform()) {
         // Free dead keys once (native only, like the OTA ready
@@ -193,8 +200,8 @@ export function persistRestoreHistoryBestEffort(logs: RestoreHistoryEntry[]): bo
               localStorage.removeItem(key);
             }
           }
-          localStorage.setItem('dl_restore_history', JSON.stringify(logs));
-          return true;
+          if (writeVerified(logs)) return true;
+          throw new Error('restore history silently dropped');
         } catch { /* fall through to the shrunk attempts */ }
       }
     }
@@ -203,8 +210,7 @@ export function persistRestoreHistoryBestEffort(logs: RestoreHistoryEntry[]): bo
     // Last resort: the old log itself is what does not fit alongside
     // everything else — drop it and keep only the newest entry.
     localStorage.removeItem('dl_restore_history');
-    localStorage.setItem('dl_restore_history', JSON.stringify(logs.slice(0, 1)));
-    return true;
+    return writeVerified(logs.slice(0, 1));
   } catch {
     return false;
   }
@@ -591,12 +597,20 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       const current = collectDispatchedSentState();
       for (const k of Object.keys(current)) {
         if (!(k in snap.dispatchedSentState)) {
-          try { localStorage.removeItem(k); } catch { failures.push(k); }
+          // Team7: silent-drop store — verify removal/write landed,
+          // else Undo claims success and sent messages re-send.
+          try {
+            localStorage.removeItem(k);
+            if (localStorage.getItem(k) !== null) failures.push(k);
+          } catch { failures.push(k); }
         }
       }
       for (const [k, v] of Object.entries(snap.dispatchedSentState)) {
         if (!isDispatchedSentKey(k)) continue;
-        try { localStorage.setItem(k, v); } catch { failures.push(k); }
+        try {
+          localStorage.setItem(k, v);
+          if (localStorage.getItem(k) !== v) failures.push(k);
+        } catch { failures.push(k); }
       }
       if (failures.length > 0) {
         throw new Error(`تعذّرت استعادة علامات الإرسال (${failures.length}) — مساحة التخزين ممتلئة. / Could not restore ${failures.length} dispatched-sent marker(s) — storage is full.`);

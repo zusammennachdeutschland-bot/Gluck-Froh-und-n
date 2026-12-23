@@ -334,17 +334,33 @@ export const useAutomatedDailyBackup = () => {
       }
     };
 
-    // Run check after initial app hydration (3 seconds after startup)
-    const initialTimer = setTimeout(() => {
-      runAutomatedBackupCheck();
-    }, 3000);
+    // Hang hunt 2026-12-22: the daily snapshot (full-dataset
+    // stringify + parse-assert + TextEncoder + multi-MB IndexedDB
+    // put) fired 3 s after startup, squarely in Abdo's first taps
+    // on the first open of the day. Defer to idle (20 s cap); the
+    // date marker only advances on success, so a short session
+    // simply retries next open.
+    let idleId: number | undefined;
+    const ric = typeof window !== 'undefined'
+      ? (window as any).requestIdleCallback as
+        | ((cb: () => void, opts?: { timeout: number }) => number) | undefined
+      : undefined;
+    const initialTimer = typeof ric === 'function'
+      ? undefined
+      : setTimeout(() => { runAutomatedBackupCheck(); }, 15000);
+    if (typeof ric === 'function') {
+      idleId = ric(() => { runAutomatedBackupCheck(); }, { timeout: 20000 });
+    }
 
     // Periodic check every 4 hours in case app stays open across midnight
     const interval = setInterval(runAutomatedBackupCheck, 4 * 60 * 60 * 1000);
 
     return () => {
       cancelled = true;
-      clearTimeout(initialTimer);
+      if (initialTimer !== undefined) clearTimeout(initialTimer);
+      if (idleId !== undefined && typeof window !== 'undefined') {
+        (window as any).cancelIdleCallback?.(idleId);
+      }
       clearInterval(interval);
     };
   }, [hasProfile]);

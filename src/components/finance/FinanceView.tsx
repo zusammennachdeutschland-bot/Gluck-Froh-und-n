@@ -6,7 +6,7 @@ import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLe
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../../utils/timeUtils';
-import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentPeriodReturnBase, isInvestmentPeriodDue, resolveInstallmentRemainingAmount } from '../../services/financeService';
+import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentPeriodReturnBase, isInvestmentPeriodDue, resolveInstallmentRemainingAmount, summarizeStudentDueForBanner } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceAccounts } from './FinanceAccounts';
@@ -119,8 +119,13 @@ export const FinanceView: React.FC = () => {
   );
   // Review20 money P1: a 0-amount cycle (unresolved historical price)
   // is a pricing problem, not a collectable due — it must not inflate
-  // the badge count.
-  const dueCount = dueCycles.filter(c => money21(c.amountDue) > 0).length;
+  // the badge count. Money unity 2026-12-22: standalone open records
+  // count too (same shares as the overview/student page) — the badge
+  // read 0 while a standalone due waited on the student page.
+  const dueCount = useMemo(
+    () => summarizeStudentDueForBanner(dueCycles, payments, students).count,
+    [dueCycles, payments, students]
+  );
 
   // S8-133: active bills of EVERY frequency whose nextDueDate has
   // arrived (isRecurringDue) — not monthly-only by lastPaidDate.
@@ -536,7 +541,7 @@ export const FinanceView: React.FC = () => {
   return (
     <div className="space-y-2 sm:space-y-2.5 max-w-7xl mx-auto pb-8">
       {/* Tabs Navigation (Same UI as HOD Hub) */}
-      <div className="flex w-full items-center justify-start sm:justify-center gap-1 bg-surface p-1 rounded-xl border border-surface-border shadow-2xs overflow-x-auto no-scrollbar">
+      <div className="flex w-full items-center justify-start gap-1 bg-surface p-1 rounded-xl border border-surface-border shadow-2xs overflow-x-auto no-scrollbar">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -547,7 +552,7 @@ export const FinanceView: React.FC = () => {
               className={`relative h-11 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
                 isActive 
                   ? 'bg-primary text-white px-2.5 sm:px-3 gap-1 sm:gap-1.5 shadow-xs font-black shrink-0' 
-                  : 'flex-1 min-w-0 text-text-muted hover:bg-surface-hover hover:text-text-main'
+                  : 'flex-1 min-w-0 text-text-muted hover:bg-surface-hover hover:text-text-main sm:px-2.5 sm:gap-1.5 sm:flex-none sm:shrink-0'
               }`}
               title={tab.label}
               aria-label={tab.label}
@@ -558,7 +563,7 @@ export const FinanceView: React.FC = () => {
                   {(tab as any).badge}
                 </span>
               )}
-              {isActive && <span className="text-[10px] sm:text-[11px] font-bold whitespace-nowrap overflow-hidden">{tab.label}</span>}
+              <span className={`${isActive ? 'inline' : 'hidden sm:inline'} text-[10px] sm:text-[11px] font-bold whitespace-nowrap`}>{tab.label}</span>
             </button>
           );
         })}

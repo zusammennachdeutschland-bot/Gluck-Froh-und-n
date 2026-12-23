@@ -5,6 +5,7 @@ import { useApp } from '../../context/AppContext';
 import { CertificateRecord, CertificateTypeKey, CertificateLanguage, AICertificateBackground } from '../../types';
 import { CERTIFICATE_TYPES } from '../../data/certificateTypes';
 import { isCertificateRecordGone } from '../../utils/certificateUtils';
+import { studentBelongsToGroup } from '../../utils/studentGroups'; // Team2 two-groups roster
 import { CreateCertificateModal } from './CreateCertificateModal';
 import { BulkCertificateModal } from './BulkCertificateModal';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
@@ -118,7 +119,7 @@ export const CertificateCenter: React.FC = () => {
   const studentsToHonor = safeStudents.filter(s => {
     if (isCertificateRecordGone(s)) return false; // R23 R34
     if (honoredStudentIds.has(s.id)) return false; // Hide students who already have a certificate
-    if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
+    if (selectedGroupFilter !== 'all' && !studentBelongsToGroup(s, selectedGroupFilter)) return false;
     if (searchQuery.trim()) {
       const q = normalizeSearchText(searchQuery); // Fix165-L
       const nameMatch = normalizeSearchText(s.name).includes(q) || (s.certificateName && normalizeSearchText(s.certificateName).includes(q));
@@ -131,7 +132,7 @@ export const CertificateCenter: React.FC = () => {
   const honoredStudentsList = safeStudents.filter(s => {
     if (isCertificateRecordGone(s)) return false; // R23 R34
     if (!honoredStudentIds.has(s.id)) return false;
-    if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
+    if (selectedGroupFilter !== 'all' && !studentBelongsToGroup(s, selectedGroupFilter)) return false;
     if (searchQuery.trim()) {
       const q = normalizeSearchText(searchQuery); // Fix165-L
       const nameMatch = normalizeSearchText(s.name).includes(q) || (s.certificateName && normalizeSearchText(s.certificateName).includes(q));

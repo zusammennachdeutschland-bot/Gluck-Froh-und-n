@@ -10,6 +10,7 @@ import {
 import { formatLocalDate } from '../../utils/timeUtils';
 import { getTeacherEnglishName, TEACHER_BRAND_NAME } from '../../utils/teacherUtils';
 import { resolveCertificateRecipientName, validateCertificateForm, isCertificateRecordGone } from '../../utils/certificateUtils';
+import { studentBelongsToGroup } from '../../utils/studentGroups'; // Team2 two-groups roster
 import { getSavedAIBackgrounds } from '../../utils/aiBackgroundUtils';
 import { CertificateTemplateThumbnail } from './CertificateTemplateThumbnail';
 import { X, Check, Sparkles, CheckCircle2, Layers, AlertTriangle, Image as ImageIcon } from 'lucide-react';
@@ -41,7 +42,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
     const effectiveGroupId = initialEffectiveGroupId;
     const active = students.filter(s => {
       if (isCertificateRecordGone(s)) return false; // R23 R34
-      if (effectiveGroupId !== 'all') return s.groupId === effectiveGroupId;
+      if (effectiveGroupId !== 'all') return studentBelongsToGroup(s, effectiveGroupId);
       return true;
     });
     return new Set(active.map(s => s.id));
@@ -81,12 +82,12 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
   const groupStudents = students.filter(s => {
     if (isCertificateRecordGone(s)) return false; // R23 R34
     if (selectedGroupId === 'all') return true;
-    return s.groupId === selectedGroupId;
+    return studentBelongsToGroup(s, selectedGroupId);
   });
 
   const handleGroupChange = (newGid: string) => {
     setSelectedGroupId(newGid);
-    const filtered = students.filter(s => !isCertificateRecordGone(s) && (newGid === 'all' || s.groupId === newGid));
+    const filtered = students.filter(s => !isCertificateRecordGone(s) && (newGid === 'all' || studentBelongsToGroup(s, newGid)));
     setSelectedStudentIds(new Set(filtered.map(s => s.id)));
     setValidationError(null);
   };

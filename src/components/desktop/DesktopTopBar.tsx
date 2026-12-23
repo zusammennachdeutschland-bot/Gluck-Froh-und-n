@@ -10,6 +10,7 @@ import { NotificationsModal } from '../NotificationsModal';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { pairWithPeer } from '../../services/sync/syncClient';
+import { countTrashItems } from '../../services/sync/trashCount';
 import { motion } from 'motion/react';
 import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
 import { normalizeTime } from '../../utils/lessonUtils';
@@ -98,7 +99,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
   const [isSyncing, setIsSyncing] = useState(false);
 
   const unreadCount = notifications.filter(n => !n.read).length;
-  const deletedCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length;
+  const deletedCount = countTrashItems(recentlyDeleted); // Team7: badge == dialog (incl. payments/sets, deduped)
 
   const onlineCount = useMemo(() => {
     if (!syncState?.pairedPeers) return 0;
@@ -256,10 +257,10 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
         {urgent30MinLesson && (
           <button
             onClick={() => openLessonControl(urgent30MinLesson)}
-            className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15 shrink-0 max-w-[40%] border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold hover:bg-amber-500/25 transition-all cursor-pointer animate-pulse"
+            className="hidden lg:flex min-h-[44px] min-w-0 items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15 shrink max-w-[40%] border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold hover:bg-amber-500/25 transition-all cursor-pointer animate-pulse"
           >
-            <Clock className="w-3.5 h-3.5 text-amber-500" />
-            <span>
+            <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span className="truncate min-w-0">
               {t('upcoming_lesson_alert') || 'Gleich beginnt'}: {urgent30MinLesson.time} ({urgent30MinLesson.title || urgent30MinLesson.groupName || urgent30MinLesson.studentName})
             </span>
           </button>
@@ -271,7 +272,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
           {!isRedundantScreenHidden('global_search') && (
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-hover/80 dark:bg-surface-border/40 border border-surface-border hover:border-primary/40 text-text-muted text-xs font-medium transition-all cursor-pointer w-36 lg:w-60 xl:w-72 justify-between shrink min-w-0"
+            className="flex min-h-[44px] items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-hover/80 dark:bg-surface-border/40 border border-surface-border hover:border-primary/40 text-text-muted text-xs font-medium transition-all cursor-pointer w-36 lg:w-60 xl:w-72 justify-between shrink min-w-0"
           >
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <Search className="w-3.5 h-3.5 text-text-muted shrink-0" />
@@ -286,7 +287,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
           {/* Quick Create Buttons */}
           <button
             onClick={() => setIsAddLessonModalOpen(true)}
-            className="hidden xl:flex items-center gap-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-all shadow-xs cursor-pointer"
+            className="hidden xl:flex min-h-[44px] items-center gap-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-all shadow-xs cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t('schedule_add_lesson') || 'Lektion'}</span>
@@ -294,7 +295,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
 
           <button
             onClick={() => setIsStartLessonNowModalOpen(true)}
-            className="hidden xl:flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-all shadow-xs cursor-pointer"
+            className="hidden xl:flex min-h-[44px] items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-all shadow-xs cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5" />
             <span>{t('start_lesson_now') || 'Blitz-Start'}</span>
@@ -309,7 +310,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
               whileHover={{ scale: 1.03 }}
               whileTap={{ scale: 0.97 }}
               onClick={() => setIsSyncModalOpen(true)}
-              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer text-xs font-bold ${
+              className={`flex min-h-[44px] items-center gap-2 px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer text-xs font-bold ${
                 onlineCount > 0
                   ? 'bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
                   : isSyncing
@@ -344,7 +345,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
           {/* Refresh button */}
           <button
             onClick={handleRefreshClick}
-            className="p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
             aria-label={t('auto_refresh_data') || _t('تحديث البيانات', 'Refresh data', 'Daten aktualisieren')}
             title={t('auto_refresh_data') || _t('تحديث البيانات', 'Refresh data', 'Daten aktualisieren')}
           >
@@ -354,7 +355,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
           {/* Trash button */}
           <button
             onClick={() => setIsRecentlyDeletedModalOpen(true)}
-            className="relative p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
+            className="relative min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
             aria-label={`${t('recently_deleted') || _t('المحذوفات', 'Recently deleted', 'Papierkorb')}${deletedCount ? ` (${deletedCount})` : ''}`}
             title={t('recently_deleted') || _t('المحذوفات', 'Recently deleted', 'Papierkorb')}
           >
@@ -369,7 +370,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
           {/* Notification Bell */}
           <button
             onClick={() => setShowNotifications(true)}
-            className="relative p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
+            className="relative min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
             aria-label={`${t('notifications') || _t('الإشعارات', 'Notifications', 'Benachrichtigungen')}${unreadCount ? ` (${unreadCount})` : ''}`}
             title={t('notifications') || _t('الإشعارات', 'Notifications', 'Benachrichtigungen')}
           >
@@ -387,9 +388,9 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
       {toastMsg && (
-        <div aria-hidden="true" className="fixed top-18 right-6 z-50 bg-primary text-white text-xs font-bold py-2 px-4 rounded-xl shadow-lg flex items-center gap-2 animate-scale-up">
-          <CheckCircle2 className="w-4 h-4" />
-          <span>✓ {toastMsg}</span>
+        <div aria-hidden="true" className="fixed top-[4.5rem] end-6 z-50 max-w-[calc(100vw-3rem)] bg-primary text-white text-xs font-bold py-2 px-4 rounded-xl shadow-lg flex items-center gap-2 animate-scale-up">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span className="min-w-0 break-words">✓ {toastMsg}</span>
         </div>
       )}
 

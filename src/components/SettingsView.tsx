@@ -81,6 +81,7 @@ import { APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '..
 import { getOtaDiagnostic } from '../shared/otaUpdate';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
+import { OPEN_METEO_ATTRIBUTION } from '../services/worship/weather';
 import { matchesSettingsSearch } from '../utils/settingsSearch';
 import { buildPaymentMethodLines } from '../utils/paymentMethodsUtils';
 
@@ -179,7 +180,7 @@ export const SettingsView: React.FC = () => {
   });
   const [activeCategory, setActiveCategory] = useState<SettingsCategory | null>(
     // 'zoom' and 'grain' are tabs of the one integrations category.
-    () => (initialPendingCategory === 'zoom' ? 'grain' : (initialPendingCategory as SettingsCategory | null)) ?? null
+    () => (initialPendingCategory === 'zoom' ? 'grain' : (initialPendingCategory as SettingsCategory | null)) ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches ? 'language' : null)
   );
   const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>(
     () => (initialPendingCategory === 'grain' ? 'grain' : 'zoom')
@@ -2214,6 +2215,23 @@ export const SettingsView: React.FC = () => {
                 )}
 
                 <AppUpdateCard />
+
+                {/* Weather attribution (CC BY 4.0): deliberate link
+                    here in About only — on the prayer card it is
+                    plain text so a card tap can never eject Abdo to
+                    the browser (device bug 2026-12-22). */}
+                <p className="text-[11px] text-text-muted">
+                  {_t('بيانات الطقس من', 'Weather data by', 'Wetterdaten von')}{' '}
+                  <a
+                    href={OPEN_METEO_ATTRIBUTION.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-bold text-primary underline underline-offset-2"
+                  >
+                    {OPEN_METEO_ATTRIBUTION.label}
+                  </a>
+                  {' '}({OPEN_METEO_ATTRIBUTION.license})
+                </p>
 
                 {/* 1. App Identity Card */}
                 <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-4 space-y-3 text-center sm:text-start">

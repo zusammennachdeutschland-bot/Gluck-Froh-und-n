@@ -71,9 +71,15 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 import { installSheetDragDismiss } from './shared/sheetDragDismiss';
+import { installStaleTapGuard } from './shared/staleTapGuard';
 
 // S7-76: bottom-sheet handles (data-sheet-handle) drag to dismiss.
 installSheetDragDismiss();
+
+// 2026-12-22: taps queued during a hang must not fire on the screen
+// that replaced the one Abdo aimed at (external-link ejection).
+// Capture-phase, before React mounts; fresh taps untouched.
+installStaleTapGuard();
 
 // Vercel OTA live updates (native only; no-op on web).
 import('./shared/otaUpdate').then((m) => m.initOtaUpdates()).catch(() => {});

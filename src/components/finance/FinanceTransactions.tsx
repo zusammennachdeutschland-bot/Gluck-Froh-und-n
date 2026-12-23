@@ -53,8 +53,32 @@ const money21 = (v: unknown): number => {
 export const isManualFinanceTransaction = (tx: FinanceTransaction): boolean =>
   !tx.relatedPaymentId && !tx.relatedInstallmentId && !tx.relatedRecurringId && !tx.investmentPeriodKey && normTok21(tx.type) !== 'investment_return' && String(tx.note || '').trim() !== 'Recurring Contribution';
 
+/**
+ * Live Team A 2026-12-22: a system-linked transaction whose linked
+ * record is GONE (payment/installment/recurring deleted in cleanup)
+ * had no delete control at all — orphan money that could never be
+ * removed, while a still-linked one must stay locked (startup
+ * reconciliation recreates payment txs; schedules own theirs).
+ * Deletable = manual, or every link it carries is orphaned.
+ * Investment system txs stay locked (returns are minted off them).
+ * Edit stays manual-only; this gates the delete control only.
+ */
+export const isDeletableFinanceTransaction = (
+  tx: FinanceTransaction,
+  livePaymentIds: ReadonlySet<string>,
+  liveInstallmentIds: ReadonlySet<string>,
+  liveRecurringIds: ReadonlySet<string>
+): boolean => {
+  if (!tx || tx.investmentPeriodKey || normTok21(tx.type) === 'investment_return'
+    || String(tx.note || '').trim() === 'Recurring Contribution') return false;
+  if (tx.relatedPaymentId && livePaymentIds.has(tx.relatedPaymentId)) return false;
+  if (tx.relatedInstallmentId && liveInstallmentIds.has(tx.relatedInstallmentId)) return false;
+  if (tx.relatedRecurringId && liveRecurringIds.has(tx.relatedRecurringId)) return false;
+  return true;
+};
+
 export const FinanceTransactions: React.FC = () => {
-  const { _t, financeTransactions, financeAccounts, financeCategories, deleteFinanceTransaction } = useApp();
+  const { _t, financeTransactions, financeAccounts, financeCategories, deleteFinanceTransaction, payments, financeInstallments, financeRecurring } = useApp();
   const [modalType, setModalType] = useState<'income' | 'expense' | 'transfer' | null>(null);
   const [editingTx, setEditingTx] = useState<FinanceTransaction | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -68,6 +92,11 @@ export const FinanceTransactions: React.FC = () => {
   // by the recurring schedule. (The predicate lives at module level as
   // isManualFinanceTransaction; see below.)
   const isManualTx = isManualFinanceTransaction;
+  // Live Team A: orphan-linked txs (linked record deleted) get a
+  // delete control; still-linked system txs stay locked.
+  const livePaymentIds = useMemo(() => new Set((payments || []).filter(p => p && !isGone21(p)).map(p => p.id)), [payments]);
+  const liveInstallmentIds = useMemo(() => new Set((financeInstallments || []).filter(i => i && !isGone21(i)).map(i => i.id)), [financeInstallments]);
+  const liveRecurringIds = useMemo(() => new Set((financeRecurring || []).filter(r => r && !isGone21(r)).map(r => r.id)), [financeRecurring]);
 
   // Perf 2026-12-22: account/category lookups were linear finds per row
   // (and per search keystroke); index once.
@@ -222,9 +251,11 @@ export const FinanceTransactions: React.FC = () => {
                   {displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}
                   </div>
                   {/* M28 (2026-12-06): icon-only edit/delete for MANUAL
-                      transactions — system-linked ones have no actions. */}
-                  {isManualTx(tx) && (
+                      transactions. Live Team A: orphan-linked system
+                      txs get delete-only; still-linked stay locked. */}
+                  {(isManualTx(tx) || isDeletableFinanceTransaction(tx, livePaymentIds, liveInstallmentIds, liveRecurringIds)) && (
                     <>
+                      {isManualTx(tx) && (
                       <button
                         onClick={() => setEditingTx(tx)}
                         className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-primary rounded-lg transition"
@@ -233,6 +264,7 @@ export const FinanceTransactions: React.FC = () => {
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
+                      )}
                       <button
                         onClick={async () => {
                           // Review20 money I3: deleting an old capital

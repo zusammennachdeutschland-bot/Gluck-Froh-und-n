@@ -55,6 +55,7 @@ import {
 } from '../shared/parentPortalService';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
 import { formatLocalDate } from '../utils/timeUtils';
+import { isArchivedRecord, isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards';
 
 type Filter = 'all' | 'with_link' | 'without_link' | 'revoked';
 
@@ -142,8 +143,11 @@ export const ParentPortalManagementPage: React.FC = () => {
     (studentsRef.current || []).find((st) => st.id === studentId);
   const isCurrentlyPublishable = (studentId: string): boolean => {
     const st = currentStudent(studentId);
-    // Round-6: legacy archived:true is archived (see publisher sweep).
-    return Boolean(st && !st.deleted && st.status !== 'archived' && (st as any).archived !== true);
+    // Team5 (real): canonical guard — a synced archived variant
+    // (archived:'true', isArchived, archivedAt, status:'Archived')
+    // read as active here while the publisher sweep treated the
+    // student as gone, so bulk create minted them a live link.
+    return Boolean(st && isLiveActiveRecord(st));
   };
 
   const groupsById = useMemo(
@@ -283,11 +287,11 @@ export const ParentPortalManagementPage: React.FC = () => {
   // bulk-published) here — cascade-deleted students used to appear
   // as active with live links.
   const activeStudents = useMemo(
-    () => (students || []).filter((s) => !s.deleted && s.status !== 'archived' && (s as any).archived !== true),
+    () => (students || []).filter((s) => isLiveActiveRecord(s)),
     [students]
   );
   const archivedStudents = useMemo(
-    () => (students || []).filter((s) => !s.deleted && (s.status === 'archived' || (s as any).archived === true)),
+    () => (students || []).filter((s) => !isDeletedRecord(s) && isArchivedRecord(s)),
     [students]
   );
 
@@ -295,7 +299,7 @@ export const ParentPortalManagementPage: React.FC = () => {
   // no longer in the roster at all (hard-deleted/purged). They were
   // invisible here with no UI to revoke, so the link stayed live.
   const orphanPortalStudentIds = useMemo(() => {
-    const roster = new Set((students || []).filter((st) => !st.deleted).map((st) => st.id));
+    const roster = new Set((students || []).filter((st) => !isDeletedRecord(st)).map((st) => st.id));
     const orphans = new Set<string>();
     for (const doc of tokens || []) {
       if (!doc || doc.revoked) continue;
@@ -317,7 +321,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       (groups || []).filter(
         // Round-7: a legacy archived:true group is archived — no
         // missing-pricing warning for a group that does not exist.
-        (g) => g && !g.deleted && g.status !== 'archived' && (g as any).archived !== true && isGroupMissingPricing(g)
+        (g) => g && isLiveActiveRecord(g) && isGroupMissingPricing(g)
       ),
     [groups]
   );
@@ -413,7 +417,7 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleCreate = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      const token = await createFor(studentId, currentStudent(studentId)?.status, currentStudent(studentId)?.deleted, (currentStudent(studentId) as any)?.archived === true);
+      const token = await createFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));
       // Creating the link alone left the parent with NO snapshot (empty
       // portal until the next lesson save) — publish immediately.
       const { ok } = await publishNow(studentId, token);
@@ -442,7 +446,7 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleRegenerate = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      const token = await regenerateFor(studentId, currentStudent(studentId)?.status, currentStudent(studentId)?.deleted, (currentStudent(studentId) as any)?.archived === true);
+      const token = await regenerateFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));
       // Re-stamp the snapshot with the NEW token now (it still carries
       // the revoked one the rules bind it to).
       const { ok } = await publishNow(studentId, token);
@@ -507,7 +511,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     const student = currentStudent(studentId);
     const uid = auth?.currentUser?.uid || '';
     // Review22 P1: never publish for a deleted/archived student.
-    if (!student || student.deleted || student.status === 'archived' || (student as any).archived === true || !uid) return { ok: false, failReason: null };
+    if (!student || !isLiveActiveRecord(student) || !uid) return { ok: false, failReason: null };
     if (!tokenOverride) {
       // Defence (2026-12-03): re-sync the LOCAL token map from the
       // already-loaded docs first — it can be empty for old links even
@@ -552,7 +556,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       if (!isCurrentlyPublishable(s.id)) continue;
       setBusyId(s.id);
       try {
-        const token = await createFor(s.id, currentStudent(s.id)?.status, currentStudent(s.id)?.deleted, (currentStudent(s.id) as any)?.archived === true);
+        const token = await createFor(s.id, currentStudent(s.id)?.status, isDeletedRecord(currentStudent(s.id)), isArchivedRecord(currentStudent(s.id)));
         done += 1;
         // Same as handleCreate: a new link without a snapshot shows the
         // parent an empty portal — publish each one as it is created.
@@ -692,7 +696,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           continue;
         }
         try {
-          tokensById.set(id, await createFor(id, currentStudent(id)?.status, currentStudent(id)?.deleted, (currentStudent(id) as any)?.archived === true));
+          tokensById.set(id, await createFor(id, currentStudent(id)?.status, isDeletedRecord(currentStudent(id)), isArchivedRecord(currentStudent(id))));
         } catch (err: any) {
           if (isParentPortalPartialError(err)) {
             tokensById.set(id, err.token);
@@ -743,7 +747,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           const student = (students || []).find((s) => s.id === id);
           // Archived/deleted = does not exist: never publish for them,
           // even if they were archived while the merge loop ran.
-          if (!student || student.deleted || student.status === 'archived' || (student as any).archived === true) continue;
+          if (!student || !isLiveActiveRecord(student)) continue;
           // Stamp with a token that actually covers this child: the
           // family token only once a merge landed (or for the kept
           // child); when every merge failed, the child's own solo
