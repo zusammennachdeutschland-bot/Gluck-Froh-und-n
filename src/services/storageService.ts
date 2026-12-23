@@ -188,6 +188,15 @@ export const isQuotaExceededError = (err: unknown): boolean => {
       : null;
   const msg44 = [e.message, e.name, e.code].filter((x) => typeof x === 'string')
     .join(' ').normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').toLowerCase(); // R45
+  // Hang hunt 2026-12-22: the real WebView quota error carries the
+  // canonical name/code — answer before constructing the ~600-line
+  // regex/string tables below (they were rebuilt on every mirror
+  // write failure into his full localStorage). Same OR semantics:
+  // these exact checks also appear at the end of the chain.
+  if (name44 === 'quotaexceedederror' || name44 === 'quota_exceeded_error'
+    || name44 === 'ns_error_dom_quota_reached' || code44 === 22 || code44 === 1014) {
+    return true;
+  }
   return (
     // R118: 'امتلأت (تماما) مساحة <anything>' quota phrasing.
     // R119: امتلأ/امتلات/خلصت, بالكامل, سعة, تمامًا (tanwin-first),
@@ -840,6 +849,30 @@ export function __getSimulatedPrimaryDbValueForTests(key: string): any {
   return simulatedPrimaryDbStore.get(key);
 }
 
+/**
+ * Team7 live finding (2026-12-22): profile counts changed after
+ * reload and notifications were empty despite pending items.
+ * Mechanism: a primary-DB read that times out/errors fell through
+ * to the localStorage mirror — for heavy keys the mirror is
+ * deliberately absent, so hydration got null = "empty", and the
+ * provider's persistence effects then wrote []/defaults OVER the
+ * real primary copy. Unreadable is not absent: remember such keys
+ * and refuse an empty overwrite until a primary read succeeds
+ * (explicit removeItem/clear still work — those are intent).
+ */
+const unreadablePrimaryKeys = new Set<string>();
+const isEmptyStorageValue = (value: unknown): boolean =>
+  value === null || value === undefined
+  || (Array.isArray(value) && value.length === 0)
+  || (!!value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value as Record<string, unknown>).length === 0);
+export function __markPrimaryUnreadableForTests(key: string): void {
+  unreadablePrimaryKeys.add(key);
+}
+export function __isPrimaryUnreadableForTests(key: string): boolean {
+  return unreadablePrimaryKeys.has(key);
+}
+
 const hasLocalStorageRuntime = (): boolean => {
   if (isLocalStorageSupported) return true;
   try {
@@ -881,6 +914,30 @@ export function withStorageTimeout<T>(
   });
 }
 
+// Hang hunt 2026-12-22 (startup/storage): core collections
+// (dl_lessons/dl_payments/dl_notifications/…) are NOT heavy-classified,
+// so every flush JSON.stringify'd + TextEncoder-encoded the whole
+// collection (lessons ~1.7 MB synthetic) only to discard it over the
+// 512 KB mirror cap — or, under the cap, attempted a synchronous
+// localStorage write into his essentially-full ~5 MB store, ran the
+// eviction scan, and retried, on EVERY save. The primary DB copy is
+// authoritative in both cases; the mirror is redundancy. Remember
+// per key (a) "oversize at this collection count" and (b) "mirror
+// quota-failed recently" and skip the serialize/encode/write until
+// the collection shrinks materially or the suppression lapses. The
+// sole-copy path (primary did NOT save) is never suppressed.
+export const MIRROR_QUOTA_SUPPRESS_MS = 5 * 60 * 1000;
+const mirrorQuotaSuppressUntil = new Map<string, number>();
+const mirrorOversizeAtCount = new Map<string, number>();
+export function __resetMirrorSkipForTests(): void {
+  mirrorQuotaSuppressUntil.clear();
+  mirrorOversizeAtCount.clear();
+}
+const mirrorCollectionCount = (value: unknown): number =>
+  Array.isArray(value) ? value.length
+    : value && typeof value === 'object' ? Object.keys(value as object).length
+      : -1;
+
 export const safeLocalStorageSetItem = (
   key: string,
   valStr: string,
@@ -905,6 +962,19 @@ export const safeLocalStorageSetItem = (
   }
   if (isHeavyStorageKey(key) && !savedInPrimaryDb && isNeverMirrorHeavyKey(key)) {
     return false;
+  }
+  const rawCount = mirrorCollectionCount(valStr as unknown);
+  if (savedInPrimaryDb) {
+    // Mirror redundancy only: a recent quota failure into the full
+    // store (or a known-oversize collection that has not shrunk)
+    // must not re-pay stringify+encode+sync-write+evict+retry on
+    // every flush. Returning true = primary copy is the durable one.
+    if (Date.now() < (mirrorQuotaSuppressUntil.get(key) || 0)) return true;
+    const oversizeCount = mirrorOversizeAtCount.get(key);
+    if (oversizeCount !== undefined && rawCount >= 0 && rawCount >= oversizeCount * 0.8) {
+      try { localStorage.removeItem(key); } catch { /* ignore */ }
+      return true;
+    }
   }
   // R46: object values stored as '[object Object]'.
   valStr = typeof valStr === 'string' ? valStr
@@ -937,10 +1007,17 @@ export const safeLocalStorageSetItem = (
   // R46: UTF-16 length under-counted Arabic mirror bytes.
   // Perf (2026-12-22): only encode when the byte count is actually
   // consulted (primary saved); the sole-copy path writes regardless.
+  // Hang hunt: UTF-8 bytes are >= code units and <= 3 per code unit,
+  // so length alone decides outside (cap/3, cap] — encoding a 1.7 MB
+  // lessons string just to learn it is over the cap was pure waste.
   const mirrorBytes46 = !savedInPrimaryDb ? 0
-    : typeof TextEncoder !== 'undefined'
-      ? new TextEncoder().encode(valStr).length : valStr.length * 2;
+    : valStr.length > MAX_LOCALSTORAGE_MIRROR_BYTES
+      || valStr.length * 3 <= MAX_LOCALSTORAGE_MIRROR_BYTES
+      ? valStr.length
+      : typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(valStr).length : valStr.length * 2;
   if (savedInPrimaryDb && mirrorBytes46 > MAX_LOCALSTORAGE_MIRROR_BYTES) {
+    if (rawCount >= 0) mirrorOversizeAtCount.set(key, rawCount);
     try {
       localStorage.removeItem(key);
     } catch {
@@ -949,8 +1026,24 @@ export const safeLocalStorageSetItem = (
     return true;
   }
 
-  try {
+  // Team7 (2026-12-22): a blocked/full WebView store can drop the
+  // write SILENTLY (no throw — same failure backupLocalState Round8
+  // guards). Returning true then claimed the sole durable copy
+  // saved (primary DB failed) or the mirror current, and the edit
+  // vanished / the stale primary resurrected on relaunch. Verify
+  // read-back; a mismatch takes the quota evict+retry path below.
+  const writeVerified = (): void => {
     localStorage.setItem(key, valStr);
+    if (localStorage.getItem(key) !== valStr) {
+      const err: any = new Error('localStorage write silently dropped (full/blocked store)');
+      err.name = 'QuotaExceededError';
+      throw err;
+    }
+  };
+  try {
+    writeVerified();
+    mirrorQuotaSuppressUntil.delete(key);
+    mirrorOversizeAtCount.delete(key);
     return true;
   } catch (e) {
     if (isQuotaExceededError(e)) {
@@ -969,9 +1062,18 @@ export const safeLocalStorageSetItem = (
       // Retry writing the target key if it fits
       if (!savedInPrimaryDb || mirrorBytes46 <= MAX_LOCALSTORAGE_MIRROR_BYTES) {
         try {
-          localStorage.setItem(key, valStr);
+          writeVerified();
+          mirrorQuotaSuppressUntil.delete(key);
+          mirrorOversizeAtCount.delete(key);
           return true;
         } catch (retryErr) {
+          // Primary holds the value: stop re-attempting this mirror
+          // (serialize+encode+sync write+evict+retry) on every flush
+          // while the store stays full. Sole-copy writes never enter
+          // suppression — they must keep trying.
+          if (savedInPrimaryDb) {
+            mirrorQuotaSuppressUntil.set(key, Date.now() + MIRROR_QUOTA_SUPPRESS_MS);
+          }
           console.warn('localStorage quota still exceeded after eviction for key:', key, retryErr);
           return false;
         }
@@ -1090,6 +1192,47 @@ function performWriteSerializedIf(
 }
 
 async function performWrite(key: string, value: unknown): Promise<void> {
+  // Team7: empty overwrite of a key whose primary copy could not
+  // be read at hydration (see unreadablePrimaryKeys) — re-read
+  // once; only a provably absent/empty primary lets it through.
+  if (unreadablePrimaryKeys.has(key)) {
+    if (!isEmptyStorageValue(value)) {
+      unreadablePrimaryKeys.delete(key);
+    } else {
+      let existing: unknown = undefined;
+      let readable = false;
+      try {
+        if (simulatePrimaryDbForTests) {
+          existing = simulatedPrimaryDbStore.get(key);
+          readable = true;
+        } else if (isLocalforageSupported) {
+          const READ_TIMEOUT = Symbol('unreadable-recheck-timeout');
+          const val = await withStorageTimeout(
+            localforage.getItem(key),
+            STORAGE_PRIMARY_READ_TIMEOUT_MS,
+            READ_TIMEOUT as unknown as null
+          );
+          if ((val as unknown) !== READ_TIMEOUT) {
+            existing = val;
+            readable = true;
+          }
+        } else {
+          readable = true; // no primary DB: mirror/memory is the truth
+        }
+      } catch { readable = false; }
+      if (readable) unreadablePrimaryKeys.delete(key);
+      if (!readable || !isEmptyStorageValue(existing)) {
+        recordStoragePersistenceFailure(
+          key,
+          new Error('empty overwrite refused: primary copy unreadable at hydration, preserved'),
+          'unreadable-primary-guard'
+        );
+        throw new Error(
+          `Refusing empty overwrite of unreadable storage key: ${key} (primary copy preserved)`
+        );
+      }
+    }
+  }
   let savedInForage = false;
   let forageError: unknown = null;
   const primaryDbActive = simulatePrimaryDbForTests || isLocalforageSupported;
@@ -1155,8 +1298,14 @@ async function performWrite(key: string, value: unknown): Promise<void> {
     let markerSaved = false;
     for (let attempt = 0; attempt < 2 && !markerSaved; attempt++) {
       try {
-        localStorage.setItem(divergedMarkerKey(key), String(Date.now()));
-        markerSaved = true;
+        // Team7: silent-drop store — an unverified marker meant
+        // relaunch read the stale primary and resurrected the old
+        // value. Only a read-back marker counts; otherwise the
+        // stale-primary deletion below runs.
+        const markerStamp = String(Date.now());
+        localStorage.setItem(divergedMarkerKey(key), markerStamp);
+        markerSaved = localStorage.getItem(divergedMarkerKey(key)) === markerStamp;
+        if (!markerSaved) throw new Error('diverged marker silently dropped');
       } catch {
         for (const evictKey of HEAVY_EVICTABLE_LOCALSTORAGE_KEYS) {
           if (evictKey === key || !isEvictableMirror(evictKey)) continue; // R19-5
@@ -1475,8 +1624,10 @@ export const storage = {
       }
     } catch { /* fall through to the normal primary-first read */ }
 
+    let primaryUnreadable = false;
     try {
       if (simulatePrimaryDbForTests) {
+        unreadablePrimaryKeys.delete(key);
         if (simulatedPrimaryDbStore.has(key)) {
           const val = simulatedPrimaryDbStore.get(key);
           confirmedInPrimaryDb.add(key);
@@ -1494,8 +1645,12 @@ export const storage = {
           PRIMARY_READ_TIMEOUT as unknown as T
         );
         if ((val as unknown) === PRIMARY_READ_TIMEOUT) {
+          primaryUnreadable = true; // Team7: unreadable != absent
           console.warn('Primary DB read timed out, serving localStorage mirror:', key);
+        } else if (val === null || val === undefined) {
+          unreadablePrimaryKeys.delete(key); // provably absent
         } else if (val !== null && val !== undefined) {
+          unreadablePrimaryKeys.delete(key);
           confirmedInPrimaryDb.add(key);
           if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
           memoryStore[key] = val;
@@ -1506,8 +1661,14 @@ export const storage = {
       if (typeof e?.message === 'string' && e.message.includes('No available storage method')) {
         isLocalforageSupported = false;
       } else {
+        primaryUnreadable = true; // Team7: unreadable != absent
         console.warn('Error reading from localforage:', key, e);
       }
+    }
+    if (primaryUnreadable && memoryStore[key] === undefined && !pendingWrites[key]) {
+      // Mirror may still serve a (possibly stale) copy below, but
+      // an empty hydration write must not wipe the primary copy.
+      unreadablePrimaryKeys.add(key);
     }
 
     try {
@@ -1595,6 +1756,27 @@ export const storage = {
       return val !== null && val !== undefined;
     }
     return false;
+  },
+
+  /** Hang hunt 2026-12-22: primary-DB value in ONE read (null when
+   * absent), no localStorage-mirror fallback. Migration's dynamic
+   * sent-marker check used hasPrimaryItem + getItem — two IndexedDB
+   * transactions per marker, hundreds of markers, every boot.
+   * Same error contract as hasPrimaryItem: a read error throws,
+   * never masquerades as absent. A pending debounced write is the
+   * newest value and is served from memory. */
+  async getPrimaryItem<T>(key: string): Promise<T | null> {
+    if (pendingWrites[key]) return pendingWrites[key].value as T;
+    if (storageFailureHookForTests) storageFailureHookForTests('get', key);
+    if (simulatePrimaryDbForTests) {
+      return simulatedPrimaryDbStore.has(key)
+        ? (simulatedPrimaryDbStore.get(key) as T) : null;
+    }
+    if (isLocalforageSupported) {
+      const val = await localforage.getItem<T>(key);
+      return val === undefined ? null : val;
+    }
+    return null;
   },
 
   /** R15-13: wipe epoch. Background work that captured data before
@@ -1800,6 +1982,7 @@ export const storage = {
       }
     }
     confirmedInPrimaryDb.delete(key);
+    unreadablePrimaryKeys.delete(key); // explicit removal is intent
     delete memoryStore[key];
 
     if ((simulatePrimaryDbForTests || isLocalforageSupported) && !removedFromPrimary) {
@@ -1997,6 +2180,7 @@ export const storage = {
     }
     if (preservedHlc) memoryStore[HLC_KEY] = preservedHlc;
     confirmedInPrimaryDb.clear();
+    unreadablePrimaryKeys.clear(); // wipe is intent
     if (errors.length > 0) {
       throw errors[0] instanceof Error
         ? errors[0]

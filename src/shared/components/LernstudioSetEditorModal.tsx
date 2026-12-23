@@ -784,6 +784,31 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     }
     const validRules = rules.filter((r) => r.title.trim() || r.summaryAr.trim());
     const validExamples = examples.filter((ex) => ex.german.trim());
+    // Team10 real 2026-12-22: a rule typed as pattern-only (or an
+    // example with only its Arabic meaning) dropped silently on save —
+    // exercises/items already confirm, rules/examples did not. Blank
+    // rows the teacher never typed in still clean up without a prompt.
+    const droppedRuleCount = rules.filter(
+      (r) => !(r.title.trim() || r.summaryAr.trim()) &&
+        Boolean(r.pattern?.trim() || r.summaryDe?.trim() || r.tipAr?.trim() || r.table?.rows?.length)
+    ).length;
+    const droppedExampleCount = examples.filter(
+      (ex) => !ex.german.trim() && Boolean(ex.arabic.trim() || ex.english?.trim() || ex.noteAr?.trim())
+    ).length;
+    if (
+      showGrammarEditor &&
+      (droppedRuleCount > 0 || droppedExampleCount > 0) &&
+      !(await inAppConfirm(
+        isRtl
+          ? `فيه ${[
+              droppedRuleCount > 0 ? `${droppedRuleCount} قاعدة ناقصة (من غير عنوان أو شرح عربي)` : '',
+              droppedExampleCount > 0 ? `${droppedExampleCount} مثال ناقص (من غير الجملة الألمانية)` : ''
+            ].filter(Boolean).join(' و')} وهيتحذف عند الحفظ. تكمل الحفظ؟`
+          : `${droppedRuleCount} incomplete rule(s) and ${droppedExampleCount} incomplete example(s) will be removed on save. Continue?`
+      ))
+    ) {
+      return;
+    }
     // R15-39: incomplete grammar exercises used to vanish silently on
     // save. Warn with the count and confirm, like incomplete items above.
     const { validExercises: saveableGrammarExercises, droppedCount: droppedGrammarCount } =

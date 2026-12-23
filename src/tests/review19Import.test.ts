@@ -257,7 +257,9 @@ function importText(overrides: {
     schedule.includes('getProjectedLessonsForRange(\n      date,\n      date,'),
     'findConflictingLesson projects the target date itself'
   );
-  assert.ok(schedule.includes('disabled={!!rescheduleConflict}'), 'save disabled on far conflict');
+  // Pin updated: save also disabled while a reschedule save is in
+  // flight (double-submit guard) — conflict still disables it.
+  assert.ok(schedule.includes('disabled={!!rescheduleConflict || isSavingReschedule}'), 'save disabled on far conflict');
   ok('32 far-future reschedule conflict is detected');
 }
 

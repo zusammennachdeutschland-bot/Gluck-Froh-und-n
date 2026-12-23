@@ -221,7 +221,16 @@ export function getSetEdition(set: Partial<LernstudioSet> | null | undefined): s
   const raw = typeof set.edition === 'string' ? set.edition
     : typeof set.edition === 'number' && Number.isFinite(set.edition) ? String(set.edition) : '';
   const ed = foldDigits(raw).trim();
-  return ed ? ed : undefined;
+  if (!ed) return undefined;
+  // Team10 real 2026-12-22: a legacy/synced edition stored as 'a1.1'
+  // or 'grade 3' never equalled its stage id ('A1.1'/'grade3'), so the
+  // set showed in the book folder but vanished from its stage folder
+  // (and the stage count missed it). Canonicalise known stage shapes;
+  // unknown editions pass through untouched.
+  const compact = ed.replace(/[\s_-]+/g, '');
+  if (/^[a-z][12](\.[12])?$/i.test(compact)) return compact.toUpperCase();
+  if (/^(grade|vol)\d+$/i.test(compact)) return compact.toLowerCase();
+  return ed;
 }
 
 // ---- Grade folders (the "بالجريد" browsing mode) ----

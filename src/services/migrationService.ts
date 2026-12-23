@@ -245,10 +245,12 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
               let unchanged = false;
               if (!STORAGE_KEYS.includes(key)) {
                 try {
-                  if (await storage.hasPrimaryItem(key)) {
-                    const existingValue = await storage.getItem(key);
-                    unchanged = JSON.stringify(existingValue) === JSON.stringify(parsed);
-                  }
+                  // Hang hunt 2026-12-22: one primary read, not
+                  // hasPrimaryItem + getItem (two IDB transactions
+                  // per marker × hundreds of markers every boot).
+                  const existingValue = await storage.getPrimaryItem(key);
+                  unchanged = existingValue !== null && existingValue !== undefined
+                    && JSON.stringify(existingValue) === JSON.stringify(parsed);
                 } catch { /* fall through and copy */ }
               }
               // R15-13: the copy itself stays wipe-guarded.

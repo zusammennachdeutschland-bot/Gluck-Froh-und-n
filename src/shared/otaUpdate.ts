@@ -1020,21 +1020,33 @@ function storageGet(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 function storageSet(key: string, value: string | null): void {
+  // Team7 (2026-12-22): a blocked/full store can also drop the
+  // write/removal SILENTLY (no throw). An unverified ready record
+  // then vanished on restart (reconcile rebuilt it unverified, or
+  // the same bundle redownloaded), and an unverified removal
+  // resurrected a discarded bundle. Verify read-back; a mismatch
+  // takes the same evict+retry path as a quota throw.
+  const landed = (): boolean => value === null
+    ? localStorage.getItem(key) === null
+    : localStorage.getItem(key) === value;
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    if (landed()) return;
+    throw new Error('ota storage write silently dropped');
   } catch {
     // localStorage full (2026-12-15 quota crash): the ready record
     // silently never persisted, so Apply fell through to a fresh
     // check and redownloaded the same bundle. On native, evict dead
     // legacy Firestore multi-tab keys and retry once.
-    if (value === null || !Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) return;
     try {
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const k = localStorage.key(i);
         if (k && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(k)) localStorage.removeItem(k);
       }
-      localStorage.setItem(key, value);
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
     } catch { /* in-memory pending still holds */ }
   }
 }

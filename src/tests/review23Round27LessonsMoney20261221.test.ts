@@ -201,7 +201,11 @@ eq(formatTrashDeletedAt(true, 'Unknown'), 'Unknown', 'trash date: boolean is unk
 eq(formatTrashDeletedAt('false', 'Unknown'), 'Unknown', 'trash date: false token is unknown');
 ok(formatTrashDeletedAt('20/12/2026', 'Unknown').includes('2026'), 'trash date: variant stored date reads');
 const trashSrc = src('../components/RecentlyDeletedModal.tsx');
-ok(trashSrc.includes('selectTrashBucket(') && trashSrc.includes('trashPaymentMoneyDisplay('),
+// Stale pin: selectTrashBucket is aliased to validBucket and every
+// bucket renders through it — wired, just not called by that name.
+ok(trashSrc.includes('const validBucket = selectTrashBucket;')
+  && trashSrc.includes('validBucket(recentlyDeleted?.payments)')
+  && trashSrc.includes('trashPaymentMoneyDisplay('),
   'trash: component wired to helpers');
 
 // 6. Cycle pricing core: grouped/Arabic-digit recorded prices

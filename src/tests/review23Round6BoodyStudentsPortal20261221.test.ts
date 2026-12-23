@@ -76,11 +76,13 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
   assert.ok(svc.includes("if (archivedFlag34(student) || goneFlag34(student))"),
     'force-publish guard honours legacy flag');
   const mgmt = read('../pages/ParentPortalManagementPage.tsx');
-  assert.ok(mgmt.includes("s.status !== 'archived' && (s as any).archived !== true"),
+  // Stale pins: canonical isLiveActiveRecord/isArchivedRecord
+  // (deleted + archived, every spelling incl. legacy flag) — stronger.
+  assert.ok(mgmt.includes('filter((s) => isLiveActiveRecord(s))'),
     'management active list excludes legacy-archived');
-  assert.ok(mgmt.includes("s.status === 'archived' || (s as any).archived === true"),
+  assert.ok(mgmt.includes('filter((s) => !isDeletedRecord(s) && isArchivedRecord(s))'),
     'management archived list includes legacy-archived (revoke UI reachable)');
-  assert.ok(mgmt.includes("(student as any).archived === true || !uid"),
+  assert.ok(mgmt.includes('if (!student || !isLiveActiveRecord(student) || !uid)'),
     'management publish guard honours legacy flag');
   const profile = read('../components/StudentProfileModal.tsx');
   assert.ok(profile.includes("isStudentProfilePortalArchived(currentStudent)"), // Round26

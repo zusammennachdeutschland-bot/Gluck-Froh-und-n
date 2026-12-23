@@ -134,8 +134,10 @@ check('cascade portal + calendar sync + revoke retry wiring', () => {
   assert.ok(service.includes('export async function deleteParentPortalSnapshot(studentId: string): Promise<boolean>'), 'snapshot delete returns boolean');
   assert.ok(service.includes('return deleteParentPortalSnapshot(cleanId)'), 'revoke propagates snapshot failure');
   const mgmt = src('pages/ParentPortalManagementPage.tsx');
-  assert.ok(mgmt.includes("!s.deleted && s.status !== 'archived'"), 'management lists exclude deleted');
-  assert.ok(mgmt.includes('student.deleted || student.status'), 'management publish guard');
+  // Stale pins: canonical isLiveActiveRecord (deleted + archived,
+  // every spelling) replaced the raw comparisons — stronger.
+  assert.ok(mgmt.includes('filter((s) => isLiveActiveRecord(s))'), 'management lists exclude deleted');
+  assert.ok(mgmt.includes('if (!student || !isLiveActiveRecord(student) || !uid)'), 'management publish guard');
 });
 
 check('sync: audit serialized + durable-write banner + money top-level', () => {

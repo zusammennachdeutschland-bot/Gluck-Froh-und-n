@@ -877,6 +877,18 @@ export function validateAndParseLernstudioJson(
     // drops content names the dropped count in `warnings`, which the
     // import preview / extraction draft surfaces to the teacher.
     const warnings: string[] = [];
+    // Team10 real 2026-12-22: a model reply carrying BOTH items and
+    // words/vocabulary (page split across two lists) imported only the
+    // first non-empty list — the other list's words vanished silently.
+    const wordLists = (['items', 'words', 'vocabulary'] as const)
+      .map((k) => ({ k, v: parsed[k] }))
+      .filter(({ v }) => Array.isArray(v) && v.length > 0);
+    if (wordLists.length > 1) {
+      const ignored = wordLists.slice(1);
+      warnings.push(
+        `الكود فيه الكلمات متقسمة على أكتر من قائمة (${wordLists.map(({ k }) => k).join(' + ')}) — تم استيراد قائمة ${wordLists[0].k} بس، و${ignored.reduce((n, { v }) => n + v.length, 0)} كلمة في ${ignored.map(({ k }) => k).join(' و')} ما اتستوردتش. ادمجهم في قائمة items واحدة والصق تاني لو محتاجهم.`
+      );
+    }
     if (droppedWrappedSets > 0) {
       warnings.push(
         `الكود فيه ${droppedWrappedSets + 1} مجموعة في قائمة واحدة — تم استيراد أول مجموعة فقط، والصق الباقي كل مجموعة لوحدها.`
@@ -914,6 +926,8 @@ export function validateAndParseLernstudioJson(
     let droppedCustomExercises = 0;
     let swappedFieldItems = 0;
     let articleContradictionItems = 0;
+    let droppedItemImages = 0;
+    let droppedExerciseOptions = 0;
     // S7-57: duplicate pasted ids are reminted — shared ids break React
     // keys, distractor filtering and answered-question tracking.
     const seenItemIds = new Set<string>();
@@ -1128,11 +1142,15 @@ export function validateAndParseLernstudioJson(
           ...(it.prepositionCase ? { prepositionCase: capStr(it.prepositionCase, 50) } : {}),
           // FIX165 #14: short external image URLs survive export->import
           // (data: blobs stay out — sync stripping drops them anyway).
-          ...(typeof it.imageUrl === 'string' &&
-          /^https?:\/\//i.test(it.imageUrl.trim()) &&
-          it.imageUrl.trim().length <= 500
-            ? { imageUrl: it.imageUrl.trim() }
-            : {})
+          // Team10: a dropped image (data:/over-long) was silent — count it.
+          ...(() => {
+            const rawImg = typeof it.imageUrl === 'string' ? it.imageUrl.trim() : '';
+            if (rawImg && (/^https?:\/\//i.test(rawImg) && rawImg.length <= 500)) {
+              return { imageUrl: rawImg };
+            }
+            if (rawImg) droppedItemImages++;
+            return {};
+          })()
         });
       }
     }
@@ -1163,6 +1181,8 @@ export function validateAndParseLernstudioJson(
         }
         // Review20 pass2 #8: cap AFTER unshifting the correct answer —
         // slice(0,8)-then-unshift produced 9 options.
+        // Team10: options past the 8 cap dropped silently — count them.
+        if (opts && opts.length > 8) droppedExerciseOptions += opts.length - 8;
         if (opts) opts = opts.slice(0, 8);
         if (exType === 'short_answer' && opts && opts.length === 0) {
           opts = undefined;
@@ -1206,6 +1226,22 @@ export function validateAndParseLernstudioJson(
     const title = capStr(parsed.title || parsed.grammarContent?.lessonTitle || parsed.topic || 'مجموعة جديدة', 200);
     const topic = capStr(parsed.topic || parsed.grammarContent?.grammarTopic || title, 200);
     const level: LernstudioLevel = clampLernstudioLevel(parsed.level);
+    // Team10 real 2026-12-22: a B1+ page (older Klasse-11 material)
+    // clamped to the A2 cap silently — the teacher saved it believing
+    // the level survived. An unrecognisable level silently became A1.
+    if (typeof parsed.level === 'string' && parsed.level.trim()) {
+      const cefr = parsed.level.normalize('NFKC').toUpperCase()
+        .match(/\b([ABC])[\s.-]?([12])(?:\.[12])?\b/);
+      if (!cefr) {
+        warnings.push(
+          `المستوى المذكور في الكود («${capStr(parsed.level, 30)}») مش مستوى معروف — اتحط A1، اختار المستوى الصح قبل الحفظ.`
+        );
+      } else if (cefr[1] !== 'A') {
+        warnings.push(
+          `المستوى المذكور في الكود (${cefr[1]}${cefr[2]}) أعلى من حد البرنامج A2 — اتحط A2، راجع إن المحتوى مناسب للأطفال قبل الحفظ.`
+        );
+      }
+    }
     const difficulty: LernstudioDifficulty = canonDifficulty(parsed.difficulty);
     const { series, edition } = sanitizeSeriesEdition(parsed.series, parsed.edition);
     // Real 2026-12-22: an unknown series ('menschen' from an old
@@ -1253,6 +1289,10 @@ export function validateAndParseLernstudioJson(
       warnings.push(`فيه ${articleContradictionItems} كلمة الأرتيكل المكتوب قدامها مختلف عن حقل الأرتيكل — اتاخد المكتوب قدام الكلمة، راجعهم قبل الحفظ.`);
     if (droppedCustomExercises > 0)
       warnings.push(`تم تخطي ${droppedCustomExercises} تمرين إضافي ناقص (بدون سؤال أو بدون إجابة صحيحة) ولم يُستورد.`);
+    if (droppedItemImages > 0)
+      warnings.push(`فيه ${droppedItemImages} صورة كلمة ما اتستوردتش (رابطها مش http قصير) — الكلمات نفسها موجودة من غير صور.`);
+    if (droppedExerciseOptions > 0)
+      warnings.push(`فيه ${droppedExerciseOptions} اختيار زيادة عن حد 8 اختيارات للسؤال ما اتستوردش — راجع أسئلة الاختيار من متعدد قبل الحفظ.`);
     // FIX165 #10: grammar sub-collections dropped by normalization
     // (incomplete rules/examples/exercises) are counted too. Caps
     // already warned above, so compare against the capped raw counts.

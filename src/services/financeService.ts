@@ -9188,8 +9188,18 @@ export interface StudentDueStandaloneShare {
  */
 export const computeStudentDueShares = <T extends { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }>(
   dueCycles: T[],
-  payments: PaymentRecord[]
+  payments: PaymentRecord[],
+  // Live Team A 2026-12-22: when the roster is known (even empty —
+  // cleanup deleted the last student), a due whose student is gone
+  // (purged/archived/deleted) is not debt. Standalone shares never
+  // checked this, so open records resurrected as 100 due / 350 total
+  // after cleanup. Undefined = roster unknown, legacy behaviour.
+  students?: { id?: string }[]
 ): { cycleShares: StudentDueCycleShare<T>[]; standaloneShares: StudentDueStandaloneShare[] } => {
+  const liveStudentIds = Array.isArray(students)
+    ? new Set(students.filter(st => st && !isDeletedFinanceRecord(st))
+      .map(st => String(st.id || '').trim()).filter(Boolean))
+    : null;
   // Review23 round8: duplicate rows (same id, sync echo) counted
   // twice in the banner when they carried no lesson ids to prorate
   // by — gains (round5), the ledger (round6) and unpaid singles
@@ -9258,6 +9268,7 @@ export const computeStudentDueShares = <T extends { id: string; studentId?: stri
     const sid = cycle.studentId
       || (cycle.existingPaymentRecordId ? studentIdByRecordIdEarly.get(cycle.existingPaymentRecordId) : undefined)
       || studentIdByRecordIdEarly.get(cycle.id);
+    if (liveStudentIds && (!sid || !liveStudentIds.has(String(sid).trim()))) continue;
     const share = proratedShare(
       sid,
       (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')),
@@ -9285,6 +9296,7 @@ export const computeStudentDueShares = <T extends { id: string; studentId?: stri
     // pending record (fee not set) owes nothing and must not inflate the
     // student count.
     if (isDeletedFinanceRecord(p) || !OPEN_BANNER_STATUSES.has(st) || coveredRecordIds.has(p.id)) return false;
+    if (liveStudentIds && (!p.studentId || !liveStudentIds.has(String(p.studentId).trim()))) return false;
     if (normToken(p.paymentType) === 'advance_payment' || normToken(p.paymentType) === 'exemption') return false; // round16
     const realIds = realIdsOf(p);
     // Advance-remainder credit for a future cycle is not a debt yet.
@@ -9316,9 +9328,10 @@ export const computeStudentDueShares = <T extends { id: string; studentId?: stri
 
 export const calculateStudentDueBannerTotals = (
   dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
-  payments: PaymentRecord[]
+  payments: PaymentRecord[],
+  students?: { id?: string }[]
 ): { totalStudentsNeedingPayment: number; totalAmountDueFromStudents: number } => {
-  const { cycleShares, standaloneShares } = computeStudentDueShares(dueCycles, payments);
+  const { cycleShares, standaloneShares } = computeStudentDueShares(dueCycles, payments, students);
   // Review 2026-12-14 (#28): the banner counts STUDENTS, not cycles.
   // One student with two due cycles (or a cycle plus a standalone
   // record) is one student needing payment. A cycle without a
@@ -9342,6 +9355,77 @@ export const calculateStudentDueBannerTotals = (
     totalStudentsNeedingPayment: studentKeys.size,
     totalAmountDueFromStudents: Math.round(total * 100) / 100,
   };
+};
+
+/**
+ * Money unity 2026-12-22 (team 3/12): due-item count + total for the
+ * home PaymentAlertsCard and the Finance student-payments badge.
+ * Both totalled due cycles only (summarizeDueCyclesForBanner / a raw
+ * cycle filter), so a standalone open record — the sandbox invoiced
+ * 100, a partial or discounted remainder no due cycle covers — was
+ * invisible there while the Finance overview and student page showed
+ * it due. Count is due ITEMS (positive cycle shares + standalone
+ * records); total is exactly the overview total, from the same
+ * shares. A 0 share (unresolved price / fully covered) counts
+ * neither, matching the banner's student count.
+ */
+export const summarizeStudentDueForBanner = (
+  dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
+  payments: PaymentRecord[],
+  students?: { id?: string }[]
+): { count: number; total: number } => {
+  const { cycleShares, standaloneShares } = computeStudentDueShares(dueCycles, payments, students);
+  const count = cycleShares.filter(s => s.amountDue > 0).length + standaloneShares.length;
+  const total = cycleShares.reduce((sum, s) => sum + s.amountDue, 0)
+    + standaloneShares.reduce((sum, s) => sum + s.amountDue, 0);
+  return { count, total: Math.round(total * 100) / 100 };
+};
+
+/**
+ * Money unity 2026-12-22 (team 3/12): forecast input cycles built
+ * from the same due shares — each due cycle at its prorated share
+ * (paid coverage / overlap already removed) plus every standalone
+ * open record as its own due item at its net share, bucketed by its
+ * lesson dates (else its due date). The Finance forecast used to
+ * raw-sum due cycles only: standalone dues never appeared as
+ * expected income and overlapping cycles double-counted against the
+ * overview total. needsPricingReview rides through on the cycle, so
+ * the forecast still excludes unknown-price money. Pure/display.
+ */
+export const buildDueForecastCycles = <T extends { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }>(
+  dueCycles: T[],
+  payments: PaymentRecord[],
+  students?: { id?: string; name?: string }[]
+): (T | {
+  id: string; studentId: string; studentName: string; groupId: string; groupName: string;
+  cycleLength: number; amountDue: number; lessonDates: string[]; completedLessonDates: string[];
+  lessonIds: string[]; status: 'due'; existingPaymentRecordId: string;
+})[] => {
+  const { cycleShares, standaloneShares } = computeStudentDueShares(dueCycles, payments, students);
+  // Live Team A: live student name beats the record's stale snapshot.
+  const liveNameById = new Map((students || [])
+    .filter(st => st && st.id && st.name)
+    .map(st => [String(st.id).trim(), st.name as string]));
+  return [
+    ...cycleShares.map(({ cycle, amountDue }) => ({ ...cycle, amountDue })),
+    ...standaloneShares.map(({ payment: rec, amountDue }) => ({
+      id: rec.id,
+      studentId: rec.studentId || '',
+      studentName: liveNameById.get(String(rec.studentId || '').trim()) || rec.studentName || '',
+      groupId: rec.groupId || '',
+      groupName: rec.groupName || '',
+      cycleLength: Math.max(1, moneyNum(rec.bundleSize) || 1),
+      amountDue,
+      lessonDates: (rec.lessonDates && rec.lessonDates.length > 0)
+        ? rec.lessonDates
+        : (rec.dueDate ? [rec.dueDate] : []),
+      completedLessonDates: rec.lessonDates || [],
+      lessonIds: [...new Set([...(rec.lessonIds || []), ...(rec.lessonId ? [rec.lessonId] : [])]
+        .filter(id => id && !id.startsWith('virtual_')))],
+      status: 'due' as const,
+      existingPaymentRecordId: rec.id,
+    })),
+  ];
 };
 
 /**

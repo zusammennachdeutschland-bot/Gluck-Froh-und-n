@@ -133,7 +133,9 @@ async function run() {
     // (variant spellings, archived never purgeable) — stronger.
     assert.ok(s.includes('(!singleItemId || trimId33(l.id) === trimId33(singleItemId))'), 'attendance/hw/exam single scope');
     assert.ok(s.includes('!isDeletedRecord(l) && isOrphan(l.groupId)'), 'soft-deleted lessons excluded');
-    assert.ok(s.includes('!isDeletedRecord(pay) && isOrphan(pay.groupId)'), 'soft-deleted payments excluded');
+    // Stale pin: payment orphans also cover student-orphan payments
+    // (isStudentOrphanPayment) — soft-deleted still excluded first.
+    assert.ok(s.includes('!isDeletedRecord(pay) && (isOrphan(pay.groupId) || isStudentOrphanPayment(pay))'), 'soft-deleted payments excluded');
     assert.ok(s.includes('isLiveActiveRecord(st) && isOrphan(st.groupId)'), 'soft-deleted students excluded');
     assert.ok(s.includes('if (cleanupBusy) return;') && s.includes('setCleanupError('), 'busy guard + error');
     assert.ok(s.includes('disabled={cleanupBusy}'), 'confirm/cancel disabled while running');

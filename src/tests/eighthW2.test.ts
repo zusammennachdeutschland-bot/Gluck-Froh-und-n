@@ -59,8 +59,11 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
   ok(s.includes('moveStudent(studentId, group.id)'), '77 add-existing via moveStudent');
   ok(s.includes("moveStudent(studentId, '')"), '77 remove via moveStudent no-group');
   ok(!s.includes('updateStudent(studentId, { groupId'), '77 no raw groupId write');
-  // Pin updated: member selection trims ids + excludes gone students — stronger.
-  ok(s.includes('trimId26(s.groupId) === trimId26(groupId)'), '80 duplicate scoped to group');
+  // Pin updated: duplicate check via groupHasLiveStudentNamed over
+  // selectGroupProfileMembers (live members only, primary + extra
+  // group) — scoped to this group, stronger than a raw groupId trim.
+  ok(s.includes('groupHasLiveStudentNamed(students, group.id, trimmedName)'), '80 duplicate scoped to group');
+  ok(s.includes('selectGroupProfileMembers(students, groupId)') && s.includes('studentBelongsToGroup(s, groupId)'), '80 duplicate scope is live group members only');
   ok(s.includes('navigator.clipboard') && s.includes('الصقه في مجموعة واتساب'), '82 copy + paste toast for group link');
 }
 

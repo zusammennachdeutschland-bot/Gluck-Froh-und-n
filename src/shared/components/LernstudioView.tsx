@@ -2542,8 +2542,8 @@ export const LernstudioView: React.FC<Props> = ({
             )}
 
             {/* Compact Filters Bar */}
-            <div className="p-3 bg-surface border border-surface-border rounded-xl space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2.5">
-              <div className="relative flex-1 w-full min-w-0">
+            <div className="p-3 bg-surface border border-surface-border rounded-xl space-y-2 lg:space-y-0 lg:flex lg:flex-wrap lg:items-center lg:gap-2.5">
+              <div className="relative flex-1 w-full min-w-0 lg:w-auto lg:flex-[1_1_16rem]">
                 <Search className={`w-4 h-4 absolute top-1/2 -translate-y-1/2 text-text-muted ${language === 'ar' ? 'right-3' : 'left-3'}`} />
                 <input
                   type="text"
@@ -2551,18 +2551,18 @@ export const LernstudioView: React.FC<Props> = ({
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder={t.searchPlaceholder}
                   aria-label={t.searchPlaceholder}
-                  className={`w-full py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
+                  className={`w-full min-h-[44px] py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
                     language === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
                   }`}
                 />
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 w-full min-w-0">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 w-full min-w-0 lg:w-auto lg:flex-[2_1_30rem]">
                 <select
                   value={selectedSetKindFilter}
                   aria-label={language === 'ar' ? 'نوع المجموعة' : 'Set kind'}
                   onChange={(e) => setSelectedSetKindFilter(e.target.value as 'all' | LernstudioSetKind)}
-                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📚 {t.setKindAll}</option>
                   <option value="vocab">🔤 {t.setKindVocab}</option>
@@ -2575,7 +2575,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedTeacherFilter}
                   aria-label={language === 'ar' ? 'المعلم' : 'Teacher'}
                   onChange={(e) => setSelectedTeacherFilter(e.target.value)}
-                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">
                     👨‍🏫 {language === 'ar' ? 'المعلم: الكل' : language === 'de' ? 'Lehrer: Alle' : 'Teacher: All'}
@@ -2592,7 +2592,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedGradeFilter}
                   aria-label={language === 'ar' ? 'المرحلة' : 'Grade'}
                   onChange={(e) => setSelectedGradeFilter(e.target.value)}
-                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">🎓 {t.allEducationalLevels} ({dedupedVocabSets.length})</option>
                   {PROGRAM_GRADES.map((g) => (
@@ -2606,7 +2606,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedCategoryFilter}
                   aria-label={language === 'ar' ? 'الموضوع' : 'Topic'}
                   onChange={(e) => setSelectedCategoryFilter(e.target.value)}
-                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📁 {t.allTopicsAndCategories} ({availableCategories.length})</option>
                   {availableCategories.map((item) => (
@@ -2620,7 +2620,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedGroupFilter}
                   aria-label={language === 'ar' ? 'المجموعة' : 'Group'}
                   onChange={(e) => setSelectedGroupFilter(e.target.value)}
-                  className="col-span-2 lg:col-span-1 w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="col-span-2 lg:col-span-1 w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">👥 {t.allGroups}</option>
                   {groups.map((g) => (

@@ -189,7 +189,9 @@ check('P2-18: banner prorates partially-overlapping pending records', () => {
     summarizeDueCyclesForBanner([cyc('a', 800, ['l1'], 's1'), cyc('b', 800, ['l1'], 's2')]),
     { count: 2, total: 1600 }
   );
-  assert.ok(read('src/components/PaymentAlertsCard.tsx').includes('summarizeDueCyclesForBanner'));
+  // Money unity 2026-12-22: the card now totals the shared due
+  // shares (cycles + standalone records), not due cycles only.
+  assert.ok(read('src/components/PaymentAlertsCard.tsx').includes('summarizeStudentDueForBanner'));
 });
 
 // ---------------------------------------------------------------- P3-37

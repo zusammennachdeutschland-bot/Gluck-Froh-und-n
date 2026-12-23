@@ -166,9 +166,12 @@ await rejects({ op: 'update_group_full', groupId: 'x', color: '#fff' },
 const view = readFileSync(new URL('../components/AiAssistantView.tsx', import.meta.url), 'utf8');
 for (const pin of [
   'الدفعة دي مش موجودة دلوقتي', 'batchGone', 'batchPaid',
-  'نفذ يا بودي', 'ايوا', 'مش عايز أنفذ',
+  'classifyBoodyConfirm', // team4: confirm words moved to classifier
   'المهمة دي مش موجودة دلوقتي', 'الطالب ده مش موجود دلوقتي — ما فتحتش ملفه',
 ]) assert.ok(view.includes(pin), `view pin: ${pin}`);
+const core4 = readFileSync(new URL('../utils/aiAssistant.ts', import.meta.url), 'utf8');
+for (const pin of ['نفذ يا بودي', 'ايوا', 'مش عايز أنفذ'])
+  assert.ok(core4.includes(pin), `classifier pin: ${pin}`);
 
 assert.deepEqual(learnFromUserText('ملحوظة: جودي محمود بتحب الألعاب'),
   { kind: 'remember', text: 'جودي محمود بتحب الألعاب' });

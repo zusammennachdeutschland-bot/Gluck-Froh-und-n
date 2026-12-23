@@ -118,7 +118,9 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 {
   const mgmt = read('../pages/ParentPortalManagementPage.tsx');
   assert.ok(mgmt.includes(
-    "g.status !== 'archived' && (g as any).archived !== true && isGroupMissingPricing(g)"),
+    // Stale pin: canonical isLiveActiveRecord (deleted + archived,
+    // every spelling incl. legacy flag) — stronger.
+    '(g) => g && isLiveActiveRecord(g) && isGroupMissingPricing(g)'),
     'missing-pricing warning skips legacy-archived groups');
   console.log('ok portal management missing-pricing legacy flag');
 }

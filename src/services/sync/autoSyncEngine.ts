@@ -1,4 +1,5 @@
 import { SyncDataSource, runSyncCycle, forceFullSync } from './syncOrchestrator';
+import { isPeerRePairingRequired } from './deltaBuilder';
 import { SyncTriggerSource, SyncCycleReport } from '../../types';
 import { connectivityEngine } from './connectivityEngine';
 import { syncHistoryService } from './syncHistoryService';
@@ -70,6 +71,28 @@ export async function runForceFullSyncForPeers(
     }
   }
   return { syncedPeerIds, failures };
+}
+
+/**
+ * Hang fix (2026-12-22): auto/background sync must never dial a
+ * peer flagged requiresRePairing. Every attempt first built the
+ * FULL outbound delta (getLocalData + buildOutboundDelta over
+ * thousands of records, ~3 MB at 4506 records) and only then
+ * failed auth — repeated on the 60 s background tick and after
+ * every mutation debounce, quarantine (3 fails / 5 min) merely
+ * spacing the full-delta builds out forever. Manual/force sync
+ * (executeSync) is unchanged: the teacher's explicit tap still
+ * attempts and reports the real error.
+ */
+export function isAutoSyncEligiblePeer(
+  peer: unknown,
+  presence: { isOnline?: unknown } | undefined | null,
+  quarantined: boolean
+): boolean {
+  if (!peer || typeof peer !== 'object') return false;
+  if (isPeerRePairingRequired(peer)) return false;
+  if (quarantined) return false;
+  return presence?.isOnline === true;
 }
 
 interface PeerFailureRecord {
@@ -168,13 +191,11 @@ class AutoSyncEngine {
     const syncState = this.dataSource.getSyncState();
     const livePresences = presenceService.getPresences();
 
-    // Check live presence status instead of stale storage
-    const onlinePeers = (syncState.pairedPeers || []).filter(p => {
-      const presence = livePresences.get(p.deviceId);
-      const isOnline = presence ? presence.isOnline : false;
-      const quarantined = this.isQuarantined(p.deviceId);
-      return isOnline && !quarantined;
-    });
+    // Check live presence status instead of stale storage.
+    // Hang fix: requiresRePairing peers are never auto-dialed.
+    const onlinePeers = (syncState.pairedPeers || []).filter(p =>
+      isAutoSyncEligiblePeer(p, livePresences.get(p.deviceId), this.isQuarantined(p.deviceId))
+    );
 
     if (onlinePeers.length === 0) return;
 
@@ -413,11 +434,9 @@ class AutoSyncEngine {
     try {
       const syncState = this.dataSource.getSyncState();
       const livePresences = presenceService.getPresences();
-      const onlinePeers = (syncState.pairedPeers || []).filter(p => {
-        const presence = livePresences.get(p.deviceId);
-        const isOnline = presence ? presence.isOnline : false;
-        return isOnline && !this.isQuarantined(p.deviceId);
-      });
+      const onlinePeers = (syncState.pairedPeers || []).filter(p =>
+        isAutoSyncEligiblePeer(p, livePresences.get(p.deviceId), this.isQuarantined(p.deviceId))
+      );
       for (const peer of onlinePeers) {
         // Review23 round5: same toggle-off rule as flushPendingSyncs —
         // a background pass must not keep going peer after peer once

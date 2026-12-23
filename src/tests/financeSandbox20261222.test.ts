@@ -169,7 +169,7 @@ eq(gainsTwo.dailyPayments.length, 2, 'two separate advances count two');
 // --- Wiring: the student page consumes the shared computation ------
 const here = dirname(fileURLToPath(import.meta.url));
 const studentPage = readFileSync(join(here, '../components/finance/FinanceStudentPayments.tsx'), 'utf8');
-eq(studentPage.includes('computeStudentDueShares(dueCycles, payments)'), true,
+eq(studentPage.includes('computeStudentDueShares(dueCycles, payments, students)'), true,
   'student page derives dues from the overview computation');
 eq(studentPage.includes('[...dueCycles, ...standaloneDueCycles]'), true,
   'standalone dues list beside due cycles');

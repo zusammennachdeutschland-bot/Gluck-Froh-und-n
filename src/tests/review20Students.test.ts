@@ -83,7 +83,11 @@ const S = (id: string, name: string, groupId: string, extra: any = {}) =>
   assert.ok(sv.includes('activeGroups[0]?.id'));
   assert.ok(ctx.includes('!isSelectableGroup(targetGroup)'), 'move target guard');
   // P2-4 full-storage cascade + modal count
-  assert.ok(ctx.includes("const groupLessons = (fullLessonsRef.current || []).filter(l => l.groupId === id && !l.deleted)"));
+  // Stale pin: Team2 widened the cascade to future quick lessons of
+  // the cascade students (name-only/quick_group orphans) — still
+  // full-storage and still !l.deleted, stronger.
+  assert.ok(ctx.includes('const groupLessons = (fullLessonsRef.current || []).filter(l => !l.deleted'));
+  assert.ok(ctx.includes('|| isFutureLessonOfDeletedStudent(l, groupStudentIds,'));
   // Stale pin updated: count moved to computeCascadeDeleteCounts fed
   // the FULL snapshot; inside, trimmed groupId and
   // !isDeletedRecord && !isArchivedRecord (variant spellings) — stronger.

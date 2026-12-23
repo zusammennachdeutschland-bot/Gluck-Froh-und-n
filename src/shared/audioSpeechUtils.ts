@@ -93,6 +93,31 @@ export function findGermanVoice(
   );
 }
 
+/**
+ * Team10 real 2026-12-22: textbook dictionary notation in the German
+ * field was read aloud verbatim — 'der Hund, -e', 'Haus (Pl. Häuser)',
+ * 'auf|stehen', 'gehen / ging / gegangen'. Strip the notation for
+ * speech only (the stored/displayed word is untouched); real
+ * sentences (with sentence punctuation) pass through unchanged.
+ */
+export function cleanGermanSpeechText(text: string): string {
+  let clean = String(text ?? '').trim();
+  if (!clean) return clean;
+  // Separable-verb / syllable separators join back into the word.
+  clean = clean.replace(/[|·•‧]/g, '');
+  const hasNotation = /[/()]|,\s*-/.test(clean);
+  const isSentence = /[.!?…]\s*$/.test(clean)
+    || (clean.split(/\s+/).length > 4 && !hasNotation);
+  if (isSentence) return clean.replace(/\s+/g, ' ');
+  // Principal parts: speak the headword, not the whole paradigm.
+  clean = clean.split(/\s*[/–—]\s*/)[0].trim();
+  // Parenthetical plural/grammar notes are not pronounced.
+  clean = clean.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+  // ', -e' / ', die Hunde' plural notation after the headword.
+  clean = clean.replace(/,\s*(?:-\S+|(?:der|die|das)(?:\s+\S+)?|[A-ZÄÖÜ]\S*)$/, '').trim();
+  return clean.replace(/\s+/g, ' ');
+}
+
 export interface WebSpeechVoiceDecision {
   /** True only when a German voice is actually available to speak with. */
   useWebSpeech: boolean;
@@ -254,7 +279,7 @@ const claimSpeechGeneration = async (): Promise<number> => {
 export const speakGermanText = async (text: string, rate: number = 0.85) => {
   if (!text || typeof window === 'undefined') return;
 
-  const cleanText = text.trim();
+  const cleanText = cleanGermanSpeechText(text);
   if (!cleanText) return;
 
   // Prevent overlapping speech (generation claimed before the await)
@@ -348,7 +373,7 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
       return;
     }
 
-    const cleanText = text.trim();
+    const cleanText = cleanGermanSpeechText(text);
     if (!cleanText) {
       resolve();
       return;

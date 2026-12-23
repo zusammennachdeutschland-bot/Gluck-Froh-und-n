@@ -125,8 +125,11 @@ for (const q of ['كام عليها؟', 'عليها كام؟', 'باقي علي�
   assert.ok(/جودي محمود عليها مستحق 200/.test(ans), `${q}: ${ans}`);
 }
 assert.ok(/مفيش مستحق/.test(localInstantAnswer('كام عليه؟', snap, histM) || ''), 'كام عليه male');
-assert.equal(localInstantAnswer('مين دفع؟', snap, histF), null,
-  'مين دفع is the payment scan, never who-owes');
+// Superseded 2026-12-22 (sandbox + live Team A): bare «مين دفع؟»
+// answers who paid + who still owes from records, whole ledger,
+// never the history student alone and never an SMS scan.
+assert.ok(/جودي محمود 200/.test(localInstantAnswer('مين دفع؟', snap, histF) || ''),
+  'مين دفع whole ledger incl due, history ignored');
 assert.ok(/جودي محمود 200/.test(localInstantAnswer('مين مدفعش؟', snap, histF) || ''), 'مين مدفعش lists due'); // format now «مستحق: جودي محمود 200 جنيه»
 
 // --- Plural pronouns never collapse onto one student ---

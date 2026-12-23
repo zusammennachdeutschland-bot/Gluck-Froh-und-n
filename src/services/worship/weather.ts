@@ -9,7 +9,7 @@
  * Refresh every 30 minutes while visible; attribution shown on
  * the card (Open-Meteo data, CC BY 4.0).
  */
-import { DEFAULT_CITY, type EgyptianCity } from './prayerTimes';
+import { DEFAULT_CITY, cairoDateStr, type EgyptianCity } from './prayerTimes';
 import {
   dexieCachePutVerified, migrateLocalStorageJsonToDexie,
   safeLocalStorageRead, safeLocalStorageRemove, safeLocalStorageWrite,
@@ -329,6 +329,19 @@ export async function fetchWeather(
     if (timer) clearTimeout(timer);
   }
 }
+
+/**
+ * Real scenario 2026-12-22: a reading fetched 23:50 is still
+ * "fresh" at 00:10, but its todayMax/todayMin are YESTERDAY's
+ * range (forecast_days=1 in Cairo time) — the card showed them as
+ * today's. The range is only today's on the Cairo day it was
+ * fetched; temperature/condition stay usable across midnight.
+ */
+export const weatherRangeIsToday = (
+  weather: WeatherNow | null, now: Date = new Date(),
+): boolean => !!weather
+  && Number.isFinite(weather.fetchedAt)
+  && cairoDateStr(new Date(weather.fetchedAt)) === cairoDateStr(now);
 
 export const weatherIsStale = (
   weather: WeatherNow | null, now: number = Date.now(),

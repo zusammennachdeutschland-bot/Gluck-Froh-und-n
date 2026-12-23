@@ -1035,6 +1035,40 @@ function newestDiscoveredStamp(list: GrainDiscoveredRecording[]): string {
   for (const r of list) newestMs = Math.max(newestMs, parseRecordingStartMs(r.startDatetime));
   return newestMs ? new Date(newestMs).toISOString() : '';
 }
+/** Slimming ladder shared by the Dexie and localStorage persist
+ * paths: candidates/evidence/excerpts shrink first, identity and
+ * match state always survive. */
+const DISCOVERED_SLIM_LEVELS: Array<
+  (r: GrainDiscoveredRecording) => GrainDiscoveredRecording
+> = [
+  (r) => r,
+  (r) => ({
+    ...r,
+    candidates: (Array.isArray(r.candidates) ? r.candidates : []).slice(0, 3),
+    matchReasons: (Array.isArray(r.matchReasons) ? r.matchReasons : []).slice(0, 3),
+    aiSummaryExcerpt: typeof r.aiSummaryExcerpt === 'string' && r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 160) : undefined
+  }),
+  (r) => ({
+    ...r,
+    candidates: [],
+    evidence: r.evidence
+      ? { ...r.evidence, reasons: (Array.isArray(r.evidence.reasons) ? r.evidence.reasons : []).slice(0, 2) }
+      : undefined,
+    matchReasons: (Array.isArray(r.matchReasons) ? r.matchReasons : []).slice(0, 2),
+    aiSummaryExcerpt: typeof r.aiSummaryExcerpt === 'string' && r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 120) : undefined,
+    participantNames: (Array.isArray(r.participantNames) ? r.participantNames : []).slice(0, 8)
+  }),
+  (r) => ({
+    ...r,
+    candidates: [],
+    evidence: undefined,
+    matchReasons: [],
+    aiSummaryExcerpt: undefined,
+    participantNames: undefined,
+    calendarEventTitle: undefined
+  })
+];
+
 async function persistDiscoveredToDexie(
   list: GrainDiscoveredRecording[],
   savedAtMs: number,
@@ -1043,21 +1077,50 @@ async function persistDiscoveredToDexie(
   if (generation !== discoveredGeneration) return false;
   const store = discoveredStore();
   if (!store.available()) return false;
-  const envelope: GrainDiscoveredStoreEnvelope = { version: 1, savedAtMs, recordings: list };
-  try {
-    if (!(await store.put(GRAIN_LOCAL_DISCOVERED_KEY, envelope))) return false;
-    // Read-back verify: count + newest timestamp must match what we
-    // wrote before anyone claims the sync persisted (live_fix rule).
-    const back = (await store.get(GRAIN_LOCAL_DISCOVERED_KEY)) as GrainDiscoveredStoreEnvelope | null;
-    const backList = validDiscoveredList(back?.recordings);
-    if (!back || back.savedAtMs !== savedAtMs) return false;
-    if (backList.length !== list.length) return false;
-    if (newestDiscoveredStamp(backList) !== newestDiscoveredStamp(list)) return false;
-    if (list.length > 0 && !backList.some((r) => r.id === list[0].id)) return false;
-    return true;
-  } catch {
-    return false;
+  const tryPut = async (candidate: GrainDiscoveredRecording[]): Promise<boolean> => {
+    const envelope: GrainDiscoveredStoreEnvelope = {
+      version: 1, savedAtMs, recordings: candidate
+    };
+    try {
+      if (!(await store.put(GRAIN_LOCAL_DISCOVERED_KEY, envelope))) return false;
+      // Read-back verify: count + newest timestamp must match what we
+      // wrote before anyone claims the sync persisted (live_fix rule).
+      const back = (await store.get(GRAIN_LOCAL_DISCOVERED_KEY)) as GrainDiscoveredStoreEnvelope | null;
+      const backList = validDiscoveredList(back?.recordings);
+      if (!back || back.savedAtMs !== savedAtMs) return false;
+      if (backList.length !== candidate.length) return false;
+      if (newestDiscoveredStamp(backList) !== newestDiscoveredStamp(candidate)) return false;
+      if (candidate.length > 0 && !backList.some((r) => r.id === candidate[0].id)) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await tryPut(list)) return true;
+  // Team6 2026-12-22: Dexie quota (phone storage full) used to fall
+  // straight to the also-full localStorage and persist NOTHING, so
+  // every sync failed storage and the library emptied on restart.
+  // Retry Dexie down the same slimming ladder localStorage uses,
+  // then keep-newest truncation (unlinked review queue survives).
+  for (const slim of DISCOVERED_SLIM_LEVELS.slice(1)) {
+    if (generation !== discoveredGeneration) return false;
+    if (await tryPut(list.map(slim))) return true;
   }
+  const slimmest = list.map(DISCOVERED_SLIM_LEVELS[DISCOVERED_SLIM_LEVELS.length - 1]);
+  const isUnlinked = (r: GrainDiscoveredRecording): boolean =>
+    !r.confirmedLessonId &&
+    canonMatchStatus36(r.matchStatus) !== 'automatically_matched' &&
+    canonMatchStatus36(r.matchStatus) !== 'already_linked';
+  for (const keep of [140, 120, 100, 80, 60, 40]) {
+    if (slimmest.length <= keep) continue;
+    if (generation !== discoveredGeneration) return false;
+    const head = slimmest.slice(0, keep);
+    const headIds = new Set(head.map((r) => r.id));
+    const extraUnlinked = slimmest.slice(keep).filter(
+      (r) => isUnlinked(r) && !headIds.has(r.id));
+    if (await tryPut([...head, ...extraUnlinked])) return true;
+  }
+  return false;
 }
 function freeLegacyDiscoveredLocalStorage(): void {
   discoveredLegacySavedAtMs = 0;
@@ -1283,34 +1346,7 @@ function persistDiscoveredToLocalStorage(
     !r.confirmedLessonId &&
     canonMatchStatus36(r.matchStatus) !== 'automatically_matched' &&
     canonMatchStatus36(r.matchStatus) !== 'already_linked';
-  const slimLevels: Array<(r: GrainDiscoveredRecording) => GrainDiscoveredRecording> = [
-    (r) => r,
-    (r) => ({
-      ...r,
-      candidates: (Array.isArray(r.candidates) ? r.candidates : []).slice(0, 3),
-      matchReasons: (Array.isArray(r.matchReasons) ? r.matchReasons : []).slice(0, 3),
-      aiSummaryExcerpt: typeof r.aiSummaryExcerpt === 'string' && r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 160) : undefined
-    }),
-    (r) => ({
-      ...r,
-      candidates: [],
-      evidence: r.evidence
-        ? { ...r.evidence, reasons: (Array.isArray(r.evidence.reasons) ? r.evidence.reasons : []).slice(0, 2) }
-        : undefined,
-      matchReasons: (Array.isArray(r.matchReasons) ? r.matchReasons : []).slice(0, 2),
-      aiSummaryExcerpt: typeof r.aiSummaryExcerpt === 'string' && r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 120) : undefined,
-      participantNames: (Array.isArray(r.participantNames) ? r.participantNames : []).slice(0, 8)
-    }),
-    (r) => ({
-      ...r,
-      candidates: [],
-      evidence: undefined,
-      matchReasons: [],
-      aiSummaryExcerpt: undefined,
-      participantNames: undefined,
-      calendarEventTitle: undefined
-    })
-  ];
+  const slimLevels = DISCOVERED_SLIM_LEVELS;
   const tryPersist = (list: GrainDiscoveredRecording[]): boolean => {
     try {
       localStorage.setItem(GRAIN_LOCAL_DISCOVERED_KEY, JSON.stringify(list));
@@ -5164,8 +5200,21 @@ export function evaluateRecordingMatchAgainstLessons(
     const confidenceLevel: GrainConfidenceLevel =
       clampedScore >= 82 ? 'high' : clampedScore >= 55 ? 'medium' : 'low';
 
+    // Team6 2026-12-22: a delayed-start WHOLE lesson (starts in the
+    // part-2 offset window but runs ~the full lesson length, ending
+    // well past the scheduled end) is part 1 — it used to land in
+    // recordingLink2 alone, so the report showed only "الجزء الثاني".
+    // A real part 2 is the short tail after the ~45m Zoom cut.
+    const isDelayedFullLesson =
+      signedMinutesFromLessonStart > 25 &&
+      lessonDuration > 0 &&
+      durationMinutes >= lessonDuration * 0.7 &&
+      signedMinutesFromLessonStart + durationMinutes > lessonDuration + 20;
     const detectedPartSlot: 'part1' | 'part2' =
-      recording.detectedPartSlot || (isWithinPart2OffsetWindow && effectiveTimeDeltaMinutes > 25 ? 'part2' : 'part1');
+      recording.detectedPartSlot ||
+      (isWithinPart2OffsetWindow && effectiveTimeDeltaMinutes > 25 && !isDelayedFullLesson
+        ? 'part2'
+        : 'part1');
 
     // Team26: a learned-rule schedule change must not veto a match
     // that carries its own strong programmatic identifier (exact Zoom
@@ -5469,9 +5518,19 @@ export function evaluateRecordingMatchAgainstLessons(
           return lt.valid && lt.dateYmd === recTime.dateYmd && Math.abs(lt.minutesOfDay - topicMinutes) <= 30;
         });
         if (zoomAgrees && meetAgrees && uidAgrees && !offlineLessonSameSlot) {
+          // Team6: delayed-start whole lesson is part 1 (see candidate path).
+          const sessDuration = numShape(sess.durationMinutes) ??
+            numShape(grp.lessonDurationMinutes) ?? 0;
+          const isDelayedFullSession =
+            signedFromSlot > 25 && sessDuration > 0 &&
+            durationMinutes >= sessDuration * 0.7 &&
+            signedFromSlot + durationMinutes > sessDuration + 20;
           const partSlot: 'part1' | 'part2' =
             recording.detectedPartSlot ||
-            (signedFromSlot >= part2Config.minGapMinutes && signedFromSlot > 30 ? 'part2' : 'part1');
+            (signedFromSlot >= part2Config.minGapMinutes && signedFromSlot > 30 &&
+              !isDelayedFullSession
+              ? 'part2'
+              : 'part1');
           const reasons = [
             `Standardized Zoom title matched weekly session ("${topicLabel}")`,
             ...(grainZoomMeetingId

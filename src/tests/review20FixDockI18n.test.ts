@@ -80,7 +80,9 @@ const topbar = src('components/desktop/DesktopTopBar.tsx');
 assert.ok(topbar.includes("case 'worship':"), 'PC worship title exists');
 assert.ok(topbar.includes('nowTick') && topbar.includes('bestDiff'), 'urgent pill ticks + soonest lesson');
 assert.ok(topbar.includes('w-36 lg:w-60'), 'search field shrinks below lg');
-assert.ok(topbar.includes('hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15'), 'urgent pill lg+ only');
+// Stale pin: min-h-[44px] min-w-0 joined the pill (44px target,
+// truncates) — still hidden below lg, same intent.
+assert.ok(topbar.includes('hidden lg:flex min-h-[44px] min-w-0 items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15'), 'urgent pill lg+ only');
 assert.ok(topbar.includes('min-w-4 h-4 px-1') && topbar.includes("'99+'"), 'top-bar badges grow/cap');
 
 // Army-ui P3-6 dock landmark + announced badge (shrink depth untouched).

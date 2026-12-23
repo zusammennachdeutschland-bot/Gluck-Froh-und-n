@@ -251,7 +251,11 @@ check('wiring H10: cycle income is reconciled to ONE transaction at the record t
 });
 
 check('wiring M26/R1-20: new record status is derived from its amounts', () => {
-  assert.ok(appContext.includes("const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (cappedPaid > 0 ? 'partial' : 'pending')"), 'derived new-record status (P1-5: capped at net due, excess is advance)');
+  // Pin updated: status now via derivePaymentRecordStatus (same
+  // paid/partial/pending derivation, plus 0/0/0 stays pending) on the
+  // capped amount — excess is still advance, never inflates paid.
+  assert.ok(appContext.includes('const cappedPaid = excessCash > 0 ? Math.min(data.amountPaid, netDueForExcess) : data.amountPaid;'), 'new-record paid capped at net due (P1-5)');
+  assert.ok(appContext.includes('const newStatus: PaymentStatus = derivePaymentRecordStatus(cappedPaid, data.amountDue, newDiscount);'), 'derived new-record status (P1-5: capped at net due, excess is advance)');
 });
 
 check('wiring R1-12: paidDate is preserved on re-save', () => {
@@ -292,8 +296,9 @@ check('wiring H14: duplicate-name guard scoped to the target group', () => {
   // findDuplicateNameInGroup helper (still group-scoped, plus
   // Arabic-respelling + archived-student handling).
   assert.ok(appContext.includes('findDuplicateNameInGroup(students, studentData.name, assignedGroupId)'), 'addStudent scoped guard');
-  // Pin updated: padded ids are trimmed before comparing — stronger.
-  assert.ok(read('src/utils/studentGroupGuards.ts').includes("String(s.groupId || '').trim() === String(groupId || '').trim()"), 'helper scopes to the target group');
+  // Pin updated: scope via studentBelongsToGroup (trimmed ids,
+  // primary + extra membership) — still target-group only, stronger.
+  assert.ok(read('src/utils/studentGroupGuards.ts').includes('studentBelongsToGroup(s as any, groupId)'), 'helper scopes to the target group');
 });
 
 check('wiring M20: student deletion cancels future 1:1 lessons and soft-deletes open records', () => {

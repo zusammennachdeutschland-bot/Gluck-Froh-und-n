@@ -898,7 +898,7 @@ export function analyzeLessonCleanup(
   let preCalcSucceeded = false;
   try {
     const dueCycles = calculateDuePaymentCycles(activeStudents, groups, lessons, payments);
-    const banner = calculateStudentDueBannerTotals(dueCycles, payments);
+    const banner = calculateStudentDueBannerTotals(dueCycles, payments, students);
     if (typeof banner?.totalAmountDueFromStudents === 'number' && Number.isFinite(banner.totalAmountDueFromStudents)) {
       preUnpaidBalancesTotal = banner.totalAmountDueFromStudents;
       preCalcSucceeded = true;
@@ -1026,7 +1026,7 @@ export function analyzeLessonCleanup(
   let postCalcSucceeded = false;
   try {
     const postDueCycles = calculateDuePaymentCycles(activeStudents, groups, simulatedRemainingLessons, payments);
-    const postBanner = calculateStudentDueBannerTotals(postDueCycles, payments);
+    const postBanner = calculateStudentDueBannerTotals(postDueCycles, payments, students);
     if (
       typeof postBanner?.totalAmountDueFromStudents === 'number' &&
       Number.isFinite(postBanner.totalAmountDueFromStudents)

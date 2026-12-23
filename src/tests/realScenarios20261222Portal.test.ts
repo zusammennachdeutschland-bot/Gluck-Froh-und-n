@@ -412,6 +412,27 @@ async function run(): Promise<void> {
     assert.equal(chosenHomework, parsedHomework[1], 'only the chosen homework enters the report');
   });
 
+  // ---- Team5: portal management page archived variants ----
+  await check('management page uses canonical archived/deleted guard (no hand-rolled ===true checks)', async () => {
+    const src = readFileSync(join(process.cwd(), 'src/pages/ParentPortalManagementPage.tsx'), 'utf8');
+    assert.ok(src.includes("from '../utils/studentGroupGuards'"), 'canonical guard imported');
+    assert.ok(!/status !== 'archived'|status === 'archived'|archived === true|archived !== true/.test(src),
+      'no hand-rolled archived check left (synced variants read as active)');
+    const guards = await import('../utils/studentGroupGuards');
+    // The exact shapes the old page listed as active + bulk-created links for.
+    for (const st of [
+      { id: 'a', status: 'active', archived: 'true' },
+      { id: 'b', status: 'Archived' },
+      { id: 'c', status: 'active', isArchived: true },
+      { id: 'd', status: 'active', archivedAt: '2026-12-01T00:00:00.000Z' },
+    ]) {
+      assert.equal(guards.isLiveActiveRecord(st), false, `${st.id} is not active`);
+      assert.equal(guards.isArchivedRecord(st), true, `${st.id} is archived`);
+    }
+    assert.equal(guards.isLiveActiveRecord({ id: 'e', status: 'active' }), true, 'live student stays active');
+    assert.equal(guards.isDeletedRecord({ id: 'f', deleted: 'true' }), true, 'deleted variant is deleted (orphan-link list)');
+  });
+
   console.log(`\nrealScenarios20261222Portal: ${passed} checks passed`);
 }
 

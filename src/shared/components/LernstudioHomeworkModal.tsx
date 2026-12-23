@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { isLiveActiveRecord, isDeletedRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
+import { studentBelongsToGroup } from '../../utils/studentGroups'; // Team2 two-groups roster
 import { DrillInPageShell } from './DrillInPageShell';
 import { useLocalToast } from '../useLocalToast';
 import { LernstudioSet } from '../../types/lernstudio';
@@ -429,7 +430,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const activeSelectedGroupStudents = useMemo(() => {
     if (audienceMode !== 'group' || !selectedGroupId) return [];
     return students.filter(
-      (s) => isLiveActiveRecord(s) && s.groupId === selectedGroupId
+      (s) => isLiveActiveRecord(s) && studentBelongsToGroup(s, selectedGroupId)
     );
   }, [audienceMode, selectedGroupId, students]);
 
@@ -639,7 +640,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       return;
     }
     const groupStudents = studentsRef.current.filter(
-      (s) => isLiveActiveRecord(s) && s.groupId === selectedGroupId
+      (s) => isLiveActiveRecord(s) && studentBelongsToGroup(s, selectedGroupId)
     );
     if (groupStudents.length === 0) {
       setReviewWords([]);
@@ -1620,8 +1621,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         return;
       }
       if (!isCloudSynced) {
+        // Sandbox 2026-12-22: signed-out is not a network error — name
+        // the real blocker so he signs in instead of checking Wi-Fi.
         setCreateError(
-          'تم الحفظ محلياً (بانتظار المزامنة السحابية) — لم يتم تأكيد الرفع إلى السحابة بسبب عدم الاتصال أو خطأ بالشبكة.'
+          activeAuthUid
+            ? 'تم الحفظ محلياً (بانتظار المزامنة السحابية) — لم يتم تأكيد الرفع إلى السحابة بسبب عدم الاتصال أو خطأ بالشبكة.'
+            : 'تم الحفظ محلياً فقط لأنك غير مسجل الدخول بحساب Google — سجّل الدخول من الشريط الأحمر بالأعلى وسيُرفع الواجب للسحابة ويعمل الرابط عند الطلاب.'
         );
       }
 
@@ -2593,7 +2598,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       >
                         {selectableGroups.map((g) => {
                           const groupCount = students.filter(
-                            (st) => isLiveActiveRecord(st) && st.groupId === g.id
+                            (st) => isLiveActiveRecord(st) && studentBelongsToGroup(st, g.id)
                           ).length;
                           return (
                             <option key={g.id} value={g.id}>

@@ -103,8 +103,17 @@ async function main() {
   const afternoon = rec('b', '2026-12-04T13:00:00Z');
   assert.deepEqual(mirrorCommon.findSiblings(afternoon, [morning, afternoon]), [],
     'same-day lesson hours later is not part 2');
-  assert.equal(mirrorCommon.detectPart(afternoon, [morning]), 2,
-    'lone offset rule still applies (starts long after slot)');
+  // Team6 2026-12-22 (real makeup): a full-length recording starting
+  // hours after the title slot is a makeup/second lesson reusing the
+  // title — its own part 1, not part 2 of the morning lesson (the
+  // old lone-offset expectation predates that fix).
+  assert.equal(mirrorCommon.detectPart(afternoon, [morning]), 1,
+    'far-later full recording is a makeup lesson part 1, not part 2');
+  // Lone offset still applies inside the plausible part-2 window:
+  // starts 45m after the 07:30 slot (08:15 Cairo), no siblings.
+  const lonePart2 = rec('lone2', '2026-12-04T06:15:00Z');
+  assert.equal(mirrorCommon.detectPart(lonePart2, []), 2,
+    'lone offset rule still applies within part-2 window');
   const part1 = rec('p1', '2026-12-04T05:30:00Z');
   const part2 = rec('p2', '2026-12-04T06:15:00Z');
   assert.equal(mirrorCommon.detectPart(part2, mirrorCommon.findSiblings(part2, [part1, part2])), 2);

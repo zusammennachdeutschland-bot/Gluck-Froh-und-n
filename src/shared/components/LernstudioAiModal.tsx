@@ -489,12 +489,23 @@ export const LernstudioAiModal: React.FC<Props> = ({
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
     const remainingSlots = Math.max(0, 6 - uploadedPages.length);
-    const chosen = Array.from(fileList).slice(0, remainingSlots);
+    const allFiles = Array.from(fileList);
+    const chosen = allFiles.slice(0, remainingSlots);
     e.target.value = '';
+    // Team10 real 2026-12-22: selecting 8 page photos kept 6 and
+    // silently dropped 2 (and selecting more at 6/6 did nothing at
+    // all) — extraction then missed pages the teacher thought were in.
+    const droppedFiles = allFiles.length - chosen.length;
+    const droppedMsg = droppedFiles > 0
+      ? (isRtl
+          ? `الاستخراج بياخد 6 صور بالكتير — ${droppedFiles} صورة من اللي اخترتها ما اتضافتش. اعملها في مجموعة تانية لو محتاجها.`
+          : `Extraction takes at most 6 page photos — ${droppedFiles} of the selected photos were not added. Put them in a second set if you need them.`)
+      : '';
+    if (droppedMsg) setExtractionError(droppedMsg);
     if (chosen.length === 0) return;
 
     setIsPreparingImages(true);
-    setExtractionError(null);
+    if (!droppedMsg) setExtractionError(null);
     try {
       const { inputs, errors } = await preparePageImagesForExtraction(chosen, uploadedPages.length + 1);
       if (inputs.length > 0) {
@@ -503,8 +514,10 @@ export const LernstudioAiModal: React.FC<Props> = ({
         );
       }
       // Partial success is shown, not hidden: good pages are kept and
-      // the rejected ones are named.
-      if (errors.length > 0) setExtractionError(errors.join(' '));
+      // the rejected ones are named (kept alongside the >6 drop note).
+      if (errors.length > 0) {
+        setExtractionError([droppedMsg, ...errors].filter(Boolean).join(' '));
+      }
     } catch (err: any) {
       setExtractionError(
         err?.message ||

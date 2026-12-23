@@ -306,15 +306,16 @@ export async function pairWithPeer(
           message: 'Pairing responder device ID does not match the expected device.',
           latencyMs
         });
-        if (!isLast) {
-          lastErrorCode = 'UNAUTHORIZED_DEVICE';
-          lastErrorMessage = 'Pairing responder is not the expected device.';
-          continue;
-        }
+        // Team7 (2026-12-22): do NOT retry. The responder already
+        // paired us and consumed the single-use PIN; a second
+        // attempt on it only fails PIN_EXPIRED, replacing the real
+        // reason (wrong device selected / code from another
+        // device) and leaving that device holding a paired record
+        // this side never stored. Name the one next step instead.
         return {
           ok: false,
           errorCode: 'UNAUTHORIZED_DEVICE',
-          message: 'Pairing responder is not the expected device.',
+          message: 'That code belongs to a different device than the one selected. Enter the new code shown on the selected device.',
           latencyMs
         };
       }

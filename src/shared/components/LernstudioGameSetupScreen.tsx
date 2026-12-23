@@ -76,6 +76,28 @@ interface Props {
 // one exercise / one verb is already a genuine multi-choice question.
 export const MIN_PLAYABLE_ITEMS_FOR_GAME = 4;
 
+/**
+ * Sandbox 2026-12-22: the pool guard counted RAW items
+ * (max(total, playable)), so 4 rows that are blanks/tombstones or
+ * the same word repeated passed the >=4 minimum and the game
+ * opened with one real choice (auto-win / duplicate options).
+ * Count DISTINCT playable word+meaning pairs instead.
+ */
+export function countDistinctPlayableItems(
+  items: ReadonlyArray<{ german?: unknown; arabic?: unknown; english?: unknown }> | null | undefined,
+): number {
+  const seen = new Set<string>();
+  for (const item of Array.isArray(items) ? items : []) {
+    const german = typeof item?.german === 'string' ? item.german.trim().toLowerCase() : '';
+    if (!german) continue;
+    const meaningRaw = typeof item?.arabic === 'string' && item.arabic.trim()
+      ? item.arabic : item?.english;
+    const meaning = typeof meaningRaw === 'string' ? meaningRaw.trim().toLowerCase() : '';
+    seen.add(`${german}\u0000${meaning}`);
+  }
+  return seen.size;
+}
+
 // R23 R19: a padded/cased stored mode/type (' Race ', ' Grammar ')
 // resolved as an unknown vocab-only game — wrong pool, wrong minimum.
 const cleanGameModeId = (v: unknown): string => {
@@ -287,9 +309,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   const grammarExerciseCount = useMemo(() => getGrammarLessonExercises(set).length, [set]);
   const isPureGrammarSet = useMemo(() => isGrammarSet(set) && totalItemsCount === 0, [set, totalItemsCount]);
   const playablePoolCount = useMemo(() => {
-    const playable = getSetPlayableItems(set).length;
-    return isPureGrammarSet ? Math.max(grammarExerciseCount, playable) : Math.max(totalItemsCount, playable);
-  }, [set, isPureGrammarSet, grammarExerciseCount, totalItemsCount]);
+    const playable = countDistinctPlayableItems(getSetPlayableItems(set));
+    return isPureGrammarSet ? Math.max(grammarExerciseCount, playable) : playable;
+  }, [set, isPureGrammarSet, grammarExerciseCount]);
 
   const isArticleSupported = useMemo(() => isArticleGameSupported(set), [set]);
   const isPureVerbSet = useMemo(() => {
@@ -517,7 +539,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   // pure-grammar set, verb types with no verbs, …) — the pool is
   // honestly empty now, no mixed leak, and games crash/open dead on it.
   const questionTypePoolEmpty = isQuestionTypePoolEmpty(effectiveQuestionType, {
-    itemCount: totalItemsCount,
+    itemCount: countDistinctPlayableItems(getSetPlayableItems(set)),
     grammarExerciseCount,
     hasVerbContent,
     isArticleSupported

@@ -263,7 +263,7 @@ async function run() {
     assert.ok(ctx.includes('writeSyncedPickerNames(preImport.pickerNames ?? [], false)'), 'P2-1 picker []');
     assert.ok(ctx.includes('writeLocalAssignmentsForScope(preImport.homeworkAssignments'), 'P2-1 restore hw');
     assert.ok(ctx.includes('writeLocalSubmissionsForScope(preImport.homeworkSubmissions'), 'P2-1 restore subs');
-    assert.ok(ctx.includes("syncState.localDeviceId\n    );"), 'broad6 caller passes device id');
+    assert.ok(ctx.includes("syncState.localDeviceId,"), 'broad6 caller passes device id');
 
     const gc = read('src/components/GoogleCloudSyncCard.tsx');
     assert.ok(gc.includes('eraseBusyOwnerRef'), 'P3-2 owner ref');

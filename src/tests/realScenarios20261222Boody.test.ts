@@ -118,8 +118,8 @@ const bulk: any = parseLocalCommand('امسح كل حصص جودي محمود', 
 deep(bulk.actions.map((a: any) => a.lessonId), ['l1', 'l1b'], 'bulk كل = every lesson, not one');
 ok(bulk.actions.every((a: any) => isDangerousBoodyAction(a)), 'bulk all dangerous');
 const view = readFileSync(new URL('../components/AiAssistantView.tsx', import.meta.url), 'utf8');
-ok(/destructive&&\/\^\(ايوه\|ايوا\|أيوه\|أيوا\|اه\|تمام\)\$/.test(view),
-  'weak تمام/ايوه never executes destructive card');
+ok(view.includes("destructive&&classifyBoodyConfirm(text)==='weak'"),
+  'weak تمام/ايوه/ماشي never executes destructive card (team4 classifier)');
 ok(view.includes('الكارت ده محتاج تأكيد صريح'), 'weak confirm asks explicit نفذ');
 ok(/الغي الكارت/.test(view) && view.includes('لغيت كارت التأكيد ومش هنفذ حاجة'),
   'cancel card clears pending, executes nothing');

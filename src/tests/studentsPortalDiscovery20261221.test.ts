@@ -51,8 +51,9 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
   // actually cover the child (family token only once a merge landed).
   assert.ok(mgmt.includes('familyMergeLanded'), 'merge-landed tracking present');
   assert.ok(
-    // Integrator: legacy archived:true joined the skip condition.
-    mgmt.includes("if (!student || student.deleted || student.status === 'archived' || (student as any).archived === true) continue;"),
+    // Stale pin: canonical isLiveActiveRecord (deleted + archived,
+    // every spelling incl. legacy archived:true) — stronger.
+    mgmt.includes('if (!student || !isLiveActiveRecord(student)) continue;'),
     'merge publish skips archived/deleted'
   );
   assert.ok(mgmt.includes('const stampToken ='), 'stamp token chosen per child');
