@@ -46,8 +46,7 @@ const SchoolScheduleView = React.lazy(() => import('./components/SchoolScheduleV
 const BackupModal = React.lazy(() => import('./components/BackupModal').then(m => ({ default: m.BackupModal })));
 const AddFinanceTransactionModal = React.lazy(() => import('./components/finance/modals/AddFinanceTransactionModal').then(m => ({ default: m.AddFinanceTransactionModal })));
 
-import { motion, MotionConfig } from 'motion/react';
-import { fadeRise } from './utils/motionPresets';
+import { MotionConfig } from 'motion/react';
 import { BottomNav, UiMountBoundary } from './components/BottomNav';
 const LessonControlModal = React.lazy(() => import('./components/LessonControlModal').then(m => ({ default: m.LessonControlModal })));
 const AddLessonModal = React.lazy(() => import('./components/AddLessonModal').then(m => ({ default: m.AddLessonModal })));
@@ -127,6 +126,14 @@ function MainApp() {
   // while Abdo's first taps queued behind it. Mount on idle (3 s
   // cap) instead: the peek appears moments after boot, first taps
   // stay responsive, background checks/badge start then as before.
+  // Home-overlap hunt 2026-12-23: idle can fire in the first gap
+  // right after the home commit — i.e. mid tab-switch entrance,
+  // while the whole scroll content is one transformed layer — and
+  // the chunk parse then stalls that layer's repaint (first video
+  // frame: stats/monthly cards painted over the prayer-card area,
+  // settling once the layer repaints / on scroll). Hold a 700 ms
+  // floor so the entrance and first paint finish before Boody's
+  // chunk is even requested; idle still decides after that.
   const [boodyMounted, setBoodyMounted] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -135,8 +142,11 @@ function MainApp() {
       | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
     let idleId: number | undefined;
     let timer: number | undefined;
-    if (typeof ric === 'function') idleId = ric(mount, { timeout: 3000 });
-    else timer = window.setTimeout(mount, 1200);
+    timer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (typeof ric === 'function') idleId = ric(mount, { timeout: 3000 });
+      else timer = window.setTimeout(mount, 500);
+    }, 700);
     return () => {
       cancelled = true;
       if (idleId !== undefined) (window as any).cancelIdleCallback?.(idleId);
@@ -1042,16 +1052,30 @@ function MainApp() {
               ? 'flex-1 p-4 md:p-6 overflow-x-hidden bg-slate-50/40 dark:bg-background'
               : 'flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(9rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden'}
           >
-            <motion.div
+            {/* Home-overlap hunt 2026-12-23: this wrapper used to run
+                TWO transform+opacity entrances at once on the whole
+                (multi-thousand-px) scroll content — motion fadeRise
+                (JS spring, inline transform) AND .animate-tab-switch
+                (CSS keyframes). CSS animations override the inline
+                transform while they run, then end at 250 ms and hand
+                the layer back to the spring mid-flight; on a hung
+                main thread the spring stalls at hidden while the
+                compositor finishes the CSS pass, so the layer
+                repaints in pieces — first frame showed the
+                stats/monthly cards over the prayer-card area, then
+                it settled and scroll repainted it clean. ONE
+                entrance now: the CSS one (compositor-driven, ends
+                cleanly during a hang, reduced-motion kill-listed,
+                no forwards fill — see index.css). The fixed OTA
+                banner also moved OUT of this space-y wrapper: as a
+                first child mounting async it gave the prayer card a
+                space-y margin-top (10 px shift), and inside a
+                transformed ancestor its `fixed` box was relative
+                to the tall tab page during the entrance. */}
+            <div
               key={activeTab}
-              variants={fadeRise}
-              initial="hidden"
-              animate="visible"
-              className={isDesktopLayout ? 'max-w-[100rem] mx-auto w-full space-y-2.5 sm:space-y-3' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
+              className={isDesktopLayout ? 'max-w-[100rem] mx-auto w-full space-y-2.5 sm:space-y-3 animate-tab-switch' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
             >
-              {/* OTA banner on BOTH layouts: wide native screens
-                  (tablet/landscape) never saw the pending update. */}
-              {activeTab === 'home' && <OtaApprovalBanner />}
               <React.Suspense fallback={<LoadingScreen />}>
                 {activeTab === 'home' && (isDesktopLayout ? <DesktopDashboard /> : (
                   <>
@@ -1099,8 +1123,13 @@ function MainApp() {
 
               {/* Clearance spacer for the floating BottomNav (mobile) */}
               <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-2 w-full pointer-events-none shrink-0'} aria-hidden="true" />
-            </motion.div>
+            </div>
           </PullToRefresh>
+          {/* OTA banner on BOTH layouts: wide native screens
+              (tablet/landscape) never saw the pending update.
+              Fixed — kept outside the animated space-y tab wrapper
+              (see home-overlap note above). */}
+          {activeTab === 'home' && <OtaApprovalBanner />}
         </div>
 
         {boodyMounted && <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>}

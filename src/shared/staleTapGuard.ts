@@ -30,6 +30,20 @@
  * a second just to be dispatched is already hang territory: dropping
  * it with a "tap again" toast is the honest outcome.
  *
+ * Stable-chrome exemption (2026-12-23, Abdo tapping the dock with
+ * no response; countdown frozen, scroll alive): a frozen countdown
+ * with working scroll is a main thread stalled in long tasks, so
+ * EVERY tap queues past STALE_TAP_MS and this guard discarded dock
+ * taps one after another — the dock could never respond while the
+ * stall lasted, removing his escape hatch off the heavy screen.
+ * Chrome marked data-stale-tap-exempt (the dock: fixed position,
+ * same tabs on every screen, reversible navigation, no external or
+ * destructive action) is therefore never dropped, press or click: a
+ * queued dock tap still lands on the tab he aimed at, just late.
+ * The exemption never covers a leaving-app anchor, even inside
+ * exempt chrome, so the ejection this guard exists for stays
+ * impossible. Only mark stable, reversible navigation chrome.
+ *
  * Fail-open rules (guard must never break input on odd WebViews):
  * - Untrusted events (programmatic .click(): sheet-dismiss close,
  *   download anchors, label forwarding) are code, not queued taps —
@@ -59,6 +73,9 @@ import { inAppToast } from './inAppDialog';
 
 /** A trusted tap older than this at dispatch was queued, not aimed. */
 export const STALE_TAP_MS = 1000;
+
+/** Stable reversible navigation chrome (the dock) opts out with this. */
+export const STALE_TAP_EXEMPT_SELECTOR = '[data-stale-tap-exempt]';
 
 /** Clock-alignment slack: input timestamps can sit slightly ahead. */
 const FUTURE_SLACK_MS = 250;
@@ -189,20 +206,31 @@ export function installStaleTapGuard(options: StaleTapGuardOptions = {}): () => 
     const at = now();
     if (!isStaleTap(event, at)) return;
     const isClick = CLICK_TYPES.includes(event.type);
+    const targetEl = event.target as { closest?: (s: string) => unknown } | null;
+    let anchorEl: { href?: string; target?: string; hasAttribute?: (n: string) => boolean } | null | undefined;
+    let exemptChrome = false;
+    try {
+      anchorEl = targetEl?.closest?.('a[href]') as typeof anchorEl;
+      exemptChrome = !!targetEl?.closest?.(STALE_TAP_EXEMPT_SELECTOR);
+    } catch {
+      // Odd target (document/text node): not exempt, guard as before.
+      anchorEl = undefined;
+      exemptChrome = false;
+    }
+    const leaving = isLeavingAppAnchor(
+      anchorEl ? { href: anchorEl.href || '', target: anchorEl.target, download: anchorEl.hasAttribute?.('download') } : null,
+      origin(),
+    );
+    // Dock/stable chrome: queued tap still hits the tab he aimed at
+    // and is his way off a stalled screen — never drop it. A
+    // leaving-app anchor is dropped even inside exempt chrome.
+    if (exemptChrome && !leaving) return;
     // Click default is the navigation/form activation itself — stop
     // it. Press events: stop handlers only, never the native
     // gesture (scroll/long-press may still be in progress).
     if (isClick) event.preventDefault();
     event.stopPropagation();
     if (!isClick) return;
-    const anchorEl = (event.target as { closest?: (s: string) => unknown } | null)?.closest?.('a[href]') as
-      | { href?: string; target?: string; hasAttribute?: (n: string) => boolean }
-      | null
-      | undefined;
-    const leaving = isLeavingAppAnchor(
-      anchorEl ? { href: anchorEl.href || '', target: anchorEl.target, download: anchorEl.hasAttribute?.('download') } : null,
-      origin(),
-    );
     // Age + leaving only — never the href (portal links stay private).
     console.warn(`[stale-tap] dropped queued ${event.type} age=${Math.round(staleTapAgeMs(event.timeStamp, at) ?? 0)}ms leavingApp=${leaving}`);
     if (at - lastNotifyAt >= NOTIFY_THROTTLE_MS) {

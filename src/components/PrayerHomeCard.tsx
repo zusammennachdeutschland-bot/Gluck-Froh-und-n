@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { useApp } from '../context/AppContext';
 import {
   cairoDateStr, computePrayerTimes, getCityById, getNextPrayer,
@@ -230,17 +232,43 @@ const PrayerCountdownText: React.FC<{
   const onRolloverRef = useRef(onRollover);
   onRolloverRef.current = onRollover;
   useEffect(() => {
-    const id = window.setInterval(() => {
-      if (document.hidden) return;
+    // Device video 2026-12-23: countdown frozen 10s+ while native
+    // scroll worked. The tick used to early-return while the page
+    // reported itself hidden, and the visibility resume was gated
+    // the same way — but Android WebView can keep reporting hidden
+    // while visibly foreground (return from overlay/adhan/external
+    // activity) without re-firing visibilitychange, freezing the
+    // countdown indefinitely. Tick unconditionally: the browser
+    // already throttles intervals in a truly hidden page, this
+    // re-renders one text node, and the text is recomputed from
+    // Date.now() so any stall self-corrects on the next tick.
+    // Resume signals likewise tick ungated; Capacitor
+    // appStateChange is the authoritative native foreground signal
+    // when the WebView's own visibility state lies.
+    const tick = () => {
       if (Date.now() >= targetMs && rolledForRef.current !== targetMs) {
         rolledForRef.current = targetMs;
         onRolloverRef.current();
       }
       setTick((v) => v + 1);
-    }, 1000);
-    const onVis = () => { if (!document.hidden) setTick((v) => v + 1); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('pageshow', tick);
+    window.addEventListener('focus', tick);
+    let appListener: Promise<{ remove: () => Promise<void> }> | null = null;
+    if (Capacitor.isNativePlatform()) {
+      appListener = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) tick();
+      });
+    }
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('pageshow', tick);
+      window.removeEventListener('focus', tick);
+      if (appListener) void appListener.then((h) => h.remove()).catch(() => {});
+    };
   }, [targetMs]);
   return <>{inLabel} {formatCountdown(Math.max(0, targetMs - Date.now()))}</>;
 };
@@ -352,14 +380,22 @@ export const PrayerHomeCard: React.FC = () => {
     // Perf 2026-12-22: countdown seconds tick inside
     // PrayerCountdownText alone; the card itself only needs a 30s
     // refresh (scene/day/isPast rollover) plus the child's immediate
-    // onRollover at the prayer moment. Pause while hidden; resume
-    // with an immediate tick.
-    const id = window.setInterval(() => {
-      if (!document.hidden) setTick((v) => v + 1);
-    }, 30000);
-    const onVis = () => { if (!document.hidden) setTick((v) => v + 1); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
+    // onRollover at the prayer moment. Ungated like the countdown
+    // (2026-12-23 frozen-countdown video): a WebView stuck
+    // reporting hidden while foreground must not leave the prayer
+    // name/scene stale; a 30s re-render is cheap and the browser
+    // throttles it further in a truly hidden page.
+    const tick = () => setTick((v) => v + 1);
+    const id = window.setInterval(tick, 30000);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('pageshow', tick);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('pageshow', tick);
+      window.removeEventListener('focus', tick);
+    };
   }, []);
 
   const now = new Date();

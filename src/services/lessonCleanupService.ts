@@ -672,10 +672,38 @@ export async function repairFutureAutoLessonTombstonesFromStorage(
  * Requires explicit proof of settlement; never defaults to true when payment data is missing.
  * Team40: a 'paid' label never overrides due > paid, at any level.
  */
+/**
+ * Hang hunt 2026-12-23: analyzeLessonCleanup called
+ * isLessonFullySettled for every historical lesson, and each call
+ * scanned ALL payment records (x their lessonIds) looking for a
+ * paid record covering the lesson — lessons x payments quadratic
+ * on the full history, run 5 s after the first open of a new day
+ * (2:44 am freeze). Build the covered-id set once per analysis.
+ * Same predicate as the per-lesson scan: live record, paid token,
+ * trimmed lesson id listed.
+ */
+export function buildPaidCoveredLessonIds(
+  payments: PaymentRecord[] = []
+): Set<string> {
+  const covered = new Set<string>();
+  if (!Array.isArray(payments)) return covered;
+  for (const p of payments) {
+    if (!p || isGoneEntityRow(p) || tok34(p.status) !== 'paid') continue;
+    if (!Array.isArray(p.lessonIds)) continue;
+    for (const x of p.lessonIds) {
+      // Keep blank entries too: the old scan matched a blank lesson
+      // id against a blank listed id.
+      covered.add(trimId34(x));
+    }
+  }
+  return covered;
+}
+
 export function isLessonFullySettled(
   lesson: Lesson,
   groups: Group[] = [],
-  payments: PaymentRecord[] = []
+  payments: PaymentRecord[] = [],
+  paidCoveredLessonIds?: ReadonlySet<string>
 ): boolean {
   if (isGoneLessonRow(lesson)) return true; // R34 tombstone only, deleted:'false' live
 
@@ -703,15 +731,16 @@ export function isLessonFullySettled(
     Boolean(lesson.studentId) ||
     Boolean((group as any)?.isIndividual);
 
-  const isCoveredByPaidPaymentRecord =
-    Array.isArray(payments) &&
-    payments.some(
-      (p) =>
-        !isGoneEntityRow(p) && // R34
-        tok34(p.status) === 'paid' &&
-        Array.isArray(p.lessonIds) &&
-        p.lessonIds.some((x: any) => trimId34(x) === trimId34(lesson.id)) // R34 padded
-    );
+  const isCoveredByPaidPaymentRecord = paidCoveredLessonIds
+    ? paidCoveredLessonIds.has(trimId34(lesson.id))
+    : Array.isArray(payments) &&
+      payments.some(
+        (p) =>
+          !isGoneEntityRow(p) && // R34
+          tok34(p.status) === 'paid' &&
+          Array.isArray(p.lessonIds) &&
+          p.lessonIds.some((x: any) => trimId34(x) === trimId34(lesson.id)) // R34 padded
+      );
 
   if (
     isIndividualLesson &&
@@ -917,6 +946,10 @@ export function analyzeLessonCleanup(
     .filter((p) => !isGoneEntityRow(p) && (tok34(p.status) === 'paid' || money34(p.amountPaid) > 0))
     .reduce((sum, p) => sum + money34(p.amountPaid), 0); // R34
 
+  // Hang hunt 2026-12-23: one paid-coverage index for the whole
+  // pass instead of a payments scan per historical lesson.
+  const paidCoveredLessonIds = buildPaidCoveredLessonIds(payments);
+
   // Group lessons by criteria
   lessons.forEach((l) => {
     if (isGoneLessonRow(l)) return; // R34
@@ -950,7 +983,7 @@ export function analyzeLessonCleanup(
     if (lessonDate < thirtyDaysAgoStr) {
       // Safe to prune ONLY if completed AND 100% fully paid / settled
       const isCompleted = tok34(l.status) === 'completed'; // R34
-      const isFullySettled = isLessonFullySettled(l, groups, payments);
+      const isFullySettled = isLessonFullySettled(l, groups, payments, paidCoveredLessonIds);
 
       if (isCompleted && isFullySettled) {
         // P2-24: a lesson that feeds the parent portal (report / attendance)
@@ -1021,10 +1054,19 @@ export function analyzeLessonCleanup(
 
   const simulatedRemainingLessons = lessons.filter((l) => !prunableIds.has(l.id));
 
-  // Post-calculate student balances on simulated remaining lessons
+  // Post-calculate student balances on simulated remaining lessons.
+  // Hang hunt 2026-12-23: when nothing is prunable the simulated
+  // list is the same lessons, so the post total IS the pre total —
+  // re-running the full due derivation (new array identity, cache
+  // miss) doubled the daily-cleanup freeze for zero information.
   let postUnpaidBalancesTotal = 0;
   let postCalcSucceeded = false;
+  if (prunableIds.size === 0) {
+    postUnpaidBalancesTotal = preUnpaidBalancesTotal;
+    postCalcSucceeded = preCalcSucceeded;
+  }
   try {
+    if (prunableIds.size > 0) {
     const postDueCycles = calculateDuePaymentCycles(activeStudents, groups, simulatedRemainingLessons, payments);
     const postBanner = calculateStudentDueBannerTotals(postDueCycles, payments, students);
     if (
@@ -1033,6 +1075,7 @@ export function analyzeLessonCleanup(
     ) {
       postUnpaidBalancesTotal = postBanner.totalAmountDueFromStudents;
       postCalcSucceeded = true;
+    }
     }
   } catch (err) {
     console.error('Balance post-calc error:', err);

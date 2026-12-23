@@ -152,12 +152,21 @@ function nextDateForWeekday(dayKey: string, time: string, now: Date): string {
   return toLocalDateStr(d);
 }
 
+// Hang hunt 2026-12-23: sort comparators recomputed this per
+// compare (normalizeDateToISO + parseTime), several sorts per
+// student per publish pass. Cache per lesson identity, validated
+// by the raw date/time it was derived from.
+const lessonKeyCache = new WeakMap<Lesson, { date: unknown; time: unknown; key: string }>();
 function lessonKey(l: Lesson): string {
+  const hit = l && typeof l === 'object' ? lessonKeyCache.get(l) : undefined;
+  if (hit && hit.date === l.date && hit.time === l.time) return hit.key;
   // #29: canonical ISO date + zero-padded 24-hour time, so lexical
   // ordering IS chronological ordering even for lessons stored with
   // 12-hour times ("3:00 PM") or DD/MM/YYYY dates.
   const date = normalizeDateToISO(l.date || '') || l.date || '';
-  return `${date}T${formatTime(parseTime(l.time || ''))}`;
+  const key = `${date}T${formatTime(parseTime(l.time || ''))}`;
+  if (l && typeof l === 'object') lessonKeyCache.set(l, { date: l.date, time: l.time, key });
+  return key;
 }
 
 /**
@@ -586,6 +595,52 @@ export function isLessonForStudent(
   const lessonGroup = normalizedGroupId(lesson.groupId);
   const studentGroup = normalizedGroupId(student.groupId);
   return lessonGroup !== null && lessonGroup === studentGroup;
+}
+
+/**
+ * Hang hunt 2026-12-23: the publish pass builds a snapshot per
+ * tokened student (71) over the SAME full-lessons array, and each
+ * build re-filtered the whole history through goneFlag34 +
+ * archivedFlag34 (each allocating ~100-field synonym arrays per
+ * lesson) — ~17 s desktop total, ~0.3 s per student chunk. Bucket
+ * the live lessons once per lessons-array identity (length-guarded,
+ * same convention as the due/projection caches): group lessons
+ * (no studentId) by group, 1:1 lessons by student, merged back in
+ * original order. Result is identical to filtering with
+ * isLessonForStudent + the gone/archived guards.
+ */
+interface LiveLessonBuckets {
+  length: number;
+  byGroup: Map<string, { l: Lesson; idx: number }[]>;
+  byStudent: Map<string, { l: Lesson; idx: number }[]>;
+}
+const liveLessonBucketsCache = new WeakMap<Lesson[], LiveLessonBuckets>();
+function liveStudentLessons(lessons: Lesson[], student: Student): Lesson[] {
+  const list = Array.isArray(lessons) ? lessons : [];
+  let buckets = liveLessonBucketsCache.get(list);
+  if (!buckets || buckets.length !== list.length) {
+    buckets = { length: list.length, byGroup: new Map(), byStudent: new Map() };
+    list.forEach((l, idx) => {
+      if (!l || goneFlag34(l) || archivedFlag34(l)) return; // R38
+      const studentId = id34(l.studentId);
+      if (studentId) {
+        const arr = buckets!.byStudent.get(studentId);
+        if (arr) arr.push({ l, idx }); else buckets!.byStudent.set(studentId, [{ l, idx }]);
+        return;
+      }
+      const groupId = normalizedGroupId(l.groupId);
+      if (!groupId) return;
+      const arr = buckets!.byGroup.get(groupId);
+      if (arr) arr.push({ l, idx }); else buckets!.byGroup.set(groupId, [{ l, idx }]);
+    });
+    liveLessonBucketsCache.set(list, buckets);
+  }
+  const own = buckets.byStudent.get(id34(student?.id)) || [];
+  const studentGroup = normalizedGroupId(student?.groupId);
+  const group = studentGroup ? buckets.byGroup.get(studentGroup) || [] : [];
+  if (own.length === 0) return group.map((e) => e.l);
+  if (group.length === 0) return own.map((e) => e.l);
+  return [...own, ...group].sort((a, b) => a.idx - b.idx).map((e) => e.l);
 }
 
 /**
@@ -1022,9 +1077,7 @@ export function buildParentPortalSnapshotForStudent(
   const todayStr = toLocalDateStr(now);
   const nowTime = todayTimeStr(now);
 
-  const studentLessons = dedupeLessons34((lessons || []).filter(
-    (l) => !goneFlag34(l) && !archivedFlag34(l) && isLessonForStudent(l, student) // R38 archived lesson never publishes
-  ));
+  const studentLessons = dedupeLessons34(liveStudentLessons(lessons || [], student));
 
   // S7-23/S7-24 (seventh-pass 2026-12-09): ONE eligibility predicate for
   // every report-derived section (homework, feedback, grades, level,
@@ -2174,9 +2227,7 @@ export function buildParentPortalSnapshotForStudent(
  * student, via loadStudentSnapshotMirrors) and its tests.
  */
 export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[], maxIds = 20): string[] {
-  const studentLessons = dedupeLessons34((lessons || []).filter(
-    (l) => !goneFlag34(l) && !archivedFlag34(l) && isLessonForStudent(l, student) // R38 archived lesson never publishes
-  ));
+  const studentLessons = dedupeLessons34(liveStudentLessons(lessons || [], student));
   const byDateDesc = [...studentLessons].sort((a, b) =>
     lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0
   );

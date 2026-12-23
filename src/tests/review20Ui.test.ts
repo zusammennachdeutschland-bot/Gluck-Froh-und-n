@@ -51,7 +51,12 @@ check('#2 one shell: tab view keeps position/key across 768px breakpoint', () =>
 });
 check('#6 OTA banner renders in the unified shell (both layouts)', () => {
   assert.ok(app.includes("{activeTab === 'home' && <OtaApprovalBanner />}"));
-  assert.ok(app.indexOf('<OtaApprovalBanner />') < app.indexOf('<DesktopDashboard />'));
+  // 2026-12-23 home-overlap fix deliberately moved the fixed banner OUT of
+  // the animated space-y tab wrapper (async mount shifted the prayer card
+  // and `fixed` was relative to the tall tab page during the entrance).
+  // It now sits after </PullToRefresh>, still home-gated and outside the
+  // desktop/mobile home branch, so both layouts see it.
+  assert.ok(app.indexOf('<OtaApprovalBanner />') > app.indexOf('</PullToRefresh>'));
 });
 check('#4 calendar integrations deep-link asks for Zoom tab explicitly', () => {
   assert.ok(app.includes("__glueckPendingSettingsCategory = 'zoom'"));

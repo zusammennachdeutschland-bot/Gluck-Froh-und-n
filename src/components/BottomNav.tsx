@@ -492,7 +492,14 @@ export const BottomNav: React.FC = () => {
             'linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--background) 45%, transparent) 45%, color-mix(in srgb, var(--background) 88%, transparent) 78%, var(--background) 100%)',
         }}
       />
-      <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
+      {/* data-stale-tap-exempt: the dock is fixed chrome with the same
+          tabs on every screen, so a tap queued through a main-thread
+          stall still lands on the tab Abdo aimed at — the stale-tap
+          guard must never discard it (2026-12-23: dock dead while
+          countdown froze and scroll worked; the dock is the escape
+          hatch off a stalled screen). Covers nav + overflow menu;
+          the reorder modal below is outside and stays guarded. */}
+      <div data-stale-tap-exempt className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
           {dockMenuOpen && remainingTabs.length > 0 && (
             <>

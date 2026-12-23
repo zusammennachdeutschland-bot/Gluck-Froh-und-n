@@ -1326,17 +1326,25 @@ export async function executeConfirmedFirestoreWrite<T>(
 // ============================================================================
 // FIRESTORE HOMEWORK ASSIGNMENTS (STRICTLY SCOPED BY TEACHER ownerUid)
 // ============================================================================
+// Hang hunt 2026-12-23: pure string function called per
+// assignment/lesson in home follow-up rebuilds — cache (bounded).
+const sanitizeDocIdCache = new Map<string, string>();
 export function sanitizeDocId(rawId: string): string {
   // Round15: non-string ids (number from a synced record, junk
   // object) crashed or produced '[object Object]' ids.
   const raw = typeof rawId === 'string' || typeof rawId === 'number' || typeof rawId === 'bigint'
     ? String(rawId)
     : '';
+  const hit = sanitizeDocIdCache.get(raw);
+  if (hit !== undefined) return hit;
   // R23 R37: padded/fullwidth/ZW ids sanitised to a different doc
   // ('_hw_1_' / '____'), splitting one homework into two cloud docs.
   const clean = raw.normalize('NFKC')
     .replace(/[\u200b-\u200f\ufeff]/g, '').trim();
-  return (clean || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  const result = (clean || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  if (sanitizeDocIdCache.size >= 4096) sanitizeDocIdCache.clear();
+  sanitizeDocIdCache.set(raw, result);
+  return result;
 }
 
 function getUtf8ByteLength(str: string): number {

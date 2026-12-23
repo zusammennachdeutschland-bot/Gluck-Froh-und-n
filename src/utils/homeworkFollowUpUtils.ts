@@ -563,6 +563,43 @@ export function buildSeparatedHomeworkTrackingLists(params: {
   const cleanCurrentUid = (currentOwnerUid || '').trim();
   const todayStr = formatLocalDate(now);
 
+  // Hang hunt 2026-12-23: the linked-lesson lookup below filtered
+  // ALL lessons (with a sanitizeDocId + students.some per lesson)
+  // for EVERY assignment — 600 assignments × 500 RAM lessons on
+  // the home widget. Index eligible lessons once by raw and
+  // sanitized assignment id, keeping the chronologically latest
+  // (ties: earliest in the array, matching the old stable sort).
+  const goneStudentIds = new Set<string>();
+  for (const st of students || []) {
+    if (st && isGoneEntity(st)) goneStudentIds.add(trimId(st.id));
+  }
+  type LinkedEntry = { lesson: Lesson; idx: number };
+  const linkedByRawId = new Map<string, LinkedEntry>();
+  const linkedBySafeId = new Map<string, LinkedEntry>();
+  const offerLinked = (map: Map<string, LinkedEntry>, key: string, lesson: Lesson, idx: number) => {
+    const cur = map.get(key);
+    if (!cur || compareLessonsChronologically(lesson, cur.lesson) > 0) {
+      map.set(key, { lesson, idx });
+    }
+  };
+  (lessons || []).forEach((l, idx) => {
+    if (!l || isLessonGone(l)) return;
+    if (l.studentId && goneStudentIds.has(trimId(l.studentId))) return;
+    const rawId = l.report?.onlineHomeworkAssignmentId;
+    if (typeof rawId === 'string') offerLinked(linkedByRawId, rawId, l, idx);
+    offerLinked(linkedBySafeId, sanitizeDocId(rawId || ''), l, idx);
+  });
+  const pickLinkedLesson = (hwId: string, safeId: string): Lesson | null => {
+    const byRaw = linkedByRawId.get(hwId);
+    const bySafe = linkedBySafeId.get(safeId);
+    if (!byRaw) return bySafe?.lesson || null;
+    if (!bySafe) return byRaw.lesson;
+    const cmp = compareLessonsChronologically(byRaw.lesson, bySafe.lesson);
+    if (cmp > 0) return byRaw.lesson;
+    if (cmp < 0) return bySafe.lesson;
+    return byRaw.idx <= bySafe.idx ? byRaw.lesson : bySafe.lesson;
+  };
+
   for (const hw of assignments || []) {
     if (!hw || !trimId(hw.id) || isGoneEntity(hw) || ['closed', 'revoked'].includes(normToken(hw.status))) continue;
     // Review20 army19: >8-day assignments are hidden from follow-up
@@ -605,22 +642,7 @@ export function buildSeparatedHomeworkTrackingLists(params: {
     // Team7: never borrow attendance context from an archived/deleted
     // student's lesson (archived = does not exist) — the standalone
     // assignment still lists, with a synthetic lesson instead.
-    const linkedLesson =
-      (lessons || [])
-        .filter(
-          (l) =>
-            l &&
-            !isLessonGone(l) &&
-            !(
-              l.studentId &&
-              (students || []).some(
-                (st) => trimId(st.id) === trimId(l.studentId) && isGoneEntity(st)
-              )
-            ) &&
-            (l.report?.onlineHomeworkAssignmentId === hw.id ||
-              sanitizeDocId(l.report?.onlineHomeworkAssignmentId || '') === safeId)
-        )
-        .sort((a, b) => compareLessonsChronologically(b, a))[0] || null;
+    const linkedLesson = pickLinkedLesson(hw.id, safeId);
 
     // Skip if that linked lesson was already marked follow-up done
     if (followUpSent(linkedLesson)) {

@@ -52,7 +52,11 @@ async function main(): Promise<void> {
   assert.equal(tapScale.scale, 0.97);
   const app = read('src/App.tsx');
   assert.ok(app.includes('<MotionConfig reducedMotion="user">'), 'reduced motion honoured app-wide');
-  assert.ok(app.includes('variants={fadeRise}'), 'tab switch uses the shared preset');
+  // Home-overlap hunt 2026-12-23: the tab wrapper must run ONE
+  // entrance only — fadeRise (JS spring) stacked on .animate-tab-switch
+  // (CSS) made the huge scroll layer repaint in pieces on first frame.
+  assert.ok(!app.includes('variants={fadeRise}'), 'tab switch does not stack fadeRise on animate-tab-switch');
+  assert.ok(app.includes('animate-tab-switch'), 'tab switch keeps the single CSS entrance');
 
   // 3) AutoAnimate: hook + real list wiring, reduced-motion respected.
   const hook = read('src/hooks/useAutoAnimateList.ts');

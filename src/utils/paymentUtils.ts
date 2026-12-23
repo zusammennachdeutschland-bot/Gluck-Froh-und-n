@@ -9062,6 +9062,14 @@ export function expandPaidLessonIdsToCycles(args: {
         normToken(p.paymentType) !== 'advance_payment' &&
         recordedCount(p.bundleSize) > 1
     );
+  // Hang hunt 2026-12-23: anchors of one record (and records of
+  // one student) share the same lesson scope, but the candidate
+  // pool was re-filtered (doesLessonMatchScope per candidate) and
+  // re-sorted (normalizeDateToISO/normalizeTime per compare) for
+  // every anchor. Cache the settled-independent base list per
+  // scope; per anchor only the settled exclusion re-filters it,
+  // preserving set and chronological order exactly.
+  const candidateBaseByScope = new Map<string, Lesson[]>();
   for (const record of bundleRecords) {
     const recordLessonIds = realLessonIds([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]);
     // Review 2026-12-16 (#3): expansion is capped at bundleSize lessons
@@ -9095,6 +9103,13 @@ export function expandPaidLessonIdsToCycles(args: {
     for (const { lesson, cycleIndex } of anchors) {
       const settled = settledByCycle.get(cycleIndex)!;
       if (settledTotal >= cap) break;
+      const scopeKey = [
+        trimId(lesson.groupId), String(lesson.groupName || ''),
+        trimId(lesson.studentId), String(lesson.studentName || ''),
+        String((lesson as any).quickStudentName || ''),
+      ].join('\u0001');
+      let candidateBase = candidateBaseByScope.get(scopeKey);
+      if (!candidateBase) {
       // Perf: start from the scope buckets instead of scanning every
       // lesson per anchor; the original predicate below still decides.
       let candidatePool: Lesson[] = lessons;
@@ -9131,10 +9146,13 @@ export function expandPaidLessonIdsToCycles(args: {
         }
         candidatePool.sort((a, b) => (lessonIndex.order.get(a) ?? 0) - (lessonIndex.order.get(b) ?? 0));
       }
-      const candidates = candidatePool
-        .filter(candidate => candidate && !isDeletedRecord(candidate) && normToken(candidate.status) !== 'cancelled' && !settled.has(trimId(candidate.id))
-          && doesLessonMatchScope(candidate, lesson, { group: args.group ?? undefined, student: args.student }))
-        .sort(compareLessonsChronologically); // Fix165-L: 12h/non-padded times must not decide settled cap
+        candidateBase = candidatePool
+          .filter(candidate => candidate && !isDeletedRecord(candidate) && normToken(candidate.status) !== 'cancelled'
+            && doesLessonMatchScope(candidate, lesson, { group: args.group ?? undefined, student: args.student }))
+          .sort(compareLessonsChronologically); // Fix165-L: 12h/non-padded times must not decide settled cap
+        candidateBaseByScope.set(scopeKey, candidateBase);
+      }
+      const candidates = candidateBase.filter(candidate => !settled.has(trimId(candidate.id)));
       for (const candidate of candidates) {
         if (settledTotal >= cap) break;
         const candRes = resolve(candidate);

@@ -6,12 +6,22 @@
 export const HOMEWORK_TIME_ZONE = 'Africa/Cairo';
 export const HOMEWORK_DUE_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
 
+// Hang hunt 2026-12-23: constructing an Intl.DateTimeFormat per
+// call made the home homework-follow-up rebuild cost ~0.4 s on
+// desktop (600 assignments x deadline checks, 2 offset lookups
+// each). One shared formatter; exact results are cached by date
+// string in cairoEndOfDayMs / parseHomeworkDateMs below (no
+// offset-by-day cache — DST transition days would go stale).
+let cairoFormatter: Intl.DateTimeFormat | null = null;
 function cairoOffsetMs(utcMs: number): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: HOMEWORK_TIME_ZONE,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
-  }).formatToParts(new Date(utcMs));
+  if (!cairoFormatter) {
+    cairoFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: HOMEWORK_TIME_ZONE,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    });
+  }
+  const parts = cairoFormatter.formatToParts(new Date(utcMs));
   const get = (t: string) => Number(parts.find((p) => p.type === t)?.value || 0);
   const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
   return asUtc - Math.floor(utcMs / 1000) * 1000;
@@ -34,7 +44,19 @@ const foldDeadlineDate = (raw: string): string => {
     ? folded.replace(/\./g, '-')
     : folded.replace(/^(\d{4})\.(\d{1,2})\.(\d{1,2})(?=$|[T ])/, '$1-$2-$3');
 };
+// Hang hunt 2026-12-23: pure function of the date string, called
+// per assignment per home rebuild — cache exact results (bounded).
+const cairoEndOfDayCache = new Map<string, number>();
 export function cairoEndOfDayMs(raw: string): number {
+  const cacheKey = typeof raw === 'string' ? raw : '';
+  const hit = cairoEndOfDayCache.get(cacheKey);
+  if (hit !== undefined) return hit;
+  const result = cairoEndOfDayMsUncached(raw);
+  if (cairoEndOfDayCache.size >= 1024) cairoEndOfDayCache.clear();
+  cairoEndOfDayCache.set(cacheKey, result);
+  return result;
+}
+function cairoEndOfDayMsUncached(raw: string): number {
   // R23 R32: direct Arabic-digit date read NaN here while
   // parseHomeworkDateMs folded it — the two deadline paths disagreed.
   const m = foldDeadlineDate(String(raw || ''))
@@ -52,8 +74,22 @@ export function cairoEndOfDayMs(raw: string): number {
 }
 
 /** Every synced deadline/reopen shape -> epoch ms, or NaN. Exported
- * R38 so the server DTO canonicalizes with the exact same reader. */
+ * R38 so the server DTO canonicalizes with the exact same reader.
+ * Hang hunt 2026-12-23: string results cached (bounded) — the
+ * reader rebuilds month tables/regexes per call and the home
+ * follow-up widget re-parses every assignment deadline on every
+ * data-identity change. Pure function of the string. */
+const parseHomeworkDateCache = new Map<string, number>();
 export function parseHomeworkDateMs(raw: unknown): number {
+  if (typeof raw !== 'string') return parseHomeworkDateMsUncached(raw);
+  const hit = parseHomeworkDateCache.get(raw);
+  if (hit !== undefined) return hit;
+  const result = parseHomeworkDateMsUncached(raw);
+  if (parseHomeworkDateCache.size >= 2048) parseHomeworkDateCache.clear();
+  parseHomeworkDateCache.set(raw, result);
+  return result;
+}
+function parseHomeworkDateMsUncached(raw: unknown): number {
   // R23 R26: an epoch-ms deadline (synced doc) was ignored, so the
   // homework never closed; Arabic-Indic digits likewise.
   // R23 R28: numeric-string / seconds-epoch / Firestore-shape

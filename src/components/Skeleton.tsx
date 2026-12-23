@@ -107,7 +107,11 @@ export const HomeSkeleton: React.FC = () => (
       <Skel className="h-9 w-9 rounded-full" /><Skel className="h-9 w-9 rounded-full" />
     </div>
     <div className="flex-1 space-y-2.5 overflow-hidden px-2.5 py-1">
-      <div className="space-y-2 rounded-2xl border border-surface-border bg-surface p-3">
+      {/* Prayer-card slot: reserve the collapsed card's height
+          (~104px) so the cards below do not jump up into its area
+          on the skeleton→home swap (home-overlap hunt 2026-12-23;
+          this block was ~76px). */}
+      <div className="min-h-[104px] space-y-2 rounded-2xl border border-surface-border bg-surface p-3">
         <Skel className="h-3 w-1/4" /><Skel className="h-4 w-5/6" /><Skel className="h-3 w-2/3" />
       </div>
       <div className="space-y-2 rounded-2xl border border-surface-border bg-surface p-3">
