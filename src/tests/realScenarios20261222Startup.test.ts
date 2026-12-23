@@ -234,8 +234,13 @@ async function main(): Promise<void> {
   // --- 8. Offline startup + SW/OTA bundle mismatch ---
   check('offline-and-bundle-mismatch', () => {
     const sw = read('public/sw.js');
-    assert.ok(!sw.includes('caches.open') && !sw.includes("addEventListener('fetch'"),
-      'SW caches nothing: it can never serve a stale/mismatched bundle offline');
+    // 2026-12-23 (lazyChunkCache20261223): SW now cache-firsts ONLY
+    // content-hashed /assets/<name>-<hash>.(js|css) — immutable by
+    // construction, so it still can never serve a stale/mismatched
+    // bundle; the shell (index/sw/manifest) is never intercepted.
+    assert.ok(sw.includes('HASHED_ASSET_PATH_RE') && sw.includes("addEventListener('fetch'"),
+      'SW caches hashed assets only: it can never serve a stale/mismatched bundle offline');
+    assert.ok(!/cache\.put\([^)]*index\.html/.test(sw), 'SW never stores index.html');
     const main = read('src/main.tsx');
     assert.ok(main.includes("serviceWorker.register('/sw.js').catch"), 'SW registration failure is non-fatal');
     assert.ok(main.includes('vite:preloadError'), 'lazy-chunk mismatch (new deploy) handled');

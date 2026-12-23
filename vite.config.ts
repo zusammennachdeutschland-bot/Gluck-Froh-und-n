@@ -79,6 +79,39 @@ function excludeAiStudioAttachmentsPlugin(): Plugin {
   };
 }
 
+// Stamp the per-build asset-cache name into dist/sw.js (2026-12-23):
+// public/sw.js cache-firsts content-hashed /assets/*.(js|css) so lazy
+// tab chunks persist across launches despite Capacitor's no-cache
+// local serving. The stamp makes every build a new service worker,
+// whose activate purges the previous build's asset cache — storage
+// stays bounded instead of growing ~24 MB per OTA. Same
+// writeBundle+closeBundle double-run as the strip plugin above,
+// because public/ copying races bundle writing.
+function stampServiceWorkerBuildPlugin(stamp: string): Plugin {
+  let resolvedOutDir = path.resolve(__dirname, 'dist');
+  const safeStamp = stamp.replace(/[^A-Za-z0-9._-]/g, '-');
+  const stampSw = () => {
+    const target = path.join(resolvedOutDir, 'sw.js');
+    if (!fs.existsSync(target)) return;
+    const source = fs.readFileSync(target, 'utf8');
+    if (!source.includes('__GLUCK_BUILD__')) return;
+    fs.writeFileSync(target, source.split('__GLUCK_BUILD__').join(safeStamp));
+  };
+  return {
+    name: 'stamp-service-worker-build',
+    apply: 'build',
+    configResolved(config) {
+      resolvedOutDir = path.resolve(config.root, config.build.outDir);
+    },
+    writeBundle() {
+      stampSw();
+    },
+    closeBundle() {
+      stampSw();
+    },
+  };
+}
+
 export default defineConfig(() => {
   const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
 
@@ -113,6 +146,12 @@ export default defineConfig(() => {
     plugins: [
       cspMetaPlugin(),
       excludeAiStudioAttachmentsPlugin(),
+      stampServiceWorkerBuildPlugin(
+        process.env.OTA_VERSION ||
+          process.env.VERCEL_GIT_COMMIT_SHA ||
+          process.env.GITHUB_SHA ||
+          buildTime,
+      ),
       react(),
       tailwindcss(),
     ],

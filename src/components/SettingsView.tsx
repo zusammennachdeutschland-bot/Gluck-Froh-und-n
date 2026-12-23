@@ -186,6 +186,26 @@ export const SettingsView: React.FC = () => {
     () => (initialPendingCategory === 'grain' ? 'grain' : 'zoom')
   );
   usePendingSub('settings',(sub)=>{if(sub==='zoom'||sub==='grain'){setActiveCategory('grain' as any);setIntegrationTab(sub);}else setActiveCategory(sub as any);},TAB_SUBS.settings);
+  // Tab keep-alive (2026-12-23): Settings may already be mounted
+  // hidden when a deep-link stamps __glueckPendingSettingsCategory
+  // (Grain "Configure" button, updater banner, integrations return —
+  // the latter two also fire an event a hidden view cannot hear).
+  // Effects remount on every Activity re-show, so consume the intent
+  // here too; on first mount the initializer above already took it.
+  useEffect(() => {
+    try {
+      const pending = (window as any).__glueckPendingSettingsCategory;
+      if (!pending) return;
+      delete (window as any).__glueckPendingSettingsCategory;
+      if (!['sync','zoom','repair','profile','school','payment','grain','cloud','messages','contacts','language','notifications','inspiration','downloaded_files','backup','about','danger'].includes(pending)) return;
+      if (pending === 'zoom' || pending === 'grain') {
+        setActiveCategory('grain' as any);
+        setIntegrationTab(pending);
+      } else {
+        setActiveCategory(pending as SettingsCategory);
+      }
+    } catch {}
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isWiping, setIsWiping] = useState(false); // S7-69: before back-step effect (deps TDZ)

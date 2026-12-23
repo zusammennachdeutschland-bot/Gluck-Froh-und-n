@@ -128,6 +128,16 @@ createRoot(document.getElementById('root')!).render(
 // crash-on-boot bundles ready and defeated plugin rollback.
 void confirmOtaReadyAfterFirstRender();
 
+// Idle tab prefetch (2026-12-23): main-tab chunks are React.lazy and
+// nothing prefetched them, so first entry into each tab paid the full
+// chunk fetch+parse behind the loading screen. The scheduler waits
+// past first paint, then loads dock-tab chunks one per idle slot
+// (network-gated on web, local files on native, no localStorage
+// writes). Dynamic import keeps it out of the entry graph.
+import('./shared/idleTabPrefetch')
+  .then((m) => m.scheduleIdleTabPrefetch())
+  .catch(() => {});
+
 // Problem 37 (2026-12-14): pinch-zoom stays locked in the teacher app
 // (Abdo's decision), but parent-portal / homework routes must allow
 // zoom. index.html applies this before first paint for direct entry;

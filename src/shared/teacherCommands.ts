@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 29 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 30 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -59,6 +59,7 @@ export const TEACHER_COMMAND_TYPES = [
   'add_lesson',
   'delete_lesson',
   'edit_group',
+  'set_lesson_session_number',
 ] as const;
 
 export type TeacherCommandType = (typeof TEACHER_COMMAND_TYPES)[number];
@@ -98,6 +99,7 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   add_lesson: 'إضافة حصة لمرة واحدة',
   delete_lesson: 'حذف حصة واحدة',
   edit_group: 'تعديل مجموعة',
+  set_lesson_session_number: 'ضبط رقم الحصة في الدورة',
 };
 
 /**
@@ -838,6 +840,19 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     }
     case 'delete_lesson':
       return needStr('lessonId') ?? { ok: true };
+    case 'set_lesson_session_number': {
+      const badId = needStr('lessonId');
+      if (badId) return badId;
+      if (
+        typeof p.sessionNumber !== 'number' ||
+        !Number.isInteger(p.sessionNumber) ||
+        p.sessionNumber < 1 ||
+        p.sessionNumber > 52
+      ) {
+        return missing('sessionNumber');
+      }
+      return { ok: true };
+    }
     case 'edit_group': {
       const badId = needStr('groupId');
       if (badId) return badId;
@@ -1256,6 +1271,11 @@ export interface TeacherCommandPayloads {
    * schedule days/recurrence are NOT covered — they stay in the app
    * (change_group_time covers the time of one weekday).
    */
+  /**
+   * Anchor one lesson at a session number inside its cycle (the pencil
+   * correction) — the tail resequences from it. Money never changes.
+   */
+  set_lesson_session_number: { lessonId: string; sessionNumber: number };
   edit_group: {
     groupId: string;
     name?: string;
@@ -1347,6 +1367,15 @@ export interface TeacherCommandContext {
    * from the saved record, exactly like CreateCertificateModal. Optional:
    * executors fail honestly when it is absent.
    */
+  /**
+   * set_lesson_session_number: AppContext's own cycle anchor (the pencil
+   * correction path). Optional: executor fails honestly when absent.
+   */
+  setLessonSessionNumberAnchor?: (
+    lesson: Partial<Lesson>,
+    desiredSessionNumber: number,
+    targetGroupOverride?: Partial<Group> | null,
+  ) => void;
   addCertificate?: (
     cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string },
   ) => CertificateRecord;

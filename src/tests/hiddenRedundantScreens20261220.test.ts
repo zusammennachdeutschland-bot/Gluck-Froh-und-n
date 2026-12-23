@@ -49,7 +49,7 @@ for (const id of HIDDEN_REDUNDANT_SCREEN_IDS) {
 
 // Fallbacks stay reachable: free-time route + global search modal
 // (Ctrl+K / Boody) are still mounted, only nav/search buttons hid.
-assert.ok(read('src/App.tsx').includes("activeTab === 'freeTime'"), 'free-time route kept for Boody');
+assert.ok(read('src/App.tsx').includes("case 'freeTime': return <FreeTimeSlotsView />"), 'free-time route kept for Boody (keep-alive switch, 2026-12-23)');
 assert.ok(read('src/App.tsx').includes('<GlobalSearchModal />'), 'global search kept for Ctrl+K/Boody');
 // Grain panel still mounts inside collapsed details (auto-match runs).
 const lesson = read('src/components/LessonControlModal.tsx');

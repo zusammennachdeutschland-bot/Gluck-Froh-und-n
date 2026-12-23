@@ -77,7 +77,13 @@ import {
   verifyOrSilentlyReauthorizeGoogleCalendar
 } from './services/calendarSyncService';
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
-import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
+import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay, overlayInHiddenBranch } from './shared/backNavigation';
+import {
+  initialKeptAliveTabs,
+  updateKeptAliveTabs,
+  silenceHiddenTabMedia,
+  restoreShownTabMedia,
+} from './shared/tabKeepAlive';
 import {
   deferUntilPagesClosed,
   holdDeferredSingleton,
@@ -99,6 +105,14 @@ import {
 } from './shared/appUpdateAlert';
 import { inAppConfirm } from './shared/inAppDialog';
 import { LocalNotifications } from '@capacitor/local-notifications';
+
+/** Tabs App.tsx can render (keep-alive candidates). Legacy
+ * 'finance'/'assistant' activeTab values render nothing, as before. */
+const KNOWN_TAB_IDS: readonly string[] = [
+  'home', 'schedule', 'students', 'parentPortal', 'history', 'payments',
+  'reports', 'settings', 'worship', 'freeTime', 'certificates',
+  'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings',
+];
 
 function MainApp() {
   // S8-15: mount ONE layout tree chosen by matchMedia — both trees used
@@ -214,6 +228,7 @@ function MainApp() {
     markCyclePaymentPaid: appContextValue.markCyclePaymentPaid,
     updateFullPaymentsStorage: appContextValue.updateFullPaymentsStorage,
     addCertificate: appContextValue.addCertificate,
+    setLessonSessionNumberAnchor: appContextValue.setLessonSessionNumberAnchor,
     app: appContextValue,
   }), [appContextValue]);
   const {
@@ -243,6 +258,32 @@ function MainApp() {
     prevActiveTabRef.current = activeTab;
     scrollMainToTop();
   }, [activeTab]);
+
+  // Tab keep-alive (2026-12-23, Abdo: every page loads separately
+  // long every entry): visited tabs stay mounted under
+  // <Activity mode="hidden"> instead of unmounting on switch, so
+  // re-entry reuses state + memoised dues/projections/lists instead
+  // of remounting and recomputing the whole page. Bounded LRU with
+  // Home pinned — see src/shared/tabKeepAlive.ts. Adjust-state-
+  // during-render so a first-visited tab mounts in the same commit
+  // that shows it (no blank frame, no extra render pass visible).
+  const [keptAliveTabs, setKeptAliveTabs] = useState(() =>
+    initialKeptAliveTabs(KNOWN_TAB_IDS.includes(activeTab) ? activeTab : 'home'));
+  const nextKeptAliveTabs = updateKeptAliveTabs(keptAliveTabs, activeTab, KNOWN_TAB_IDS);
+  if (nextKeptAliveTabs !== keptAliveTabs) setKeptAliveTabs(nextKeptAliveTabs);
+
+  // display:none does not pause media: silence <video>/<audio> and
+  // blank embed iframes (Grain YouTube player) in hidden kept tabs,
+  // restore the embed when its tab shows again. Parity with the old
+  // unmount, which killed both.
+  useEffect(() => {
+    try {
+      document.querySelectorAll('[data-kept-alive-tab]').forEach((el) => {
+        if ((el as HTMLElement).hidden) silenceHiddenTabMedia(el);
+        else restoreShownTabMedia(el);
+      });
+    } catch { /* best-effort: never break a tab switch */ }
+  }, [activeTab, keptAliveTabs]);
 
   // Review20 pass8 P2-1: an EXTERNAL open (lesson notification tap,
   // widget glueck://lesson/… / active_lesson / quick_*, add-*
@@ -925,7 +966,12 @@ function MainApp() {
           // The one overlay that does NOT pre-empt the page is an ancestor
           // STAY modal containing it (AI import page inside Add Group):
           // the page steps back into that modal first.
-          const drillInPages = document.querySelectorAll('[data-drill-in-page]');
+          // Keep-alive: a drill-in page inside a hidden kept tab is
+          // not the visible top layer — Back must not step it (its
+          // registration effect is already unmounted by <Activity>).
+          const drillInPages = Array.from(
+            document.querySelectorAll('[data-drill-in-page]'),
+          ).filter((el) => !overlayInHiddenBranch(el));
           if (drillInPages.length > 0) {
             const topPage = drillInPages[drillInPages.length - 1];
             const soleOverlay = dismissableOverlays.length === 1 ? dismissableOverlays[0] : null;
@@ -1010,6 +1056,57 @@ function MainApp() {
 
 
 
+  // One tab's content. Kept-alive tabs render through this once and
+  // then stay mounted hidden (see keptAliveTabs above); only the
+  // active tab is visible/interactive.
+  const renderTabContent = (tab: string): React.ReactNode => {
+    switch (tab) {
+      case 'home':
+        return isDesktopLayout ? <DesktopDashboard /> : (
+          <>
+            <UiMountBoundary label="prayer-card"><PrayerHomeCard /></UiMountBoundary>
+            <InspirationCardWidget />
+            <SchoolTodayCard />
+            <HomeworkFollowUpWidget />
+            <AppUpdateBanner />
+            <TodaysProgressTimeline />
+            <QuickTodoWidget />
+            <TomorrowsLessonsWidget />
+            <AvailableTodayWidget />
+            <DailyStats />
+            <PaymentAlertsCard />
+            <SmartDailySummaryWidget />
+          </>
+        );
+      case 'schedule': return <ScheduleView />;
+      case 'students': return <StudentsView />;
+      case 'parentPortal': return <ParentPortalManagementPage />;
+      case 'history': return <SessionHistoryView />;
+      case 'payments': return <FinanceView />;
+      case 'reports': return <ReportsView />;
+      case 'settings': return <SettingsView />;
+      case 'worship': return <WorshipView />;
+      case 'freeTime': return <FreeTimeSlotsView />;
+      case 'certificates': return <CertificateCenter />;
+      case 'schoolSchedule': return <SchoolScheduleView />;
+      case 'hod': return <HodHubView />;
+      case 'lernstudio':
+        return (
+          <LernstudioView
+            sets={lernstudioSets || []}
+            groups={groups || []}
+            schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
+            teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
+            onSaveSet={saveLernstudioSet}
+            onDeleteSet={deleteLernstudioSet}
+            language={language}
+          />
+        );
+      case 'grainRecordings': return <GrainRecordingsLibraryView />;
+      default: return null;
+    }
+  };
+
   return (
     <div className="min-h-[100dvh] bg-background text-text-main font-sans antialiased overflow-hidden">
       {/* ONE shell for both layouts: crossing the 768px breakpoint
@@ -1072,58 +1169,43 @@ function MainApp() {
                 space-y margin-top (10 px shift), and inside a
                 transformed ancestor its `fixed` box was relative
                 to the tall tab page during the entrance. */}
-            <div
-              key={activeTab}
-              className={isDesktopLayout ? 'max-w-[100rem] mx-auto w-full space-y-2.5 sm:space-y-3 animate-tab-switch' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
-            >
-              <React.Suspense fallback={<LoadingScreen />}>
-                {activeTab === 'home' && (isDesktopLayout ? <DesktopDashboard /> : (
-                  <>
-                    <UiMountBoundary label="prayer-card"><PrayerHomeCard /></UiMountBoundary>
-                    <InspirationCardWidget />
-                    <SchoolTodayCard />
-                    <HomeworkFollowUpWidget />
-                    <AppUpdateBanner />
-                    <TodaysProgressTimeline />
-                    <QuickTodoWidget />
-                    <TomorrowsLessonsWidget />
-                    <AvailableTodayWidget />
-                    <DailyStats />
-                    <PaymentAlertsCard />
-                    <SmartDailySummaryWidget />
-                  </>
-                ))}
-
-                
-                {activeTab === 'schedule' && <ScheduleView />}
-                {activeTab === 'students' && <StudentsView />}
-                {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
-                {activeTab === 'history' && <SessionHistoryView />}
-                {activeTab === 'payments' && <FinanceView />}
-                {activeTab === 'reports' && <ReportsView />}
-                {activeTab === 'settings' && <SettingsView />}
-                {activeTab === 'worship' && <WorshipView />}
-                {activeTab === 'freeTime' && <FreeTimeSlotsView />}
-                {activeTab === 'certificates' && <CertificateCenter />}
-                {activeTab === 'schoolSchedule' && <SchoolScheduleView />}
-                {activeTab === 'hod' && <HodHubView />}
-                {activeTab === 'lernstudio' && (
-                  <LernstudioView
-                    sets={lernstudioSets || []}
-                    groups={groups || []}
-                    schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
-                    teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
-                    onSaveSet={saveLernstudioSet}
-                    onDeleteSet={deleteLernstudioSet}
-                    language={language}
-                  />
-                )}
-                {activeTab === 'grainRecordings' && <GrainRecordingsLibraryView />}
-              </React.Suspense>
-
-              {/* Clearance spacer for the floating BottomNav (mobile) */}
-              <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-2 w-full pointer-events-none shrink-0'} aria-hidden="true" />
+            {/* Tab keep-alive (2026-12-23): visited tabs stay mounted
+                hidden under <Activity> (state + memoised computes
+                survive, effects stop while hidden) instead of the old
+                keyed remount-every-entry. The entrance class
+                is applied only to the tab becoming active, so the CSS
+                entrance replays on show without remounting anything.
+                Hidden wrappers are inert + aria-hidden, which also
+                makes overlayInHiddenBranch() exclude their modals /
+                drill-in pages from Back/Escape/deferred-switch logic.
+                Per-tab Suspense: a hidden tab still loading its chunk
+                can no longer blank the visible one. */}
+            <div className={isDesktopLayout ? 'max-w-[100rem] mx-auto w-full' : undefined}>
+              {keptAliveTabs.mounted.map((tab) => {
+                const isActiveTab = tab === activeTab;
+                return (
+                  <div
+                    key={tab}
+                    data-kept-alive-tab={tab}
+                    hidden={!isActiveTab}
+                    aria-hidden={!isActiveTab || undefined}
+                    inert={!isActiveTab}
+                    className={isActiveTab
+                      ? 'space-y-2.5 sm:space-y-3 animate-tab-switch'
+                      : 'space-y-2.5 sm:space-y-3'}
+                  >
+                    <React.Activity mode={isActiveTab ? 'visible' : 'hidden'}>
+                      <React.Suspense fallback={<LoadingScreen />}>
+                        {renderTabContent(tab)}
+                      </React.Suspense>
+                    </React.Activity>
+                  </div>
+                );
+              })}
             </div>
+
+            {/* Clearance spacer for the floating BottomNav (mobile) */}
+            <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-2 mt-2.5 sm:mt-3 w-full pointer-events-none shrink-0'} aria-hidden="true" />
           </PullToRefresh>
           {/* OTA banner on BOTH layouts: wide native screens
               (tablet/landscape) never saw the pending update.

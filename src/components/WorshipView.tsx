@@ -114,6 +114,16 @@ export const WorshipView: React.FC = () => {
   // (tracker). Consumed once; manual visits default to tracker.
   const [section, setSection] = useState<Section>(() => consumeWorshipSection() ?? 'tracker');
   usePendingSub('worship',(sub)=>setSection(sub as Section),TAB_SUBS.worship);
+  // Tab keep-alive (2026-12-23): Worship may already be mounted
+  // hidden when the prayer card / Boody stamps a section intent.
+  // Effects remount on every Activity re-show, so consume it here
+  // too; on first mount the initializer above already took it. A
+  // manual re-entry with no intent keeps the last section (state
+  // preservation is the point of keep-alive).
+  useEffect(() => {
+    const intent = consumeWorshipSection();
+    if (intent) setSection(intent as Section);
+  }, []);
   const [settings, setSettings] = useState<WorshipSettings>(getWorshipSettings);
   const [raceStore, setRaceStore] = useState<RaceStore>(() => loadRaceStore());
   const raceStoreRef = useRef(raceStore);

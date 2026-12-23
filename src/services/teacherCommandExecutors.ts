@@ -4804,6 +4804,48 @@ async function execEditGroup(
 }
 
 /* ------------------------------------------------------------------ */
+/* set_lesson_session_number                                           */
+/* ------------------------------------------------------------------ */
+
+async function execSetLessonSessionNumber(
+  payload: TeacherCommandPayloads['set_lesson_session_number'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const lesson =
+    findLesson(ctx, payload.lessonId) ??
+    ctx.getFullLessonsSnapshot?.().find((l) => l.id === payload.lessonId && !isDeletedRecord(l));
+  if (!lesson) return fail('الحصة غير موجودة على الجهاز — لم يتغير شيء.');
+  if ((lesson as { status?: string }).status === 'cancelled') {
+    return fail('حصة ملغية — رقمها لا يُضبط. لم يتغير شيء.');
+  }
+  const group = lesson.groupId ? findGroup(ctx, lesson.groupId) : undefined;
+  const perLesson =
+    group?.paymentCycle === 'per_lesson' ||
+    group?.paymentModel === 'per_session' ||
+    (group != null && (group.sessionCount ?? 4) <= 1);
+  const total = perLesson
+    ? 1
+    : group?.sessionCount && group.sessionCount > 1
+      ? group.sessionCount
+      : lesson.totalSessionsInPackage && lesson.totalSessionsInPackage > 1
+        ? lesson.totalSessionsInPackage
+        : 4;
+  if (payload.sessionNumber > total) {
+    return fail(`رقم الحصة ${payload.sessionNumber} أكبر من عدد حصص الدورة (${total}) — لم يتغير شيء.`);
+  }
+  const anchor =
+    ctx.setLessonSessionNumberAnchor ??
+    getAppField<TeacherCommandContext['setLessonSessionNumberAnchor']>(ctx, 'setLessonSessionNumberAnchor');
+  if (!anchor) return fail('ضبط رقم الحصة غير متاح على هذا الجهاز — حدّث البرنامج ثم حاول تاني.');
+  const oldNumber = lesson.sessionNumber ?? null;
+  anchor(lesson, payload.sessionNumber, group ?? null);
+  return {
+    ok: true,
+    message: `تم ضبط حصة ${lesson.title || lesson.groupName || ''} ${lesson.date ?? ''} على ${payload.sessionNumber} من ${total}${oldNumber != null ? ` (كانت ${oldNumber} من ${total})` : ''} — الحصص اللي بعدها اتسلسلت من الرقم ده، والفلوس ما اتغيرتش.`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Dispatcher                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -4871,6 +4913,8 @@ export async function executeTeacherCommand(
         return await execDeleteLesson(cmd.payload as unknown as TeacherCommandPayloads['delete_lesson'], ctx);
       case 'edit_group':
         return await execEditGroup(cmd.payload as unknown as TeacherCommandPayloads['edit_group'], ctx);
+      case 'set_lesson_session_number':
+        return await execSetLessonSessionNumber(cmd.payload as unknown as TeacherCommandPayloads['set_lesson_session_number'], ctx);
       default:
         return { ok: false, message: 'unknown command type' };
     }

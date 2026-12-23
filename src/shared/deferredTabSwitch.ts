@@ -35,6 +35,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { overlayInHiddenBranch } from './backNavigation';
 
 export interface DeferredActionOptions {
   /** Same-kind deferred actions dedupe latest-wins; unlike kinds queue. */
@@ -74,8 +75,14 @@ export function drillInPagesOpen(
   root?: { querySelectorAll: (sel: string) => { length: number } },
 ): boolean {
   const scope = root ?? (typeof document !== 'undefined' ? document : null);
-  return !!scope
-    && scope.querySelectorAll('[data-drill-in-page]').length > 0;
+  if (!scope) return false;
+  // Keep-alive tabs: a drill-in page inside a hidden (inert /
+  // aria-hidden) kept tab is not open over anything — counting it
+  // would defer every tab switch forever and hide the OTA banner.
+  // Array.from also tolerates the {length} fakes tests inject
+  // (overlayInHiddenBranch treats non-elements as visible).
+  return Array.from(scope.querySelectorAll('[data-drill-in-page]') as Iterable<Element>)
+    .some((el) => !overlayInHiddenBranch(el));
 }
 
 function pagesOpen(): boolean {
@@ -99,10 +106,17 @@ export function useDrillInPagesOpen(): boolean {
     sync();
     if (typeof MutationObserver === 'undefined' || !document.body) return;
     const observer = new MutationObserver((records) => {
-      if (records.some((r) => nodesTouchDrillInPage(r.addedNodes)
+      // Keep-alive: hiding/showing a tab is an attribute flip on its
+      // wrapper, not a childList removal — a page inside must stop /
+      // start counting then, not on the next unrelated mutation.
+      if (!records || records.some((r) => r.type === 'attributes'
+        || nodesTouchDrillInPage(r.addedNodes)
         || nodesTouchDrillInPage(r.removedNodes))) sync();
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true, subtree: true,
+      attributes: true, attributeFilter: ['aria-hidden', 'hidden', 'inert'],
+    });
     return () => observer.disconnect();
   }, []);
   return pageOpen;
@@ -148,9 +162,16 @@ function ensureDeferredObserver(): void {
   if (!observer && typeof MutationObserver !== 'undefined'
     && typeof document !== 'undefined' && document.body) {
     observer = new MutationObserver((records) => {
-      if (mutationsRemoveDrillInPage(records)) flushIfPagesClosed();
+      // Attribute flips too: a keep-alive tab hiding (aria-hidden /
+      // hidden / inert on its wrapper) can unblock the queue exactly
+      // like a page removal can.
+      if ((records && records.some((r) => r.type === 'attributes'))
+        || mutationsRemoveDrillInPage(records)) flushIfPagesClosed();
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true, subtree: true,
+      attributes: true, attributeFilter: ['aria-hidden', 'hidden', 'inert'],
+    });
   }
 }
 

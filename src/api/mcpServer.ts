@@ -1269,6 +1269,15 @@ const WRITE_TOOL_DEFS: Array<{
           v.meetLink !== undefined,
         { message: 'Give at least one field to change.' }
       )
+  },
+  {
+    type: 'set_lesson_session_number',
+    title: 'Set Lesson Session Number',
+    description: `Queue anchoring ONE lesson at a session number inside its package cycle (the pencil correction): e.g. sessionNumber 3 on an 8-lesson cycle makes that lesson 3/8 and the following lessons resequence 4/8, 5/8, ... The number must not exceed the cycle length; a cancelled lesson is refused. This NEVER changes money, prices or payments. The lesson and old -> new number are shown in the on-device confirmation. ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      lessonId: z.string().max(200).min(1).describe('Lesson id (from get_next_lessons).'),
+      sessionNumber: z.number().int().min(1).max(52).describe('Session number inside the cycle (1..cycle length, e.g. 3 for 3/8).')
+    })
   }
 ];
 

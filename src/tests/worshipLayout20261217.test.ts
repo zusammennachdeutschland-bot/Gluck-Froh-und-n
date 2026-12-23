@@ -195,7 +195,7 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   // PC/Vercel uses the separate desktop layout: card + worship route there too.
   const desktop = read('src/components/desktop/DesktopDashboard.tsx');
   assert.match(desktop, /<PrayerHomeCard \/>/, 'desktop dashboard shows prayer card');
-  assert.ok((app.match(/activeTab === 'worship'/g) || []).length >= 1, 'R20-ui2: unified shell — one worship route serves mobile + desktop');
+  assert.equal((app.match(/case 'worship': return <WorshipView \/>/g) || []).length, 1, 'R20-ui2: unified shell — one worship route serves mobile + desktop (keep-alive switch, 2026-12-23)');
 });
 
 check('overlay permission: no false adhan row, no dead permission (pass4 P3-5 + Fix165 K)', () => {

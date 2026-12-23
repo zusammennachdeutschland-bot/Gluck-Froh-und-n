@@ -44,7 +44,10 @@ const app = read('src/App.tsx');
 check('#2 one shell: tab view keeps position/key across 768px breakpoint', () => {
   assert.ok(!app.includes('mobile-${activeTab}'), 'no layout-specific key (remount)');
   assert.ok(!app.includes('desktop-${activeTab}'));
-  assert.ok(app.includes('key={activeTab}'));
+  // Tab keep-alive (2026-12-23): tabs keep one stable key each and
+  // stay mounted hidden; no key={activeTab} remount wrapper.
+  assert.ok(!app.includes('key={activeTab}'));
+  assert.ok(app.includes('data-kept-alive-tab={tab}'));
   assert.equal((app.match(/<ScheduleView \/>/g) || []).length, 1, 'tab views rendered once');
   assert.equal((app.match(/<SettingsView \/>/g) || []).length, 1);
   assert.ok(app.includes('isDesktopLayout ? <DesktopSidebar /> : <Header />'));

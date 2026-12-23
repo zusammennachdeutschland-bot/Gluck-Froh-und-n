@@ -39,7 +39,11 @@ const app = read('src/App.tsx');
 assert.ok(!app.includes('variants={fadeRise}'), 'tab wrapper must not run motion fadeRise AND animate-tab-switch');
 assert.ok(!app.includes('<motion.div'), 'tab wrapper is a plain div (CSS entrance only)');
 assert.ok(app.includes('animate-tab-switch'), 'CSS tab-switch entrance kept');
-assert.ok(app.includes('key={activeTab}'), 'wrapper still remounts per tab so the entrance replays');
+// Tab keep-alive (2026-12-23) superseded the remount wrapper: the
+// entrance now replays by applying the class only to the tab becoming
+// active, without remounting (and recomputing) the page.
+assert.ok(!app.includes('key={activeTab}'), 'no remount-per-tab wrapper');
+assert.ok(app.includes("? 'space-y-2.5 sm:space-y-3 animate-tab-switch'"), 'entrance class only on the active kept tab');
 
 // 2) Fixed OTA banner outside the animated space-y wrapper: it must
 // appear after </PullToRefresh>, not before the prayer card.

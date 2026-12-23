@@ -463,10 +463,10 @@ async function runMcpServerTests() {
     }
 
     // Test 5: initialize handshake + tools/list exposes exactly 44 tools
-    // (17 read + 27 write), read tools readOnly, write tools not.
-    // (29 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
+    // (17 read + 28 write), read tools readOnly, write tools not.
+    // (30 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
     // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
-    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 27 write tools...');
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 28 write tools...');
     {
       const init = await postMcp(
         {
@@ -485,7 +485,7 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      assert.equal(tools.length, 44, `tools/list must expose exactly 44 tools, got ${tools.length}`);
+      assert.equal(tools.length, 45, `tools/list must expose exactly 45 tools, got ${tools.length}`);
       const expected = [
         ...READ_TOOLS,
         ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
@@ -508,7 +508,7 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, DESTRUCTIVE.includes(tool.name), `${tool.name} destructiveHint`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 27 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 28 write tools');
     }
 
     // Test 5b: the two disabled write tools are rejected as unknown tools

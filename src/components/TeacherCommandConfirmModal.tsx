@@ -920,6 +920,25 @@ export function buildTeacherCommandDetailLines(
       lines.push({ label: 'ملاحظة', value: 'حذف ناعم — يمكن التراجع عنه • اجتماع زوم لن يُحذف' });
       return lines;
     }
+    case 'set_lesson_session_number': {
+      const lesson = typeof p.lessonId === 'string' ? ctx?.lessons?.find((l) => l.id === p.lessonId) : undefined;
+      const group = lesson?.groupId ? ctx?.groups?.find((g) => g.id === lesson.groupId) : undefined;
+      const total =
+        group?.sessionCount && group.sessionCount > 1
+          ? group.sessionCount
+          : lesson?.totalSessionsInPackage && lesson.totalSessionsInPackage > 1
+            ? lesson.totalSessionsInPackage
+            : 4;
+      const lines: CommandDetailLine[] = [{ label: 'الحصة', value: lessonLabel(ctx, p.lessonId) }];
+      if (lesson?.studentName) lines.push({ label: 'الطالب', value: lesson.studentName });
+      else if (lesson?.groupName) lines.push({ label: 'المجموعة', value: lesson.groupName });
+      lines.push({
+        label: 'رقم الحصة',
+        value: `من ${lesson?.sessionNumber ?? '—'} من ${total} إلى ${typeof p.sessionNumber === 'number' ? p.sessionNumber : '—'} من ${total}`,
+      });
+      lines.push({ label: 'ملاحظة', value: 'الحصص اللي بعدها هتتسلسل من الرقم ده — الفلوس والدفع مش هيتغيروا' });
+      return lines;
+    }
     case 'edit_group': {
       const group = typeof p.groupId === 'string' ? ctx?.groups?.find((g) => g.id === p.groupId) : undefined;
       const lines: CommandDetailLine[] = [{ label: 'المجموعة', value: group?.name || groupName(ctx, p.groupId) }];

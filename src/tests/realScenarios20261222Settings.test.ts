@@ -117,12 +117,12 @@ eq(isActionPlanActive({ status: 'ACTIVE' }), true, 'open action plan active');
 eq(isActionPlanActive({ status: 'RESOLVED' }), false, 'resolved action plan closed');
 
 // --- MCP whitelist: only known commands, writes need confirmation ---
-eq(TEACHER_COMMAND_TYPES.length, 29, 'whitelist size');
+eq(TEACHER_COMMAND_TYPES.length, 30, 'whitelist size');
 eq(isTeacherCommandType('delete_everything'), false, 'unknown command type rejected');
 eq(isTeacherCommandType('record_payment'), true, 'known command type accepted');
 // Write tools = whitelist minus the two deliberately disabled types.
 const writeTypes = new Set(WRITE_DEFS.map((d) => d.type));
-eq(WRITE_DEFS.length, 27, '27 write tools');
+eq(WRITE_DEFS.length, 28, '28 write tools');
 ok(!writeTypes.has('extend_homework_deadline' as any) && !writeTypes.has('block_date' as any),
   'disabled commands have no MCP tool');
 for (const def of WRITE_DEFS) {
