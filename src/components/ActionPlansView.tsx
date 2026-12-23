@@ -472,9 +472,9 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
       {toastMsg && (
-        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-3 py-1.5 rounded-xl shadow-2xl text-[11px] font-black flex items-center gap-2 border border-surface-border animate-bounce">
-          <Sparkles className="w-4 h-4 text-amber-400" />
-          <span>{toastMsg}</span>
+        <div aria-hidden="true" className="fixed top-[calc(0.75rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-3 py-1.5 rounded-xl shadow-2xl text-[11px] font-black flex items-center gap-2 border border-surface-border animate-bounce">
+          <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+          <span className="min-w-0 break-words">{toastMsg}</span>
         </div>
       )}
 

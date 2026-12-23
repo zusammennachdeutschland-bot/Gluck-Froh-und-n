@@ -1545,6 +1545,10 @@ function isCredentialExportKey(key: string): boolean {
   if (/^email[-_]?address$/i.test(key)) return true;
   if (/^(meeting|conference|webinar)[-_]?id$/i.test(key)) return true;
   if (/^(instapay|fawry|aman|meeza|vodafone[-_]?cash|orange[-_]?cash|etisalat[-_]?cash)[-_]?(number|code|id)$/i.test(key)) return true;
+  // Team9 real 2026-12-22: bare wallet keys (vodafoneCash/orangeCash/
+  // etisalatCash/meeza/fawry as the whole key, value = the wallet
+  // number) survived the key strip — only suffixed forms stripped.
+  if (/^(vodafone[-_]?cash|orange[-_]?cash|etisalat[-_]?cash|meeza|fawry|aman|masary|instapay)$/i.test(key)) return true;
   if (/^(correct[-_]?answer[-_]?text|(model|expected|sample)[-_]?response)$/i.test(key)) return true;
   if (/^(teacher|private|internal|admin|supervisor)[-_]?note$/i.test(key)) return true;
   // R23R25: prefixed mobile/telephone spellings
@@ -3032,6 +3036,27 @@ function redactLiveLinksFromText(value: string): string {
     [/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b/g,
       (m) => { const s = m.replace(/ /g, ''); return s.length >= 15 && s.length <= 34 ? '[token-redacted]' : m; }],
     [/\b[A-Za-z0-9._%+-]+@instapay\b/gi, '[token-redacted]'],
+    // Team9 real 2026-12-22: the InstaPay payment LINK he sends
+    // parents (ipn.eg/S/<name>/instapay/<code>, scheme or not) and
+    // instapay:// deep links leaked whole — only the @instapay
+    // handle was redacted. The link IS a payment destination.
+    [/(?:https?:\/\/)?(?:www\.)?ipn\.eg\/[^\s"']*/gi, '[link-redacted]'],
+    [/instapay:\/\/[^\s"']*/gi, '[link-redacted]'],
+    // Team9 real: labelled pairing/sync codes (the one-action device
+    // pairing credential) and Fawry payment codes leaked in notes —
+    // no label pattern knew كود الاقتران/المزامنة/فوري or pairing
+    // code. Value must contain a digit so ordinary prose
+    // («كود المزامنة مطلوب») stays.
+    [/((?:كود|رمز)\s+(?:الاقتران|المزامنة|فوري|أمان|امان)|pairing\s+code|sync\s+code|fawry\s+code)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /\d/.test(String(value)) ? `${label}${sep}[token-redacted]` : m],
+    // Team9 real: a bare Egyptian national ID (14 digits: century
+    // 2/3 + YYMMDD + governorate/serial/check) typed into a note
+    // leaked — only the الرقم القومي label redacted. Validate the
+    // birth-date part so ordinary 14-digit numbers stay.
+    [/\b[23]\d{13}\b/g, (m) => {
+      const mm = Number(m.slice(3, 5)); const dd = Number(m.slice(5, 7));
+      return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31 ? '[token-redacted]' : m;
+    }],
     // R23R15: empty-user userinfo (redis://:pass@host) — the
     // username group demanded a character, so the password leaked.
     [/\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@\"']*:[^\s/@\"']+@/gi, '[token-redacted]@'],
@@ -5415,7 +5440,11 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           }
           return {
             id: String(a?.id ?? ''),
-            name: String(a?.name ?? ''),
+            // Team9 real: an account NAMED with its wallet number /
+            // InstaPay handle («فودافون كاش 0100…») handed the payment
+            // destination to every MCP client — this tool never ran
+            // the phone/link redactors over the name.
+            name: redactPhonesFromText(redactLiveLinksFromText(String(a?.name ?? ''))),
             // Review16 #25: type/currency — credit = debt owed, amounts
             // are in `currency`, never assumed EGP. Legacy snapshots
             // without them read as bank/EGP (the old assumption, now

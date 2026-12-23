@@ -122,6 +122,27 @@ function MainApp() {
   useAutomatedDailyBackup();
   useDesktopShortcuts();
   useParentPortalSnapshotPublisher();
+  // Hang hunt 2026-12-22: Boody's chunk is ~1.6 MB (aiAssistant +
+  // GSAP). Mounting it in the first commit made the WebView parse it
+  // while Abdo's first taps queued behind it. Mount on idle (3 s
+  // cap) instead: the peek appears moments after boot, first taps
+  // stay responsive, background checks/badge start then as before.
+  const [boodyMounted, setBoodyMounted] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    const mount = () => { if (!cancelled) setBoodyMounted(true); };
+    const ric = (window as any).requestIdleCallback as
+      | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
+    let idleId: number | undefined;
+    let timer: number | undefined;
+    if (typeof ric === 'function') idleId = ric(mount, { timeout: 3000 });
+    else timer = window.setTimeout(mount, 1200);
+    return () => {
+      cancelled = true;
+      if (idleId !== undefined) (window as any).cancelIdleCallback?.(idleId);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
 
   const { 
     activeTab, setActiveTab, 
@@ -151,7 +172,8 @@ function MainApp() {
     profile,
     triggerToast,
     todos,
-    updateTodo
+    updateTodo,
+    activeLessonSession
   } = useApp();
 
   // Teacher command inbox (MCP write path): subscribes to the teacher's
@@ -1018,14 +1040,14 @@ function MainApp() {
             refreshingText={language === 'ar' ? 'جارٍ تحديث ومزامنة البيانات مع الأجهزة...' : language === 'de' ? 'Daten werden aktualisiert & synchronisiert...' : 'Refreshing & syncing all devices...'}
             className={isDesktopLayout
               ? 'flex-1 p-4 md:p-6 overflow-x-hidden bg-slate-50/40 dark:bg-background'
-              : 'flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden'}
+              : 'flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(9rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden'}
           >
             <motion.div
               key={activeTab}
               variants={fadeRise}
               initial="hidden"
               animate="visible"
-              className={isDesktopLayout ? 'max-w-7xl mx-auto w-full space-y-2.5 sm:space-y-3' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
+              className={isDesktopLayout ? 'max-w-[100rem] mx-auto w-full space-y-2.5 sm:space-y-3' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
             >
               {/* OTA banner on BOTH layouts: wide native screens
                   (tablet/landscape) never saw the pending update. */}
@@ -1081,14 +1103,18 @@ function MainApp() {
           </PullToRefresh>
         </div>
 
-        <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>
+        {boodyMounted && <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>}
         {isNotificationsOpen && <UiMountBoundary label="notifications"><React.Suspense fallback={null}><NotificationsModal onClose={() => setIsNotificationsOpen(false)} /></React.Suspense></UiMountBoundary>}
         {isDesktopLayout ? null : <UiMountBoundary label="bottom-nav"><BottomNav /></UiMountBoundary>}
       </div>
 
       {/* ================= SHARED GLOBAL MODALS & DIALOGS ================= */}
       <React.Suspense fallback={null}>
-        <FloatingNetworkMonitor />
+        {/* Hang hunt 2026-12-22: these lazy chunks parsed at boot
+            although closed/inactive (GlobalSearch ~574 KB). Mount
+            only when actually needed, like the other modals below;
+            first open pays the chunk load, startup taps do not. */}
+        {activeLessonSession && <FloatingNetworkMonitor />}
         {isControlModalOpen && <LessonControlModal />}
         {isAddLessonModalOpen && <AddLessonModal onClose={() => setIsAddLessonModalOpen(false)} />}
         {isAddQuickLessonModalOpen && <AddQuickLessonModal onClose={() => setIsAddQuickLessonModalOpen(false)} />}
@@ -1096,8 +1122,8 @@ function MainApp() {
         {isAddStudentModalOpen && <AddStudentModal onClose={() => setIsAddStudentModalOpen(false)} />}
         {isAddGroupModalOpen && <AddGroupModal onClose={() => setIsAddGroupModalOpen(false)} />}
         {isBackupModalOpen && <BackupModal onClose={() => setIsBackupModalOpen(false)} />}
-        <GlobalSearchModal />
-        <RecentlyDeletedModal />
+        {isGlobalSearchOpen && <GlobalSearchModal />}
+        {isRecentlyDeletedModalOpen && <RecentlyDeletedModal />}
         <TeacherCommandConfirmModal
           command={pendingTeacherCommand}
           onApprove={() => void approveTeacherCommand()}
@@ -1260,9 +1286,20 @@ export default function App() {
       // storage.getItem falls back to the localStorage mirror, so the
       // data load below is correct before the copy finishes; migration
       // only moves copies into IndexedDB and runs in the background.
-      void migrateFromLocalStorageToIndexedDB().catch((migErr) => {
-        console.warn('Migration non-fatal notice:', migErr);
-      });
+      // Hang hunt 2026-12-22: "background" still started in the same
+      // tick as the 45-key boot load — its dynamic sent-marker scan
+      // (hundreds of keys, an IndexedDB read each) competed with
+      // hydration and Abdo's first taps. Run it on idle (5 s cap);
+      // nothing at boot depends on the copies landing sooner.
+      const runMigration = () => {
+        void migrateFromLocalStorageToIndexedDB().catch((migErr) => {
+          console.warn('Migration non-fatal notice:', migErr);
+        });
+      };
+      const ric = (window as any).requestIdleCallback as
+        | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
+      if (typeof ric === 'function') ric(runMigration, { timeout: 5000 });
+      else window.setTimeout(runMigration, 2500);
 
       const keys = [
         'dl_theme', 'dl_accent_color', 'dl_quick_todos', 'dl_language', 'dl_report_language', 'dl_profile',

@@ -1026,7 +1026,21 @@ def part_by_marker_or_offset(recording: Recording) -> int:
     # the wrapped value is a plausible segment offset.
     if offset < 0 and offset + 1440 <= 180:
         offset += 1440
-    return 2 if offset > PART_2_START_OFFSET_MINUTES else 1
+    if offset <= PART_2_START_OFFSET_MINUTES:
+        return 1
+    # Team6 2026-12-22 (JS parity): >75m past the title slot is a
+    # makeup/second lesson reusing the link (its own part 1), and a
+    # >50m recording running well past a 60m lesson's end is a
+    # delayed-start whole lesson — neither is a part 2.
+    dur_min = _safe_duration_seconds(
+        getattr(recording, "duration_seconds", 0)) / 60
+    if offset > 75:
+        return 1
+    if offset > 60 and dur_min >= 35:
+        return 1
+    if dur_min >= 50 and offset + dur_min > 80:
+        return 1
+    return 2
 
 
 def _mirror_doc_part(doc: dict) -> int | None:
@@ -1600,21 +1614,43 @@ def cluster_siblings(recording: Recording, candidates: list[Recording]) -> list[
         return []
     max_gap_ms = SIBLING_MAX_GAP_MINUTES * 60 * 1000
 
-    def linked(a: Recording, b: Recording) -> bool:
-        gap = _recording_start_ms(b) - _recording_start_ms(a)
-        return (
-            not _recording_start_ms(a)
-            or not _recording_start_ms(b)
-            or 0 <= gap <= max_gap_ms
-        )
+    def dur_min(r: Recording) -> float:
+        return _safe_duration_seconds(getattr(r, "duration_seconds", 0)) / 60
 
-    lo = idx
-    while lo > 0 and linked(ordered[lo - 1], ordered[lo]):
-        lo -= 1
-    hi = idx
-    while hi < len(ordered) - 1 and linked(ordered[hi], ordered[hi + 1]):
-        hi += 1
-    return [r for r in ordered[lo:hi + 1] if str(r.id).strip() != str(recording.id).strip()]
+    # Team6 2026-12-22 (JS parity): same-link makeup after a short
+    # final segment is a new lesson, not "part 3" — see
+    # grainMirrorCommon.clusterSiblings for the full rule.
+    def starts_new_lesson(prev: Recording, cur: Recording,
+                          cluster: list[Recording]) -> bool:
+        gap = _recording_start_ms(cur) - _recording_start_ms(prev)
+        if not _recording_start_ms(prev) or not _recording_start_ms(cur):
+            return False
+        if gap < 0 or gap > max_gap_ms:
+            return True
+        prev_dur, cur_dur = dur_min(prev), dur_min(cur)
+        if not prev_dur or not cur_dur:
+            return False
+        has_full_before_prev = any(dur_min(r) >= 35 for r in cluster[:-1])
+        if prev_dur < 30 and cur_dur >= 35 and has_full_before_prev:
+            return True
+        gap_after_end_min = gap / 60000 - prev_dur
+        span_min = (_recording_start_ms(cur)
+                    - _recording_start_ms(cluster[0])) / 60000
+        return gap_after_end_min > 20 and (prev_dur < 30 or span_min > 75)
+
+    clusters: list[list[Recording]] = [[ordered[0]]]
+    for rec in ordered[1:]:
+        cluster = clusters[-1]
+        if starts_new_lesson(cluster[-1], rec, cluster):
+            clusters.append([rec])
+        else:
+            cluster.append(rec)
+    own = next(
+        (c for c in clusters
+         if any(str(r.id).strip() == str(recording.id).strip() for r in c)),
+        [recording],
+    )
+    return [r for r in own if str(r.id).strip() != str(recording.id).strip()]
 
 
 def detect_part(recording: Recording, siblings: list[Recording]) -> int:
@@ -1642,6 +1678,15 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
             return parse_recording_start_ms(r.start_datetime)
         ordered = sorted(group, key=start_ms)
         return next(i + 1 for i, r in enumerate(ordered) if str(r.id).strip() == str(recording.id).strip())
+    # Team6 (JS parity): full-length segment split into its own
+    # cluster after an earlier same-title lesson = makeup part 1.
+    if siblings and _safe_duration_seconds(
+            getattr(recording, "duration_seconds", 0)) / 60 >= 35:
+        own_start = _recording_start_ms(recording)
+        if own_start and any(
+                _recording_start_ms(r) and _recording_start_ms(r) < own_start
+                for r in siblings):
+            return 1
     return part_by_marker_or_offset(recording)
 
 
@@ -2587,8 +2632,14 @@ class TelegramMirrorRunner:
                         str(tg.get("url") or "")
                     ):
                         continue
-                    if _status_token(tg) == "ignored":
+                    if _status_token(tg) == "ignored" and not (
+                        is_standardized_title(str(doc.get("grainTitle") or ""))
+                        or is_standardized_title(str(doc.get("title") or ""))
+                    ):
                         # Terminal nonstandard title — never re-seed/retry.
+                        # Team6: a title since renamed to the standardized
+                        # shape (doc updated by another provider/app)
+                        # re-enters; the gate below re-validates it.
                         continue
                     start_dt = _start_datetime_or_none(doc.get("startDatetime"))
                     if start_dt is None or start_dt < cutoff:
@@ -3532,7 +3583,11 @@ class TelegramMirrorRunner:
                     log(f"Finalized {rec.id} — already uploaded, no re-upload")
                     await self._post_lesson_summary(rec, channel_id, report_view)
                 return
-        if _status_token(tg) == "ignored":
+        if _status_token(tg) == "ignored" and not is_standardized_title(rec.title):
+            # Team6: teacher renamed the Grain recording to the
+            # standardized title after it was terminally ignored —
+            # YouTube already uploads it then; Telegram must too
+            # (confirm_session below still validates the slot).
             log(f"Skip {rec.id} — nonstandard title already terminally ignored")
             self.counts["ignored"] += 1
             return

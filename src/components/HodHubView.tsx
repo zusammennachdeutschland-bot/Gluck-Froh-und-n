@@ -5,7 +5,7 @@ import { TAB_SUBS } from '../utils/tabSubs';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { Users, Calendar, BookOpen, FileText, CheckCircle2, AlertTriangle, Clock, Plus, Trash2, Edit3, Send, Sparkles, Printer, Check, X, Shield, FileCheck, Layers, ChevronRight, RefreshCw, RotateCcw, Upload, Phone, MessageCircle, Copy, MapPin, Eye, Target, ClipboardList, Award, BarChart3, Download, Loader2, GraduationCap, Tag, CheckSquare, Square, Pin, Search, MessageSquare, AlertCircle, Bookmark, Coffee, Save } from 'lucide-react';
-import { calculatePeriodsTimings, parseTimeToMinutes, getCustomSessionsForPeriod, getUnmatchedCustomSessions, getMergedDayScheduleItems, customSessionBelongsToTeacher, getActiveSchoolDayKeys, syncCustomSessionMirrors, sanitizeImportedTeacherSchedules } from '../utils/schoolUtils';
+import { calculatePeriodsTimings, parseTimeToMinutes, getCustomSessionsForPeriod, getUnmatchedCustomSessions, getMergedDayScheduleItems, customSessionBelongsToTeacher, getActiveSchoolDayKeys, syncCustomSessionMirrors, sanitizeImportedTeacherSchedules, planHodTeacherDeletion } from '../utils/schoolUtils';
 import { 
   printObservationReport, 
   downloadObservationReportPdf, 
@@ -1345,10 +1345,15 @@ export const HodHubView: React.FC = () => {
 
   const handleSaveComplaint = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!complaintForm.teacherId || !complaintForm.studentName || !complaintForm.description) return;
+    // Team9 real: whitespace-only name/description passed the truthy
+    // check and saved a blank complaint that then counted as pending.
+    if (!complaintForm.teacherId || !complaintForm.studentName.trim() || !complaintForm.description.trim()) return;
 
     const newComplaint = {
       ...complaintForm,
+      studentName: complaintForm.studentName.trim(),
+      className: complaintForm.className.trim(),
+      description: complaintForm.description.trim(),
       id: Date.now().toString(),
       date: new Date().toISOString()
     };
@@ -1362,16 +1367,19 @@ export const HodHubView: React.FC = () => {
 
   const handleSaveTeacher = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!teacherName) return;
+    // Team9 real: whitespace-only name saved a blank teacher row.
+    if (!teacherName.trim()) return;
+    const trimmedTeacherName = teacherName.trim();
+    const trimmedTeacherPhone = teacherPhone.trim();
 
     let updated;
     if (editingTeacher) {
-      updated = teachers.map(t => t.id === editingTeacher.id ? { ...t, name: teacherName, phone: teacherPhone } : t);
+      updated = teachers.map(t => t.id === editingTeacher.id ? { ...t, name: trimmedTeacherName, phone: trimmedTeacherPhone } : t);
       setTeachers(updated);
       // Review20 fix2 (army25 #14): rename must reach denormalized
       // teacherName copies (custom sessions, mirrors, attendance, visits).
       const renameRows = (rows: any[] | undefined) => (rows || []).map((r: any) =>
-        r?.teacherId === editingTeacher.id ? { ...r, teacherName } : r);
+        r?.teacherId === editingTeacher.id ? { ...r, teacherName: trimmedTeacherName } : r);
       const renamedTeacherSchedules: any = {};
       Object.entries(schoolSettings.teacherSchedules || {}).forEach(([tid, days]: [string, any]) => {
         renamedTeacherSchedules[tid] = {};
@@ -1392,7 +1400,7 @@ export const HodHubView: React.FC = () => {
         visitRecords: renameRows(schoolSettings.visitRecords),
       });
     } else {
-      const newTeacher = { id: Date.now().toString(), name: teacherName, phone: teacherPhone, isActive: true };
+      const newTeacher = { id: Date.now().toString(), name: trimmedTeacherName, phone: trimmedTeacherPhone, isActive: true };
       updated = [...teachers, newTeacher];
       setTeachers(updated);
       persistHodData({ teachers: updated });
@@ -1411,16 +1419,15 @@ export const HodHubView: React.FC = () => {
     // Review20 fix2 (army25 #14): warn what goes and what stays;
     // cascade schedule/customs instead of orphaning them.
     if (await inAppConfirm(_t('حذف المعلم سيحذف جدوله وحصصه المخصصة أيضاً. سجلات الحضور والزيارات ستبقى كسجل تاريخي. متأكد؟', 'Deleting this teacher also deletes their timetable and custom sessions. Attendance/visit records stay as history. Sure?', 'Stundenplan und Sonderstunden werden mit gelöscht. Anwesenheit/Besuche bleiben als Historie. Sicher?'))) {
-      const updated = teachers.filter(t => t.id !== id);
-      setTeachers(updated);
-      const nextTeacherSchedules = { ...(schoolSettings.teacherSchedules || {}) };
-      delete nextTeacherSchedules[id];
-      persistHodData({
-        teachers: updated,
-        teacherSchedules: nextTeacherSchedules,
-        customTimedSessions: ((schoolSettings.customTimedSessions || []) as CustomTimedSession[])
-          .filter(cs => !customSessionBelongsToTeacher(cs, id, (teachers || []).map((x: any) => x.id), hodIdentity)),
-      });
+      // Sandbox 2026-12-22: cascade also cleans the shared schedule
+      // mirror (deleted teacher kept showing in master timetable).
+      const plan = planHodTeacherDeletion(
+        { ...schoolSettings, teachers }, id, hodIdentity);
+      setTeachers(plan.teachers);
+      if (selectedTeacherDetails?.id === id) setSelectedTeacherDetails(null);
+      if (selectedTeacherForAttendance?.id === id) setSelectedTeacherForAttendance(null);
+      if (selectedTeacherForImport === id) setSelectedTeacherForImport('');
+      persistHodData(plan);
       triggerToast(_t('تم حذف المعلم', 'Teacher deleted', 'Lehrer gelöscht'));
     }
   };
@@ -2483,15 +2490,15 @@ export const HodHubView: React.FC = () => {
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
       {toastMsg && (
-        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-lg font-bold text-[11px] animate-bounce">
-          <CheckCircle2 className="w-4 h-4" />
-          <span>{toastMsg}</span>
+        <div aria-hidden="true" className="fixed top-[calc(0.75rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-lg font-bold text-[11px] animate-bounce">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span className="min-w-0 break-words">{toastMsg}</span>
         </div>
       )}
 
       {/* Tabs Navigation & Report Language Toggle */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-1.5">
-        <div className="flex flex-1 items-center justify-start sm:justify-center gap-1 bg-surface p-1 rounded-xl border border-surface-border shadow-2xs overflow-x-auto no-scrollbar">
+        <div className="flex flex-1 items-center justify-start gap-1 bg-surface p-1 rounded-xl border border-surface-border shadow-2xs overflow-x-auto no-scrollbar">
           {[
             { id: 'overview', icon: BarChart3, title: _t('الرئيسية', 'Overview', 'Übersicht'), activeClass: 'bg-primary text-white' },
             { id: 'stage_managers', icon: Shield, title: _t('المراحل', 'Stages', 'Stufen'), activeClass: 'bg-primary text-white' },
@@ -2513,14 +2520,14 @@ export const HodHubView: React.FC = () => {
                 className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
                   isActive 
                     ? `${tab.activeClass} px-2 sm:px-3 gap-1 sm:gap-1.5 shadow-xs font-black shrink-0` 
-                    : 'text-text-muted hover:bg-surface-hover hover:text-text-main shrink-0'
+                    : 'text-text-muted hover:bg-surface-hover hover:text-text-main shrink-0 sm:px-2.5 sm:gap-1.5'
                 }`}
                 title={tab.title}
                 aria-label={tab.title}
                 aria-pressed={isActive}
               >
                 <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                {isActive && <span className="text-[10px] sm:text-[11px] font-bold whitespace-nowrap overflow-hidden">{tab.title}</span>}
+                <span className={`${isActive ? 'inline' : 'hidden sm:inline'} text-[10px] sm:text-[11px] font-bold whitespace-nowrap`}>{tab.title}</span>
               </button>
             );
           })}

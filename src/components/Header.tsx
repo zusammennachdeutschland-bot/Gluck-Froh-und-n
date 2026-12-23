@@ -13,6 +13,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { SyncHeaderButton } from './sync/SyncHeaderButton';
 import { SyncCenterModal } from './sync/SyncCenterModal';
 import { pairWithPeer } from '../services/sync/syncClient';
+import { countTrashItems } from '../services/sync/trashCount';
 import { getCairoHour } from '../utils/greetingUtils';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { overlayInHiddenBranch } from '../shared/backNavigation';
@@ -109,7 +110,7 @@ export const Header: React.FC = () => {
   }, []);
 
   const unreadCount = notifications.filter(n => !n.read).length;
-  const deletedCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length;
+  const deletedCount = countTrashItems(recentlyDeleted); // Team7: badge == dialog (incl. payments/sets, deduped)
 
   // Derived P2P sync values
   const onlineCount = useMemo(() => {
@@ -341,7 +342,7 @@ export const Header: React.FC = () => {
                   </h1>
                   <p 
                     style={{ fontSize: 'clamp(10.5px, 2.7vw, 12px)' }}
-                    className="font-medium text-text-muted dark:text-slate-400 tracking-tight leading-tight truncate flex items-center gap-1.5 mt-0.5"
+                    className="font-medium text-text-muted dark:text-slate-400 tracking-tight leading-tight flex flex-wrap items-center gap-x-1.5 mt-0.5"
                   >
                     <span className="font-semibold text-slate-700 dark:text-slate-300">{lessonsCount} {_t('حصص', 'Lessons', 'Lektionen')}</span>
                     <span className="text-slate-300 dark:text-slate-600 select-none">•</span>
@@ -355,7 +356,7 @@ export const Header: React.FC = () => {
                   <p className="text-[9.5px] sm:text-[10px] font-bold text-text-muted flex items-center gap-1">
                     <span>{_t('القسم الحالي', 'Section', 'Bereich')}</span>
                   </p>
-                  <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 capitalize leading-snug whitespace-normal break-words truncate">
+                  <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 capitalize leading-snug truncate">
                     {activeTab === 'assistant' ? _t('المساعد الذكي','AI Assistant','KI-Assistent')
                      : activeTab === 'schedule' ? (t('nav_schedule') || 'Termine')
                      : activeTab === 'students' ? (t('nav_students') || 'Schüler')
@@ -484,7 +485,7 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full h-9 shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
+                  className="w-full min-h-[44px] shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-7 h-7 rounded-lg bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">

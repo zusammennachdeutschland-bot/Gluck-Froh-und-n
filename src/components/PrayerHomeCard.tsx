@@ -12,7 +12,7 @@ import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 import {
   WEATHER_LABELS, WEATHER_REFRESH_MS, fetchWeather, hydrateCachedWeather, readCachedWeather,
-  weatherIsStale, OPEN_METEO_ATTRIBUTION, type WeatherKind, type WeatherNow,
+  weatherIsStale, weatherRangeIsToday, OPEN_METEO_ATTRIBUTION, type WeatherKind, type WeatherNow,
 } from '../services/worship/weather';
 import {
   RACE_PRAYER_INDEX, canMarkRacePrayer, cairoDateKey, loadRaceName, loadRaceStore,
@@ -66,16 +66,6 @@ const PrayerCardPattern: React.FC = () => (
  */
 type WeatherSceneKind = 'sunny' | 'day' | 'cloudy' | 'rain' | 'night' | 'snow';
 
-const cairoHour = (now: Date): number => {
-  try {
-    return Number(new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Africa/Cairo', hour: '2-digit', hourCycle: 'h23',
-    }).format(now)) % 24;
-  } catch {
-    return now.getHours();
-  }
-};
-
 // A cached reading older than this no longer drives the scene: the
 // condition itself may have changed, so fall back to a plain Cairo
 // day/night sky until the refresh lands (temperature/label still show
@@ -85,7 +75,6 @@ export const WEATHER_SCENE_MAX_AGE_MS = 60 * 60 * 1000;
 export const weatherSceneFor = (
   weather: WeatherNow | null, now: Date, cityId?: string,
 ): { scene: WeatherSceneKind; kind: WeatherKind | null } => {
-  const hour = cairoHour(now);
   // Day/night comes from the CURRENT Cairo clock, never from the cached
   // reading's isDay/kind — a clear-day cache from the afternoon must not
   // keep a sunny sky (or a clear-night cache a night sky) hours later.
@@ -103,11 +92,17 @@ export const weatherSceneFor = (
   }
   switch (weather.kind) {
     case 'clear-day':
-    case 'clear-night':
+    case 'clear-night': {
+      // Warm 'sunny' sunset sky only in the last ~2.5h before the
+      // real Maghrib: a fixed hour>=15 made 15:00 in June (Maghrib
+      // ~19:59, sun still high) a sunset scene all afternoon.
+      const sunsetGlow = isDayNow
+        && today.times.maghrib.getTime() - now.getTime() <= 150 * 60000;
       return {
-        scene: !isDayNow ? 'night' : hour >= 15 ? 'sunny' : 'day',
+        scene: !isDayNow ? 'night' : sunsetGlow ? 'sunny' : 'day',
         kind: weather.kind,
       };
+    }
     case 'partly-cloudy':
       return { scene: isDayNow ? 'day' : 'night', kind: weather.kind };
     case 'cloudy':
@@ -267,6 +262,24 @@ export const PrayerHomeCard: React.FC = () => {
     () => (retryPersistRaceStore() ? '' : cairoDateKey()));
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
+  const pressStart = useRef<{ x: number; y: number } | null>(null);
+  // Hang hunt 2026-12-22: the weather scene is CSS-only (no canvas/
+  // rAF), but its infinite animations include two full-width
+  // blur(13/17px) cloud layers and a glowing orb — they kept the
+  // compositor busy while the card was scrolled offscreen. Pause
+  // via the existing wx-static freeze when not intersecting.
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [sceneInView, setSceneInView] = useState(true);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => setSceneInView(entries.some((e) => e.isIntersecting)),
+      { rootMargin: '80px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   const clearPressTimer = () => {
     if (pressTimer.current !== null) {
@@ -450,8 +463,8 @@ export const PrayerHomeCard: React.FC = () => {
   const { scene, kind: sceneKind } = weatherSceneFor(weather, now, settings.cityId);
 
   return (
-    <div className="relative w-full text-white rounded-[22px] shadow-[0_14px_34px_-12px_rgba(30,20,40,.45)] overflow-hidden transition-all">
-      <WeatherScene scene={scene} kind={sceneKind} animated={settings.weatherAnimationEnabled} />
+    <div ref={cardRef} className="relative w-full text-white rounded-[22px] shadow-[0_14px_34px_-12px_rgba(30,20,40,.45)] overflow-hidden transition-all">
+      <WeatherScene scene={scene} kind={sceneKind} animated={settings.weatherAnimationEnabled && sceneInView} />
       <PrayerCardPattern />
       <button
         type="button"
@@ -464,11 +477,23 @@ export const PrayerHomeCard: React.FC = () => {
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           longPressed.current = false;
+          pressStart.current = { x: e.clientX, y: e.clientY };
           clearPressTimer();
           pressTimer.current = window.setTimeout(() => {
             longPressed.current = true;
             openWorshipPage();
           }, 500);
+        }}
+        onPointerMove={(e) => {
+          // Real scenario: starting a page scroll ON the card and
+          // moving slowly held the press past 500ms, so scrolling
+          // the home page ejected him into the worship page. A
+          // real long-press stays put; movement cancels it.
+          const start = pressStart.current;
+          if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+            clearPressTimer();
+            pressStart.current = null;
+          }
         }}
         onPointerUp={clearPressTimer}
         onPointerLeave={clearPressTimer}
@@ -532,7 +557,8 @@ export const PrayerHomeCard: React.FC = () => {
             {weather && (
               <>
                 <span>{_t('المحسوسة', 'Feels', 'Gefühlt')} {Math.round(weather.apparentTemperature)}°</span>
-                {weather.todayMax !== null && weather.todayMin !== null && (
+                {weather.todayMax !== null && weather.todayMin !== null
+                  && weatherRangeIsToday(weather, now) && (
                   <span>{Math.round(weather.todayMax)}° / {Math.round(weather.todayMin)}°</span>
                 )}
                 <span>{_t('رطوبة', 'Humidity', 'Feuchte')} {Math.round(weather.humidity)}%</span>
@@ -544,14 +570,15 @@ export const PrayerHomeCard: React.FC = () => {
                   }).format(new Date(weather.fetchedAt))}
                   {weatherFailed ? ` · ${_t('أوفلاين', 'offline', 'offline')}` : ''}
                 </span>
-                <a
-                  href={OPEN_METEO_ATTRIBUTION.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="opacity-80 underline underline-offset-2"
-                >
+                {/* Device bug 2026-12-22: this attribution was a live
+                    external link inside the expanded card; a tap near
+                    the weather row (queued during a hang) ejected
+                    Abdo to open-meteo.com in Chrome. Attribution text
+                    stays visible (CC BY 4.0); the deliberate link
+                    lives in Settings → About only. */}
+                <span className="opacity-80">
                   {_t('الطقس', 'Weather', 'Wetter')}: {OPEN_METEO_ATTRIBUTION.label}
-                </a>
+                </span>
               </>
             )}
           </li>

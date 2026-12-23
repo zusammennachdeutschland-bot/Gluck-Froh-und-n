@@ -7993,12 +7993,12 @@ export const ReportsView: React.FC = () => {
   const buildReportShareText = () => {
     const lines = [
       `${_t('تقرير الحصص والإيرادات', 'Sessions & Revenue Report', 'Sitzungs- & Einnahmenbericht')} — ${new Date().toLocaleDateString()}`,
-      `${_t('المحصل', 'Collected', 'Einnahmen')}: ${totalCollectedRevenue} ${profile.currency} | ${_t('المتبقي', 'Due', 'Offen')}: ${totalUnpaidAmount} ${profile.currency}`,
+      `${_t('المحصل', 'Collected', 'Einnahmen')}: ${totalCollectedRevenue} ${profile.currency || 'EGP'} | ${_t('المتبقي', 'Due', 'Offen')}: ${totalUnpaidAmount} ${profile.currency || 'EGP'}`,
       `${_t('حصص مكتملة', 'Completed sessions', 'Absolvierte Sitzungen')}: ${completedSessionsCount} | ${_t('آخر دفعات مستحقة', 'Last payments due', 'Letzte Honorare offen')}: ${unpaidLastSessionsCount}`,
       '',
       ...weekEntries.map(([weekTitle, weekLessons]) => {
         const fin = weekFinancialsMap[weekTitle] || { weekRevenue: 0, weekUnpaid: 0 };
-        return `${weekTitle}: ${weekLessons.length} ${_t('حصة', 'sessions', 'Sitzungen')} — ${_t('محصل', 'collected', 'eingenommen')} ${fin.weekRevenue} ${profile.currency} — ${_t('متبقي', 'due', 'offen')} ${fin.weekUnpaid} ${profile.currency}`;
+        return `${weekTitle}: ${weekLessons.length} ${_t('حصة', 'sessions', 'Sitzungen')} — ${_t('محصل', 'collected', 'eingenommen')} ${fin.weekRevenue} ${profile.currency || 'EGP'} — ${_t('متبقي', 'due', 'offen')} ${fin.weekUnpaid} ${profile.currency || 'EGP'}`;
       })
     ];
     return lines.join('\n');
@@ -8077,7 +8077,7 @@ export const ReportsView: React.FC = () => {
             <span className="text-base sm:text-lg font-black font-mono text-primary">
               +{totalCollectedRevenue.toLocaleString('en-US')}
             </span>
-            <span className="text-[10px] font-bold text-text-muted">{profile.currency}</span>
+            <span className="text-[10px] font-bold text-text-muted">{profile.currency || 'EGP'}</span>
           </div>
           <span className="text-[9px] text-primary font-bold flex items-center gap-1 mt-1">
             <TrendingUp className="w-3 h-3" /> {_t('مدفوع من الحصص', 'Paid from sessions', 'Aus Sitzungen bezahlt')}
@@ -8092,7 +8092,7 @@ export const ReportsView: React.FC = () => {
             <span className="text-base sm:text-lg font-black font-mono text-primary">
               {totalUnpaidAmount.toLocaleString('en-US')}
             </span>
-            <span className="text-[10px] font-bold text-text-muted">{profile.currency}</span>
+            <span className="text-[10px] font-bold text-text-muted">{profile.currency || 'EGP'}</span>
           </div>
           <span className="text-[9px] text-primary font-bold flex items-center gap-1 mt-1">
             <Clock className="w-3 h-3" /> {_t('دفعات معلقة', 'Pending payments', 'Ausstehende Zahlungen')}
@@ -8240,11 +8240,11 @@ export const ReportsView: React.FC = () => {
                     <span className="flex items-center gap-2 text-xs font-mono font-bold">
                       <span className="text-primary flex items-center gap-1 text-[11px]">
                         <DollarSign className="w-3 h-3" />
-                        +{fin.weekRevenue} {profile.currency}
+                        +{fin.weekRevenue} {profile.currency || 'EGP'}
                       </span>
                       {fin.weekUnpaid > 0 && (
                         <span className="text-primary flex items-center gap-1 bg-primary-soft px-1.5 py-0.5 rounded border border-primary-border text-[10px]">
-                          ⚠️ {fin.weekUnpaid} {profile.currency} {_t('متبقي', 'due', 'offen')}
+                          ⚠️ {fin.weekUnpaid} {profile.currency || 'EGP'} {_t('متبقي', 'due', 'offen')}
                         </span>
                       )}
                     </span>
@@ -8315,7 +8315,7 @@ export const ReportsView: React.FC = () => {
                                 {normTok21(l.paymentStatus) === 'paid' ? (
                                   <div>
                                     <span className="font-bold font-mono text-xs text-primary">
-                                      +{money21(l.amountPaid) || money21(l.amountDue)} {profile.currency}
+                                      +{money21(l.amountPaid) || money21(l.amountDue)} {profile.currency || 'EGP'}
                                     </span>
                                     <span className="block text-[9px] font-bold text-primary uppercase">
                                       ✓ {_t('تم السداد', 'Paid', 'Bezahlt')}
@@ -8324,7 +8324,7 @@ export const ReportsView: React.FC = () => {
                                 ) : normTok21(l.paymentStatus) === 'partial' ? (
                                   <div>
                                     <span className="font-bold font-mono text-xs text-primary">
-                                      +{money21(l.amountPaid)} {profile.currency}
+                                      +{money21(l.amountPaid)} {profile.currency || 'EGP'}
                                     </span>
                                     <span className="block text-[9px] font-bold text-text-muted uppercase">
                                       {_t('سداد جزئي', 'Partial', 'Teilweise')} ({l.amountDue - (money21(l.amountPaid))} {_t('متبقي', 'due', 'offen')})
@@ -8333,10 +8333,10 @@ export const ReportsView: React.FC = () => {
                                 ) : (
                                   <div>
                                     <span className="font-bold font-mono text-xs text-text-muted">
-                                      0 {profile.currency}
+                                      0 {profile.currency || 'EGP'}
                                     </span>
                                     <span className="block text-[9px] font-bold text-text-muted uppercase">
-                                      ⚠️ {_t('غير مسدد', 'Unpaid', 'Offen')} ({money21(l.amountDue)} {profile.currency})
+                                      ⚠️ {_t('غير مسدد', 'Unpaid', 'Offen')} ({money21(l.amountDue)} {profile.currency || 'EGP'})
                                     </span>
                                   </div>
                                 )}
@@ -8392,7 +8392,7 @@ export const ReportsView: React.FC = () => {
         <div className="bg-surface border border-surface-border rounded-xl p-4 shadow-2xs space-y-3">
           <h3 className="text-xs font-bold text-text-main uppercase tracking-wider flex items-center gap-1.5">
             <TrendingUp className="w-4 h-4 text-primary" />
-            <span>{_t('الإيرادات الأسبوعية', 'Weekly Revenue', 'Wöchentlicher Umsatz')} ({profile.currency})</span>
+            <span>{_t('الإيرادات الأسبوعية', 'Weekly Revenue', 'Wöchentlicher Umsatz')} ({profile.currency || 'EGP'})</span>
           </h3>
 
           <div className="h-48 w-full">

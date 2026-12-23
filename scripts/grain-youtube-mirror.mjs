@@ -678,7 +678,16 @@ export function selectSeededRecordings(
       (isCompleteMirror(data) || isTerminalProcessingFailure(data.providers?.youtube) ||
         isIgnoredMirrorProvider(data.providers?.youtube)) &&
       (isCompleteDmMirror(data) || isTerminalProcessingFailure(data.providers?.dailymotion) ||
-        isIgnoredMirrorProvider(data.providers?.dailymotion))
+        isIgnoredMirrorProvider(data.providers?.dailymotion)) &&
+      // Team6: an ignored doc whose stored title is NOW standardized
+      // (renamed in Grain, doc updated by app/other provider) must
+      // re-seed — the dispatcher gate re-validates the title anyway.
+      // Complete/terminal-failure docs stay out regardless.
+      !(isIgnoredMirrorProvider(data.providers?.youtube) &&
+        !isCompleteMirror(data) &&
+        !isTerminalProcessingFailure(data.providers?.youtube) &&
+        isStandardizedMirrorTitle(
+          stripMirrorTitleSuffix(String(data.grainTitle || data.title || ''))))
     ) {
       // Done, terminally failed, or terminally ignored (nonstandard
       // title) on both providers — never re-seed or clog the queue.

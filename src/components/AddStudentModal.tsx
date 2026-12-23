@@ -11,6 +11,7 @@ import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish, ensureTwoPartName } from '../utils/nameUtils';
 import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 import { findDuplicateNameInGroup, isStrictWhatsAppUsernameInput } from '../utils/studentGroupGuards';
+import { normalizeExtraGroupIds, toggleExtraGroupId } from '../utils/studentGroups';
 
 interface AddStudentModalProps {
   onClose: () => void;
@@ -40,6 +41,9 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       ? groups.find(x => x.id === initialGroupId)
       : undefined) || selectableGroups[0];
   const [groupId, setGroupId] = useState(initialSelectableGroup?.id || '');
+  // Sandbox 2026-12-22: extra groups at creation (was edit-only, so a
+  // two-group student needed a second save after creating).
+  const [extraGroupIds, setExtraGroupIds] = useState<string[]>([]);
   const [grade, setGrade] = useState<GradeLevel>(() => {
     if (initialSelectableGroup?.grade) return initialSelectableGroup.grade;
     return resolveDefaultGrade(groups, profile.defaultGrade);
@@ -267,7 +271,10 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     // S8-80 + Review21: archived = doesn't exist, never blocks.
     // Discovery A3: shared guard — Arabic respellings / double spaces
     // of the same full name in this group are duplicates too.
-    const isDuplicate = !!findDuplicateNameInGroup(students, name, groupId || '');
+    const cleanExtras = normalizeExtraGroupIds(extraGroupIds, groupId)
+      .filter((gid) => isSelectableGroup(groups.find((g) => g.id === gid)));
+    const isDuplicate = !!findDuplicateNameInGroup(students, name, groupId || '')
+      || cleanExtras.some((gid) => !!findDuplicateNameInGroup(students, name, gid));
     if (isDuplicate) {
       setFormError(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
@@ -317,6 +324,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       certificateName: certificateName.trim(),
       gender,
       groupId,
+      extraGroupIds: cleanExtras,
       scheduleRecurrence,
       paymentDueTiming,
       grade: grade || selectedGroup?.grade || resolveDefaultGrade(groups, profile.defaultGrade),
@@ -584,6 +592,28 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               })}
             </select>
           </div>
+
+          {/* Extra groups (student also attends these; money stays on primary) */}
+          {selectableGroups.filter((g) => g.id !== groupId).length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-xs font-bold text-text-main block">
+                {_t('مجموعات إضافية بيحضرها كمان (اختياري)', 'Also attends these groups (optional)', 'Besucht auch diese Gruppen (optional)')}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {selectableGroups.filter((g) => g.id !== groupId).map((g) => (
+                  <label key={g.id} className="min-h-[44px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-hover text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={extraGroupIds.includes(g.id)}
+                      onChange={() => setExtraGroupIds((prev) => toggleExtraGroupId(prev, g.id, groupId))}
+                      className="w-4 h-4 accent-primary"
+                    />
+                    <span>{resolveGroupOptionLabel(g, _t('مجموعة بدون اسم', 'Unnamed group', 'Gruppe ohne Namen'))}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Alternating Week Attendance (أسبوع وآسبوع / أسبوع آه وأسبوع لأ) */}
           <div className="space-y-1.5 p-3 rounded-xl bg-surface-hover/80 border border-surface-border">

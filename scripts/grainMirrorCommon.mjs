@@ -420,16 +420,42 @@ export function clusterSiblings(recording, candidates) {
   const idx = sorted.findIndex((r) => String(r.id).trim() === String(recording.id).trim());
   if (idx < 0) return [];
   const maxGapMs = SIBLING_MAX_GAP_MINUTES * 60 * 1000;
-  const linked = (a, b) => {
-    const gap = startMs(b) - startMs(a);
+  const durMin = (r) => durationShape(r?.durationSeconds) / 60;
+  // Team6 2026-12-22 (real makeup, same Zoom link/title): regular
+  // 17:32+44m, part 2 18:17+14m, makeup 19:02+44m chained by the
+  // start-to-start rule into "part 3", while the app correctly bound
+  // the makeup as its own lesson's part 1. A short final segment
+  // (<30m) after a full segment (>=35m, the Zoom-free cut) ends the
+  // lesson: a following full segment is a new lesson, and so is any
+  // segment starting >20m after the previous one ENDED once the
+  // lesson already ran its course (short final segment, or >75m
+  // since the first segment started). Unknown durations never split.
+  const startsNewLesson = (prev, cur, cluster) => {
+    const gap = startMs(cur) - startMs(prev);
     // Unparseable start (0): keep the legacy pairing, never split blind.
-    return !startMs(a) || !startMs(b) || (gap >= 0 && gap <= maxGapMs);
+    if (!startMs(prev) || !startMs(cur)) return false;
+    if (gap < 0 || gap > maxGapMs) return true;
+    const prevDur = durMin(prev);
+    const curDur = durMin(cur);
+    if (!prevDur || !curDur) return false;
+    const hasFullBeforePrev = cluster.slice(0, -1).some((r) => durMin(r) >= 35);
+    if (prevDur < 30 && curDur >= 35 && hasFullBeforePrev) return true;
+    const gapAfterEndMin = gap / 60000 - prevDur;
+    const spanMin = (startMs(cur) - startMs(cluster[0])) / 60000;
+    return gapAfterEndMin > 20 && (prevDur < 30 || spanMin > 75);
   };
-  let lo = idx;
-  while (lo > 0 && linked(sorted[lo - 1], sorted[lo])) lo--;
-  let hi = idx;
-  while (hi < sorted.length - 1 && linked(sorted[hi], sorted[hi + 1])) hi++;
-  return sorted.slice(lo, hi + 1).filter((r) => String(r.id).trim() !== String(recording.id).trim());
+  const clusters = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const cluster = clusters[clusters.length - 1];
+    if (startsNewLesson(cluster[cluster.length - 1], sorted[i], cluster)) {
+      clusters.push([sorted[i]]);
+    } else {
+      cluster.push(sorted[i]);
+    }
+  }
+  const own = clusters.find((c) =>
+    c.some((r) => String(r.id).trim() === String(recording.id).trim())) || [recording];
+  return own.filter((r) => String(r.id).trim() !== String(recording.id).trim());
 }
 
 export function findSiblings(recording, all) {
@@ -497,7 +523,21 @@ export function loneRecordingPart(recording) {
   // raw offset is negative; wrap it when the wrapped value is a
   // plausible segment offset.
   if (offset < 0 && offset + 1440 <= 180) offset += 1440;
-  return offset > PART_2_START_OFFSET_MINUTES ? 2 : 1;
+  if (offset <= PART_2_START_OFFSET_MINUTES) return 1;
+  // Team6 2026-12-22: a lone recording starting >75m after the title
+  // slot cannot be part 2 of that slot's lesson (part 2 follows the
+  // ~45m Zoom cut; the app window ends at +52m) — it is a makeup /
+  // second lesson reusing the same Zoom link and standardized title,
+  // i.e. its own part 1. Likewise a >50m recording (longer than any
+  // Zoom-free segment) starting late and running well past a 60m
+  // lesson's end is a delayed-start whole lesson, not a part 2.
+  const durMin = durationShape(recording?.durationSeconds) / 60;
+  if (offset > 75) return 1;
+  // Full-length segment starting >60m past the slot (back-to-back
+  // makeup at +72): a real part 2 starts at the ~45m cut.
+  if (offset > 60 && durMin >= 35) return 1;
+  if (durMin >= 50 && offset + durMin > 80) return 1;
+  return 2;
 }
 
 export function detectPart(recording, siblings = []) {
@@ -511,6 +551,16 @@ export function detectPart(recording, siblings = []) {
     // so a 3-segment lesson got two videos both titled "— الجزء الثاني".
     const sorted = sortOldestFirst(group);
     return sorted.findIndex((r) => String(r.id).trim() === String(recording.id).trim()) + 1;
+  }
+  // Team6: split into its own cluster by the makeup rule above and
+  // full-length => first segment of the new lesson, even though its
+  // start is far past the title slot (lone offset would say part 2).
+  // A short split-off segment keeps the lone rule (a lone part 2
+  // beside a later makeup stays part 2).
+  if ((siblings || []).length > 0 && durationShape(recording?.durationSeconds) / 60 >= 35) {
+    const earlier = (siblings || []).some(
+      (r) => startMs(r) && startMs(recording) && startMs(r) < startMs(recording));
+    if (earlier) return 1;
   }
   return loneRecordingPart(recording);
 }

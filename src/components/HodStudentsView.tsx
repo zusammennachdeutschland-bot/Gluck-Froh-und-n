@@ -911,9 +911,9 @@ export const HodStudentsView: React.FC = () => {
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ? (toastMessage) : ''}</div>
       {toastMessage && (
-        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
-          <CheckCircle2 className="w-4 h-4" />
-          <span>{toastMessage}</span>
+        <div aria-hidden="true" className="fixed top-[calc(0.75rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span className="min-w-0 break-words">{toastMessage}</span>
         </div>
       )}
 

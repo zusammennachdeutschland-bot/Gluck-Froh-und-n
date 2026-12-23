@@ -406,6 +406,11 @@ export const BottomNav: React.FC = () => {
   const remainingTabs = (bottomNavOrder || Object.keys(allTabDefs))
     .filter((id) => !dockTabIds.includes(id) && allTabDefs[id])
     .map((id) => ({ id, ...allTabDefs[id] }));
+  // Sandbox 2026-12-22: when Finance (or Settings) sits in the
+  // long-press overflow, its badge was invisible everywhere. The
+  // last dock button (the overflow opener) carries the hidden total.
+  const hiddenBadgeTotal = remainingTabs.reduce(
+    (sum, tab) => sum + (Number((tab as any).badge) || 0), 0);
   const [dockMenuOpen, setDockMenuOpen] = useState(false);
   const [dockMenuHighlight, setDockMenuHighlight] = useState<string | null>(null);
   const longPressTimerRef = useRef(0);
@@ -507,7 +512,12 @@ export const BottomNav: React.FC = () => {
                       className={`w-full min-h-[44px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
                     >
                       <IconComponent className={`w-4 h-4 shrink-0 ${highlighted ? 'text-primary-fg' : 'text-primary'}`} />
-                      <span className="truncate">{tab.label}</span>
+                      <span className="truncate flex-1">{tab.label}</span>
+                      {(tab as any).badge ? (
+                        <span aria-hidden="true" className="text-[10px] font-bold px-1.5 min-w-[18px] h-[18px] rounded-full flex items-center justify-center bg-primary text-primary-fg">
+                          {(tab as any).badge > 99 ? '99+' : (tab as any).badge}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -582,9 +592,9 @@ export const BottomNav: React.FC = () => {
                           : 'text-text-muted hover:text-text-main'
                       }`}
                     />
-                    {(tab as any).badge && (
+                    {((tab as any).badge || (tabIndex === dockTabs.length - 1 && hiddenBadgeTotal > 0)) && (
                       <span aria-hidden="true" className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
-                        {(tab as any).badge > 99 ? '99+' : (tab as any).badge}
+                        {(() => { const n = (tab as any).badge || hiddenBadgeTotal; return n > 99 ? '99+' : n; })()}
                       </span>
                     )}
                   </span>

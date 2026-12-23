@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/paymentUtils';
-import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
+import { summarizeStudentDueForBanner } from '../services/financeService';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
 // Review23 round26: variant deleted/archived spellings read
@@ -50,7 +50,14 @@ export const PaymentAlertsCard: React.FC = () => {
 
   // P2-18: partially-overlapping pending records share lessons —
   // count/sum only the not-yet-counted share, never double-count.
-  const bannerSummary = useMemo(() => summarizeDueCyclesForBanner(dueCycles), [dueCycles]);
+  // Money unity 2026-12-22: standalone open records (invoiced /
+  // partial / discounted remainders no due cycle covers) count too —
+  // the same shares the Finance overview and student page total, so
+  // this card can no longer hide a due the overview shows.
+  const bannerSummary = useMemo(
+    () => summarizeStudentDueForBanner(dueCycles, payments, students),
+    [dueCycles, payments, students]
+  );
   const totalPendingAmount = bannerSummary.total;
 
   if (bannerSummary.count === 0 && pricingGroups.length === 0) {

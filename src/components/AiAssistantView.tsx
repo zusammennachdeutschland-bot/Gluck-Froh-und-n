@@ -11,7 +11,7 @@ import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStanda
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,normalizeBoodySoul,BOODY_MEMORY_MAX_CHARS,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isSameBoodyRequest,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,normalizeEgyptianText,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,addGroupMissingPricing,addGroupPricingPending,ADD_GROUP_PRICING_QUESTION,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,normalizeBoodySoul,BOODY_MEMORY_MAX_CHARS,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isSameBoodyRequest,classifyBoodyConfirm,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,normalizeEgyptianText,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,addGroupMissingPricing,addGroupPricingPending,ADD_GROUP_PRICING_QUESTION,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import { executeParityAction,isDangerousBoodyAction,boodyDeleteBlocker,boodySplitHeldNavigation } from '../utils/boodyParity';
 import {toEnglishGroupName} from '../utils/nameUtils';
 import {selectGroupArchiveRestoreBatch,normalizeStudentNameForGuard,isDeletedRecord,isArchivedRecord} from '../utils/studentGroupGuards'; // round-34 variant spellings
@@ -366,7 +366,7 @@ export const AiAssistantView:React.FC=()=>{
   if(eventMood)return eventMood;
   const now=new Date();const mins=cairoMinutesOfDay(now);
   let minutesToPrayer:number|null=null;
-  try{const s=getWorshipSettings();const np=getNextPrayer(now,{cityId:s.cityId,asrMethod:s.asrMethod});
+  try{const s=getWorshipSettings();const np=getNextPrayer(now,{cityId:s.cityId,asrMethod:s.asrMethod,includeSunrise:false});
    minutesToPrayer=np?Math.round(np.msUntil/60000):null;}catch{}
   const hijri=getHijriDate(now);
   const lessonSoon=(app.lessons||[]).some((l:any)=>l.date===snapshot.today&&!['completed','cancelled'].includes(l.status)
@@ -593,24 +593,25 @@ export const AiAssistantView:React.FC=()=>{
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
   const prevQuestion=lastQuestionRef.current;
-  if(!/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|نفذ يا بودي|يلا نفذ|يالا نفذ|ماشي نفذ|تمام نفذ|تمام نفذها|ايوه نفذ|ايوا نفذ|اه نفذ|ايوه اعملها|ايوا اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|اعملها|ايوه|ايوا|أيوه|أيوا|اه|تمام)$/.test(text.trim())&&!(pending?.length&&isQuestionOnlyRequest(text)))lastQuestionRef.current=q;
+  if(!classifyBoodyConfirm(text)&&!(pending?.length&&isQuestionOnlyRequest(text)))lastQuestionRef.current=q;
   const next=[...msgsRef.current,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');
   // A pending confirmation card survives follow-up questions
   // («مظهرتش ليه؟» must not silently destroy the unconfirmed lesson,
   // 2026-12-20). «تأكيد الحصة» executes THAT card once — it never
   // re-runs the request as a new command.
-  if(pending?.length&&/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|نفذ يا بودي|يلا نفذ|يالا نفذ|ماشي نفذ|تمام نفذ|تمام نفذها|ايوه نفذ|ايوا نفذ|اه نفذ|ايوه اعملها|ايوا اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|اعملها|ايوه|ايوا|أيوه|أيوا|اه|تمام)$/.test(text.trim())){
-   // Weak «تمام/ايوه» never executes a destructive card (it may
-   // just mean «understood» after a follow-up question, audit P1).
+  if(pending?.length&&classifyBoodyConfirm(text)){
+   // Weak «تمام/ايوه/ماشي» never executes a destructive card (it
+   // may just mean «understood» after a follow-up question, audit
+   // P1). classifyBoodyConfirm strips voice punctuation («نفذ.»).
    const destructive=pending.some((a:any)=>isDangerousBoodyAction(a));
-   if(destructive&&/^(ايوه|ايوا|أيوه|أيوا|اه|تمام)$/.test(text.trim())){save([...next,{role:'assistant',text:`الكارت ده محتاج تأكيد صريح: ${pending.map((a:any)=>a.label).join('، ')}. لو قصدك أنفذه قولي «نفذ» صراحة، ولو لا قولي «الغي الكارت».`}]);return;}
+   if(destructive&&classifyBoodyConfirm(text)==='weak'){save([...next,{role:'assistant',text:`الكارت ده محتاج تأكيد صريح: ${pending.map((a:any)=>a.label).join('، ')}. لو قصدك أنفذه قولي «نفذ» صراحة، ولو لا قولي «الغي الكارت».`}]);return;}
    await execute(undefined,next);return;}
   // Repeating the SAME request while its card is still waiting must
   // not re-parse/re-execute safe parts or replace the card with a
   // duplicate (named partial) — point at the waiting card instead.
   if(pending?.length&&prevQuestion&&normalizeEgyptianText(text)===normalizeEgyptianText(prevQuestion)){
    save([...next,{role:'assistant',text:`الطلب ده عندي أصلًا وكارت التأكيد مستني تحت: ${pending.map((a:any)=>a.label||a.type).join('، ')}. دوس «نفذ» على الكارت أو قولي «نفذ»، ولو مش عايزه قولي «الغي الكارت».`}]);return;}
-  if(pending?.length&&/^(لا|لأ|الغاء|إلغاء|كنسل|كنسلها|الغي الكارت|مش عايز|مش عايزها|مش عايز انفذ|مش عايز أنفذ|لا متعملش|متعملش|بلاش|لا بلاش|لأ بلاش|سيبها|سيبه|وقف)$/.test(text.trim())){setPendingBoth(null);save([...next,{role:'assistant',text:'تمام، لغيت كارت التأكيد ومش هنفذ حاجة.'}]);return;}
+  if(pending?.length&&classifyBoodyConfirm(text)==='cancel'){setPendingBoth(null);save([...next,{role:'assistant',text:'تمام، لغيت كارت التأكيد ومش هنفذ حاجة.'}]);return;}
   if(images.length){const pages=images.slice(0,6).map((p:any)=>({mimeType:p.mimeType||'image/jpeg',base64Data:p.dataUrl.slice(p.dataUrl.indexOf(',')+1)}));setBusyBoth(true);
    try{const {draft,warnings}=await extractLernstudioSetFromImages(pages,text,{});
     const words=(draft.items||[]).slice(0,12).map((i:any)=>`${i.german||i.word||''}${i.arabic?' = '+i.arabic:''}`).filter(Boolean).join('، ');
@@ -903,7 +904,9 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='add_student'){const before=new Set((app.students||[]).map((x:any)=>x.id));const st=app.addStudent({name:a.name,certificateName:a.name,groupId:a.groupId||'',grade:a.grade,schoolGrade:a.grade,notes:a.notes,parentPhone:a.parentPhone?('+20'+String(a.parentPhone).replace(/\D/g,'').replace(/^20/,'').replace(/^0/,'')):undefined});if(!st?.id||before.has(st.id))throw new Error('student not created');if(a.groupId&&st.groupId!==a.groupId)notes.push('الطالب اتسجل بس مش باين في الجروب المطلوب — راجع ملفه');undo={kind:'delete_student',id:st.id};}
    if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(!g?.id)throw new Error('group not created');undo={kind:'delete_group',id:g.id};try{const gen=app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);if(gen===false)notes.push('الجروب اتعمل بس حصصه ما اتولدتش — ولدها من صفحة الجروب');}catch{notes.push('الجروب اتعمل بس حصصه ما اتولدتش — ولدها من صفحة الجروب');}}
    if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
-    const fee=g.pricePerSession||(g.monthlyPackagePrice&&g.sessionCount?Math.round(g.monthlyPackagePrice/g.sessionCount):0);
+    // «حصة سريعة بسعر 100»: the said price is THIS lesson's due,
+    // never the group standing fee (live Team A 2026-12-22).
+    const fee=a.price!==undefined?a.price:(g.pricePerSession||(g.monthlyPackagePrice&&g.sessionCount?Math.round(g.monthlyPackagePrice/g.sessionCount):0));
     const beforeIds=new Set((app.lessons||[]).map((x:any)=>x.id));
     const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:a.durationMinutes||g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:fee,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;
     // Verify the effect before claiming success: no created lesson =
@@ -1287,7 +1290,7 @@ export const AiAssistantView:React.FC=()=>{
      {dueBgTasks.map(t=><div key={t.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm break-words">{t.kind==='remind'?'تذكيرك جه':'جه ميعاد مهمة'}: {t.text}</p><div className="flex gap-1 mt-2">{t.kind!=='remind'&&<button disabled={busy} onClick={()=>{saveBgTasks(completeBoodyTask(bgTasksRef.current,t.id));ask(t.text);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>اشتغل عليها</button>}<button disabled={busy} onClick={()=>saveBgTasks(completeBoodyTask(bgTasksRef.current,t.id))} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>{t.kind==='remind'?'تمام':'خلاص، شيلها'}</button></div></div>)}
      {pending&&<div className="rounded-2xl border-2 border-red-500 p-3 bg-red-500/10"><p className="font-bold text-sm text-red-600 dark:text-red-400">⚠ كارت تأكيد — خطوات خطرة/فلوس/حذف، مش هتتنفذ غير بتأكيدك:</p>{pending.map((a:any,i:number)=><div key={i}><p className="text-sm whitespace-pre-wrap break-words">{i+1}. {a.label||a.type}</p>{portalNotes[i]&&<p className="text-xs text-text-muted whitespace-pre-wrap">{portalNotes[i]}</p>}</div>)}<div className="flex gap-1 mt-2"><button disabled={busy} onClick={()=>execute()} className="flex-1 min-h-11 rounded-xl bg-red-600 text-white font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>نفذ</button><button disabled={busy} onClick={()=>setPendingBoth(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>لأ</button></div></div>}
     </div>
-    {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-3 -start-3 w-11 h-11 flex items-center justify-center"><span className="w-6 h-6 rounded-full bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center shadow"><X className="w-3.5 h-3.5"/></span></button></span>)}</div>}
+    {images.length>0&&<div className="shrink-0 flex gap-1 px-3 pt-3 pb-1 bg-surface overflow-x-auto">{images.map((im:any,i:number)=><span key={i} className="relative shrink-0"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-3 -start-3 w-11 h-11 flex items-center justify-center"><span className="w-6 h-6 rounded-full bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center shadow"><X className="w-3.5 h-3.5"/></span></button></span>)}</div>}
     <div className="shrink-0 flex gap-1 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-surface-border bg-surface">
      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={pickImages}/>
      <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={pickImages}/>

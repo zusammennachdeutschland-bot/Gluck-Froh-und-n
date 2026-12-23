@@ -136,6 +136,21 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
         return !currentGroupIds.has(groupId.trim()); // R33 padded group ref is not an orphan
       };
 
+      // Live Team A 2026-12-22: quick/groupless lessons and open
+      // payments whose STUDENT is gone are orphans too — the
+      // quick_group exception hid a deleted student's quick lesson
+      // forever, and their open record resurrected as due. Group
+      // lessons belong to the group (not flagged for one departed
+      // student); paid payments are money history (not flagged).
+      const liveStudentIds = new Set(activeStudents.map(st => trimId33(st.id)));
+      const isStudentOrphanLesson = (l: Lesson): boolean =>
+        Boolean(trimId33(l.studentId)) && !liveStudentIds.has(trimId33(l.studentId))
+        && (!trimId33(l.groupId) || trimId33(l.groupId) === 'quick_group')
+        && ['scheduled', 'in_progress', 'pending_action'].includes(String(l.status || '').trim().toLowerCase());
+      const isStudentOrphanPayment = (p: PaymentRecord): boolean =>
+        Boolean(trimId33(p.studentId)) && !liveStudentIds.has(trimId33(p.studentId))
+        && ['pending', 'partial', 'due', 'not_paid', 'overdue', 'unpaid'].includes(String(p.status || '').trim().toLowerCase());
+
       // 1. Students Without Group
       const stOrphans = activeStudents.filter(st => isOrphanedGroupRef(st.groupId));
 
@@ -147,7 +162,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       const examOrphans: Lesson[] = [];
 
       allHistoricalLessons.forEach(l => {
-        const isOrphanGroup = isOrphanedGroupRef(l.groupId);
+        const isOrphanGroup = isOrphanedGroupRef(l.groupId) || isStudentOrphanLesson(l);
 
         if (isOrphanGroup) {
           if (isScheduled33(l.status)) {
@@ -181,7 +196,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       });
 
       // 4. Payments Without Group
-      const paymentOrphans = allHistoricalPayments.filter(p => isOrphanedGroupRef(p.groupId));
+      const paymentOrphans = allHistoricalPayments.filter(p => isOrphanedGroupRef(p.groupId) || isStudentOrphanPayment(p));
 
       // Update state arrays
       setOrphanedStudents(stOrphans);
@@ -521,6 +536,22 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     try {
       const currentGroupIds = new Set(groups.filter(g => !isDeletedRecord(g)).map(g => trimId33(g.id)));
       const isOrphan = (groupId: string | undefined) => !groupId || (groupId.trim() !== 'quick_group' && !currentGroupIds.has(groupId.trim())); // R33
+      // Live Team A: mirror the scan's student-orphan rules at
+      // execution; students purged in this same Clean-All run count
+      // as gone so their quick lessons/open records go with them.
+      const purgedThisRunStudentIds = (target === 'students' || target === 'all')
+        ? new Set(students.filter(st => isLiveActiveRecord(st) && isOrphan(st.groupId)).map(st => trimId33(st.id)))
+        : new Set<string>();
+      const liveStudentIds = new Set(students
+        .filter(st => isLiveActiveRecord(st) && !purgedThisRunStudentIds.has(trimId33(st.id)))
+        .map(st => trimId33(st.id)));
+      const isStudentOrphanLesson = (l: Lesson): boolean =>
+        Boolean(trimId33(l.studentId)) && !liveStudentIds.has(trimId33(l.studentId))
+        && (!trimId33(l.groupId) || trimId33(l.groupId) === 'quick_group')
+        && ['scheduled', 'in_progress', 'pending_action'].includes(String(l.status || '').trim().toLowerCase());
+      const isStudentOrphanPayment = (p: PaymentRecord): boolean =>
+        Boolean(trimId33(p.studentId)) && !liveStudentIds.has(trimId33(p.studentId))
+        && ['pending', 'partial', 'due', 'not_paid', 'overdue', 'unpaid'].includes(String(p.status || '').trim().toLowerCase());
       const initialStorageMb = snapshotMb(
         students.filter(st => !isDeletedRecord(st)),
         (await getHistoricalLessons()).filter(l => !isDeletedRecord(l)),
@@ -620,7 +651,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       if (target === 'sessions' || target === 'all') {
         await updateFullLessonsStorage(all => {
           const removable = (l: Lesson) =>
-            !isDeletedRecord(l) && !isScheduled33(l.status) && isOrphan(l.groupId)
+            !isDeletedRecord(l) && !isScheduled33(l.status) && (isOrphan(l.groupId) || isStudentOrphanLesson(l))
             && (!singleItemId || trimId33(l.id) === trimId33(singleItemId));
           const removed = all.filter(removable);
           removed.forEach(l => { recordPurged('lesson', l.id); removedLessons.push(l); });
@@ -634,7 +665,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       if (target === 'calendarSessions' || target === 'all') {
         await updateFullLessonsStorage(all => {
           const removable = (l: Lesson) =>
-            !isDeletedRecord(l) && isScheduled33(l.status) && isOrphan(l.groupId)
+            !isDeletedRecord(l) && isScheduled33(l.status) && (isOrphan(l.groupId) || isStudentOrphanLesson(l))
             && (!singleItemId || trimId33(l.id) === trimId33(singleItemId));
           const removed = all.filter(removable);
           removed.forEach(l => { recordPurged('lesson', l.id); removedLessons.push(l); });
@@ -648,7 +679,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       if (target === 'payments' || target === 'all') {
         await updateFullPaymentsStorage(all => {
           const removable = (pay: PaymentRecord) =>
-            !isDeletedRecord(pay) && isOrphan(pay.groupId)
+            !isDeletedRecord(pay) && (isOrphan(pay.groupId) || isStudentOrphanPayment(pay))
             && (!singleItemId || trimId33(pay.id) === trimId33(singleItemId));
           const removed = all.filter(removable);
           removed.forEach(pay => recordPurged('payment', pay.id));

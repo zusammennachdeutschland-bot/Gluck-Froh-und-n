@@ -12,6 +12,7 @@ import { getSchoolSettings } from '../utils/schoolUtils';
 import { generateMonthlySchoolScheduleIcsEvents, hodOwnCustomSessions, AFRICA_CAIRO_VTIMEZONE_LINES } from '../utils/schoolScheduleIcsUtils';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from '../utils/exportUtils';
+import { studentBelongsToGroup } from '../utils/studentGroups';
 
 interface ExportMonthlyCalendarModalProps {
   onClose: () => void;
@@ -181,7 +182,9 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       if (!normalizeDateToISO(l.date || '')) return;
       if (l.groupId && l.groupId !== 'quick_group') exportedGroupIds.add(l.groupId);
       if (l.studentId) includedStudentIds.add(l.studentId);
-      const groupStudents = students.filter(s => !isGone22(s) && s.groupId === l.groupId);
+      // Team2 2026-12-22: extra-group members attend this lesson too —
+      // the ICS student list omitted them (primary-only filter).
+      const groupStudents = students.filter(s => !isGone22(s) && studentBelongsToGroup(s, l.groupId));
       groupStudents.forEach(s => includedStudentIds.add(s.id));
 
       const targetGroup = groups.find(g => g.id === l.groupId);

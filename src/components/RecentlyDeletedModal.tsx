@@ -4,23 +4,15 @@ import { Trash2, RefreshCw, X, AlertTriangle, Users, BookOpen, Calendar, User, W
 import { inAppConfirm } from '../shared/inAppDialog';
 import { overlayInHiddenBranch } from '../shared/backNavigation';
 import { normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
+import { selectTrashBucket, countTrashItems } from '../services/sync/trashCount';
 
 // Review23 round27: padded duplicate trash ids double-counted,
 // whitespace/boolean ids rendered, boolean payment money displayed
 // as "true EGP", grouped/Arabic money displayed raw, a boolean
 // deletedAt displayed as 1 Jan 1970.
-export function selectTrashBucket(bucket: unknown): any[] {
-  if (!Array.isArray(bucket)) return [];
-  const seen = new Set<string>();
-  return bucket.filter((e: any) => {
-    if (!e || typeof e !== 'object' || !e.item || typeof e.item !== 'object') return false;
-    if (typeof e.item.id !== 'string' && typeof e.item.id !== 'number') return false;
-    const id = String(e.item.id).trim();
-    if (!id || seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-}
+// Team7: selector/count shared with the header badge (badge 9 vs
+// dialog 11 — payments/sets were dialog-only).
+export { selectTrashBucket };
 
 export function trashPaymentMoneyDisplay(item: any): { paid: number; due: number; status: string } {
   const money = (v: unknown) => {
@@ -115,7 +107,7 @@ export const RecentlyDeletedModal: React.FC = () => {
 
   if (!isRecentlyDeletedModalOpen) return null;
 
-  const totalCount = trashStudents.length + trashGroups.length + trashLessons.length + trashPayments.length + trashSets.length;
+  const totalCount = countTrashItems(recentlyDeleted);
 
   return (
     <div ref={rootRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 p-0 sm:p-4 pb-0">
