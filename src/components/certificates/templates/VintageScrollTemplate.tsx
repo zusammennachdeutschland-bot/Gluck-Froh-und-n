@@ -149,7 +149,6 @@ export const VintageScrollTemplate: React.FC<TemplateProps> = ({ certificate }) 
         <div className="text-end">
           <CertificateTeacherSignature
             teacherName={teacherName}
-            signatureUrl={certificate.signatureUrl}
             isRtl={isRtl}
             lang={certificate.language}
             color="#5c3a21"

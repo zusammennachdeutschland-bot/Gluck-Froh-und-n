@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
-import { TAB_SUBS } from '../utils/tabSubs';
+import { TAB_SUBS } from '../utils/aiAssistant';
 import {
   MoonStar, Sunrise, Sunset, BookOpen, Play, Pause, Check, RotateCcw,
   Volume2, Bell, BellOff, ChevronLeft, ChevronRight, Trophy, RefreshCw,
   ListChecks, ShieldCheck, CircleDot, Settings,
 } from 'lucide-react';
 import {
-  EGYPTIAN_CITIES, formatCountdown, formatPrayerTimeAr,
+  EGYPTIAN_CITIES, cairoMinutesOfDay, formatCountdown, formatPrayerTimeAr,
   getCityById, getHijriDate, getNextPrayer, getPrayerTimesForDate,
 } from '../services/worship/prayerTimes';
 import {
@@ -37,7 +37,7 @@ import {
   getNotificationPermission, requestNotificationPermission,
 } from '../services/notificationService';
 import {
-  RACE_ITEM_NAMES, RACE_NAME, canMarkRacePrayer, cairoDateKey, fetchRaceBoard, isFridayKey, loadRaceName,
+  RACE_ITEM_NAMES, canMarkRacePrayer, cairoDateKey, fetchRaceBoard, isFridayKey, loadRaceName,
   loadRacePrevNames, loadRaceStore, mergeRaceBoardIntoStore, patchRaceDay,
   pushRaceBoard, pushRaceBoardMerged, raceBoardDays, raceDayMax,
   raceDayScore, raceMask, racePid,
@@ -114,16 +114,6 @@ export const WorshipView: React.FC = () => {
   // (tracker). Consumed once; manual visits default to tracker.
   const [section, setSection] = useState<Section>(() => consumeWorshipSection() ?? 'tracker');
   usePendingSub('worship',(sub)=>setSection(sub as Section),TAB_SUBS.worship);
-  // Tab keep-alive (2026-12-23): Worship may already be mounted
-  // hidden when the prayer card / Boody stamps a section intent.
-  // Effects remount on every Activity re-show, so consume it here
-  // too; on first mount the initializer above already took it. A
-  // manual re-entry with no intent keeps the last section (state
-  // preservation is the point of keep-alive).
-  useEffect(() => {
-    const intent = consumeWorshipSection();
-    if (intent) setSection(intent as Section);
-  }, []);
   const [settings, setSettings] = useState<WorshipSettings>(getWorshipSettings);
   const [raceStore, setRaceStore] = useState<RaceStore>(() => loadRaceStore());
   const raceStoreRef = useRef(raceStore);
@@ -218,12 +208,8 @@ export const WorshipView: React.FC = () => {
     const quran = bits?.quran ?? khatmaProgress(loadQuranReadingState()).dailyCount > 0;
     const tasbih = tasbihFeedsRace(loadTasbih());
     if (!morning && !evening && !quran && !tasbih) return;
-    // Team36: credit the REAL Cairo today, not the 5s-interval
-    // todayKey state — a completion in the first seconds after
-    // midnight used to credit yesterday's race day.
-    const dayKey = cairoDateKey();
     const prev = raceStoreRef.current;
-    const cur = prev[dayKey];
+    const cur = prev[todayKey];
     // Army28: a manual uncheck of an auto bit sticks (suppression
     // mask s) — auto-fill used to defeat it on every section switch.
     let suppressed = cur?.s ?? 0;
@@ -236,7 +222,7 @@ export const WorshipView: React.FC = () => {
     const t = cur?.t || (tasbih && !(suppressed & (1 << 8))) ? 1 : 0;
     if (cur && cur.a === a && cur.q === q && cur.t === t
       && (cur.s ?? 0) === suppressed) return;
-    applyRace(patchRaceDay(prev, dayKey,
+    applyRace(patchRaceDay(prev, todayKey,
       (d) => ({ ...d, a, q, t, s: suppressed })));
   };
   useEffect(() => {
@@ -345,7 +331,7 @@ export const WorshipView: React.FC = () => {
       </button>
 
       {/* Section grid (screenshot): selected card filled with theme primary */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2" role="tablist" aria-label="العبادة">
+      <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="العبادة">
         {sections.map((s) => {
           const active = section === s.id;
           return (
@@ -356,7 +342,7 @@ export const WorshipView: React.FC = () => {
               aria-selected={active}
               aria-label={s.label}
               onClick={() => setSection(s.id)}
-              className={`min-h-[44px] rounded-xl border p-2.5 text-start cursor-pointer shadow-2xs ${active ? selectedFill : 'bg-surface border-surface-border text-text-main'}`}
+              className={`min-h-[44px] rounded-xl border p-3 text-start cursor-pointer shadow-2xs ${active ? selectedFill : 'bg-surface border-surface-border text-text-main'}`}
             >
               <span className={`inline-flex p-2 rounded-lg mb-1.5 ${active ? 'bg-primary-fg/15' : 'bg-primary-soft text-primary'}`}>
                 {s.icon}
@@ -420,16 +406,6 @@ export const WorshipView: React.FC = () => {
                 <span className="text-sm">{formatPrayerTimeAr(p.time)}</span>
               </div>
             ))}
-            {next.isTomorrow && (
-              // After Isha the header counts down to tomorrow's
-              // Fajr but the list showed only today's (all past)
-              // times with nothing highlighted — same row the
-              // home card already shows.
-              <div className="flex items-center justify-between py-2 min-h-[44px] text-primary font-black">
-                <span className="text-sm font-bold">{next.labelAr} (بكرة)</span>
-                <span className="text-sm">{formatPrayerTimeAr(next.time)}</span>
-              </div>
-            )}
           </div>
         </>
       )}
@@ -441,7 +417,6 @@ export const WorshipView: React.FC = () => {
       {section === 'hisn' && (
         <HisnSection
           todayKey={todayKey}
-          prayerOpts={opts}
           onAzkarProgress={(progress, event) => {
             const morning = azkarCompletion(progress, 'morning').percent >= 100;
             const evening = azkarCompletion(progress, 'evening').percent >= 100;
@@ -454,8 +429,7 @@ export const WorshipView: React.FC = () => {
             if (event?.resetPeriod) {
               const bit = event.resetPeriod === 'morning' ? 1 : 2;
               const sBit = event.resetPeriod === 'morning' ? 1 << 5 : 1 << 6;
-              // Team36: fresh Cairo day (see autoFillRaceBits).
-              applyRace(patchRaceDay(raceStoreRef.current, cairoDateKey(),
+              applyRace(patchRaceDay(raceStoreRef.current, todayKey,
                 (d) => ({ ...d, a: d.a & ~bit, s: (d.s ?? 0) | sBit })));
             }
             autoFillRaceBits({ morning, evening }, event?.completedPeriod);
@@ -472,10 +446,9 @@ export const WorshipView: React.FC = () => {
         <TasbihSection
           todayKey={todayKey}
           onRaceBit={() => {
-            const dayKey = cairoDateKey();
-            const day = raceStoreRef.current[dayKey];
+            const day = raceStoreRef.current[todayKey];
             if (!day?.t && !((day?.s ?? 0) & (1 << 8))) {
-              applyRace(patchRaceDay(raceStoreRef.current, dayKey, (d) => ({ ...d, t: 1 })));
+              applyRace(patchRaceDay(raceStoreRef.current, todayKey, (d) => ({ ...d, t: 1 })));
             }
           }}
         />
@@ -967,9 +940,10 @@ const RaceSection: React.FC<{
   todayKey: string;
 }> = ({ store, adoptRace, todayKey }) => {
   const [name, setName] = useState(() => loadRaceName());
-  // Review21: the board name is FORCED to «بودا» (RACE_NAME in
-  // raceTracker coerces every boundary) — no editable field, so a
-  // typo can never create a second row on Emad's board.
+  // Prefilled with Abdo's exact board name «بودا» (as on Emad's board,
+  // so no duplicate row) — still fully editable before joining; the
+  // placeholder alone left an empty field he had to type into.
+  const [draft, setDraft] = useState('بودا');
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1009,14 +983,6 @@ const RaceSection: React.FC<{
       const merged = mergeRaceBoardIntoStore(latest, before, who, cairoDateKey());
       if (merged !== latest) adoptRace(merged);
       const prevs = prevNamesRef.current.filter((x) => x !== who);
-      // Review23: clearing the name then rejoining with the SAME name
-      // left the owed prev == who forever — filtered out of every
-      // push, never cleared, banner + persisted debt never ended.
-      if (prevs.length === 0 && prevNamesRef.current.length > 0) {
-        prevNamesRef.current = [];
-        saveRacePrevNames([]);
-        setRenamePending(false);
-      }
       let pushed = true;
       if (prevs.length) {
         for (const prev of prevs) {
@@ -1066,9 +1032,24 @@ const RaceSection: React.FC<{
         <Trophy className="w-8 h-8 mx-auto text-primary" />
         <div className="text-sm font-black text-text-main">سباق العبادة مع عماد</div>
         <p className="text-xs text-text-muted">
-          اسمك في السباق ثابت «{RACE_NAME}» زي ما هو عند عماد عشان متبقاش صفين، وعلّم كل يوم من المتابعة:
+          اكتب اسمك في السباق (زي ما هو عند عماد عشان متبقاش صفين)، وعلّم كل يوم من المتابعة:
           5 صلوات + أذكار + قرآن + تسبيح = 9، والكهف الجمعة = 10.
         </p>
+        <input
+          className="w-full min-h-[44px] rounded-lg border border-surface-border bg-surface px-3 text-center"
+          value={draft}
+          maxLength={20}
+          placeholder="بودا"
+          aria-label="اسمك في السباق"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            // CrossC P3-10: Enter joins too, not only the button.
+            if (e.key === 'Enter' && draft.trim()) {
+              setName(saveRaceName(draft));
+              setNameSaveFailed(!raceNameStorageHealthy());
+            }
+          }}
+        />
         {nameSaveFailed && (
           <p className="text-xs font-bold text-red-600">
             مساحة التخزين مليانة — الاسم مش هيتحفظ على الجهاز بعد قفل البرنامج
@@ -1076,13 +1057,14 @@ const RaceSection: React.FC<{
         )}
         <button
           type="button"
-          className="w-full min-h-[44px] rounded-xl bg-primary text-primary-fg font-black cursor-pointer"
+          disabled={!draft.trim()}
+          className="w-full min-h-[44px] rounded-xl bg-primary text-primary-fg font-black cursor-pointer disabled:opacity-50"
           onClick={() => {
-            setName(saveRaceName(RACE_NAME));
+            setName(saveRaceName(draft));
             setNameSaveFailed(!raceNameStorageHealthy());
           }}
         >
-          ادخل السباق باسم {RACE_NAME}
+          ادخل السباق
         </button>
       </div>
     );
@@ -1195,28 +1177,42 @@ const RaceSection: React.FC<{
           </p>
         )}
         <div className="flex items-center gap-2 mt-3">
-          {/* Forced name: display only, no rename field. Exit is
-              local — the board protocol deletes a row only via a
-              prev under a DIFFERENT name, which the forced name
-              forbids, so the «بودا» row stays with its last scores
-              (honest copy, no fake deletion promise). */}
-          <span className="flex-1 min-w-0 min-h-[44px] rounded-lg border border-surface-border bg-surface px-3 text-sm font-black text-text-main flex items-center">
-            {RACE_NAME}
-          </span>
-          <span className="text-xs text-text-muted shrink-0">اسمك في اللوحة (ثابت)</span>
-          <button
-            type="button"
-            className="min-h-[44px] px-3 rounded-lg border border-surface-border text-xs font-bold text-text-muted cursor-pointer shrink-0"
-            onClick={async () => {
-              const ok = await inAppConfirm(
-                'الخروج هيوقف السباق على الجهاز ده، وصف «بودا» هيفضل على اللوحة بآخر نقاطه. متأكد؟');
-              if (!ok) return;
-              setName(saveRaceName(''));
-              setNameSaveFailed(!raceNameStorageHealthy());
+          <input
+            className="flex-1 min-w-0 min-h-[44px] rounded-lg border border-surface-border bg-surface px-3 text-sm"
+            defaultValue={name}
+            maxLength={20}
+            aria-label="اسمك في السباق"
+            onKeyDown={(e) => {
+              // CrossC P3-10: Enter saves (blur), it did nothing.
+              if (e.key === 'Enter') e.currentTarget.blur();
             }}
-          >
-            اخرج من السباق
-          </button>
+            onBlur={async (e) => {
+              const input = e.currentTarget;
+              const wanted = e.target.value.replace(/\s+/g, ' ').trim().slice(0, 20);
+              // Clearing exits the race — confirm first; cancel
+              // restores the name in the field.
+              if (!wanted && name) {
+                const ok = await inAppConfirm(
+                  'مسح الاسم هيخرجك من السباق ويمسح صفك من اللوحة. متأكد؟');
+                if (!ok) { input.value = name; return; }
+              }
+              const next = saveRaceName(e.target.value);
+              setNameSaveFailed(!raceNameStorageHealthy());
+              if (next !== name) {
+                // Army28: the old row is owed a prev-deletion even
+                // when clearing the name (it rides the next entry's
+                // push) and even across restarts (persisted).
+                if (!prevNamesRef.current.includes(name)) {
+                  prevNamesRef.current = [...prevNamesRef.current, name];
+                }
+                saveRacePrevNames(prevNamesRef.current);
+                setNameSaveFailed(!raceNameStorageHealthy());
+                setRenamePending(true);
+                setName(next);
+              }
+            }}
+          />
+          <span className="text-xs text-text-muted shrink-0">اسمك في اللوحة</span>
         </div>
       </div>
     </div>
@@ -1230,7 +1226,6 @@ const RaceSection: React.FC<{
  */
 const HisnSection: React.FC<{
   todayKey: string;
-  prayerOpts: { cityId: string; asrMethod: WorshipSettings['asrMethod'] };
   onAzkarProgress?: (
     progress: AzkarProgress,
     event?: {
@@ -1238,18 +1233,10 @@ const HisnSection: React.FC<{
       completedPeriod?: 'morning' | 'evening';
     },
   ) => void;
-}> = ({ todayKey, prayerOpts, onAzkarProgress }) => {
-  // Default period follows the real prayer day, not noon: evening
-  // azkar start after Asr, morning after Fajr. The old hour>=12
-  // opened evening azkar at 13:00 (Asr 14:41 in Dec, 16:32 in Jun)
-  // and morning azkar at 01:00, hours before Fajr.
-  const [categoryId, setCategoryId] = useState(() => {
-    const now = new Date();
-    const today = getPrayerTimesForDate(now, prayerOpts);
-    return now.getTime() >= today.times.asr.getTime()
-      || now.getTime() < today.times.fajr.getTime()
-      ? 'evening' : 'morning';
-  });
+}> = ({ todayKey, onAzkarProgress }) => {
+  // Cairo hour (P3-12), not device-local.
+  const hour = Math.floor(cairoMinutesOfDay() / 60);
+  const [categoryId, setCategoryId] = useState(hour >= 12 ? 'evening' : 'morning');
   const [progress, setProgress] = useState<AzkarProgress>(() => loadAzkarProgress());
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>({});
   const [saveFailed, setSaveFailed] = useState(false);

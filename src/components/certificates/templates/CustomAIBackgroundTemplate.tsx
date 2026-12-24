@@ -166,7 +166,7 @@ export const CustomAIBackgroundTemplate: React.FC<CustomAIBackgroundTemplateProp
         {/* Teacher Signature Block */}
         <div className="flex flex-col items-center text-center min-w-[100px] sm:min-w-[140px]">
           <div className={`h-6 sm:h-8 flex items-end justify-center px-2 pb-0.5 ${footerTextColor}`}>
-            <CertificateTeacherSignature name={teacherName} isRtl={isRtl} signatureUrl={certificate.signatureUrl} />
+            <CertificateTeacherSignature name={teacherName} isRtl={isRtl} />
           </div>
           <div className={`w-24 sm:w-36 h-[1.5px] ${footerLineColor} my-0.5`} />
           <span className={`text-[8px] sm:text-[11px] ${labelColor} uppercase ${isRtl ? 'tracking-normal font-semibold' : 'tracking-wider font-semibold'}`}>

@@ -1,129 +1,33 @@
-import { isGroupPerLesson, calculateSequentialSessionNumber, getLessonSessionNumber, pickAuthoritativeLesson, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
-import { lookupTodaysTimelineToken } from '../shared/statusTokenSynonymsD'; // bundle D: shared packed token table
+import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, getLessonSessionNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
 import { getStudentCyclePricing } from "../utils/paymentUtils";
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group, Student, LessonReport, AttendanceStatus, PaymentStatus } from '../types';
-import { formatLocalDate, parseLocalDate, parseTime, isValidTimeString, parseHumanNumber } from '../utils/timeUtils';
+import { formatLocalDate, parseLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { getGroupScheduleSlots, getDayNumber, isStudentMatchingLessonWeek, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
-import { getLessonsForDate, getPendingPastLessons } from '../utils/dailyLessonUtils';
+import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { storage } from '../services/storageService';
 import { 
   CheckCircle2, Clock, PlayCircle, ChevronRight, ChevronDown, ChevronUp, AlertCircle, XCircle, X, Video, MapPin, Users, Check, MessageCircle, Phone, User, Send
 } from 'lucide-react';
 import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveGroupInviteLink, resolveStudentWhatsAppContact, cleanPhoneNumberForTel, formatWhatsAppPhone } from '../utils/phoneUtils';
 import { motion, AnimatePresence } from 'motion/react';
-const GroupProfileModal = React.lazy(() => import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal }))); // perf: conditional modal, keep jspdf chain out of entry
-// Bundle D (2026-12-23): tap-only modals lazy-load. LessonReminderModal
-// (+ reportCardShare's 84 KB table) left the entry chunk with this.
-const SelectParentCallModal = React.lazy(() => import('./SelectParentCallModal').then(m => ({ default: m.SelectParentCallModal })));
-const LessonReminderModal = React.lazy(() => import('./LessonReminderModal').then(m => ({ default: m.LessonReminderModal })));
+import { GroupProfileModal } from './GroupProfileModal';
+import { SelectParentCallModal } from './SelectParentCallModal';
+import { LessonReminderModal } from './LessonReminderModal';
 import { MorningConfirmButton } from './MorningConfirmButton';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { buildOfflineMapsUrl } from '../utils/timelineCardUtils';
 
-// Review23 round26: stored tokens arrive padded/capitalised and
-// deleted/archived have several spellings — every timeline read
-// below goes through these, so a variant behaves exactly like the
-// canonical value and archived/deleted = doesn't exist.
-const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/^[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+/u, '').replace(/[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي') : ''; return lookupTodaysTimelineToken(t) || t; }; // R35 Arabic/synonym tokens
-// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
-const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
-const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
-const isGone26 = (e: any): boolean => Boolean(e) && (
-  flag26(e.deleted) || flag26(e.isDeleted)
-  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
-  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
-  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok26(e.status))
-  || (typeof e.archivedAt === 'string' && e.archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.archivedAt)))
-  || (typeof e.archivedAt === 'number' && e.archivedAt > 0)
-  || flag26(e.archived) || flag26(e.isArchived));
-const isLive26 = (e: any): boolean => Boolean(e) && !isGone26(e);
-const money26 = (v: unknown): number => {
-  const n = parseHumanNumber(v);
-  return Number.isFinite(n) ? Math.max(0, n) : 0;
-};
-const dedupe26 = <T,>(rows: T[]): T[] => {
-  const seen = new Set<string>(); const out: T[] = [];
-  for (const r of rows || []) {
-    const id = trimId26((r as any)?.id);
-    if (id) { if (seen.has(id)) continue; seen.add(id); }
-    out.push(r);
-  }
-  return out;
-};
-const findTimelineGroup = (lesson: any, groups: Group[]): Group | undefined => {
-  const gid = trimId26(lesson?.groupId);
-  const gname = normTok26(lesson?.groupName);
-  return (groups || []).find(g => isLive26(g) && gid && trimId26(g.id) === gid)
-    || (groups || []).find(g => isLive26(g) && ((gid && normTok26(g.name) === gid.toLowerCase())
-      || (gname && normTok26(g.name) === gname)));
-};
-const liveGroupStudents26 = (students: Student[], groupId: unknown): Student[] =>
-  dedupe26((students || []).filter(s => isLive26(s) && trimId26(s.groupId) === trimId26(groupId)));
-const findTimelineStudent = (lesson: any, students: Student[]): Student | undefined => {
-  const sid = trimId26(lesson?.studentId);
-  const sname = normTok26(lesson?.studentName);
-  return dedupe26(students || []).find(s => isLive26(s)
-    && ((sid && trimId26(s.id) === sid) || (!sid && sname && normTok26(s.name) === sname)));
-};
-
-export const getLessonEndTime = (timeStr: string, durationMinutes: number = 60): string => {
-  if (!timeStr || !isValidTimeString(String(timeStr))) return '';
-  const dur = money26(durationMinutes);
-  const total = parseTime(String(timeStr)) + (dur > 0 ? dur : 60);
+const getLessonEndTime = (timeStr: string, durationMinutes: number = 60): string => {
+  if (!timeStr) return '';
+  const [h, m] = timeStr.split(':').map(Number);
+  if (isNaN(h) || isNaN(m)) return '';
+  const total = h * 60 + m + (durationMinutes || 60);
   const endH = Math.floor(total / 60) % 24;
-  const endM = Math.floor(total % 60);
+  const endM = total % 60;
   return `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
 };
-
-export type TimelineLessonState = 'completed' | 'cancelled' | 'active' | 'upcoming';
-export function summarizeTimelineLessons(lessons: Lesson[], currentMinutes: number) {
-  const processedLessons = (lessons || []).filter(Boolean).map(lesson => {
-    const status = normTok26((lesson as any).status);
-    let state: TimelineLessonState;
-    if (status === 'completed') state = 'completed';
-    else if (status === 'cancelled') state = 'cancelled';
-    else if (status === 'in_progress') state = 'active';
-    else if (!isValidTimeString(String((lesson as any).time || ''))) state = 'upcoming';
-    else {
-      const startMin = parseTime(String((lesson as any).time));
-      const dur = money26((lesson as any).durationMinutes);
-      state = currentMinutes >= startMin && currentMinutes < startMin + (dur > 0 ? dur : 60)
-        ? 'active' : 'upcoming';
-    }
-    return { lesson, state };
-  });
-  const finishedIdx = processedLessons
-    .map((p, i) => (p.state === 'completed' || p.state === 'cancelled') ? i : -1)
-    .filter(i => i >= 0);
-  const lastFinishedIdx = finishedIdx.length ? finishedIdx[finishedIdx.length - 1] : -1;
-  return {
-    processedLessons,
-    visibleLessons: processedLessons.filter((p, i) =>
-      !(p.state === 'completed' || p.state === 'cancelled') || i === lastFinishedIdx),
-    hiddenFinishedCount: Math.max(0, finishedIdx.length - 1),
-    completedCount: processedLessons.filter(p => p.state === 'completed').length,
-    cancelledCount: processedLessons.filter(p => p.state === 'cancelled').length,
-    activeCount: processedLessons.filter(p => p.state === 'active').length,
-    upcomingCount: processedLessons.filter(p => p.state === 'upcoming').length,
-  };
-}
-
-/** Quick-complete payment roll-up: a paid entry counts only with
- * real recorded money — boolean/missing amount is 0, never paid. */
-export function summarizeQuickCompletePayments(
-  map: Record<string, { status?: unknown; amount?: unknown }> | null | undefined,
-): { paymentStatus: 'paid' | 'partial' | 'pending'; amountPaid: number } {
-  const entries = Object.values(map || {});
-  const paid = entries.filter(sp => normTok26(sp?.status) === 'paid' && money26(sp?.amount) > 0);
-  const billable = entries.filter(sp => normTok26(sp?.status) !== 'exempted'); // R35 معفي never blocks, never pays
-  return {
-    amountPaid: paid.reduce((sum, sp) => sum + money26(sp.amount), 0),
-    paymentStatus: billable.length > 0 && paid.length === billable.length
-      ? 'paid' : paid.length > 0 ? 'partial' : 'pending',
-  };
-}
 
 export function resolveOfflineLessonDisplayLocation(
   lesson: Partial<Lesson>,
@@ -155,9 +59,21 @@ export function getEffectiveStudentsForLesson(
   groups: Group[],
   students: Student[]
 ): Student[] {
-  const targetGroup = findTimelineGroup(targetLesson, groups || []);
-  const groupSts = targetGroup ? liveGroupStudents26(students || [], targetGroup.id) : [];
-  const targetStudent = findTimelineStudent(targetLesson, students || []);
+  const targetGroup = targetLesson.groupId
+    ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId!.trim().toLowerCase()))
+    : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
+
+  const groupSts = targetGroup
+    ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id)
+    : [];
+
+  const targetStudent = students.find(s =>
+    !s.deleted && s.status !== 'archived' && (
+      (targetLesson.studentId && s.id === targetLesson.studentId) ||
+      (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
+    )
+  );
+
   return groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
 }
 
@@ -248,22 +164,26 @@ export const TodaysProgressTimeline: React.FC = () => {
   };
 
   const executeQuickCompleteLesson = (targetLesson: Lesson) => {
-    const targetGroup = findTimelineGroup(targetLesson, groups);
+    const targetGroup = targetLesson.groupId
+      ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
+      : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
-    const targetStudent = findTimelineStudent(targetLesson, students);
+    const targetStudent = students.find(s =>
+      !s.deleted && s.status !== 'archived' && (
+        (targetLesson.studentId && s.id === targetLesson.studentId) ||
+        (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
+      )
+    );
 
     const groupSts = targetGroup
-      ? liveGroupStudents26(students, targetGroup.id)
+      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id)
       : [];
     const matchingWeekGroupSts = groupSts.filter(s => !targetLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, targetLesson.date));
     const activeLessonStudents = targetGroup
       ? (matchingWeekGroupSts.length > 0 ? matchingWeekGroupSts : groupSts)
       : (targetStudent ? [targetStudent] : []);
 
-    const studentAttendanceMap: Record<string, AttendanceStatus> = {};
-    for (const [k, v] of Object.entries(targetLesson.report?.studentAttendance || {})) {
-      studentAttendanceMap[trimId26(k)] = normTok26(v) as AttendanceStatus;
-    }
+    const studentAttendanceMap: Record<string, AttendanceStatus> = { ...(targetLesson.report?.studentAttendance || {}) };
     const studentHomeworkDoneMap: Record<string, 'yes' | 'no' | 'none'> = { ...(targetLesson.report?.studentHomeworkDone || {}) };
     const studentDictationGradeMap: Record<string, number> = { ...(targetLesson.report?.studentDictationGrade || {}) };
     const studentExamGradeMap: Record<string, number> = { ...(targetLesson.report?.studentExamGrade || {}) };
@@ -280,17 +200,15 @@ export const TodaysProgressTimeline: React.FC = () => {
       if (studentNotesMap[st.id] === undefined) {
         studentNotesMap[st.id] = '';
       }
-      const payEntry = (m: any) => m && typeof m === 'object'
-        ? Object.entries(m).find(([k]) => trimId26(k) === trimId26(st.id))?.[1] : undefined;
-      const existingPay: any = payEntry(targetLesson.studentPayments) || payEntry(targetLesson.report?.studentPayments);
+      const existingPay = (targetLesson.studentPayments as any)?.[st.id] || (targetLesson.report?.studentPayments as any)?.[st.id];
       if (existingPay) {
         studentPaymentsMap[st.id] = {
-          status: (normTok26(existingPay?.paymentStatus || existingPay?.status) || 'pending') as PaymentStatus,
-          amount: money26(existingPay?.amountPaid ?? existingPay?.amount)
+          status: existingPay?.paymentStatus || existingPay?.status || 'pending',
+          amount: existingPay?.amountPaid ?? existingPay?.amount ?? 0
         };
       } else if (
         isEffectivelyOfflineLesson(targetLesson, targetGroup) &&
-        normTok26(studentAttendanceMap[st.id]) !== 'absent'
+        studentAttendanceMap[st.id] !== 'absent'
       ) {
         // Offline auto-paid: quick-complete must not stamp a system
         // 'pending' entry that blocks the rule in Finance (2026-12-09).
@@ -301,14 +219,14 @@ export const TodaysProgressTimeline: React.FC = () => {
 
     const isPerLessonGroup = Boolean(
       isGroupPerLesson(targetGroup) ||
-      (targetStudent && (normTok26(targetStudent.paymentPlan) === 'per_lesson' || money26(targetStudent.bundleSize) === 1)) ||
-      money26(targetLesson.totalSessionsInPackage) === 1
+      (targetStudent && (targetStudent.paymentPlan === 'per_lesson' || targetStudent.bundleSize === 1)) ||
+      targetLesson.totalSessionsInPackage === 1
     );
     const cycleTotalSessions = isPerLessonGroup
       ? 1
-      : (money26(targetGroup?.sessionCount) > 1
-          ? Math.floor(money26(targetGroup?.sessionCount))
-          : (money26(targetLesson.totalSessionsInPackage) > 1 ? Math.floor(money26(targetLesson.totalSessionsInPackage)) : 4));
+      : ((targetGroup?.sessionCount && targetGroup.sessionCount > 1)
+          ? targetGroup.sessionCount
+          : (targetLesson.totalSessionsInPackage && targetLesson.totalSessionsInPackage > 1 ? targetLesson.totalSessionsInPackage : 4));
 
     // UNIFIED numbering (2026-12-11): show the STORED session number.
     const finalSessionNumber = isPerLessonGroup
@@ -334,11 +252,13 @@ export const TodaysProgressTimeline: React.FC = () => {
       studentExamGrade: studentExamGradeMap,
       studentNotes: studentNotesMap,
       paymentStatus: Object.keys(studentPaymentsMap).length > 0
-        ? summarizeQuickCompletePayments(studentPaymentsMap).paymentStatus
-        : summarizeQuickCompletePayments({ _: { status: targetLesson.paymentStatus, amount: targetLesson.amountPaid } }).paymentStatus,
+        ? (Object.values(studentPaymentsMap).every(sp => sp.status === 'paid')
+            ? 'paid'
+            : Object.values(studentPaymentsMap).some(sp => sp.status === 'paid') ? 'partial' : 'pending')
+        : (targetLesson.paymentStatus || 'pending'),
       amountPaid: Object.keys(studentPaymentsMap).length > 0
-        ? summarizeQuickCompletePayments(studentPaymentsMap).amountPaid
-        : summarizeQuickCompletePayments({ _: { status: targetLesson.paymentStatus, amount: targetLesson.amountPaid } }).amountPaid,
+        ? Object.values(studentPaymentsMap).reduce((sum, sp) => sum + (sp.status === 'paid' ? sp.amount || 0 : 0), 0)
+        : (targetLesson.amountPaid || 0),
       ...(Object.keys(studentPaymentsMap).length > 0 ? { studentPayments: studentPaymentsMap } : {}),
       savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
@@ -362,26 +282,40 @@ export const TodaysProgressTimeline: React.FC = () => {
   };
 
   const getIsMultiStudent = (targetLesson: Lesson) => {
-    const tg = findTimelineGroup(targetLesson, groups);
+    const tg = targetLesson.groupId
+      ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
+      : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = tg
-      ? liveGroupStudents26(students, tg.id)
+      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === tg.id)
       : [];
 
-    const targetStudent = findTimelineStudent(targetLesson, students);
+    const targetStudent = students.find(s =>
+      !s.deleted && s.status !== 'archived' && (
+        (targetLesson.studentId && s.id === targetLesson.studentId) ||
+        (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
+      )
+    );
 
     return (tg ? groupSts.length : (targetStudent ? 1 : 1)) > 1;
   };
 
   const handleOpenCall = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
-    const targetGroup = findTimelineGroup(targetLesson, groups);
+    const targetGroup = targetLesson.groupId
+      ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
+      : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = targetGroup
-      ? liveGroupStudents26(students, targetGroup.id)
+      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id)
       : [];
 
-    const targetStudent = findTimelineStudent(targetLesson, students);
+    const targetStudent = students.find(s =>
+      !s.deleted && s.status !== 'archived' && (
+        (targetLesson.studentId && s.id === targetLesson.studentId) ||
+        (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
+      )
+    );
 
     const effectiveStudents = groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
 
@@ -411,13 +345,20 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleOpenWhatsApp = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
-    const targetGroup = findTimelineGroup(targetLesson, groups);
+    const targetGroup = targetLesson.groupId
+      ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
+      : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     const groupSts = targetGroup
-      ? liveGroupStudents26(students, targetGroup.id)
+      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id)
       : [];
 
-    const targetStudent = findTimelineStudent(targetLesson, students);
+    const targetStudent = students.find(s =>
+      !s.deleted && s.status !== 'archived' && (
+        (targetLesson.studentId && s.id === targetLesson.studentId) ||
+        (targetLesson.studentName && s.name.trim().toLowerCase() === targetLesson.studentName.trim().toLowerCase())
+      )
+    );
 
     const effectiveStudents = groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
 
@@ -474,7 +415,9 @@ export const TodaysProgressTimeline: React.FC = () => {
       return;
     }
 
-    const targetGroup = findTimelineGroup(targetLesson, groups);
+    const targetGroup = targetLesson.groupId
+      ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId!.trim().toLowerCase()))
+      : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     setSelectParentModalData({
       isOpen: true,
@@ -491,7 +434,9 @@ export const TodaysProgressTimeline: React.FC = () => {
 
   const handleOpenMaps = (e: React.MouseEvent, targetLesson: Lesson) => {
     e.stopPropagation();
-    const targetGroup = findTimelineGroup(targetLesson, groups);
+    const targetGroup = targetLesson.groupId
+      ? (groups.find(g => g.id === targetLesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupId.trim().toLowerCase()))
+      : (targetLesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === targetLesson.groupName!.trim().toLowerCase()) : undefined);
 
     // S8-75: shared builder prefers the address and ignores the old
     // hardcoded central-Cairo placeholder coordinates.
@@ -517,20 +462,8 @@ export const TodaysProgressTimeline: React.FC = () => {
   };
 
   useEffect(() => {
-    // Perf 2026-12-22: display is minute-granularity — only
-    // re-render on a minute flip, skip while hidden.
     const timer = setInterval(() => {
-      if (document.hidden) return;
-      setNow((prev) => {
-        const next = new Date();
-        return prev.getFullYear() === next.getFullYear()
-          && prev.getMonth() === next.getMonth()
-          && prev.getDate() === next.getDate()
-          && prev.getHours() === next.getHours()
-          && prev.getMinutes() === next.getMinutes()
-          ? prev
-          : next;
-      });
+      setNow(new Date());
     }, 30000);
     return () => clearInterval(timer);
   }, []);
@@ -538,14 +471,29 @@ export const TodaysProgressTimeline: React.FC = () => {
   const todayStr = formatLocalDate(now);
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
 
-  // 1. PAST PENDING LESSONS: previous days with NO final status.
-  // Shared helper (dailyLessonUtils): phantom/archived dropped, a
-  // cancelled twin does not resolve a re-created live lesson, and
-  // same-slot duplicates collapse to one card.
-  const pendingPastLessons = useMemo(
-    () => getPendingPastLessons(lessons, todayStr, dismissedDashboardLessonIds, students || [], groups),
-    [lessons, todayStr, dismissedDashboardLessonIds, students, groups]
-  );
+  // 1. PAST PENDING LESSONS: Lessons from previous days with NO final status (neither completed nor cancelled), excluding deleted
+  const pendingPastLessons = useMemo(() => {
+    const resolvedSlotKeys = new Set<string>();
+    lessons.forEach(l => {
+      const isoDate = normalizeDateToISO(l.date);
+      if (!l.deleted && !isPendingStatus(l.status) && l.groupId && l.groupId !== 'quick_group' && isoDate && l.time) {
+        resolvedSlotKeys.add(`${l.groupId}_${isoDate}_${normalizeTime(l.time) || l.time}`);
+      }
+    });
+    return lessons
+      .filter(l => {
+        const isoDate = normalizeDateToISO(l.date);
+        if (l.deleted || !isoDate || isoDate >= todayStr || !isPendingStatus(l.status) || dismissedDashboardLessonIds.includes(l.id)) {
+          return false;
+        }
+        if (l.groupId && l.groupId !== 'quick_group' && l.time) {
+          const slotKey = `${l.groupId}_${isoDate}_${normalizeTime(l.time) || l.time}`;
+          if (resolvedSlotKeys.has(slotKey)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => normalizeDateToISO(b.date).localeCompare(normalizeDateToISO(a.date)) || (normalizeTime(a.time) || a.time).localeCompare(normalizeTime(b.time) || b.time));
+  }, [lessons, todayStr, dismissedDashboardLessonIds]);
 
   // 2. TODAY'S LESSONS: Resilient shared helper getLessonsForDate (projects recurring groups + normalizes dates/times)
   const todaysLessons = useMemo(() => {
@@ -565,14 +513,45 @@ export const TodaysProgressTimeline: React.FC = () => {
     );
   }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, todayStr, dismissedDashboardLessonIds, profile.defaultZoomLink, students]);
 
+  const getLessonState = (lesson: Lesson): 'completed' | 'cancelled' | 'active' | 'upcoming' => {
+    if (lesson.status === 'completed') return 'completed';
+    if (lesson.status === 'cancelled') return 'cancelled';
+    if (lesson.status === 'in_progress') return 'active';
+    
+    const [h, m] = lesson.time.split(':').map(Number);
+    if (isNaN(h) || isNaN(m)) {
+      return 'upcoming';
+    }
+
+    const startMin = h * 60 + m;
+    const duration = lesson.durationMinutes || 60;
+    const endMin = startMin + duration;
+
+    if (currentMinutes >= startMin && currentMinutes < endMin) return 'active';
+    return 'upcoming';
+  };
+
+  const processedLessons = todaysLessons.map(lesson => ({
+    lesson,
+    state: getLessonState(lesson),
+  }));
+
   // Abdo 2026-12-18: hide finished lessons, keep only the last
   // finished one; tapping HEUTIGE LEKTIONEN expands all (todo-style).
-  // Round26: variant status/time/duration read canonically.
-  const timelineSummary = summarizeTimelineLessons(todaysLessons, currentMinutes);
-  const processedLessons = timelineSummary.processedLessons;
-  const hiddenFinishedCount = timelineSummary.hiddenFinishedCount;
-  const visibleLessons = showAllToday ? processedLessons : timelineSummary.visibleLessons;
-  const { completedCount, cancelledCount, activeCount, upcomingCount } = timelineSummary;
+  const finishedIdx = processedLessons
+    .map((p, i) => (p.lesson.status === 'completed' || p.lesson.status === 'cancelled') ? i : -1)
+    .filter(i => i >= 0);
+  const lastFinishedIdx = finishedIdx.length ? finishedIdx[finishedIdx.length - 1] : -1;
+  const hiddenFinishedCount = Math.max(0, finishedIdx.length - 1);
+  const visibleLessons = showAllToday
+    ? processedLessons
+    : processedLessons.filter((p, i) =>
+        !(p.lesson.status === 'completed' || p.lesson.status === 'cancelled') || i === lastFinishedIdx);
+
+  const completedCount = processedLessons.filter(p => p.lesson.status === 'completed').length;
+  const cancelledCount = processedLessons.filter(p => p.lesson.status === 'cancelled').length;
+  const activeCount = processedLessons.filter(p => p.state === 'active').length;
+  const upcomingCount = processedLessons.filter(p => isPendingStatus(p.lesson.status) && p.state !== 'active').length;
   const totalCount = processedLessons.length;
 
   // Closed lessons include completed and cancelled lessons (all scheduled items resolved for today)
@@ -976,12 +955,14 @@ export const TodaysProgressTimeline: React.FC = () => {
           {/* Lessons List (Material 3 Compact Agenda Cards) */}
           <div className="space-y-1">
             {visibleLessons.map(({ lesson, state }) => {
-              const targetGroup = findTimelineGroup(lesson, groups) || null;
-              const groupStudents = targetGroup && students ? liveGroupStudents26(students, targetGroup.id) : [];
+              const targetGroup = lesson.groupId 
+                ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId!.trim().toLowerCase()))
+                : (lesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase()) : null);
+              const groupStudents = targetGroup && students ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id) : [];
               const scheduledStudents = groupStudents.filter(s => !lesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date));
-              const isCompletedState = state === 'completed';
-              const isCancelledState = state === 'cancelled';
-              const endTime = getLessonEndTime(lesson.time, lesson.durationMinutes);
+              const isCompletedState = lesson.status === 'completed';
+              const isCancelledState = lesson.status === 'cancelled';
+              const endTime = getLessonEndTime(lesson.time, lesson.durationMinutes || 60);
               const isOnlineLesson = isEffectivelyOnlineLesson(lesson, targetGroup);
               const offlineLocationText = !isOnlineLesson
                 ? resolveOfflineLessonDisplayLocation(lesson, targetGroup, t('next_action_offline'))
@@ -1469,15 +1450,12 @@ export const TodaysProgressTimeline: React.FC = () => {
         </div>
       )}
       {selectedGroupForModal && (
-        <React.Suspense fallback={null}>
-          <GroupProfileModal
-            group={selectedGroupForModal}
-            onClose={() => setSelectedGroupForModal(null)}
-          />
-        </React.Suspense>
+        <GroupProfileModal
+          group={selectedGroupForModal}
+          onClose={() => setSelectedGroupForModal(null)}
+        />
       )}
       {reminderModalLesson && (
-        <React.Suspense fallback={null}>
         <LessonReminderModal
           lesson={reminderModalLesson}
           group={
@@ -1487,10 +1465,7 @@ export const TodaysProgressTimeline: React.FC = () => {
           }
           onClose={() => setReminderModalLesson(null)}
         />
-        </React.Suspense>
       )}
-      {selectParentModalData.isOpen && (
-      <React.Suspense fallback={null}>
       <SelectParentCallModal
         isOpen={selectParentModalData.isOpen}
         onClose={() => setSelectParentModalData({ isOpen: false, title: '', students: [], contactMode: 'parent' })}
@@ -1499,8 +1474,6 @@ export const TodaysProgressTimeline: React.FC = () => {
         contactMode={selectParentModalData.contactMode}
         _t={_t}
       />
-      </React.Suspense>
-      )}
     </div>
   );
 };

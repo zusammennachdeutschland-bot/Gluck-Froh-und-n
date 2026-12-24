@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { isRedundantScreenHidden } from '../../utils/boodyFeatureRegistry';
 import { 
@@ -11,52 +11,13 @@ import { AvatarImage } from '../AvatarImage';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { pairWithPeer } from '../../services/sync/syncClient';
-import { countTrashItems } from '../../services/sync/trashCount';
-import { normalizeRecordedToken } from '../../utils/paymentUtils';
-import { useDuePaymentCycles } from '../../hooks/useDuePaymentCycles';
-import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../../utils/timeUtils';
+import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
+import { formatLocalDate } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
 import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
 
 interface DesktopSidebarProps {
   onOpenSyncModal?: () => void;
-}
-
-// R32: raw .deleted/status/archived reads hid live deleted:'false'
-// rows and counted isDeleted/archivedAt/Arabic-status tombstones.
-const flag32 = (v: unknown): boolean => v === true || v === 1
-  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
-const stamp32 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
-  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
-const isGone32 = (x: any): boolean => !!x && (flag32(x.deleted) || flag32(x.isDeleted)
-  || stamp32(x.deletedAt) || stamp32(x.archivedAt)
-  || ['deleted', 'archived'].includes(normalizeRecordedToken(x.status)) // R39 لغيتها/ملغاة. raw list
-  || flag32(x.archived) || flag32(x.isArchived));
-const countLive32 = (rows: any[]): number => {
-  const seen = new Set<string>(); let count = 0;
-  for (const r of rows || []) {
-    if (!r || isGone32(r)) continue;
-    const id = typeof r.id === 'string' ? r.id.trim() : r.id == null ? '' : String(r.id).trim();
-    if (id) { if (seen.has(id)) continue; seen.add(id); }
-    count++;
-  }
-  return count;
-};
-
-// R35: badge counted ملغاة/archived/deleted/duplicates and missed
-// variant dates ('21/12/2026') via raw date/status compares.
-export function countScheduleBadgeLessons(lessons: any[], todayStr: string): number {
-  const today = normalizeDateToISO(todayStr) || todayStr;
-  const seen = new Set<string>(); let count = 0;
-  for (const l of lessons || []) {
-    if (!l || isGone32(l)) continue;
-    if (normalizeRecordedToken(l.status) === 'cancelled') continue; // R37+R38+R39 لغيتها/ملغاة.
-    if ((normalizeDateToISO(typeof l.date === 'string' ? l.date : '') || '') !== today) continue;
-    const id = typeof l.id === 'string' ? l.id.trim() : l.id == null ? '' : String(l.id).trim();
-    if (id) { if (seen.has(id)) continue; seen.add(id); }
-    count++;
-  }
-  return count;
 }
 
 export const ALL_NAV_IDS = [
@@ -194,15 +155,19 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   };
 
   const unreadCount = notifications.filter(n => !n.read).length;
-  const deletedCount = countTrashItems(recentlyDeleted); // Team7: badge == dialog (incl. payments/sets, deduped)
-  const activeStudentsCount = countLive32(students); // R32
-  const activeGroupsCount = countLive32(groups); // R32
+  const deletedCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length;
+  const activeStudentsCount = students.filter(s => s.status !== 'archived').length;
+  const activeGroupsCount = groups.filter(g => g.status !== 'archived').length;
 
-  // Memoized like BottomNav + deferred (hang hunt 2026-12-24):
-  // dues derive on idle, not in the navigation commit.
-  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
+  // Memoized like BottomNav: full due-cycle computation on every
+  // context render (toasts/sync/timers) stuttered the always-mounted
+  // sidebar.
+  const dueCycles = useMemo(
+    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    [students, groups, lessons, payments]
+  );
 
-  const dueIdsKey = [...new Set(dueCycles.filter(c => parseHumanNumber(c.amountDue) > 0).map(c => String(c.id ?? '').trim()).filter(Boolean))].join('|'); // R37
+  const dueIdsKey = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0).map(c => c.id).join('|');
   useEffect(() => {
     const ids = dueIdsKey ? dueIdsKey.split('|') : [];
     if (activeTab === 'payments' || activeTab === 'finance') {
@@ -220,7 +185,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
     ? 0
-    : [...new Set(dueCycles.filter(c => parseHumanNumber(c.amountDue) > 0).map(c => String(c.id ?? '').trim()).filter(Boolean))].filter(id => !seenDueIds.has(id)).length; // R37 dup ids
+    : dueCycles.filter(c => (Number(c.amountDue) || 0) > 0 && !seenDueIds.has(c.id)).length;
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings entry so he sees it without opening About & Version.
@@ -252,9 +217,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     targetDeviceId: string,
     pairingPin: string
   ) => {
-    // Team21: a silent return resolved as success — the wizard
-    // showed "paired" and closed with nothing paired.
-    if (!syncState) throw new Error('Sync is not initialized yet. Reopen the app and try pairing again.');
+    if (!syncState) return;
     const localDevice = { deviceId: syncState.localDeviceId, deviceName: syncState.localDeviceName };
     const res = await pairWithPeer(targetDeviceId, pairingPin, localDevice);
     if (!res.ok || !res.peer) {
@@ -316,8 +279,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const navItemMap: Record<string, { label: string; icon: React.ElementType; badge: any; attention?: boolean }> = {
     home: { label: t('nav_home') || _t('الرئيسية', 'Home', 'Startseite'), icon: Home, badge: null },
-    schedule: { label: t('nav_schedule') || _t('المواعيد', 'Schedule', 'Termine'), icon: Calendar, badge: countScheduleBadgeLessons(lessons, formatLocalDate()) || null },
-    students: { label: t('nav_students') || _t('الطلاب', 'Students', 'Schüler'), icon: Users, badge: activeStudentsCount > 0 ? `${activeStudentsCount}` : null },
+    schedule: { label: t('nav_schedule') || _t('المواعيد', 'Schedule', 'Termine'), icon: Calendar, badge: lessons.filter(l => l.date === formatLocalDate() && l.status !== 'cancelled').length || null },
+    students: { label: t('nav_students') || _t('الطلاب', 'Students', 'Schüler'), icon: Users, badge: `${activeStudentsCount}` },
     parentPortal: { label: _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal'), icon: ShieldCheck, badge: null },
     payments: { label: t('nav_payments') || _t('المالية', 'Payments', 'Zahlungen'), icon: Wallet, badge: unreadDueCount > 0 ? `${unreadDueCount}` : null, attention: unreadDueCount > 0 },
     history: { label: t('nav_history') || _t('السجل', 'History', 'Verlauf'), icon: History, badge: null },
@@ -336,7 +299,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   return (
     <>
-      <aside className={`h-full bg-surface dark:bg-background border-e border-surface-border/70 dark:border-surface-border flex flex-col justify-between select-none shrink-0 z-30 transition-all duration-300 ease-in-out ${isMinimized ? 'w-20' : 'w-64 xl:w-72'} min-h-0`}>
+      <aside className={`h-full bg-surface dark:bg-background border-e border-surface-border/70 dark:border-surface-border flex flex-col justify-between select-none shrink-0 z-30 transition-all duration-300 ease-in-out ${isMinimized ? 'w-20' : 'w-64 xl:w-72'}`}>
         {/* Brand Header */}
         <div className={`p-4 border-b border-surface-border/60 shrink-0 ${isMinimized ? 'flex flex-col items-center gap-3' : ''}`}>
           <div className={`flex items-center ${isMinimized ? 'flex-col gap-2 w-full justify-center' : 'justify-between gap-3'}`}>
@@ -360,7 +323,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             {/* Minimize Toggle Button */}
             <button
               onClick={toggleMinimize}
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer shrink-0"
+              className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer shrink-0"
               aria-label={isMinimized ? _t('توسيع القائمة الجانبية', 'Expand Sidebar', 'Sidebar erweitern') : _t('تصغير القائمة الجانبية', 'Minimize Sidebar', 'Sidebar minimieren')}
               title={isMinimized ? _t('توسيع القائمة الجانبية', 'Expand Sidebar', 'Sidebar erweitern') : _t('تصغير القائمة الجانبية', 'Minimize Sidebar', 'Sidebar minimieren')}
             >
@@ -413,7 +376,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               </span>
               <button
                 onClick={() => setIsCustomizeModalOpen(true)}
-                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center -my-2 rounded-lg text-text-muted hover:text-primary hover:bg-surface-hover transition-all cursor-pointer"
+                className="p-1 rounded-lg text-text-muted hover:text-primary hover:bg-surface-hover transition-all cursor-pointer"
                 aria-label={_t('ترتيب الأيقونات والصفحات', 'Rearrange Pages & Icons', 'Seiten & Icons anordnen')}
                 title={_t('ترتيب الأيقونات والصفحات', 'Rearrange Pages & Icons', 'Seiten & Icons anordnen')}
               >
@@ -431,7 +394,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                 onClick={() => setActiveTab(item.id as any)}
                 aria-label={item.attention && item.badge ? `${item.label} (${item.badge})` : item.label}
                 aria-current={isActive ? 'page' : undefined}
-                title={item.label}
+                title={isMinimized ? item.label : undefined}
                 className={`w-full flex items-center rounded-xl text-xs font-bold transition-all cursor-pointer relative group min-h-[44px] ${
                   isMinimized ? 'justify-center p-3' : 'justify-between px-3 py-2.5'
                 } ${
@@ -442,15 +405,13 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               >
                 <div className={`flex items-center min-w-0 flex-1 ${isMinimized ? 'justify-center' : 'gap-2.5'}`}>
                   <Icon className={`w-4 h-4 shrink-0 transition-colors ${isActive ? 'text-white' : 'text-primary'}`} />
-                  {!isMinimized && <span className="min-w-0 flex-1 leading-tight break-words">{item.label}</span>}
+                  {!isMinimized && <span className="truncate min-w-0">{item.label}</span>}
                   {item.badge && !isMinimized && (
                     <span
                       className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
                         isActive
                           ? 'bg-white/20 text-white'
-                          : item.attention
-                            ? 'bg-red-500 text-white'
-                            : 'bg-surface-hover text-text-muted dark:bg-surface-border/80'
+                          : 'bg-surface-hover text-text-muted dark:bg-surface-border/80'
                       }`}
                     >
                       {item.badge}
@@ -465,61 +426,51 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             );
           })}
 
-        </nav>
-
-        {/* Footer Controls */}
-        <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 min-h-0 overflow-y-auto ${isMinimized ? 'flex flex-col items-center' : ''}`}>
-          {/* Quick actions: always visible (live-browser 2026-12-22:
-              buried at the end of the scrolling nav, cut at 959px). */}
           {!isMinimized && (
             <>
-              <div className="text-[10px] uppercase font-bold tracking-wider text-text-muted px-1">
+              <div className="pt-3 text-[10px] uppercase font-bold tracking-wider text-text-muted px-3 py-1">
                 {_t('إجراءات سريعة', 'Quick Actions', 'Schnellaktionen')}
               </div>
 
-              <div className="grid grid-cols-2 gap-1">
+              <div className="space-y-1">
                 <button
                   onClick={() => setIsStartLessonNowModalOpen(true)}
-                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold bg-primary-soft text-primary border border-primary-border/60 hover:bg-primary-soft/80 transition-all cursor-pointer text-start"
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold bg-primary-soft text-primary border border-primary-border/60 hover:bg-primary-soft/80 transition-all cursor-pointer"
                 >
                   <Zap className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="leading-tight break-words min-w-0">{t('start_lesson_now') || _t('ابدأ حصة الآن', 'Start lesson now', 'Blitz-Start')}</span>
+                  <span className="truncate">{t('start_lesson_now') || _t('ابدأ حصة الآن', 'Start lesson now', 'Blitz-Start')}</span>
                 </button>
 
                 <button
                   onClick={() => setIsAddQuickLessonModalOpen(true)}
-                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer text-start"
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="leading-tight break-words min-w-0">{t('add_quick_lesson') || _t('حصة سريعة', 'Quick lesson', 'Schnell-Lektion')}</span>
+                  <span className="truncate">{t('add_quick_lesson') || _t('حصة سريعة', 'Quick lesson', 'Schnell-Lektion')}</span>
                 </button>
 
                 <button
                   onClick={() => setIsAddStudentModalOpen(true)}
-                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer text-start"
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
                 >
                   <UserPlus className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="leading-tight break-words min-w-0">{t('students_add_student') || _t('إضافة طالب', 'Add student', 'Schüler anlegen')}</span>
+                  <span className="truncate">{t('students_add_student') || _t('إضافة طالب', 'Add student', 'Schüler anlegen')}</span>
                 </button>
 
                 <button
                   onClick={() => setIsAddGroupModalOpen(true)}
-                  className="min-h-[44px] flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[11px] font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer text-start"
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
                 >
                   <Layers className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="leading-tight break-words min-w-0">{t('students_add_group') || _t('إضافة مجموعة', 'Add group', 'Gruppe anlegen')}</span>
+                  <span className="truncate">{t('students_add_group') || _t('إضافة مجموعة', 'Add group', 'Gruppe anlegen')}</span>
                 </button>
               </div>
             </>
           )}
-          {isMinimized && (
-            <div className="flex flex-col gap-1 w-full" aria-label={_t('إجراءات سريعة', 'Quick Actions', 'Schnellaktionen')}>
-              <button onClick={() => setIsStartLessonNowModalOpen(true)} aria-label={t('start_lesson_now') || _t('ابدأ حصة الآن', 'Start lesson now', 'Blitz-Start')} title={t('start_lesson_now') || _t('ابدأ حصة الآن', 'Start lesson now', 'Blitz-Start')} className="min-h-[44px] w-full flex items-center justify-center rounded-xl bg-primary-soft text-primary border border-primary-border/60 hover:bg-primary-soft/80 transition-all cursor-pointer"><Zap className="w-4 h-4" /></button>
-              <button onClick={() => setIsAddQuickLessonModalOpen(true)} aria-label={t('add_quick_lesson') || _t('حصة سريعة', 'Quick lesson', 'Schnell-Lektion')} title={t('add_quick_lesson') || _t('حصة سريعة', 'Quick lesson', 'Schnell-Lektion')} className="min-h-[44px] w-full flex items-center justify-center rounded-xl text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"><Plus className="w-4 h-4 text-primary" /></button>
-              <button onClick={() => setIsAddStudentModalOpen(true)} aria-label={t('students_add_student') || _t('إضافة طالب', 'Add student', 'Schüler anlegen')} title={t('students_add_student') || _t('إضافة طالب', 'Add student', 'Schüler anlegen')} className="min-h-[44px] w-full flex items-center justify-center rounded-xl text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"><UserPlus className="w-4 h-4 text-primary" /></button>
-              <button onClick={() => setIsAddGroupModalOpen(true)} aria-label={t('students_add_group') || _t('إضافة مجموعة', 'Add group', 'Gruppe anlegen')} title={t('students_add_group') || _t('إضافة مجموعة', 'Add group', 'Gruppe anlegen')} className="min-h-[44px] w-full flex items-center justify-center rounded-xl text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"><Layers className="w-4 h-4 text-primary" /></button>
-            </div>
-          )}
+        </nav>
+
+        {/* Footer Controls */}
+        <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 shrink-0 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
           {/* Search button with Ctrl+K shortcut badge */}
           {!isRedundantScreenHidden('global_search') && (
           <button
@@ -527,7 +478,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             aria-label={t('search') || _t('بحث', 'Search', 'Suchen')}
             title={isMinimized ? (t('search') || _t('بحث…', 'Search…', 'Suchen…')) : undefined}
             className={`flex items-center rounded-xl text-xs font-medium text-text-muted bg-surface dark:bg-background border border-surface-border/80 hover:border-primary/40 transition-all cursor-pointer ${
-              isMinimized ? 'min-h-[44px] p-2.5 justify-center w-full' : 'min-h-[44px] w-full justify-between px-3 py-2'
+              isMinimized ? 'p-2.5 justify-center w-full' : 'w-full justify-between px-3 py-2'
             }`}
           >
             <div className="flex items-center gap-2">
@@ -554,7 +505,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
             <button
               onClick={toggleTheme}
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl hover:bg-surface-hover text-text-muted hover:text-text-main transition-colors cursor-pointer"
+              className="p-2 rounded-xl hover:bg-surface-hover text-text-muted hover:text-text-main transition-colors cursor-pointer"
               aria-label={_t('تبديل المظهر', 'Toggle theme', 'Design wechseln')}
               title={theme === 'amoled' ? 'AMOLED' : theme === 'dark' ? _t('داكن', 'Dark', 'Dunkel') : theme === 'tinted' ? _t('ملوّن', 'Tinted', 'Getönt') : _t('فاتح', 'Light', 'Hell')}
             >
@@ -645,14 +596,14 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             <div className="p-4 border-t border-surface-border flex items-center justify-between bg-surface-hover/30">
               <button
                 onClick={resetNavOrder}
-                className="min-h-[44px] flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>{_t('إعادة ضبط الافتراضي', 'Reset Default', 'Standard zurücksetzen')}</span>
               </button>
               <button
                 onClick={() => setIsCustomizeModalOpen(false)}
-                className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-primary text-white shadow-md shadow-primary/20 hover:bg-primary-hover transition-all cursor-pointer"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-primary text-white shadow-md shadow-primary/20 hover:bg-primary-hover transition-all cursor-pointer"
               >
                 {_t('تم', 'Done', 'Fertig')}
               </button>

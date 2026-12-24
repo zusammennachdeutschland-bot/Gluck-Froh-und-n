@@ -1,7 +1,6 @@
 import React from 'react';
 import { CertificateRecord } from '../../../types';
 import { TeacherCrestLogo } from '../../../shared/components/TeacherCrestLogo';
-import { resolveCertificateTeacherName } from '../../../utils/teacherUtils';
 import { NeutralTemplate } from './NeutralTemplate';
 import { BoysChampionTemplate } from './BoysChampionTemplate';
 import { GirlsPrincessTemplate } from './GirlsPrincessTemplate';
@@ -32,16 +31,6 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
   const templateId = certificate.template || certificate.templateId || 'classic';
   const isCustomBg = !!certificate.customBackgroundUrl || templateId === 'custom_ai_bg' || String(templateId).startsWith('ai_bg_');
   const hasCustomMaxWidth = className.includes('max-w-') || className.includes('w-[');
-  // Team34: branding always shows — normalize a blank/whitespace/generic
-  // signer ('Teacher', 'Lehrer/in', 'المعلم', …) to the brand name once,
-  // here, so every template (incl. custom AI background) signs with a
-  // real name in preview, PNG and PDF alike.
-  const brandedTeacherName = resolveCertificateTeacherName(certificate, certificate.language);
-  const brandedCertificate: Partial<CertificateRecord> = {
-    ...certificate,
-    teacherName: brandedTeacherName,
-    instructorName: brandedTeacherName
-  };
 
   return (
     <div
@@ -64,26 +53,26 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
         <TeacherCrestLogo size="md" showFrameRing={false} />
       </div>
       {isCustomBg ? (
-        <CustomAIBackgroundTemplate certificate={brandedCertificate} />
+        <CustomAIBackgroundTemplate certificate={certificate} />
       ) : (
         <>
           {(templateId === 'boys' || templateId === 'boys_champion') && (
-            <BoysChampionTemplate certificate={brandedCertificate} />
+            <BoysChampionTemplate certificate={certificate} />
           )}
           {(templateId === 'girls' || templateId === 'girls_princess') && (
-            <GirlsPrincessTemplate certificate={brandedCertificate} />
+            <GirlsPrincessTemplate certificate={certificate} />
           )}
-          {templateId === 'royal_emerald' && <RoyalEmeraldTemplate certificate={brandedCertificate} />}
-          {templateId === 'golden_olympic' && <GoldenOlympicTemplate certificate={brandedCertificate} />}
-          {templateId === 'space_explorer' && <SpaceExplorerTemplate certificate={brandedCertificate} />}
-          {templateId === 'islamic_heritage' && <IslamicHeritageTemplate certificate={brandedCertificate} />}
-          {templateId === 'future_tech' && <FutureTechTemplate certificate={brandedCertificate} />}
-          {templateId === 'vintage_scroll' && <VintageScrollTemplate certificate={brandedCertificate} />}
-          {templateId === 'elegant' && <ElegantTemplate certificate={brandedCertificate} />}
-          {templateId === 'kids' && <KidsTemplate certificate={brandedCertificate} />}
-          {templateId === 'german_themed' && <GermanThemedTemplate certificate={brandedCertificate} />}
-          {templateId === 'modern' && <ModernTemplate certificate={brandedCertificate} />}
-          {templateId === 'classic' && <ClassicTemplate certificate={brandedCertificate} />}
+          {templateId === 'royal_emerald' && <RoyalEmeraldTemplate certificate={certificate} />}
+          {templateId === 'golden_olympic' && <GoldenOlympicTemplate certificate={certificate} />}
+          {templateId === 'space_explorer' && <SpaceExplorerTemplate certificate={certificate} />}
+          {templateId === 'islamic_heritage' && <IslamicHeritageTemplate certificate={certificate} />}
+          {templateId === 'future_tech' && <FutureTechTemplate certificate={certificate} />}
+          {templateId === 'vintage_scroll' && <VintageScrollTemplate certificate={certificate} />}
+          {templateId === 'elegant' && <ElegantTemplate certificate={certificate} />}
+          {templateId === 'kids' && <KidsTemplate certificate={certificate} />}
+          {templateId === 'german_themed' && <GermanThemedTemplate certificate={certificate} />}
+          {templateId === 'modern' && <ModernTemplate certificate={certificate} />}
+          {templateId === 'classic' && <ClassicTemplate certificate={certificate} />}
           {(templateId === 'neutral' ||
             ![
               'boys',
@@ -101,7 +90,7 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
               'german_themed',
               'modern',
               'classic'
-            ].includes(templateId)) && <NeutralTemplate certificate={brandedCertificate} />}
+            ].includes(templateId)) && <NeutralTemplate certificate={certificate} />}
         </>
       )}
     </div>

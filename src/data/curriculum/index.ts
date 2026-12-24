@@ -74,45 +74,23 @@ function mapGrade(rawGrade?: string): { grade: string; level: LernstudioLevel; d
   }
 }
 
-// Team7 (2026-12-21): the missing letter is a CONSONANT, never a vowel
-// (Abdo's exam rule, so kids can still pronounce the word) — and the
-// game adapter rejects vowel/phrase masks. The old generator masked the
-// first vowel, and most stored batch masks do the same, so 3565 of 3587
-// builtin items silently produced NO missing-letter question. A stored
-// mask is kept only when it already hides one internal consonant of a
-// single word; otherwise a consonant mask is regenerated here, and
-// phrases (517 items) get no mask at all instead of an unusable one.
-function generateMissingLetterWord(word: string, stored?: string): string | undefined {
-  const clean = String(word || '').trim().replace(/\s+/g, ' ');
-  const articleMatch = clean.match(/^(der|die|das)\s+(.+)$/i);
-  const prefix = articleMatch ? `${articleMatch[1].toLowerCase()} ` : '';
-  const mainWord = articleMatch ? articleMatch[2] : clean;
-  if (!mainWord || /\s/.test(mainWord) || mainWord.length < 3) return undefined;
-
-  const storedClean = String(stored || '').trim().replace(/\s+/g, ' ');
-  const storedMain = storedClean.replace(/^(der|die|das)\s+/i, '');
-  const blankAt = storedMain.indexOf('_');
-  if (
-    storedMain.length === mainWord.length &&
-    blankAt > 0 &&
-    blankAt < mainWord.length - 1 &&
-    (storedMain.match(/_/g) || []).length === 1 &&
-    /[bcdfghjklmnpqrstvwxyzß]/i.test(mainWord[blankAt]) &&
-    storedMain.split('').every((ch, i) => ch === '_' || ch.toLowerCase() === mainWord[i].toLowerCase())
-  ) {
-    return storedClean;
-  }
-
-  const consonantIndices: number[] = [];
+function generateMissingLetterWord(word: string): string {
+  if (!word || word.length < 3) return word;
+  const parts = word.split(' ');
+  const mainWord = parts[parts.length - 1]; // mask the noun/verb itself, not the article
+  const vowelIndices: number[] = [];
   for (let i = 1; i < mainWord.length - 1; i++) {
-    if (/[bcdfghjklmnpqrstvwxyzß]/i.test(mainWord[i])) consonantIndices.push(i);
+    if (/[aeiouäöü]/i.test(mainWord[i])) {
+      vowelIndices.push(i);
+    }
   }
-  if (consonantIndices.length === 0) return undefined;
-  const mid = (mainWord.length - 1) / 2;
-  const targetIdx = consonantIndices.reduce((best, i) =>
-    Math.abs(i - mid) < Math.abs(best - mid) ? i : best
-  );
-  return `${prefix}${mainWord.substring(0, targetIdx)}_${mainWord.substring(targetIdx + 1)}`;
+  const targetIdx = vowelIndices.length > 0 ? vowelIndices[0] : Math.floor(mainWord.length / 2);
+  const maskedMain = mainWord.substring(0, targetIdx) + '_' + mainWord.substring(targetIdx + 1);
+  if (parts.length > 1) {
+    parts[parts.length - 1] = maskedMain;
+    return parts.join(' ');
+  }
+  return maskedMain;
 }
 
 function generateSentence4Elements(sentence?: string, germanWord?: string): [string, string, string, string] | undefined {
@@ -129,10 +107,12 @@ function generateSentence4Elements(sentence?: string, germanWord?: string): [str
     const chunk4 = tokens[tokens.length - 1];
     return [chunk1, chunk2, chunk3, chunk4];
   }
-  // Team7: never invent pieces ('✨' / 'Hier … !') to pad a 2–3 word
-  // sentence to four blocks — the builder graded the invented sentence
-  // as correct word order (61 builtin items). Short sentences simply
-  // have no sentence-builder material.
+  if (tokens.length === 3) {
+    return [tokens[0], tokens[1], tokens[2], '✨'];
+  }
+  if (tokens.length === 2) {
+    return ['Hier', tokens[0], tokens[1], '!'];
+  }
   return undefined;
 }
 
@@ -154,17 +134,8 @@ const MAPPED_VOCAB_SETS: LernstudioSet[] = RAW_ALL_SETS.map((raw: any, setIndex)
       emoji: item.emoji || raw.emoji || '📖',
       exampleSentenceGerman: item.exampleSentenceGerman,
       exampleSentenceArabic: item.exampleSentenceArabic,
-      missingLetterWord: generateMissingLetterWord(item.german, item.missingLetterWord),
-      // Team7: stored blocks padded with invented pieces ('✨'/'!')
-      // are dropped and rebuilt from the real example sentence.
-      sentence4Elements:
-        Array.isArray(item.sentence4Elements) &&
-        item.sentence4Elements.length === 4 &&
-        item.sentence4Elements.every(
-          (piece: string) => String(piece || '').trim() && !/^[✨!?.]+$/.test(String(piece).trim())
-        )
-          ? item.sentence4Elements
-          : generateSentence4Elements(item.exampleSentenceGerman, item.german)
+      missingLetterWord: item.missingLetterWord || generateMissingLetterWord(item.german),
+      sentence4Elements: item.sentence4Elements || generateSentence4Elements(item.exampleSentenceGerman, item.german)
     };
   });
 

@@ -12,7 +12,6 @@
  * Theme colours only (var(--primary) etc. via the app's surface/text
  * classes), no fixed colours, compact layout, 44px button targets.
  */
-import { isDeletedRecord, isArchivedRecord } from '../utils/studentGroupGuards'; // round-34 variant spellings
 import React from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -27,7 +26,6 @@ import {
 import { getDuePaymentRemindersUi } from '../utils/moneyUi20261215';
 import { toEnglishGroupName } from '../utils/nameUtils';
 import { listLocalParentPortalTokens } from '../shared/parentPortalService';
-import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 
 export interface TeacherCommandConfirmModalProps {
   command: TeacherCommandDoc | null;
@@ -69,8 +67,6 @@ type ModalCtx = Pick<TeacherCommandContext, 'students' | 'groups' | 'lessons' | 
  * the resolver returns undefined and the card falls back to the raw setId,
  * like the other id fallbacks in this file.
  */
-// Round-9: legacy archived:true (status left 'active') is archived
-// too — archived = does not exist, on every command path.
 function makeSetResolver(ctx: ModalCtx): SetResolver {
   const app = (ctx as { app?: unknown } | null | undefined)?.app as
     | { lernstudioSets?: unknown }
@@ -119,8 +115,8 @@ function ctxLernstudioSets(ctx: ModalCtx): Array<{ level?: string; items?: Array
 function studentsWithoutParentPhone(ctx: ModalCtx, groupId: unknown): string[] {
   const inScope = (ctx?.students || []).filter(
     (s) =>
-      !isDeletedRecord(s) &&
-      !isArchivedRecord(s) &&
+      !s.deleted &&
+      s.status !== 'archived' &&
       (typeof groupId !== 'string' || !groupId || s.groupId === groupId),
   );
   return inScope.filter((s) => !(s.parentPhone || '').trim()).map((s) => s.name);
@@ -165,7 +161,7 @@ function paymentPlanLabel(plan: unknown): string {
 
 function findPaymentRecord(ctx: ModalCtx, id: unknown) {
   if (typeof id !== 'string') return undefined;
-  return ctx?.payments?.find((p) => p.id === id && !isDeletedRecord(p));
+  return ctx?.payments?.find((p) => p.id === id && !p.deleted);
 }
 
 /**
@@ -216,7 +212,7 @@ function linkedRecordIncome(
   );
   const linked = all.filter((tx) => {
     if (!tx || typeof tx !== 'object') return false;
-    if (isDeletedRecord(tx) || tx.type !== 'income') return false;
+    if (tx.deleted === true || tx.type !== 'income') return false;
     const rel = tx.relatedPaymentId;
     return rel === p.id || (typeof rel === 'string' && legacy.has(rel));
   });
@@ -338,7 +334,7 @@ export function buildTeacherCommandDetailLines(
   switch (command.type) {
     case 'promote_students': {
       const exceptIds = Array.isArray(p.exceptStudentIds) ? (p.exceptStudentIds as unknown[]) : [];
-      const total = ctx?.students ? ctx.students.filter((s) => !isDeletedRecord(s) && !isArchivedRecord(s)).length : null;
+      const total = ctx?.students ? ctx.students.filter((s) => !s.deleted && s.status !== 'archived').length : null;
       const lines: CommandDetailLine[] = [
         { label: 'النطاق', value: total != null ? `كل الطلبة (${total} طالب)` : 'كل الطلبة' },
       ];
@@ -645,10 +641,6 @@ export function buildTeacherCommandDetailLines(
         label: typeof p.german === 'string' ? 'الكلمة الجديدة' : 'الكلمة',
         value: summary.word ?? str(p.wordId),
       });
-      // Team38: the article change was applied unseen — show it.
-      if (typeof p.article === 'string' && p.article.trim()) {
-        lines.push({ label: 'المقالة الجديدة', value: p.article.trim().toLowerCase() });
-      }
       if (typeof p.arabic === 'string') lines.push({ label: 'الترجمة الجديدة', value: p.arabic });
       if (typeof p.sentence === 'string') lines.push({ label: 'الجملة الجديدة', value: p.sentence });
       if (typeof p.emoji === 'string') lines.push({ label: 'الإيموجي الجديد', value: p.emoji });
@@ -799,21 +791,9 @@ export function buildTeacherCommandDetailLines(
     case 'complete_lesson': {
       const lines: CommandDetailLine[] = [{ label: 'الحصة', value: lessonLabel(ctx, p.lessonId) }];
       const lesson = typeof p.lessonId === 'string' ? ctx?.lessons?.find((l) => l.id === p.lessonId) : undefined;
-      // Team38: mirror the executor's lessonRoster exactly (biweekly
-      // recurrence + already-marked students stay) so the card's
-      // present count is the roster that will actually be saved.
-      const marked = (lesson as any)?.report?.studentAttendance || {};
       const roster = lesson
         ? (ctx?.students || []).filter(
-            (s) =>
-              !isDeletedRecord(s) &&
-              !isArchivedRecord(s) &&
-              (s.groupId === lesson.groupId || s.id === lesson.studentId) &&
-              !(
-                marked[s.id] === undefined &&
-                (lesson as any).date &&
-                !isStudentMatchingLessonWeek((s as any).scheduleRecurrence, (lesson as any).date)
-              ),
+            (s) => !s.deleted && s.status !== 'archived' && (s.groupId === lesson.groupId || s.id === lesson.studentId),
           )
         : [];
       const attendance = (p.attendance || {}) as Record<string, string>;
@@ -821,21 +801,6 @@ export function buildTeacherCommandDetailLines(
       const late = roster.filter((s) => attendance[s.id] === 'late');
       const present = roster.length - absent.length - late.length;
       lines.push({ label: 'الحضور', value: `${present} حاضر${absent.length > 0 ? ` • الغائب: ${absent.map((s) => s.name).join('، ')}` : ''}${late.length > 0 ? ` • المتأخر: ${late.map((s) => s.name).join('، ')}` : ''}` });
-      // Team38: attendance/performance ids outside the roster were
-      // hidden on the card (executor refuses them) — say so up front.
-      const rosterIds = new Set(roster.map((s) => s.id));
-      const unknownIds = [
-        ...Object.keys(attendance),
-        ...(p.performance && typeof p.performance === 'object' && !Array.isArray(p.performance)
-          ? Object.keys(p.performance as Record<string, unknown>)
-          : []),
-      ].filter((id) => lesson && !rosterIds.has(id));
-      if (unknownIds.length > 0) {
-        lines.push({
-          label: 'تنبيه',
-          value: `${new Set(unknownIds).size} طالب في الأمر ليسوا من طلبة هذه الحصة — سيُرفَض الأمر`,
-        });
-      }
       if (typeof p.taught === 'string' && p.taught.trim()) lines.push({ label: 'ما تم شرحه', value: truncateNote(p.taught) });
       if (typeof p.homework === 'string' && p.homework.trim()) lines.push({ label: 'الواجب', value: truncateNote(p.homework) });
       if (typeof p.recordingLink === 'string' && p.recordingLink.trim()) lines.push({ label: 'لينك التسجيل', value: p.recordingLink.trim() });
@@ -920,25 +885,6 @@ export function buildTeacherCommandDetailLines(
       lines.push({ label: 'ملاحظة', value: 'حذف ناعم — يمكن التراجع عنه • اجتماع زوم لن يُحذف' });
       return lines;
     }
-    case 'set_lesson_session_number': {
-      const lesson = typeof p.lessonId === 'string' ? ctx?.lessons?.find((l) => l.id === p.lessonId) : undefined;
-      const group = lesson?.groupId ? ctx?.groups?.find((g) => g.id === lesson.groupId) : undefined;
-      const total =
-        group?.sessionCount && group.sessionCount > 1
-          ? group.sessionCount
-          : lesson?.totalSessionsInPackage && lesson.totalSessionsInPackage > 1
-            ? lesson.totalSessionsInPackage
-            : 4;
-      const lines: CommandDetailLine[] = [{ label: 'الحصة', value: lessonLabel(ctx, p.lessonId) }];
-      if (lesson?.studentName) lines.push({ label: 'الطالب', value: lesson.studentName });
-      else if (lesson?.groupName) lines.push({ label: 'المجموعة', value: lesson.groupName });
-      lines.push({
-        label: 'رقم الحصة',
-        value: `من ${lesson?.sessionNumber ?? '—'} من ${total} إلى ${typeof p.sessionNumber === 'number' ? p.sessionNumber : '—'} من ${total}`,
-      });
-      lines.push({ label: 'ملاحظة', value: 'الحصص اللي بعدها هتتسلسل من الرقم ده — الفلوس والدفع مش هيتغيروا' });
-      return lines;
-    }
     case 'edit_group': {
       const group = typeof p.groupId === 'string' ? ctx?.groups?.find((g) => g.id === p.groupId) : undefined;
       const lines: CommandDetailLine[] = [{ label: 'المجموعة', value: group?.name || groupName(ctx, p.groupId) }];
@@ -998,12 +944,7 @@ export const TeacherCommandConfirmModal: React.FC<TeacherCommandConfirmModalProp
   queueCount,
 }) => {
   if (!command) return null;
-  // Team38: show WHICH assistant queued this (createdBy is whitelist-
-  // validated in the listener) before the payload details.
-  const lines = [
-    { label: 'المصدر', value: String(command.createdBy || '—') },
-    ...buildTeacherCommandDetailLines(command, ctx),
-  ];
+  const lines = buildTeacherCommandDetailLines(command, ctx);
   const label = TYPE_LABELS_AR[command.type] || command.type;
 
   return createPortal(
@@ -1024,10 +965,8 @@ export const TeacherCommandConfirmModal: React.FC<TeacherCommandConfirmModalProp
         </div>
 
         <div className="px-4 py-3 space-y-2 overflow-y-auto min-h-0">
-          {lines.map((line, i) => (
-            // Team38: labels repeat (e.g. two sentence lines for the
-            // same word) — label-only keys could drop/mix card lines.
-            <div key={`${line.label}-${i}`} className="flex items-start justify-between gap-3 text-xs">
+          {lines.map((line) => (
+            <div key={line.label} className="flex items-start justify-between gap-3 text-xs">
               <span className="text-text-muted font-bold shrink-0">{line.label}</span>
               <span className="text-text-main font-bold text-left break-words">{line.value}</span>
             </div>

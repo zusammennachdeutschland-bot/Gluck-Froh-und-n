@@ -1,13 +1,11 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { useApp } from '../context/AppContext';
-import { parseLocalDate } from '../utils/timeUtils';
+import { normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import {
   computeDashboardPeriodStats,
-  computeOverviewPaymentTotals,
   getDashboardLessonsForRange,
   getWeekDateRangeFridayToThursday,
-  resolveIncomeGoal,
 } from '../utils/dashboardStatsUtils';
 import { CheckCircle2, XCircle, Clock, Wallet, CalendarDays, Target } from 'lucide-react';
 
@@ -38,9 +36,24 @@ export const WeeklyOverviewWidget: React.FC = () => {
 
     const { completed, cancelled, remaining } = computeDashboardPeriodStats(weekLessons);
 
-    // Round22: shared totals — variant/exempted/boolean/dedupe safe.
-    const { collected: revenue, uncollected: pendingRevenue } = computeOverviewPaymentTotals(
-      payments as any, (iso) => iso >= friStr && iso <= thuStr);
+    // Use actual payment records for accurate revenue tracking (matching Payments View)
+    const paidOnly = payments.filter(p => p.status === 'paid' && !p.deleted);
+    const weeklyPayments = paidOnly.filter(p => {
+      const d = p.paidDate || p.dueDate;
+      if (!d) return false;
+      const dateOnly = normalizeDateToISO(d);
+      return Boolean(dateOnly && dateOnly >= friStr && dateOnly <= thuStr);
+    });
+    const revenue = weeklyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+
+    const pendingOnly = payments.filter(p => p.status !== 'paid' && !p.deleted);
+    const weeklyPending = pendingOnly.filter(p => {
+      const d = p.dueDate;
+      if (!d) return false;
+      const dateOnly = normalizeDateToISO(d);
+      return Boolean(dateOnly && dateOnly >= friStr && dateOnly <= thuStr);
+    });
+    const pendingRevenue = weeklyPending.reduce((sum, p) => sum + p.amountDue, 0);
 
     return {
       completed,
@@ -53,10 +66,8 @@ export const WeeklyOverviewWidget: React.FC = () => {
     };
   };
 
-  // Perf 2026-12-22: was recomputed on EVERY render (full-history range
-  // projection + payment totals); memoize on the data it reads.
-  const stats = useMemo(getWeekStats, [todayStr, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, students, language]);
-  const targetGoal = resolveIncomeGoal(profile.weeklyIncomeGoal);
+  const stats = getWeekStats();
+  const targetGoal = profile.weeklyIncomeGoal || 0;
   const goalPercent = targetGoal > 0 ? Math.min(100, Math.round((stats.revenue / targetGoal) * 100)) : 0;
 
   return (

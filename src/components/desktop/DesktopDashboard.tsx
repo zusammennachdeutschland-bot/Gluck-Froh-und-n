@@ -15,9 +15,9 @@ import { SchoolTodayCard } from '../SchoolTodayCard';
 
 export const DesktopDashboard: React.FC = () => {
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Primary Column: Today's Timeline, AI Summaries & Tomorrow's Lessons (7 cols) */}
-      <div className="lg:col-span-7 space-y-3">
+      <div className="lg:col-span-7 space-y-6">
         {/* Next prayer + Hijri date (same card as mobile home) */}
         <UiMountBoundary label="prayer-card-desktop"><PrayerHomeCard /></UiMountBoundary>
 
@@ -44,7 +44,7 @@ export const DesktopDashboard: React.FC = () => {
       </div>
 
       {/* Secondary Column: School Card, Stats, Financial Alerts, To-Dos, and Free Slots (5 cols) */}
-      <div className="lg:col-span-5 space-y-3">
+      <div className="lg:col-span-5 space-y-6">
         {/* School Today Card */}
         <SchoolTodayCard />
 

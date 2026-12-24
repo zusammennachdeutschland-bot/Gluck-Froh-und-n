@@ -28,7 +28,6 @@ import {
   SYSTEM_STAGES 
 } from '../utils/staffAttendanceUtils';
 import { formatLocalDate } from '../utils/timeUtils';
-import { isHodRecordDeleted } from '../utils/hodRecordUtils'; // R23R35
 import { buildWhatsAppUrl, openWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
 import { inAppToast } from '../shared/inAppDialog';
 
@@ -553,7 +552,7 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
       });
       if (!doubleCover) {
         const others = (schoolSettings?.staffAttendanceRecords || []).filter((r: any) =>
-          r && !isHodRecordDeleted(r) && r.date === date && r.id !== editingRecord?.id && r.teacherId !== selectedTeacher.id);
+          r && !r.deleted && r.date === date && r.id !== editingRecord?.id && r.teacherId !== selectedTeacher.id);
         doubleCover = mine.find(a => others.some((r: any) =>
           (r.replacementAssignments || []).some((x: any) =>
             x.replacementTeacherId === a.replacementTeacherId &&

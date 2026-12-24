@@ -6,8 +6,8 @@ import {
   Filter, Users, User, BookOpen, Layers, Check, X, ShieldAlert, Sparkles,
   ChevronRight, ArrowRight, Eye, Edit3, Plus, ArrowLeftRight, FileText, ChevronDown, ChevronUp, Save
 } from 'lucide-react';
-import {
-  generateTermVisitPlan, getDefaultTermDates, GenerationResult, validateRescheduleSlot
+import { 
+  generateTermVisitPlan, getDefaultTermDates, GenerationResult 
 } from '../services/termVisitPlannerService';
 import { 
   downloadTermVisitPlanPdf, printTermVisitPlanReport, saveTermVisitPlanToPhoneStorage,
@@ -241,13 +241,13 @@ export const TermVisitPlannerView: React.FC = () => {
 
     let updatedVisits: PlannedVisitRecord[] = [];
     if (existing) {
-      // Removing a visit must leave a cancelled tombstone, or
+      // Removing an AUTO visit must leave a cancelled tombstone, or
       // regeneration recreates it and the deselection never sticks.
-      // Team35: manual visits too — deleting the manual row left the
-      // requirement unsatisfied and auto-planning refilled the slot.
-      updatedVisits = planResult.plannedVisits.map(v => v.id === existing.id
-        ? { ...v, status: 'cancelled' as VisitPlannerStatus, isManualOverride: true }
-        : v);
+      updatedVisits = existing.isManualOverride
+        ? planResult.plannedVisits.filter(v => v.id !== existing.id)
+        : planResult.plannedVisits.map(v => v.id === existing.id
+            ? { ...v, status: 'cancelled' as VisitPlannerStatus, isManualOverride: true }
+            : v);
       triggerToast(_t('تم إلغاء تحديد هذه الزيارة بنجاح', 'Visit deselected', 'Besuch entfernt'));
     } else {
       const pTiming = periodTimings.find(p => p.periodNumber === slot.periodNumber);
@@ -445,14 +445,6 @@ export const TermVisitPlannerView: React.FC = () => {
       triggerToast(_t('يوجد زيارة أخرى في نفس التاريخ والحصة', 'Another visit already occupies this date and period', 'Termin bereits belegt'));
       return;
     }
-    // Team35: teacher must teach that class then; HOD must be free.
-    const slotCheck = validateRescheduleSlot(schoolSettings, editingVisit, newDate, newPeriod);
-    if (!slotCheck.ok) {
-      triggerToast(slotCheck.reason === 'hod_busy'
-        ? _t('لديك حصة في هذا الموعد — اختر حصة أخرى', 'You teach a lesson in that slot — pick another period', 'Sie unterrichten dann selbst')
-        : _t('المعلم لا يدرّس هذا الفصل في اليوم والحصة المختارين', 'The teacher does not teach this class at that day/period', 'Lehrer unterrichtet diese Klasse dann nicht'));
-      return;
-    }
     const newDayObj = parseLocalDate(newDate);
     const newDayKey = isNaN(newDayObj.getTime()) ? editingVisit.dayKey : newDayObj.getDay().toString();
     const WEEKDAY_NAMES_AR: Record<string, string> = { '0': 'الأحد', '1': 'الإثنين', '2': 'الثلاثاء', '3': 'الأربعاء', '4': 'الخميس', '5': 'الجمعة', '6': 'السبت' };
@@ -503,9 +495,9 @@ export const TermVisitPlannerView: React.FC = () => {
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ? (toastMsg) : ''}</div>
       {toastMsg && (
-        <div aria-hidden="true" className="fixed top-[calc(1rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] flex items-center gap-2 bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow-xl font-bold text-xs animate-bounce">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span className="min-w-0 break-words">{toastMsg}</span>
+        <div aria-hidden="true" className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow-xl font-bold text-xs animate-bounce">
+          <CheckCircle2 className="w-4 h-4" />
+          <span>{toastMsg}</span>
         </div>
       )}
 

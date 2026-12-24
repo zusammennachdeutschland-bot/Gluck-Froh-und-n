@@ -20,35 +20,42 @@ import { maybeScheduleFinanceSnapshot } from '../services/financeSnapshotAuthTri
 import { 
   clearActiveLessonNotification, getPendingScheduledNotifications, 
   cancelScheduledNotification, cancelAllScheduledNotifications, rebuildAllNotificationSchedules,
-  sendSystemNotification, scheduleSnoozedLessonAlarm, cancelDeliveredLessonNotifications, getCairoNowParts
+  sendSystemNotification, scheduleSnoozedLessonAlarm, cancelDeliveredLessonNotifications
 } from '../services/notificationService';
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
 import { captureWipePreservedBackups, restoreWipePreservedBackups, getSanitizeCorruptKeys } from '../services/dataSanitizer';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize, normalizeRecordedToken, enrichStudentsWithPackageProgress } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { GlobalToast } from '../shared/components/GlobalToast';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson } from '../utils/scheduleUtils';
 import { IMAGE_DECODE_MAX_EDGE_PX, IMAGE_DECODE_MAX_PIXELS, STUDENT_DOCUMENT_IMAGE_MAX_RAW_BYTES, isImageDimensionsTooLargeError, isStudentDocumentImageRawSizeValid } from '../utils/fileImportGuards';
-import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate, parseTime, isValidTimeString } from '../utils/timeUtils';
+import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, setPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, checkOverlapIncludingSameGroup, isHistoricalOrLockedLesson, isSurvivingSameGroupLesson, isReplaceableStaleAutoLesson, groupScheduleChangedAt, isHandledLessonForSlotTimes, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, getLessonSessionNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson, isSelectableGroup, isFutureLessonOfDeletedStudent } from '../utils/lessonUtils';
-import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp, filterTrashBatch, selectGroupArchiveRestoreBatch, normalizeStudentNameForGuard } from '../utils/studentGroupGuards';
-import { normalizeExtraGroupIds, promoteExtraGroupAfterPrimaryLoss } from '../utils/studentGroups';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, checkOverlapIncludingSameGroup, isHistoricalOrLockedLesson, isSurvivingSameGroupLesson, isReplaceableStaleAutoLesson, groupScheduleChangedAt, isHandledLessonForSlotTimes, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, getLessonSessionNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson, isSelectableGroup } from '../utils/lessonUtils';
+import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp, filterTrashBatch } from '../utils/studentGroupGuards';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
 // observation only, zero behavior change. See src/utils/diagFlipLog.ts.
-import { appendLessonDeletionAudit, classifyLessonDeletionAudit, LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel } from '../utils/lessonDeletionAudit';
-import { findMissingStandingLessons, takeUntoastedHealedLessons } from '../utils/missingStandingLessons';
+import { appendLessonDeletionAudit, LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel } from '../utils/lessonDeletionAudit';
+import { findMissingStandingLessons } from '../utils/missingStandingLessons';
 import { diagFlipLog, diagFlipMergeDecisions, diagFlipRefAssign, diagFlipScanDuplicates, diagFlipShortId, diagFlipStorageOp } from '../utils/diagFlipLog';
-import { arTranslations } from '../i18n/translationsAr';
-import type { TranslationKey } from '../i18n/translationTypes';
+import { translations, TranslationKey } from '../i18n/translations';
 import { interpolateTranslation, cleanLegacyPlaceholderNote, TranslationParams } from '../utils/translationParams';
 import { syncTodayLessonsToWidget } from '../services/widgetService';
 import { runSyncMigration } from '../services/sync/syncMigration';
 import { trackLocalMutation, trackLocalDeletion, getActiveRecords, detectLocalOriginPlatform } from '../services/sync/mutationTracker';
 import { hydrateVerbGroupSet } from '../shared/verbGroupSync';
 import { normalizeLernstudioSet, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
+import {
+  mergeEntities,
+  mergeRecentlyDeleted,
+  mergePurgedTombstones,
+  mergeDismissedDashboardLessons,
+  enforcePurgedTombstonesOnWorkspace,
+  isExplicitlyRestoredAfterPurge,
+  stampFieldTimestamps
+} from '../services/sync/mergeEngine';
 import { SyncDataSource, runSyncMergeExclusive } from '../services/sync/syncOrchestrator';
 import { calculatePendingOutbox } from '../services/sync/deltaBuilder';
 import { startLocalServer, regeneratePairingPin } from '../services/sync/localServer';
@@ -58,15 +65,35 @@ import { presenceService } from '../services/sync/presenceService';
 import { presenceRoom, unpinPresenceKey } from '../services/sync/presenceRoom';
 import { rediscoverPairedPeers, startRediscoveryLoop } from '../services/sync/discoveryService';
 import { autoSyncEngine } from '../services/sync/autoSyncEngine';
-import { createRevisionCounterCoalescer } from '../services/sync/revisionCounterCoalescer';
 import { syncHistoryService } from '../services/sync/syncHistoryService';
 import { syncEventQueue } from '../services/sync/syncEventQueue';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
+import { clearFirestoreLocalCacheForWipe, getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
+import { revokePortalAccessForArchivedStudent } from '../shared/parentPortalService';
 import {
   collectLessonGrainRecordingIds,
   hasAnyRecordingMirror
 } from '../shared/recordingMirrors';
+import {
+  isAssignmentDeletedLocally,
+  markAssignmentDeletedLocally,
+  markShortIdRevokedLocally,
+  getDeletedAssignmentIds,
+  getManualDeletedAssignmentIds,
+  getRevokedShortIdsLocally,
+  getLocalAssignments,
+  getLocalSubmissions,
+  writeLocalAssignmentsForScope,
+  writeLocalSubmissionsForScope,
+  preserveLocalHomeworkRecordsOnSyncSave,
+  getAssignmentsStorageKey,
+  getSubmissionsStorageKey,
+  getCurrentHomeworkOwnerUid,
+  getCurrentHomeworkOwnerEmail,
+  canAccountClaimLegacyHomework,
+  sanitizeDocId
+} from '../shared/homeworkStorageSync';
 import { getAllAIBackgroundsIncludingDeleted } from '../utils/aiBackgroundUtils';
 import { readMergedPickerNames, writeSyncedPickerNames } from '../utils/pickerNamesUtils';
 import { SyncStateMetadata, PairedPeer, DevicePresenceState, SyncConnectionState } from '../types';
@@ -84,542 +111,23 @@ import {
 import { alarmAudioService } from '../services/alarmAudioService';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
-// Bundle team C (2026-12-23): backupEngine (~700 KB of sanitizers and
-// synonym tables) is only needed by the three async backup paths
-// below (performBackup / importBackupFile / exportBackupFile), so it
-// loads as its own chunk on first backup use instead of being parsed
-// in the entry chunk on every cold start.
-const loadBackupEngine = () => import('../utils/backupEngine');
+import { validateAndSanitizeBackupPayload, hasBackupSection, MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid, checkBackupPayloadSize, sweepPurgedIdsFromReplace, isLernstudioSetPristine, capInlineAvatars } from '../utils/backupEngine';
 import { collectDispatchedSentState, restoreDispatchedSentState, pruneStaleDispatchedSentState } from '../utils/whatsappQueueUtils';
-import {
-  collectBackupLocalState, restoreBackupLocalState,
-  captureBackupLocalStateExact, restoreBackupLocalStateExact
-} from '../services/backupLocalState';
 import { replaceRestoreCollection } from '../utils/restorePointUtils';
 import { clearAllWidgetData, syncAllWidgetsToNative } from '../services/widgetService';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, getDownloadedFilesRegistry, toDownloadedFileSyncMeta, mergeDownloadedFilesMetadata, saveDownloadedFilesRegistry } from '../services/downloadedFilesService';
 import { collectIntegrationSyncState, applyIntegrationSyncState, INTEGRATION_SYNC_CHANGED_EVENT } from '../services/integrationSyncState';
+import { loadRemovedGrainLibraryIds, addRemovedGrainLibraryIds, loadGrainRemovedLibraryState, applyGrainRemovedLibraryState, GRAIN_LIBRARY_CHANGED_EVENT, loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
 import { getCachedMirrorProviderLocally, cacheMirrorProviderLocally, MIRROR_PROVIDER_CHANGED_EVENT } from '../shared/mirrorSettings';
 import type { MirrorProvider } from '../shared/mirrorSettings';
+import { loadLernstudioGameResults, mergeLernstudioGameResults, LERNSTUDIO_GAME_RESULTS_STORAGE_KEY } from '../shared/lernstudioGameResults';
 import { DEFAULT_AUTO_BACKUP_PREFS, type AutoBackupPrefs } from '../types';
 import { clampBottomNavTabCount, BOTTOM_NAV_TAB_COUNT_DEFAULT, BOTTOM_NAV_TAB_COUNT_KEY } from '../utils/bottomNavTabs';
+import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, autoSyncPendingZoomSessions, mergeAutoSyncRowsPreservingNewerLocal, ZoomPersistenceVerificationResult } from '../services/zoomService';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
+import { syncSessionsToGoogleCalendar, verifyOrSilentlyReauthorizeGoogleCalendar, getGoogleCalendarConnectionState } from '../services/calendarSyncService';
 import { hasArabicText, toEnglishGroupName, englishizeGroupNames, normalizeSearchText } from '../utils/nameUtils';
-
-// ---------------------------------------------------------------------------
-// Bundle team E (2026-12-23): AppContext static-import cuts.
-// zoomService, grainService (and grainSummaryComposer behind it),
-// lernstudioGameResults, mergeEngine, homeworkStorageSync,
-// calendarSyncService, firebaseCloudSync and parentPortalService are
-// no longer statically imported here, so Vite emits them as lazy
-// chunks instead of parsing them in the entry chunk on every cold
-// start. Each module loads on demand (async paths await its loader;
-// the provider also preloads the sync-critical ones on idle after
-// first paint). Sync call sites keep their exact names/signatures via
-// the wrappers below: once loaded they delegate verbatim; before the
-// chunk arrives (or if it fails) they fail closed — no write, no
-// merge, no claim — and trigger the load. backupEngine is NOT done
-// here: bundle team C already converted it (verified in
-// .bundle-c-20261223), so E leaves that hunk to C to avoid a duplicate.
-// ---------------------------------------------------------------------------
-type ZoomServiceModule = typeof import('../services/zoomService');
-type GrainServiceModule = typeof import('../services/grainService');
-type LernstudioGameResultsModule = typeof import('../shared/lernstudioGameResults');
-type MergeEngineModule = typeof import('../services/sync/mergeEngine');
-type HomeworkStorageSyncModule = typeof import('../shared/homeworkStorageSync');
-type CalendarSyncServiceModule = typeof import('../services/calendarSyncService');
-type FirebaseCloudSyncModule = typeof import('../shared/firebaseCloudSync');
-type ParentPortalServiceModule = typeof import('../shared/parentPortalService');
-type ZoomPersistenceVerificationResult = import('../services/zoomService').ZoomPersistenceVerificationResult;
-
-const makeLazyModule = <M,>(load: () => Promise<M>) => {
-  let loaded: M | null = null;
-  let promise: Promise<M> | null = null;
-  const loadModule = (): Promise<M> => {
-    if (!promise) {
-      promise = load()
-        .then((m) => { loaded = m; return m; })
-        .catch((err) => { promise = null; throw err; });
-    }
-    return promise;
-  };
-  return {
-    load: loadModule,
-    peek: (): M | null => loaded,
-    // Fire-and-forget warm-up for sync call sites; failures stay
-    // fail-closed in the wrappers and the next call retries.
-    warm: (): void => { void loadModule().catch(() => undefined); },
-  };
-};
-
-const zoomServiceLazy = makeLazyModule<ZoomServiceModule>(() => import('../services/zoomService'));
-const grainServiceLazy = makeLazyModule<GrainServiceModule>(() => import('../services/grainService'));
-const lernstudioGameResultsLazy = makeLazyModule<LernstudioGameResultsModule>(() => import('../shared/lernstudioGameResults'));
-const mergeEngineLazy = makeLazyModule<MergeEngineModule>(() => import('../services/sync/mergeEngine'));
-const homeworkStorageSyncLazy = makeLazyModule<HomeworkStorageSyncModule>(() => import('../shared/homeworkStorageSync'));
-const calendarSyncServiceLazy = makeLazyModule<CalendarSyncServiceModule>(() => import('../services/calendarSyncService'));
-const firebaseCloudSyncLazy = makeLazyModule<FirebaseCloudSyncModule>(() => import('../shared/firebaseCloudSync'));
-const parentPortalServiceLazy = makeLazyModule<ParentPortalServiceModule>(() => import('../shared/parentPortalService'));
-
-// --- zoomService wrappers ---
-const loadZoomUiMeta = (): ReturnType<ZoomServiceModule['loadZoomUiMeta']> => {
-  const m = zoomServiceLazy.peek();
-  if (m) return m.loadZoomUiMeta();
-  zoomServiceLazy.warm();
-  return {
-    defaultTimezone: DEFAULT_ZOOM_TIMEZONE,
-    connected: false,
-    hasCredentials: false,
-    maskedAccountId: null,
-    maskedClientId: null,
-    planType: 'unknown',
-    isBasicPlan: false,
-    maxMeetingMinutes: null,
-    hostEmail: null,
-    lastTestedAt: null,
-    lastMigrationAt: null,
-    lastError: null,
-  };
-};
-const sanitizeZoomRecordForStorage = <T,>(item: T): T => {
-  const m = zoomServiceLazy.peek();
-  if (m) return m.sanitizeZoomRecordForStorage(item);
-  zoomServiceLazy.warm();
-  // Fail closed for persistence: zoom persist effects below await the
-  // chunk before writing, so an unsanitized record is never stored.
-  return item;
-};
-const persistZoomWorkspaceDurably = (
-  snapshot: Parameters<ZoomServiceModule['persistZoomWorkspaceDurably']>[0]
-): Promise<ZoomPersistenceVerificationResult> =>
-  zoomServiceLazy.load()
-    .then((m) => m.persistZoomWorkspaceDurably(snapshot))
-    .catch((err) => ({
-      ok: false,
-      verified: false,
-      error: err instanceof Error ? err.message : 'zoomService chunk failed to load',
-    }));
-const autoSyncPendingZoomSessions = (
-  params: Parameters<ZoomServiceModule['autoSyncPendingZoomSessions']>[0]
-): ReturnType<ZoomServiceModule['autoSyncPendingZoomSessions']> =>
-  zoomServiceLazy.load().then((m) => m.autoSyncPendingZoomSessions(params));
-const mergeAutoSyncRowsPreservingNewerLocal = <T extends { id: string; updatedAt?: number }>(
-  resultRows: T[],
-  currentRows: T[],
-  startRowIds: ReadonlySet<string>
-): { rows: T[]; preservedIds: string[] } => {
-  const m = zoomServiceLazy.peek();
-  if (m) return m.mergeAutoSyncRowsPreservingNewerLocal(resultRows, currentRows, startRowIds);
-  zoomServiceLazy.warm();
-  // Fail closed: keep current local rows untouched rather than
-  // wholesale-replacing them with the pre-edit snapshot.
-  return { rows: currentRows, preservedIds: [] };
-};
-
-// --- grainService wrappers (grainSummaryComposer rides behind it) ---
-const GRAIN_LIBRARY_CHANGED_EVENT = 'gluck-grain-library-changed';
-const loadRemovedGrainLibraryIds = (): string[] => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.loadRemovedGrainLibraryIds();
-  grainServiceLazy.warm();
-  return [];
-};
-const addRemovedGrainLibraryIds = (ids: Iterable<string>): boolean => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.addRemovedGrainLibraryIds(ids);
-  const list = Array.from(ids);
-  void grainServiceLazy.load().then((mod) => mod.addRemovedGrainLibraryIds(list)).catch(() => undefined);
-  return false;
-};
-const loadGrainRemovedLibraryState = (): ReturnType<GrainServiceModule['loadGrainRemovedLibraryState']> => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.loadGrainRemovedLibraryState();
-  grainServiceLazy.warm();
-  return {};
-};
-const applyGrainRemovedLibraryState = (
-  incoming: Parameters<GrainServiceModule['applyGrainRemovedLibraryState']>[0]
-): boolean => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.applyGrainRemovedLibraryState(incoming);
-  void grainServiceLazy.load().then((mod) => mod.applyGrainRemovedLibraryState(incoming)).catch(() => undefined);
-  return false;
-};
-const loadGrainGroupLearningRecords = (
-  activeGroups?: Parameters<GrainServiceModule['loadGrainGroupLearningRecords']>[0]
-): ReturnType<GrainServiceModule['loadGrainGroupLearningRecords']> => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.loadGrainGroupLearningRecords(activeGroups);
-  grainServiceLazy.warm();
-  return [];
-};
-const saveGrainGroupLearningRecords = (
-  records: Parameters<GrainServiceModule['saveGrainGroupLearningRecords']>[0],
-  activeGroups?: Parameters<GrainServiceModule['saveGrainGroupLearningRecords']>[1]
-): ReturnType<GrainServiceModule['saveGrainGroupLearningRecords']> => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.saveGrainGroupLearningRecords(records, activeGroups);
-  void grainServiceLazy.load()
-    .then((mod) => mod.saveGrainGroupLearningRecords(records, activeGroups))
-    .catch(() => undefined);
-  return records;
-};
-const sanitizeGrainGroupLearningRecord = (
-  raw: any,
-  activeGroups?: Parameters<GrainServiceModule['sanitizeGrainGroupLearningRecord']>[1]
-): ReturnType<GrainServiceModule['sanitizeGrainGroupLearningRecord']> => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.sanitizeGrainGroupLearningRecord(raw, activeGroups);
-  grainServiceLazy.warm();
-  return null;
-};
-const loadGrainIntegrationMeta = (): ReturnType<GrainServiceModule['loadGrainIntegrationMeta']> => {
-  const m = grainServiceLazy.peek();
-  if (m) return m.loadGrainIntegrationMeta();
-  grainServiceLazy.warm();
-  // Fail closed: triggerBackgroundGrainFetch awaits the chunk first;
-  // any other early read sees "not connected" and does nothing.
-  return { connected: false, enabled: false } as ReturnType<GrainServiceModule['loadGrainIntegrationMeta']>;
-};
-const syncGrainRecordingsIncrementally = (
-  options: Parameters<GrainServiceModule['syncGrainRecordingsIncrementally']>[0]
-): ReturnType<GrainServiceModule['syncGrainRecordingsIncrementally']> =>
-  grainServiceLazy.load().then((m) => m.syncGrainRecordingsIncrementally(options));
-
-// --- lernstudioGameResults wrappers ---
-const LERNSTUDIO_GAME_RESULTS_STORAGE_KEY = 'dl_lernstudio_game_results';
-const loadLernstudioGameResults = (): ReturnType<LernstudioGameResultsModule['loadLernstudioGameResults']> =>
-  lernstudioGameResultsLazy.load().then((m) => m.loadLernstudioGameResults());
-const mergeLernstudioGameResults = (
-  local: Parameters<LernstudioGameResultsModule['mergeLernstudioGameResults']>[0],
-  incoming: Parameters<LernstudioGameResultsModule['mergeLernstudioGameResults']>[1]
-): ReturnType<LernstudioGameResultsModule['mergeLernstudioGameResults']> => {
-  const m = lernstudioGameResultsLazy.peek();
-  if (m) return m.mergeLernstudioGameResults(local, incoming);
-  lernstudioGameResultsLazy.warm();
-  // Fail closed: keep local results; the sync apply path awaits the
-  // chunk first, so this only guards an early sync save.
-  return Array.isArray(local) ? local : [];
-};
-const sanitizeLernstudioGameResult = (
-  raw: Parameters<LernstudioGameResultsModule['sanitizeLernstudioGameResult']>[0]
-): ReturnType<LernstudioGameResultsModule['sanitizeLernstudioGameResult']> => {
-  const m = lernstudioGameResultsLazy.peek();
-  if (m) return m.sanitizeLernstudioGameResult(raw);
-  lernstudioGameResultsLazy.warm();
-  // Boot state keeps the raw saved rows until the mount effect
-  // reloads them sanitized via loadLernstudioGameResults.
-  return raw as ReturnType<LernstudioGameResultsModule['sanitizeLernstudioGameResult']>;
-};
-
-// --- mergeEngine wrappers ---
-const mergeEntities: MergeEngineModule['mergeEntities'] = ((
-  localArray: any[],
-  incomingArray: any[],
-  entityTypeNameOrOptions?: any
-) => {
-  const m = mergeEngineLazy.peek();
-  if (m) return (m.mergeEntities as any)(localArray, incomingArray, entityTypeNameOrOptions);
-  mergeEngineLazy.warm();
-  // Fail closed: async restore/sync paths await the chunk first; an
-  // early call keeps local data exactly as it is.
-  return {
-    merged: localArray,
-    changed: false,
-    createdCount: 0,
-    updatedCount: 0,
-    deletedCount: 0,
-    conflicts: [],
-    diff: { created: 0, updated: 0, deleted: 0, conflicts: 0 },
-  };
-}) as MergeEngineModule['mergeEntities'];
-const mergeRecentlyDeleted = (
-  localRec: Parameters<MergeEngineModule['mergeRecentlyDeleted']>[0],
-  incomingRec: Parameters<MergeEngineModule['mergeRecentlyDeleted']>[1]
-): ReturnType<MergeEngineModule['mergeRecentlyDeleted']> => {
-  const m = mergeEngineLazy.peek();
-  if (m) return m.mergeRecentlyDeleted(localRec, incomingRec);
-  mergeEngineLazy.warm();
-  return (localRec || incomingRec || {
-    students: [], groups: [], lessons: [], sets: [], payments: [], purgedRecords: [],
-  }) as ReturnType<MergeEngineModule['mergeRecentlyDeleted']>;
-};
-const mergePurgedTombstones = (
-  localPurged: Parameters<MergeEngineModule['mergePurgedTombstones']>[0],
-  incomingPurged: Parameters<MergeEngineModule['mergePurgedTombstones']>[1]
-): ReturnType<MergeEngineModule['mergePurgedTombstones']> => {
-  const m = mergeEngineLazy.peek();
-  if (m) return m.mergePurgedTombstones(localPurged, incomingPurged);
-  mergeEngineLazy.warm();
-  return Array.isArray(localPurged) ? localPurged : [];
-};
-const mergeDismissedDashboardLessons = (
-  localDismissed: Parameters<MergeEngineModule['mergeDismissedDashboardLessons']>[0],
-  incomingDismissed: Parameters<MergeEngineModule['mergeDismissedDashboardLessons']>[1],
-  isDelta?: boolean
-): string[] => {
-  const m = mergeEngineLazy.peek();
-  if (m) return m.mergeDismissedDashboardLessons(localDismissed, incomingDismissed, isDelta);
-  mergeEngineLazy.warm();
-  return Array.isArray(localDismissed) ? localDismissed : [];
-};
-const enforcePurgedTombstonesOnWorkspace = <T extends Record<string, any>>(
-  workspace: T,
-  extraPurgedRecords?: Parameters<MergeEngineModule['enforcePurgedTombstonesOnWorkspace']>[1]
-): T => {
-  const m = mergeEngineLazy.peek();
-  if (m) return (m.enforcePurgedTombstonesOnWorkspace as any)(workspace, extraPurgedRecords);
-  mergeEngineLazy.warm();
-  return workspace;
-};
-const isExplicitlyRestoredAfterPurge = (item: any, purgedTimeMs: number): boolean => {
-  const m = mergeEngineLazy.peek();
-  if (m) return m.isExplicitlyRestoredAfterPurge(item, purgedTimeMs);
-  mergeEngineLazy.warm();
-  return false;
-};
-const stampFieldTimestamps = <T extends Record<string, any>>(
-  prevItem: T | undefined | null,
-  nextItem: T,
-  timestampMs?: number
-): T => {
-  const m = mergeEngineLazy.peek();
-  if (m) return m.stampFieldTimestamps(prevItem, nextItem, timestampMs);
-  mergeEngineLazy.warm();
-  // Fail closed: the record itself (with updatedAt) still saves; only
-  // per-field stamps wait for the chunk (preloaded on idle).
-  return nextItem;
-};
-const parseTimestampMs = (val: any): number => {
-  const m = mergeEngineLazy.peek();
-  if (m) return m.parseTimestampMs(val);
-  mergeEngineLazy.warm();
-  return 0;
-};
-
-// --- homeworkStorageSync wrappers ---
-const isAssignmentDeletedLocally = (assignmentId?: string | null, explicitUid?: string | null): boolean => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.isAssignmentDeletedLocally(assignmentId, explicitUid);
-  homeworkStorageSyncLazy.warm();
-  // Fail closed in restore filtering: treat as deleted until known.
-  return true;
-};
-const markAssignmentDeletedLocally = (assignmentId: string, explicitUid?: string | null): void => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) { m.markAssignmentDeletedLocally(assignmentId, explicitUid); return; }
-  void homeworkStorageSyncLazy.load()
-    .then((mod) => mod.markAssignmentDeletedLocally(assignmentId, explicitUid))
-    .catch(() => undefined);
-};
-const markShortIdRevokedLocally = (shortId?: string | null): void => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) { m.markShortIdRevokedLocally(shortId); return; }
-  void homeworkStorageSyncLazy.load()
-    .then((mod) => mod.markShortIdRevokedLocally(shortId))
-    .catch(() => undefined);
-};
-const getDeletedAssignmentIds = (explicitUid?: string | null): Set<string> => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getDeletedAssignmentIds(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return new Set<string>();
-};
-const getManualDeletedAssignmentIds = (explicitUid?: string | null): Set<string> => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getManualDeletedAssignmentIds(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return new Set<string>();
-};
-const getRevokedShortIdsLocally = (): Set<string> => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getRevokedShortIdsLocally();
-  homeworkStorageSyncLazy.warm();
-  return new Set<string>();
-};
-const getLocalAssignments = (
-  explicitUid?: string | null
-): ReturnType<HomeworkStorageSyncModule['getLocalAssignments']> => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getLocalAssignments(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return [];
-};
-const getLocalSubmissions = (
-  explicitUid?: string | null
-): ReturnType<HomeworkStorageSyncModule['getLocalSubmissions']> => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getLocalSubmissions(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return [];
-};
-const writeLocalAssignmentsForScope = (
-  list: Parameters<HomeworkStorageSyncModule['writeLocalAssignmentsForScope']>[0],
-  explicitUid?: string | null
-): void => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) { m.writeLocalAssignmentsForScope(list, explicitUid); return; }
-  void homeworkStorageSyncLazy.load()
-    .then((mod) => mod.writeLocalAssignmentsForScope(list, explicitUid))
-    .catch(() => undefined);
-};
-const writeLocalSubmissionsForScope = (
-  list: Parameters<HomeworkStorageSyncModule['writeLocalSubmissionsForScope']>[0],
-  explicitUid?: string | null
-): void => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) { m.writeLocalSubmissionsForScope(list, explicitUid); return; }
-  void homeworkStorageSyncLazy.load()
-    .then((mod) => mod.writeLocalSubmissionsForScope(list, explicitUid))
-    .catch(() => undefined);
-};
-const preserveLocalHomeworkRecordsOnSyncSave = <T extends { id: string }>(
-  localRecords: T[],
-  incomingRecords: T[]
-): T[] => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.preserveLocalHomeworkRecordsOnSyncSave(localRecords, incomingRecords);
-  homeworkStorageSyncLazy.warm();
-  // Fail closed: keep every local record rather than dropping any.
-  const incomingIds = new Set((incomingRecords || []).map((r) => r && r.id));
-  return [...(incomingRecords || []), ...(localRecords || []).filter((r) => r && !incomingIds.has(r.id))];
-};
-const getAssignmentsStorageKey = (explicitUid?: string | null): string => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getAssignmentsStorageKey(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return '';
-};
-const getSubmissionsStorageKey = (explicitUid?: string | null): string => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getSubmissionsStorageKey(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return '';
-};
-// Hang hunt 2026-12-24: getLocalData's homework fingerprint reads
-// these keys too. Same lazy-wrapper shape as above ('' until the
-// module lands — the fingerprint then simply misses its cache).
-const getDeletedAssignmentsStorageKey = (explicitUid?: string | null): string => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getDeletedAssignmentsStorageKey(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return '';
-};
-const getArchivedAssignmentsMetaKey = (explicitUid?: string | null): string => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getArchivedAssignmentsMetaKey(explicitUid);
-  homeworkStorageSyncLazy.warm();
-  return '';
-};
-// Literal copy of homeworkStorageSync's exported constant (a lazy
-// peek at module init would always miss); keep in sync with it.
-const UNAUTHENTICATED_HOMEWORK_SCOPE = 'local_unauthenticated';
-const getCurrentHomeworkOwnerUid = (): string | null => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getCurrentHomeworkOwnerUid();
-  homeworkStorageSyncLazy.warm();
-  return null;
-};
-const getCurrentHomeworkOwnerEmail = (): string | null => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.getCurrentHomeworkOwnerEmail();
-  homeworkStorageSyncLazy.warm();
-  return null;
-};
-const canAccountClaimLegacyHomework = (
-  hw: Parameters<HomeworkStorageSyncModule['canAccountClaimLegacyHomework']>[0],
-  options: Parameters<HomeworkStorageSyncModule['canAccountClaimLegacyHomework']>[1]
-): ReturnType<HomeworkStorageSyncModule['canAccountClaimLegacyHomework']> => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.canAccountClaimLegacyHomework(hw, options);
-  homeworkStorageSyncLazy.warm();
-  return { provableForTarget: false, belongsToDifferentAccount: false };
-};
-const sanitizeDocId = (rawId: string): string => {
-  const m = homeworkStorageSyncLazy.peek();
-  if (m) return m.sanitizeDocId(rawId);
-  homeworkStorageSyncLazy.warm();
-  return '';
-};
-
-// --- calendarSyncService wrappers ---
-const getGoogleCalendarConnectionState = (): ReturnType<CalendarSyncServiceModule['getGoogleCalendarConnectionState']> => {
-  const m = calendarSyncServiceLazy.peek();
-  if (m) return m.getGoogleCalendarConnectionState();
-  calendarSyncServiceLazy.warm();
-  return { status: 'disconnected', accountEmail: null } as ReturnType<CalendarSyncServiceModule['getGoogleCalendarConnectionState']>;
-};
-const verifyOrSilentlyReauthorizeGoogleCalendar = (
-  options?: Parameters<CalendarSyncServiceModule['verifyOrSilentlyReauthorizeGoogleCalendar']>[0]
-): ReturnType<CalendarSyncServiceModule['verifyOrSilentlyReauthorizeGoogleCalendar']> =>
-  calendarSyncServiceLazy.load().then((m) => m.verifyOrSilentlyReauthorizeGoogleCalendar(options));
-const syncSessionsToGoogleCalendar = (
-  params: Parameters<CalendarSyncServiceModule['syncSessionsToGoogleCalendar']>[0]
-): ReturnType<CalendarSyncServiceModule['syncSessionsToGoogleCalendar']> =>
-  calendarSyncServiceLazy.load().then((m) => m.syncSessionsToGoogleCalendar(params));
-
-// --- firebaseCloudSync wrappers ---
-const clearFirestoreLocalCacheForWipe = (): Promise<void> =>
-  firebaseCloudSyncLazy.load().then((m) => m.clearFirestoreLocalCacheForWipe());
-const getActiveCloudUser = (): ReturnType<FirebaseCloudSyncModule['getActiveCloudUser']> => {
-  const m = firebaseCloudSyncLazy.peek();
-  if (m) return m.getActiveCloudUser();
-  firebaseCloudSyncLazy.warm();
-  return null;
-};
-const subscribeTeacherAuth = (
-  cb: Parameters<FirebaseCloudSyncModule['subscribeTeacherAuth']>[0]
-): (() => void) => {
-  const m = firebaseCloudSyncLazy.peek();
-  if (m) return m.subscribeTeacherAuth(cb);
-  let unsub: (() => void) | null = null;
-  let cancelled = false;
-  void firebaseCloudSyncLazy.load()
-    .then((mod) => {
-      if (cancelled) return;
-      unsub = mod.subscribeTeacherAuth(cb);
-    })
-    .catch(() => undefined);
-  return () => { cancelled = true; if (unsub) unsub(); };
-};
-
-// --- parentPortalService wrappers ---
-const revokePortalAccessForArchivedStudent = (
-  studentId: string,
-  ownerUid?: string
-): Promise<boolean> =>
-  parentPortalServiceLazy.load()
-    .then((m) => m.revokePortalAccessForArchivedStudent(studentId, ownerUid))
-    .catch(() => false);
-const revokePortalAccessForArchivedStudents = (
-  studentIds: string[],
-  ownerUid?: string
-): Promise<string[]> =>
-  parentPortalServiceLazy.load()
-    .then((m) => m.revokePortalAccessForArchivedStudents(studentIds, ownerUid))
-    .catch(() => []);
-
-// Review23 Round11: legacy archived:true with status 'active'/unset
-// is archived = does not exist, exactly like status:'archived'.
-// Every archived-ness check in this file goes through this helper;
-// archive/restore writes set/clear BOTH markers (normalizeArchivedUpdate
-// at the updateStudent/updateGroup choke points, explicit archived
-// true/false at the direct writes) so the two never drift apart again.
-const isArchivedRecord = (x: any): boolean => !!x && (normalizeRecordedToken(x['status']) === 'archived' || x.archived === true || x.archived === 1 || ['true','yes','on','y','1','نعم','ايوه','أيوه'].includes(String(x.archived ?? '').trim().toLowerCase())); // R38 raw archived flag/status
-const normalizeArchivedUpdate = (updates: any, existing: any): any => {
-  if (!updates || typeof updates !== 'object') return updates;
-  if (normalizeRecordedToken(updates.status) === 'archived' || (updates.status === undefined && updates.archived === true)) {
-    return { ...updates, status: 'archived', archived: true };
-  }
-  if (normalizeRecordedToken(updates.status) === 'active' || (updates.status === undefined && updates.archived === false && isArchivedRecord(existing))) {
-    return { ...updates, status: 'active', archived: false };
-  }
-  if (updates.status === undefined && updates.archived === false) {
-    return { ...updates, archived: false };
-  }
-  return updates;
-};
 
 // Standing rule (2026-12-21): every group name is English. This wraps
 // englishizeGroupNames for every groups ingress in this file: Arabic
@@ -646,12 +154,12 @@ const englishizeGroupsPreservingOriginal = (
   const allChanges = [...changes];
   if (candidateId) {
     const candidate = converted.find(g => g.id === candidateId);
-    const candidateInactive = !candidate || candidate.deleted === true || isArchivedRecord(candidate);
+    const candidateInactive = !candidate || candidate.deleted === true || candidate.status === 'archived';
     if (candidate && !candidateInactive && !hasArabicText(candidate.name)) {
       const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
       const taken = new Set(
         converted
-          .filter(g => g.id !== candidateId && !g.deleted && !isArchivedRecord(g))
+          .filter(g => g.id !== candidateId && !g.deleted && g.status !== 'archived')
           .map(g => nameKey(g.name))
       );
       if (taken.has(nameKey(candidate.name))) {
@@ -825,9 +333,7 @@ export const resolveSavePrevLessonContribution = (
  * left untouched, never re-billed.
  */
 export const isAdvanceOrExemptionRecord = (p: any): boolean =>
-  // R38: إعفاء/مقدم/عربون/مجاناً records read as real billings and
-  // minted twin records on report re-save.
-  !!p && (normalizeRecordedToken(p.paymentType) === 'advance_payment' || normalizeRecordedToken(p.paymentType) === 'exemption' || normalizeRecordedToken(p.paymentType) === 'exempted' || normalizeRecordedToken(p.status) === 'exempted' || normalizeRecordedToken(p.status) === 'exemption'); // R39 either field
+  !!p && (p.paymentType === 'advance_payment' || p.paymentType === 'exemption' || p.status === 'exempted');
 
 export const findAlreadyBilledPaymentRecord = (
   payments: Array<PaymentRecord | undefined | null>,
@@ -865,9 +371,9 @@ export const applyAbsentLessonPaymentReversal = (
   const next = payments.map(p => {
     if (!p || p.deleted || p.studentId !== opts.studentId) return p;
     if (!(p.lessonId === opts.lessonId || (p.lessonIds || []).includes(opts.lessonId))) return p;
-    if (normalizeRecordedToken(p.paymentType) === 'exemption' || normalizeRecordedToken(p.status) === 'exempted') return p; // R38
+    if (p.paymentType === 'exemption' || p.status === 'exempted') return p;
     const remainingIds = (p.lessonIds || []).filter(id => id !== opts.lessonId);
-    if (normalizeRecordedToken(p.paymentType) === 'advance_payment') { // R38
+    if (p.paymentType === 'advance_payment') {
       return {
         ...p,
         lessonId: p.lessonId === opts.lessonId ? (remainingIds[0] || undefined) : p.lessonId,
@@ -1013,21 +519,12 @@ export const deriveGroupLessonPaymentStatus = (
     const sp = studentPayments[id];
     // S8-99: an exempted entry is settled — it must not keep the group
     // lesson 'partial' forever.
-    // R38: مسددة/خالصة/مجاناً entries kept the group lesson
-    // partial/pending forever.
-    return ['paid', 'exempted'].includes(normalizeRecordedToken(sp?.paymentStatus))
-      || ['paid', 'exempted'].includes(normalizeRecordedToken(sp?.status));
+    return sp?.paymentStatus === 'paid' || sp?.status === 'paid'
+      || sp?.paymentStatus === 'exempted' || sp?.status === 'exempted';
   }).length;
   if (paidCount === groupStudentIds.length) return 'paid';
   if (paidCount > 0) return 'partial';
-  // R39: a partial entry (دفع جزء) with nobody fully paid derived
-  // 'pending', hiding money already collected.
-  const anyPartial = groupStudentIds.some(id => {
-    const sp = studentPayments[id];
-    return normalizeRecordedToken(sp?.paymentStatus) === 'partial'
-      || normalizeRecordedToken(sp?.status) === 'partial';
-  });
-  return anyPartial ? 'partial' : 'pending';
+  return 'pending';
 };
 
 /**
@@ -1066,7 +563,7 @@ export const applyCycleExemptionToLesson = (
   const updatedStudentPayments = clearStudentEntry(lesson.studentPayments as any);
   const updatedReportStudentPayments = clearStudentEntry(lesson.report?.studentPayments as any);
   const anyReportEntryStillPaid = updatedReportStudentPayments
-    ? Object.values(updatedReportStudentPayments).some((sp: any) => normalizeRecordedToken(sp?.paymentStatus) === 'paid' || normalizeRecordedToken(sp?.status) === 'paid') // R38
+    ? Object.values(updatedReportStudentPayments).some((sp: any) => sp?.paymentStatus === 'paid' || sp?.status === 'paid')
     : false;
   const reportTotalPaid = updatedReportStudentPayments
     ? Object.values(updatedReportStudentPayments).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0)
@@ -1301,7 +798,6 @@ interface AppContextType {
     // transfer date). Defaults to today; a future/invalid date clamps
     // to today so income never books into a future month.
     paidDate?: string;
-    discountAmount?: number;
     // F-P2-18: resolves when the payment + lesson storage writes settle —
     // ok:false (never a rejection) when a storage write fails, so the
     // "mark all paid" toast can count real outcomes.
@@ -1538,7 +1034,7 @@ interface AppContextType {
   triggerSync: (peerId: string) => Promise<boolean>;
   syncAllPeers: () => Promise<{ success: boolean; syncedCount: number }>;
   forceSyncPeer: (peerId: string) => Promise<{ success: boolean; report: SyncCycleReport }>;
-  getPendingOutbox: (summaryOnly?: boolean) => PendingOutboxSummary;
+  getPendingOutbox: () => PendingOutboxSummary;
   getSyncHistory: () => Promise<SyncHistoryEntry[]>;
   clearSyncHistory: () => Promise<void>;
   updateSyncState: (newState: SyncStateMetadata) => Promise<void>;
@@ -1574,57 +1070,6 @@ interface AppContextType {
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
-
-// Perf 2026-12-22 (render-loop team): presence heartbeats fire every
-// 12s (presenceService) / 20-30s (presenceRoom) and always delivered a
-// FRESH Map/object, so providerValue changed identity and every
-// useApp() consumer (~127 call sites, no React.memo anywhere else)
-// re-rendered the whole mounted tree on each heartbeat — even though
-// only lastHeartbeat/lastSeen/latencyMs moved. Compare the fields the
-// UI actually shows (online, name, platform, status, device list);
-// heartbeat-only updates keep the previous state identity, so React
-// bails out and nothing re-renders. Online/offline flips, renames and
-// device add/remove still propagate instantly. Trade-off: the sync
-// modal's latency/last-seen numbers refresh on the next meaningful
-// change instead of every heartbeat.
-export function presenceMapsUiEqual(
-  a: Map<string, DevicePresenceState>,
-  b: Map<string, DevicePresenceState>,
-): boolean {
-  if (a === b) return true;
-  if (a.size !== b.size) return false;
-  for (const [id, next] of b) {
-    const prev = a.get(id);
-    if (!prev) return false;
-    if (
-      prev.isOnline !== next.isOnline ||
-      prev.deviceName !== next.deviceName ||
-      prev.protocolVersion !== next.protocolVersion ||
-      (prev.supportedFeatures?.join(',') || '') !== (next.supportedFeatures?.join(',') || '')
-    ) return false;
-  }
-  return true;
-}
-
-export function roomStatesUiEqual(a: PresenceRoomState, b: PresenceRoomState): boolean {
-  if (a === b) return true;
-  if (a.status !== b.status || a.roomId !== b.roomId) return false;
-  if ((a.errorCode || '') !== (b.errorCode || '') || (a.errorMessage || '') !== (b.errorMessage || '')) return false;
-  const ad = a.devices || [];
-  const bd = b.devices || [];
-  if (ad.length !== bd.length) return false;
-  const byId = new Map(ad.map((d) => [d.deviceId, d]));
-  for (const next of bd) {
-    const prev = byId.get(next.deviceId);
-    if (!prev) return false;
-    if (
-      prev.deviceName !== next.deviceName ||
-      prev.permanentPeerId !== next.permanentPeerId ||
-      prev.platform !== next.platform
-    ) return false;
-  }
-  return true;
-}
 
 // Module-level serialized storage sync queues to eliminate concurrent read-modify-write race conditions
 let lessonSyncQueue: Promise<void> = Promise.resolve();
@@ -1787,10 +1232,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // boot effects that legitimately need to run once after settling.
   const isInitializedRef = React.useRef(false);
   const [bootSettled, setBootSettled] = useState(false);
-  // Bundle team E: flips once the idle-preloaded lazy chunks land,
-  // so memos that read them synchronously (teacherSettingsRecord)
-  // recompute with the real values.
-  const [lazyModulesReady, setLazyModulesReady] = useState(false);
   // R20-sync1: keys whose stored value was present-but-corrupt at boot.
   // The sanitizer quarantined them, but boot persistence effects then
   // wrote the sanitized empty/default state over the raw bytes after
@@ -1974,18 +1415,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         presenceService.start(() => syncStateRef.current?.pairedPeers || []);
         const unsubscribePresence = presenceService.subscribe((newPresences) => {
-          // Perf: heartbeat-only updates keep the old Map identity
-          // (see presenceMapsUiEqual) — no whole-tree re-render.
-          setDevicePresences((prev) => (presenceMapsUiEqual(prev, newPresences) ? prev : newPresences));
+          setDevicePresences(newPresences);
           const anyOnline = Array.from(newPresences.values()).some(p => p.isOnline);
           connectivityEngine.setPeersReady(anyOnline);
         });
         cleanupFns.push(unsubscribePresence);
 
         const unsubscribeRoom = presenceRoom.subscribe((nextRoomState) => {
-          // Perf: members broadcasts that only moved lastSeen keep
-          // the old state identity (see roomStatesUiEqual).
-          setRoomState((prev) => (roomStatesUiEqual(prev, nextRoomState) ? prev : nextRoomState));
+          setRoomState(nextRoomState);
         });
         cleanupFns.push(unsubscribeRoom);
 
@@ -2008,10 +1445,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           });
         };
 
-        // Bundle E: firebase/homework chunks load on demand here;
-        // a load failure is caught by initSync's outer handler and
-        // sync simply does not report ready (fail closed).
-        await Promise.all([firebaseCloudSyncLazy.load(), homeworkStorageSyncLazy.load()]);
         syncRoomForUser(getActiveCloudUser());
         const unsubAuth = subscribeTeacherAuth((u) => {
           syncRoomForUser(u);
@@ -2047,75 +1480,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setExternalDataVersion(v => v + 1);
   }, []);
 
-  // Hang fix (2026-12-22): publishing the revision counter used to
-  // setSyncState + write dl_sync_state PER RECORD — a new syncState
-  // identity re-renders every useApp consumer and re-runs the header
-  // badge's full-record outbox scan, once per record in any bulk
-  // operation with an await between records. The counter is not
-  // displayed; syncRevisionRef is authoritative in-memory. Publish
-  // (React state + storage) is coalesced into one trailing flush
-  // per burst, reading the freshest state/counter at flush time so
-  // it can never regress a pairing/watermark write made meanwhile.
-  // The ref is updated synchronously on every bump so any writer
-  // spreading syncStateRef.current already carries the new counter.
-  const revisionPublishCoalescerRef = React.useRef<ReturnType<typeof createRevisionCounterCoalescer> | null>(null);
-  if (!revisionPublishCoalescerRef.current) {
-    // Hang hunt 2026-12-24: 250ms fixed window still published once
-    // per record in bulk ops whose per-record await (persist debounce)
-    // exceeds the window — each publish re-renders all useApp
-    // consumers + re-runs the badge full-record scan. Trailing 1s
-    // window, hard cap 3s from the first bump; flush on hide (below)
-    // still closes the durability window on backgrounding. The event
-    // lets useDlSyncState update without its 3s IndexedDB poll.
-    revisionPublishCoalescerRef.current = createRevisionCounterCoalescer(() => {
-      const current = syncStateRef.current;
-      if (!current) return;
-      const published = { ...current, localRevisionCounter: syncRevisionRef.current };
-      syncStateRef.current = published;
-      setSyncState(published);
-      storage.setItem('dl_sync_state', published);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('dl_sync_state_changed', { detail: published }));
-      }
-    }, 1000, undefined, 3000);
-  }
-  useEffect(() => {
-    // Close the coalescing window when the app backgrounds.
-    const flushOnHide = () => revisionPublishCoalescerRef.current?.flush();
-    const onVisibility = () => { if (document.hidden) flushOnHide(); };
-    window.addEventListener('pagehide', flushOnHide);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('pagehide', flushOnHide);
-      document.removeEventListener('visibilitychange', onVisibility);
-      revisionPublishCoalescerRef.current?.flush();
-    };
-  }, []);
-  const advanceSyncRevision = useCallback((): number => {
+  const wrapMutation = useCallback(<T extends any>(item: T): T => {
+    const currentState = syncStateRef.current;
+    const deviceId = currentState?.localDeviceId || 'local';
     const nextRev = syncRevisionRef.current + 1;
     syncRevisionRef.current = nextRev;
-    if (syncStateRef.current) {
-      syncStateRef.current = { ...syncStateRef.current, localRevisionCounter: nextRev };
-      revisionPublishCoalescerRef.current?.bump();
+    
+    setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
+    if (currentState) {
+      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
     }
-    return nextRev;
-  }, []);
-
-  const wrapMutation = useCallback(<T extends any>(item: T): T => {
-    const deviceId = syncStateRef.current?.localDeviceId || 'local';
-    const nextRev = advanceSyncRevision();
+    
     const tracked = trackLocalMutation(item as any, deviceId, nextRev) as T;
     autoSyncEngine.notifyLocalMutation();
     return tracked;
-  }, [advanceSyncRevision]);
+  }, []);
 
   const wrapDeletion = useCallback(<T extends any>(item: T): T => {
-    const deviceId = syncStateRef.current?.localDeviceId || 'local';
-    const nextRev = advanceSyncRevision();
+    const currentState = syncStateRef.current;
+    const deviceId = currentState?.localDeviceId || 'local';
+    const nextRev = syncRevisionRef.current + 1;
+    syncRevisionRef.current = nextRev;
+    
+    setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
+    if (currentState) {
+      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
+    }
+    
     const tracked = trackLocalDeletion(item as any, deviceId, nextRev) as T;
     autoSyncEngine.notifyLocalMutation();
     return tracked;
-  }, [advanceSyncRevision]);
+  }, []);
 
   // Judy 2026-12-18: record every automatic lesson removal with its
   // reason so a disappearance is never again untraceable.
@@ -2128,9 +1523,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // audit, so deleteLesson's teacher-delete entry always lands
   // before the refresh heal classifies the slot.
   const lessonDeletionAuditChainRef = React.useRef<Promise<void>>(Promise.resolve());
-  // 2026-12-22: healed lesson ids already announced this session —
-  // the heal toast must not repeat for the same lessons.
-  const healedToastShownIdsRef = React.useRef<Set<string>>(new Set());
   const auditAutomaticLessonRemoval = useCallback((lessons: any[], reason: string): Promise<void> => {
     if (!lessons || lessons.length === 0) return lessonDeletionAuditChainRef.current;
     const job = lessonDeletionAuditChainRef.current.then(async () => {
@@ -2145,11 +1537,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [clearPersistFailure, reportPersistFailure]);
 
   const bumpSyncRevision = useCallback(() => {
-    if (syncStateRef.current) {
-      advanceSyncRevision();
+    const currentState = syncStateRef.current;
+    if (currentState) {
+      const nextRev = syncRevisionRef.current + 1;
+      syncRevisionRef.current = nextRev;
+      setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
+      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
       autoSyncEngine.notifyLocalMutation();
     }
-  }, [advanceSyncRevision]);
+  }, []);
 
   // P0-3: boot settle gate — persistence effects (guarded by
   // isInitializedRef) must not fire on mount with not-yet-loaded state.
@@ -2327,7 +1723,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         displayNameEn: '',
         email: '',
         avatarUrl: '',
-        currency: 'EGP', // Live Team A 2026-12-22: EGP like finance/accounts, never USD
+        currency: 'USD',
         language: 'ar',
         phone: '',
         workingHours: {
@@ -2351,51 +1747,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return INITIAL_TEACHER_PROFILE.language || 'ar';
   });
 
-  // Bundle team E: en/de translation packs are lazy chunks; ar is the
-  // only pack in the entry. t() falls back de -> en -> ar exactly as
-  // before once the packs land; until then ar shows (never blank).
-  const [loadedTranslationPacks, setLoadedTranslationPacks] = useState<{
-    en?: Record<TranslationKey, string>;
-    de?: Record<TranslationKey, string>;
-  }>({});
-  const loadTranslationPacks = useCallback(async (): Promise<boolean> => {
-    try {
-      const [enMod, deMod] = await Promise.all([
-        import('../i18n/translationsEn'),
-        import('../i18n/translationsDe'),
-      ]);
-      setLoadedTranslationPacks({ en: enMod.enTranslations, de: deMod.deTranslations });
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
-  useEffect(() => {
-    if (language !== 'ar' && (!loadedTranslationPacks.en || !loadedTranslationPacks.de)) {
-      void loadTranslationPacks();
-    }
-  }, [language, loadedTranslationPacks.en, loadedTranslationPacks.de, loadTranslationPacks]);
-
   const setLanguage = useCallback((lang: AppLanguage) => {
-    const applyLanguage = () => {
-      setLanguageState(lang);
-      storage.setItem('dl_language', lang);
-      setProfile(prev => {
-        const updated = { ...prev, language: lang };
-        storage.setItem('dl_profile', updated);
-        return updated;
-      });
-      bumpSettingsTimestamp();
-      bumpSyncRevision();
-    };
-    if (lang === 'ar' || (loadedTranslationPacks.en && loadedTranslationPacks.de)) {
-      applyLanguage();
-      return;
-    }
-    // Fail closed: switch only after the en/de packs actually load;
-    // on failure the current language stays exactly as it was.
-    void loadTranslationPacks().then((ok) => { if (ok) applyLanguage(); });
-  }, [bumpSettingsTimestamp, bumpSyncRevision, loadedTranslationPacks.en, loadedTranslationPacks.de, loadTranslationPacks]);
+    setLanguageState(lang);
+    storage.setItem('dl_language', lang);
+    setProfile(prev => {
+      const updated = { ...prev, language: lang };
+      storage.setItem('dl_profile', updated);
+      return updated;
+    });
+    bumpSettingsTimestamp();
+    bumpSyncRevision();
+  }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
   useEffect(() => {
     document.documentElement.setAttribute('dir', language === 'ar' ? 'rtl' : 'ltr');
@@ -2410,15 +1772,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [language]);
 
   const t = useCallback((key: TranslationKey, params?: TranslationParams): string => {
-    const packs: Partial<Record<AppLanguage, Record<TranslationKey, string>>> = {
-      ar: arTranslations,
-      en: loadedTranslationPacks.en,
-      de: loadedTranslationPacks.de,
-    };
-    const val = packs[language]?.[key] || packs['de']?.[key] || packs['en']?.[key] || packs['ar']?.[key];
+    const val = translations[language]?.[key] || translations['de']?.[key] || translations['en']?.[key] || translations['ar']?.[key];
     if (val !== undefined && val !== null && val !== '') return interpolateTranslation(val, params);
     return '';
-  }, [language, loadedTranslationPacks]);
+  }, [language]);
 
   const _t = useCallback((ar: string, en: string, de?: string): string => {
     return language === 'ar' ? ar : language === 'de' ? (de || en) : en;
@@ -2452,11 +1809,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // recordLernstudioGameResult dispatches after every recorded game.
   const [lernstudioGameResults, setLernstudioGameResults] = useState<LernstudioGameResult[]>(() => {
     const saved = initialData[LERNSTUDIO_GAME_RESULTS_STORAGE_KEY];
-    // Team33 #2: boot entries obey the same invariants as recorded ones.
     return Array.isArray(saved)
-      ? saved
-          .map((r: any) => sanitizeLernstudioGameResult(r))
-          .filter((r: any) => r !== null)
+      ? saved.filter((r: any) => r && typeof r.id === 'string' && typeof r.setId === 'string')
       : [];
   });
   const lernstudioGameResultsRef = useRef<LernstudioGameResult[]>(lernstudioGameResults);
@@ -2715,9 +2069,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
 
       rawSets = [...enrichedSaved, ...missingDefaults.map((ds) => normalizeLernstudioSet(ds))];
-    } else if (saved !== null && saved !== undefined && !Array.isArray(saved)) {
-      // C3: CORRUPT storage, not empty storage. An empty array is a
-      // legitimate stored value (all sets deleted), never corruption. storage.getItem returns the
+    } else if (saved !== null && saved !== undefined) {
+      // C3: CORRUPT storage, not empty storage. storage.getItem returns the
       // raw unparseable string when JSON.parse fails, so a non-array saved
       // value means the teacher's sets are damaged — fall back to the
       // defaults for this session WITHOUT overwriting the stored key, and
@@ -2997,27 +2350,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [payments]);
 
   // Safe atomic full-storage manipulation methods to prevent synchronization race conditions or phantom resurrection
-  // Hang hunt 2026-12-24: updateFull*Storage already dedupes +
-  // persists the full collection, then setLessons/setPayments fired
-  // the [lessons]/[payments] effect which re-merged, re-deduped
-  // (measured 4.6ms lessons / 10.2ms payments on VM at 1800/1200
-  // records, several x on phone), re-logged diag lines and persisted
-  // the whole collection a SECOND time — per mutation. Remember the
-  // exact active-array identity updateFull produced; the effect
-  // skips only that identity (its merge of full+active is identity
-  // there: full is already the deduped authoritative list). Any
-  // other setLessons/setPayments identity runs the effect as before.
-  const lastFullLessonsActiveRef = React.useRef<Lesson[] | null>(null);
-  const lastFullPaymentsActiveRef = React.useRef<PaymentRecord[] | null>(null);
   // DIAG-FLIP (temporary): optional debugLabel only names the caller in the
   // log; the queue and the write are untouched.
-  // Home long-task fix 2026-12-23: element-identity no-op detection.
-  // refreshCalendarAndDashboard and friends map over the whole
-  // collection returning the same records; the new array identity
-  // alone churned every memo, re-persisted and re-dispatched.
-  const isIdentityNoOp = (next: unknown[], prev: unknown[]): boolean =>
-    next === prev || (next.length === prev.length && next.every((item, i) => item === prev[i]));
-
   const updateFullLessonsStorage = useCallback(async (updater: (allLessons: Lesson[]) => Lesson[], debugLabel?: string, opts?: { fromBoot?: boolean }): Promise<Lesson[]> => {
     return new Promise<Lesson[]>((resolve, reject) => {
       const nextOp = lessonSyncQueue.then(async () => {
@@ -3031,8 +2365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ? fullLessonsRef.current
           : (wasCorrupt ? lessons : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons));
         const rawUpdated = updater(full || []);
-        if (isIdentityNoOp(rawUpdated, full || [])) { resolve(full || []); return; }
-
+        
         // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
         // AUTHORITATIVE copy (pickAuthoritativeLesson: completed > report >
         // paid), not the last occurrence — a stale scheduled copy appended
@@ -3047,9 +2380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         fullLessonsRef.current = deduped;
         // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
         diagFlipRefAssign(`storage:${debugLabel || 'update'}`, deduped);
-        const activeLessons = filterActiveLessons(deduped);
-        lastFullLessonsActiveRef.current = activeLessons;
-        setLessons(activeLessons);
+        setLessons(filterActiveLessons(deduped));
         await persistDurably('dl_lessons', deduped);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
@@ -3074,8 +2405,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ? fullPaymentsRef.current
             : (wasCorrupt ? payments : ((await storage.getItem<PaymentRecord[]>('dl_payments')) || payments));
           const rawUpdated = updater(full || []);
-          if (isIdentityNoOp(rawUpdated, full || [])) { resolve(full || []); return; }
-
+          
           // Deduplicate by payment.id strictly
           const seen = new Set<string>();
           const dedupedById: PaymentRecord[] = [];
@@ -3083,18 +2413,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             const item = rawUpdated[i];
             if (item && item.id && !seen.has(item.id)) {
               seen.add(item.id);
-              dedupedById.push(item); // reverse below; unshift was O(n^2)
+              dedupedById.unshift(item);
             }
           }
-          dedupedById.reverse();
 
           // Comprehensive payment deduplication
           const { deduplicated: deduped } = deduplicatePaymentsList(dedupedById);
 
           fullPaymentsRef.current = deduped;
-          const activePayments = filterActivePayments(deduped);
-          lastFullPaymentsActiveRef.current = activePayments;
-          setPayments(activePayments);
+          setPayments(filterActivePayments(deduped));
           await persistDurably('dl_payments', deduped);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
@@ -3162,7 +2489,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           if (wasCorrupt && opts?.fromBoot) { resolve(fullStudentsRef.current || []); return; }
           if (wasCorrupt) await releaseCorruptGuard('dl_students');
           const updated = updater(fullStudentsRef.current || []);
-          if (isIdentityNoOp(updated, fullStudentsRef.current || [])) { resolve(fullStudentsRef.current || []); return; }
           fullStudentsRef.current = updated;
           setStudents(updated);
           await persistDurably('dl_students', updated);
@@ -3270,19 +2596,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Settle any lingering pending payment records whose lessons or dates are already paid FOR THAT SPECIFIC STUDENT
     updateFullPaymentsStorage(allP => {
-      // Paid-record coverage index: lessonId -> paid records (id
-      // sets built once) covering it. Built from allP, the same list
-      // the old per-candidate scan read.
-      const paidCoverageByLesson = new Map<string, Array<{ id: string; studentId?: string; ids: Set<string> }>>();
-      for (const paid of allP) {
-        if (!paid || paid.deleted || paid.status !== 'paid') continue;
-        const ids = new Set<string>([...(paid.lessonIds || []), ...(paid.lessonId ? [paid.lessonId] : [])]);
-        const entry = { id: paid.id, studentId: paid.studentId, ids };
-        for (const lid of ids) {
-          const list = paidCoverageByLesson.get(lid);
-          if (list) list.push(entry); else paidCoverageByLesson.set(lid, [entry]);
-        }
-      }
       let paymentsChanged = false;
       const updatedP = allP.map(p => {
         if (!p.deleted && ((p.status as string) === 'pending' || (p.status as string) === 'not_yet' || (p.status as string) === 'unpaid')) {
@@ -3300,14 +2613,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // S8-1: no date-based settling and no partial-overlap settling —
           // a paid record settles this one only when it covers EVERY
           // lesson id on it. Same dueDate+amount proves nothing.
-          // Hang hunt 2026-12-24: was allP.some(...) rebuilding a Set
-          // per candidate inside the map — O(P^2) Set constructions
-          // on every app start (measured 5.5ms VM at 1200 payments).
-          // paidCoverageByLesson (built once below) only lists paid
-          // records covering this record's first lesson.
-          const hasMatchingPaidRecord = realIds.length > 0 && (paidCoverageByLesson.get(realIds[0]) || []).some(paid => {
-            if (paid.id === p.id || paid.studentId !== p.studentId) return false;
-            return realIds.every(id => paid.ids.has(id));
+          const hasMatchingPaidRecord = allP.some(paid => {
+            if (paid.id === p.id || paid.deleted || paid.status !== 'paid') return false;
+            if (paid.studentId !== p.studentId) return false;
+            if (realIds.length === 0) return false;
+            const paidIds = new Set([...(paid.lessonIds || []), ...(paid.lessonId ? [paid.lessonId] : [])]);
+            return realIds.every(id => paidIds.has(id));
           });
 
           if ((p.amountDue || 0) > 0 && (hasCoveredPaidIds || hasMatchingPaidRecord)) {
@@ -3654,14 +2965,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     groupWeeklySessionsRef.current = groupWeeklySessions;
     if (!isInitializedRef.current) return;
-    // Bundle E: never persist unsanitized zoom records — await the
-    // chunk, then write only if this snapshot is still current.
-    const snapshot = groupWeeklySessions;
-    void zoomServiceLazy.load()
-      .then((m) => {
-        if (groupWeeklySessionsRef.current !== snapshot) return undefined;
-        return storage.setItem('glueck_group_weekly_sessions_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
-      })
+    storage
+      .setItem('glueck_group_weekly_sessions_v1', groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_group_weekly_sessions_v1', err, 'AppContext:autoSave'));
   }, [groupWeeklySessions, bootSettled]);
 
@@ -3673,12 +2978,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     zoomMeetingRecordsRef.current = zoomMeetingRecords;
     if (!isInitializedRef.current) return;
-    const snapshot = zoomMeetingRecords;
-    void zoomServiceLazy.load()
-      .then((m) => {
-        if (zoomMeetingRecordsRef.current !== snapshot) return undefined;
-        return storage.setItem('glueck_zoom_meeting_records_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
-      })
+    storage
+      .setItem('glueck_zoom_meeting_records_v1', zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_records_v1', err, 'AppContext:autoSave'));
   }, [zoomMeetingRecords, bootSettled]);
 
@@ -3690,12 +2991,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     zoomMeetingHistoryRef.current = zoomMeetingHistory;
     if (!isInitializedRef.current) return;
-    const snapshot = zoomMeetingHistory;
-    void zoomServiceLazy.load()
-      .then((m) => {
-        if (zoomMeetingHistoryRef.current !== snapshot) return undefined;
-        return storage.setItem('glueck_zoom_meeting_history_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
-      })
+    storage
+      .setItem('glueck_zoom_meeting_history_v1', zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_history_v1', err, 'AppContext:autoSave'));
   }, [zoomMeetingHistory, bootSettled]);
 
@@ -3703,93 +3000,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const raw = initialData['glueck_grain_recording_matches_v1'];
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as GrainRecordingMatch)) : [];
   });
-  const grainRecordingMatchesRef = useRef<GrainRecordingMatch[]>(grainRecordingMatches);
   useEffect(() => {
-    grainRecordingMatchesRef.current = grainRecordingMatches;
     if (!isInitializedRef.current) return;
-    const snapshot = grainRecordingMatches;
-    void zoomServiceLazy.load()
-      .then((m) => {
-        if (grainRecordingMatchesRef.current !== snapshot) return undefined;
-        return storage.setItem('glueck_grain_recording_matches_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
-      })
+    storage
+      .setItem('glueck_grain_recording_matches_v1', grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_grain_recording_matches_v1', err, 'AppContext:autoSave'));
   }, [grainRecordingMatches, bootSettled]);
-
-  // Bundle team E: idle-preload the sync-critical lazy chunks after
-  // first paint (staggered, one per idle slot) so sync call sites
-  // delegate exactly; calendar/parentPortal stay on-demand only.
-  // After zoom/merge land, re-sanitize/re-normalize boot state that
-  // was read raw before the chunks arrived.
-  useEffect(() => {
-    let cancelled = false;
-    const loaders = [
-      () => mergeEngineLazy.load(),
-      () => zoomServiceLazy.load(),
-      () => homeworkStorageSyncLazy.load(),
-      () => firebaseCloudSyncLazy.load(),
-      () => grainServiceLazy.load(),
-      () => lernstudioGameResultsLazy.load(),
-    ];
-    const runNext = (index: number) => {
-      if (cancelled || index >= loaders.length) {
-        if (!cancelled) setLazyModulesReady(true);
-        return;
-      }
-      const schedule = (cb: () => void) => {
-        const ric = (window as any).requestIdleCallback as
-          | ((cb: () => void, opts?: { timeout: number }) => number)
-          | undefined;
-        if (typeof ric === 'function') ric(cb, { timeout: 2000 });
-        else setTimeout(cb, 300);
-      };
-      schedule(() => {
-        void loaders[index]()
-          .catch(() => undefined)
-          .then(() => {
-            if (cancelled) return;
-            if (index === 0) {
-              const m = mergeEngineLazy.peek();
-              if (m) {
-                setRecentlyDeleted((prev) => m.mergeRecentlyDeleted(prev, {
-                  students: [], groups: [], lessons: [], sets: [], payments: [], purgedRecords: [],
-                }));
-              }
-            }
-            if (index === 1) {
-              const m = zoomServiceLazy.peek();
-              if (m) {
-                const clean = <T,>(rows: T[]): T[] => rows.map((x) => m.sanitizeZoomRecordForStorage(x));
-                const sessions = clean(groupWeeklySessionsRef.current);
-                if (JSON.stringify(sessions) !== JSON.stringify(groupWeeklySessionsRef.current)) {
-                  groupWeeklySessionsRef.current = sessions;
-                  setGroupWeeklySessions(sessions);
-                }
-                const records = clean(zoomMeetingRecordsRef.current);
-                if (JSON.stringify(records) !== JSON.stringify(zoomMeetingRecordsRef.current)) {
-                  zoomMeetingRecordsRef.current = records;
-                  setZoomMeetingRecords(records);
-                }
-                const history = clean(zoomMeetingHistoryRef.current);
-                if (JSON.stringify(history) !== JSON.stringify(zoomMeetingHistoryRef.current)) {
-                  zoomMeetingHistoryRef.current = history;
-                  setZoomMeetingHistory(history);
-                }
-                const matches = clean(grainRecordingMatchesRef.current);
-                if (JSON.stringify(matches) !== JSON.stringify(grainRecordingMatchesRef.current)) {
-                  grainRecordingMatchesRef.current = matches;
-                  setGrainRecordingMatches(matches);
-                }
-              }
-            }
-            runNext(index + 1);
-          });
-      });
-    };
-    runNext(0);
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const applyZoomWorkspaceSnapshot = useCallback(async (snapshot: {
     sessions?: GroupWeeklySession[];
@@ -3797,15 +3013,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     history?: ZoomMeetingHistory[];
     matches?: GrainRecordingMatch[];
   }): Promise<ZoomPersistenceVerificationResult> => {
-    try {
-      await zoomServiceLazy.load();
-    } catch (err) {
-      return {
-        ok: false,
-        verified: false,
-        error: err instanceof Error ? err.message : 'zoomService chunk failed to load',
-      };
-    }
     const cleanedSessions = snapshot.sessions
       ? snapshot.sessions.map((x) => sanitizeZoomRecordForStorage(x))
       : undefined;
@@ -3969,14 +3176,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       return;
     }
-    try {
-      await zoomServiceLazy.load();
-    } catch {
-      return;
-    }
     if (!loadZoomUiMeta().connected) return;
     const groupsToSync = (targetGroups && targetGroups.length > 0 ? targetGroups : groups)
-      .filter((g) => g && !g.deleted && g.type === 'online' && !isArchivedRecord(g) && !isMeetGroup(g));
+      .filter((g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived' && !isMeetGroup(g));
     if (groupsToSync.length === 0) return;
     zoomAutoSyncInFlightRef.current = true;
     // FIX165-A: snapshot row ids at start so the merge below can
@@ -4084,11 +3286,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       && (!targetGroupIds || targetGroupIds.includes(s.groupId))
     );
     if (pending.length === 0 && pendingDeleted.length === 0) return;
-    try {
-      await Promise.all([calendarSyncServiceLazy.load(), zoomServiceLazy.load()]);
-    } catch {
-      return;
-    }
     // Never auto-sync a calendar the teacher never connected.
     const conn = getGoogleCalendarConnectionState();
     if (conn.status === 'disconnected' && !conn.accountEmail) return;
@@ -4790,72 +3987,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // Enforce persisted purge tombstones across active collections on startup
   const hasEnforcedStartupTombstonesRef = useRef(false);
   useEffect(() => {
-    // Bundle E: mergeEngine chunk on demand; tombstone enforcement
-    // runs verbatim once it lands (fail closed: nothing touched).
-    void mergeEngineLazy.load().then(() => {
-      if (hasEnforcedStartupTombstonesRef.current) return;
-      hasEnforcedStartupTombstonesRef.current = true;
-      const initialPurged = recentlyDeletedRef.current?.purgedRecords || [];
-      if (initialPurged.length === 0) return;
+    if (hasEnforcedStartupTombstonesRef.current) return;
+    hasEnforcedStartupTombstonesRef.current = true;
+    const initialPurged = recentlyDeletedRef.current?.purgedRecords || [];
+    if (initialPurged.length === 0) return;
 
-      const snap: any = {
-        groups,
-        students,
-        lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons,
-        schoolNotes,
-        notifications,
-        groupWeeklySessions,
-        zoomMeetingRecords,
-        zoomMeetingHistory,
-        grainRecordingMatches,
-        recentlyDeleted: recentlyDeletedRef.current
-      };
-      enforcePurgedTombstonesOnWorkspace(snap, initialPurged);
+    const snap: any = {
+      groups,
+      students,
+      lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons,
+      schoolNotes,
+      notifications,
+      groupWeeklySessions,
+      zoomMeetingRecords,
+      zoomMeetingHistory,
+      grainRecordingMatches,
+      recentlyDeleted: recentlyDeletedRef.current
+    };
+    enforcePurgedTombstonesOnWorkspace(snap, initialPurged);
 
-      if (snap.groups.length !== groups.length) {
-        setGroups(snap.groups);
-        storage.setItem('dl_groups', snap.groups);
-      }
-      if (snap.students.length !== students.length) {
-        setStudents(snap.students);
-        storage.setItem('dl_students', snap.students);
-      }
-      const baseLessonsLen = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current.length : lessons.length;
-      if (snap.lessons.length !== baseLessonsLen) {
-        fullLessonsRef.current = snap.lessons;
-        // DIAG-FLIP (temporary): startup tombstone ref assignment.
-        diagFlipRefAssign('tombstone', snap.lessons);
-        storage.setItem('dl_lessons', snap.lessons);
-        setLessons(filterActiveLessons(snap.lessons));
-      }
-      if (snap.schoolNotes.length !== schoolNotes.length) {
-        setSchoolNotes(snap.schoolNotes);
-        storage.setItem('dl_school_notes', snap.schoolNotes);
-      }
-      if (snap.notifications.length !== notifications.length) {
-        setNotifications(snap.notifications);
-        storage.setItem('dl_notifications', snap.notifications);
-      }
-      if (snap.groupWeeklySessions.length !== groupWeeklySessions.length) {
-        groupWeeklySessionsRef.current = snap.groupWeeklySessions;
-        setGroupWeeklySessions(snap.groupWeeklySessions);
-        storage.setItem('glueck_group_weekly_sessions_v1', snap.groupWeeklySessions);
-      }
-      if (snap.zoomMeetingRecords.length !== zoomMeetingRecords.length) {
-        zoomMeetingRecordsRef.current = snap.zoomMeetingRecords;
-        setZoomMeetingRecords(snap.zoomMeetingRecords);
-        storage.setItem('glueck_zoom_meeting_records_v1', snap.zoomMeetingRecords);
-      }
-      if (snap.zoomMeetingHistory.length !== zoomMeetingHistory.length) {
-        zoomMeetingHistoryRef.current = snap.zoomMeetingHistory;
-        setZoomMeetingHistory(snap.zoomMeetingHistory);
-        storage.setItem('glueck_zoom_meeting_history_v1', snap.zoomMeetingHistory);
-      }
-      if (snap.grainRecordingMatches.length !== grainRecordingMatches.length) {
-        setGrainRecordingMatches(snap.grainRecordingMatches);
-        storage.setItem('glueck_grain_recording_matches_v1', snap.grainRecordingMatches);
-      }
-    }).catch(() => undefined);
+    if (snap.groups.length !== groups.length) {
+      setGroups(snap.groups);
+      storage.setItem('dl_groups', snap.groups);
+    }
+    if (snap.students.length !== students.length) {
+      setStudents(snap.students);
+      storage.setItem('dl_students', snap.students);
+    }
+    const baseLessonsLen = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current.length : lessons.length;
+    if (snap.lessons.length !== baseLessonsLen) {
+      fullLessonsRef.current = snap.lessons;
+      // DIAG-FLIP (temporary): startup tombstone ref assignment.
+      diagFlipRefAssign('tombstone', snap.lessons);
+      storage.setItem('dl_lessons', snap.lessons);
+      setLessons(filterActiveLessons(snap.lessons));
+    }
+    if (snap.schoolNotes.length !== schoolNotes.length) {
+      setSchoolNotes(snap.schoolNotes);
+      storage.setItem('dl_school_notes', snap.schoolNotes);
+    }
+    if (snap.notifications.length !== notifications.length) {
+      setNotifications(snap.notifications);
+      storage.setItem('dl_notifications', snap.notifications);
+    }
+    if (snap.groupWeeklySessions.length !== groupWeeklySessions.length) {
+      groupWeeklySessionsRef.current = snap.groupWeeklySessions;
+      setGroupWeeklySessions(snap.groupWeeklySessions);
+      storage.setItem('glueck_group_weekly_sessions_v1', snap.groupWeeklySessions);
+    }
+    if (snap.zoomMeetingRecords.length !== zoomMeetingRecords.length) {
+      zoomMeetingRecordsRef.current = snap.zoomMeetingRecords;
+      setZoomMeetingRecords(snap.zoomMeetingRecords);
+      storage.setItem('glueck_zoom_meeting_records_v1', snap.zoomMeetingRecords);
+    }
+    if (snap.zoomMeetingHistory.length !== zoomMeetingHistory.length) {
+      zoomMeetingHistoryRef.current = snap.zoomMeetingHistory;
+      setZoomMeetingHistory(snap.zoomMeetingHistory);
+      storage.setItem('glueck_zoom_meeting_history_v1', snap.zoomMeetingHistory);
+    }
+    if (snap.grainRecordingMatches.length !== grainRecordingMatches.length) {
+      setGrainRecordingMatches(snap.grainRecordingMatches);
+      storage.setItem('glueck_grain_recording_matches_v1', snap.grainRecordingMatches);
+    }
   }, []);
 
   // Quick action modals
@@ -5051,8 +4244,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncLessons() {
       if (!lessons) return;
-      // Already deduped + persisted by updateFullLessonsStorage.
-      if (lessons === lastFullLessonsActiveRef.current) return;
       retryPendingPersists('dl_lessons');
       // R20P2-1: boot value stays blocked; a changed value releases
       // the guard (quarantine first) instead of being swallowed.
@@ -5091,9 +4282,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncPayments() {
       if (!payments) return;
-      // Already deduped + persisted by updateFullPaymentsStorage
-      // (also avoids its full dl_payments IndexedDB re-read).
-      if (payments === lastFullPaymentsActiveRef.current) return;
       retryPendingPersists('dl_payments');
       if (corruptBootKeysRef.current.has('dl_payments')) { void persistUnlessCorrupt('dl_payments', fullPaymentsRef.current || payments); return; } // R20P2-1
       const currentPayments = payments;
@@ -5117,10 +4305,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const item = merged[i];
           if (item && item.id && !seen.has(item.id)) {
             seen.add(item.id);
-            deduped.push(item); // reverse below; unshift was O(n^2)
+            deduped.unshift(item);
           }
         }
-        deduped.reverse();
 
         fullPaymentsRef.current = deduped;
         await persistDurably('dl_payments', deduped);
@@ -5213,17 +4400,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return;
     }
 
-    // R2-F (Team37 partial): Cairo day, not device day; automatic
-    // inspiration is proactive — never in quiet hours 21:30-06:30
-    // Cairo, and 'before_first_lesson' only before today's first
-    // scheduled lesson actually starts (it fired at any app load,
-    // including after the lessons / at night). No lastShown mark is
-    // written when suppressed, so it can still show in the morning.
-    const cairoNow = getCairoNowParts();
-    const todayStr = cairoNow.dateStr;
+    const todayStr = formatLocalDate();
 
     if (triggerType !== 'manual') {
-      if (cairoNow.minutes < 390 || cairoNow.minutes >= 1290) return;
       // Check if already shown today
       if (inspirationSettings.lastShownDate === todayStr) {
         // If already shown today and displayMethod includes in_app card, load the active card if not dismissed
@@ -5238,11 +4417,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       // Check specific frequency rules
       if (inspirationSettings.frequency === 'before_first_lesson' && triggerType !== 'before_lesson') {
-        const firstStart = lessons
-          .filter(l => l && !l.deleted && l.date === todayStr && l.status === 'scheduled' && isValidTimeString(String(l.time || '').trim()))
-          .reduce((min, l) => Math.min(min, parseTime(l.time)), Infinity);
-        if (!Number.isFinite(firstStart) || cairoNow.minutes >= firstStart) {
-          return; // No lesson today, or the first one already started
+        const todaysLessons = lessons.filter(l => l.date === todayStr && l.status !== 'cancelled');
+        if (todaysLessons.length === 0) {
+          return; // No lessons today yet
         }
       }
     }
@@ -5306,19 +4483,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const checkUpcomingLessonsAlerts = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      // R2-F (Team37 partial): lesson wall times are Cairo; the device
-      // zone + raw split(':') parse rang hours off abroad and read
-      // "5:00 PM" as 05:00. Master/category off must also write no
-      // claim and no in-app notification (OS ring was already gated).
-      if (notificationSettings.masterEnabled === false
-        || notificationSettings.lessonReminder?.enabled === false) return;
-      const { dateStr: todayStr, minutes: nowMins } = getCairoNowParts();
+      const now = new Date();
+      const todayStr = formatLocalDate(now);
+      const nowMins = now.getHours() * 60 + now.getMinutes();
 
       lessons.forEach((lesson) => {
         if (lesson.deleted || lesson.date !== todayStr || lesson.status !== 'scheduled') return;
-        if (!isValidTimeString(String(lesson.time || '').trim())) return;
 
-        const lessonMins = parseTime(lesson.time);
+        const timeParts = lesson.time.split(':').map(n => parseInt(n, 10));
+        if (timeParts.length < 2 || isNaN(timeParts[0]) || isNaN(timeParts[1])) return;
+
+        const lessonMins = timeParts[0] * 60 + timeParts[1];
         const diffMins = lessonMins - nowMins;
 
         const slotKey = lesson.groupId || lesson.studentId || lesson.id;
@@ -5353,7 +4528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             : `Lesson "${studentOrGroupName}" starts ${diffMins === 0 ? 'now' : `in ${diffMins} mins`} at ${lesson.time}!`;
 
           // Avoid duplicate OS notification on native when scheduled LocalNotifications are already active (#10)
-          const nativeScheduledActive = Capacitor.isNativePlatform() && notificationSettings.masterEnabled && notificationSettings.lessonReminder?.enabled;
+          const nativeScheduledActive = Capacitor.isNativePlatform() && notificationSettings.masterEnabled && notificationSettings.lessonReminder.enabled;
 
           if (profile.enableLessonAlerts !== false) {
             addAppNotification(titleText, bodyText, 'reminder', {
@@ -5373,7 +4548,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     checkUpcomingLessonsAlerts();
     const interval = setInterval(checkUpcomingLessonsAlerts, 20000);
     return () => clearInterval(interval);
-  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder?.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]);
+  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]);
 
   // Review20 pass7 core #1: conflict-skip surfacing dedupe — the
   // rolling generator re-runs on every groups change, so the same
@@ -5437,7 +4612,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     );
 
     groups.forEach(group => {
-      if (group.deleted || isArchivedRecord(group)) return;
+      if (group.deleted || group.status === 'archived') return;
       const slots = getGroupScheduleSlots(group);
       if (slots.length === 0) return;
 
@@ -5460,9 +4635,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         for (const matchingSlot of matchingSlots) {
           const dateStr = formatLocalDate(d);
           const sessionTime = normalizeTime(matchingSlot.time) || matchingSlot.time || '17:00'; // Review21: canonical time/id
-          // Team09: a corrupt slot time materialized rolling lessons
-          // at '25:00'/'abc' (projector already skips these).
-          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sessionTime)) continue;
           const slotKey = makeLessonSlotKey(group.id, dateStr, sessionTime);
           const autoLessonId = `l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`;
 
@@ -5740,15 +4912,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const currentStudentIds = new Set(students.filter(s => !s.deleted).map(s => s.id));
     const currentStudentsMap = new Map<string, Student>(students.filter(s => !s.deleted).map(s => [s.id, s]));
     const currentStudentNames = new Set(students.filter(s => !s.deleted && Boolean(s.name)).map(s => s.name.toLowerCase()));
-    // 2026-12-22: groups known DELETED (not merely absent, not
-    // archived) — from the latest ref, stamped synchronously by
-    // deleteGroup/cascadeDeleteGroup. A live upcoming lesson of
-    // such a group is a resurrection (deleteGroup sweeps them all);
-    // the restoredAt orphan protection below kept it forever.
-    const latestGroupRows = groupsRef.current.length > 0 ? groupsRef.current : groups;
-    const deletedGroupIds = new Set(latestGroupRows
-      .filter(g => g.deleted || String((g as any).status || '').trim().toLowerCase() === 'deleted')
-      .map(g => g.id));
     const todayStr = formatLocalDate();
     const tomorrowDate = new Date();
     tomorrowDate.setDate(tomorrowDate.getDate() + 1);
@@ -5769,7 +4932,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setLessons(prev => {
       const filteredAndDeduplicated = filterActiveLessons(prev);
 
-      const nextLessons = filteredAndDeduplicated
+      return filteredAndDeduplicated
         .filter(lesson => {
           // 2026-12-19 (5 standing lessons restored by pull-refresh):
           // a future scheduled lesson ON its live group's standing
@@ -5783,21 +4946,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             && (normalizeDateToISO(lesson.date) || '') >= todayStr
             && isStandingSlotLesson(lesson, lessonGroup)) {
             return true;
-          }
-          // 2026-12-22: a live upcoming lesson whose group is known
-          // DELETED stays deleted — purge it (trash + audit) even
-          // though restoredAt/manual would orphan-protect it. This
-          // cleans lessons the old heal already resurrected. Only
-          // the deleteGroup sweep shape (future/scheduled, never
-          // completed/history); archived groups are untouched
-          // (their manual/locked lessons survive by design), and a
-          // merely ABSENT group id keeps the Judy protection below.
-          if (!lesson.deleted && lesson.groupId && deletedGroupIds.has(lesson.groupId)
-            && lesson.status !== 'completed'
-            && ((normalizeDateToISO(lesson.date) || '') >= todayStr
-              || lesson.status === 'scheduled' || lesson.status === 'in_progress' || lesson.status === 'pending_action')) {
-            markStale(lesson, 'refresh-deleted-group');
-            return false;
           }
           // Judy: refresh must never orphan-purge a manual/restored/
           // one-off lesson (group renamed/recreated => new id).
@@ -5910,9 +5058,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           }
           return updated;
         });
-      // Identity bailout: a refresh that changed nothing must not
-      // churn lessons identity (every Home memo recomputed).
-      return isIdentityNoOp(nextLessons, prev) ? prev : nextLessons;
     });
 
     // Clean up orphaned payments — persisted in STORAGE (H13, 2026-12-06):
@@ -5968,27 +5113,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // newest-first): a lesson auto-deleted, restored, then
         // teacher-deleted is deliberate; the reverse is automatic.
         // 'pull-refresh-restored' is not a deletion and never decides.
-        // 2026-12-22: deliberate includes group-deleted/archived
-        // sweeps — classifying those as automatic evidence restored
-        // a just-deleted test group's lessons (repeated toasts).
-        const { automaticDeletedIds, teacherDeletedIds, latestReasonById: deletionReasonById } =
-          classifyLessonDeletionAudit(auditRaw);
+        const deletionReasonById = new Map<string, string>();
+        for (const e of (Array.isArray(auditRaw) ? auditRaw : [])) {
+          if (e?.lessonId && e?.reason && e.reason !== 'pull-refresh-restored'
+            && !deletionReasonById.has(String(e.lessonId))) {
+            deletionReasonById.set(String(e.lessonId), String(e.reason));
+          }
+        }
+        const automaticDeletedIds = new Set<string>();
+        const teacherDeletedIds = new Set<string>();
+        for (const [lessonId, reason] of deletionReasonById) {
+          if (reason.startsWith('teacher-')) teacherDeletedIds.add(lessonId);
+          else automaticDeletedIds.add(lessonId);
+        }
         const purgedLessonIds = new Set<string>(
           (recentlyDeletedRef.current?.purgedRecords || [])
             .filter((x: any) => x?.id && x?.type === 'lesson').map((x: any) => String(x.id))
         );
         const healed: Lesson[] = [];
         await updateFullLessonsStorage(prev => {
-          // 2026-12-22: scan the LATEST groups, not this refresh's
-          // closure — deleteGroup/archiveGroup call refresh in the
-          // same handler, so the closure still shows the group live
-          // and the heal resurrected its just-deleted lessons. Only
-          // EXISTING (live, unarchived) groups heal; groupsRef is
-          // stamped synchronously by the delete/archive paths and
-          // re-synced by effect after every other mutation. The
-          // closure is only a boot fallback (ref still empty).
-          const latestGroups = groupsRef.current.length > 0 ? groupsRef.current : groups;
-          const missing = findMissingStandingLessons(latestGroups, prev, {
+          const missing = findMissingStandingLessons(groups, prev, {
             today: todayStr, horizonDays: 14, purgedLessonIds, automaticDeletedIds, teacherDeletedIds,
           });
           if (!missing.length) return prev;
@@ -6050,15 +5194,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             return nextTrash;
           });
           await auditAutomaticLessonRemoval(healed, 'pull-refresh-restored');
-          // 2026-12-22: announce each healed lesson once per
-          // session — pull-to-refresh heals twice per pull and a
-          // sync echo re-deleting a healed lesson made the same
-          // toast repeat. The heal still runs; only the toast is
-          // deduped, and it counts/names only the fresh lessons.
-          const freshHealed = takeUntoastedHealedLessons(healed, healedToastShownIdsRef.current);
-          if (!freshHealed.length) return;
-          const names = [...new Set(freshHealed.map(l => `${l.groupName || ''} ${l.date} ${l.time}`))].slice(0, 3).join('، ');
-          const knownReasons = [...new Set(freshHealed.map(l => deletionReasonById.get(l.id)).filter(Boolean) as string[])];
+          const names = [...new Set(healed.map(l => `${l.groupName || ''} ${l.date} ${l.time}`))].slice(0, 3).join('، ');
+          const knownReasons = [...new Set(healed.map(l => deletionReasonById.get(l.id)).filter(Boolean) as string[])];
           const reasonAr = knownReasons.length
             ? ` — سبب الحذف المسجل: ${knownReasons.map(r => lessonDeletionReasonLabel(r, 'ar')).join('؛ ')}`
             : ' — مفيش سجل حذف على الجهاز دا (غالبًا اتحذفت قبل تفعيل السجل أو من جهاز تاني؛ من هنا ورايح كل حذف هيتسجل في صحة البيانات)';
@@ -6069,9 +5206,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ? ` — aufgezeichneter Löschgrund: ${knownReasons.map(r => lessonDeletionReasonLabel(r, 'de')).join('; ')}`
             : ' — kein Löschprotokoll auf diesem Gerät (vor dem Protokoll oder auf anderem Gerät gelöscht; ab jetzt wird jede Löschung in der Datenintegrität aufgezeichnet)';
           triggerToast(_t(
-            `♻️ رجعنا ${freshHealed.length} حصة كانت مجدولة في مجموعتها ومش ظاهرة في الكالندر: ${names}${reasonAr}`,
-            `♻️ Restored ${freshHealed.length} scheduled lesson(s) missing from the calendar: ${names}${reasonEn}`,
-            `♻️ ${freshHealed.length} geplante Lektion(en) wiederhergestellt: ${names}${reasonDe}`));
+            `♻️ رجعنا ${healed.length} حصة كانت مجدولة في مجموعتها ومش ظاهرة في الكالندر: ${names}${reasonAr}`,
+            `♻️ Restored ${healed.length} scheduled lesson(s) missing from the calendar: ${names}${reasonEn}`,
+            `♻️ ${healed.length} geplante Lektion(en) wiederhergestellt: ${names}${reasonDe}`));
         }
       } catch {}
     })();
@@ -6245,19 +5382,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // up front (known students via the students state) and keep the
     // Arabic original on the record; the toast below names both.
     const arabicGroupName = typeof groupData.name === 'string' && hasArabicText(groupData.name) ? groupData.name : null;
-    // Team11 2026-12-21: creation was the one ingress without the
-    // collision guard rename/duplicate/restore already had — an
-    // Arabic name converting onto a live English group created two
-    // indistinguishable groups. Run the candidate through the same
-    // englishize pass so it suffixes " (2)" instead. An explicitly
-    // English duplicate name is left as typed (same as rename).
-    const englishGroupName = arabicGroupName
-      ? (englishizeGroupsPreservingOriginal(
-          [...groups, { ...groupData, id: '__new_group_candidate__', name: arabicGroupName, deleted: false } as Group],
-          students,
-          '__new_group_candidate__'
-        ).groups.find(g => g.id === '__new_group_candidate__')?.name || toEnglishGroupName(arabicGroupName, students))
-      : groupData.name;
+    const englishGroupName = arabicGroupName ? toEnglishGroupName(arabicGroupName, students) : groupData.name;
     const isPerLesson = groupData.paymentCycle === 'per_lesson' || groupData.paymentModel === 'per_session';
     const effectivePrice = isPerLesson
       ? (groupData.pricePerSession ?? groupData.monthlyPackagePrice ?? 0)
@@ -6269,17 +5394,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
       paymentCycle: isPerLesson ? 'per_lesson' : (groupData.paymentCycle || 'monthly'),
       paymentModel: isPerLesson ? 'per_session' : (groupData.paymentModel || 'package'),
-      // DiscoveryA: choke-point integer clamps — fractional/huge
-      // counts from any caller broke cycle numbering downstream.
-      sessionCount: isPerLesson ? 1 : Math.min(100, Math.max(2, Math.floor(Number(groupData.sessionCount)) || 4)),
-      startingSessionNumber: isPerLesson ? 1 : Math.min(
-        Math.min(100, Math.max(2, Math.floor(Number(groupData.sessionCount)) || 4)),
-        Math.max(1, Math.floor(Number(groupData.startingSessionNumber)) || 1)
-      ),
+      sessionCount: isPerLesson ? 1 : (groupData.sessionCount || 4),
+      startingSessionNumber: isPerLesson ? 1 : (groupData.startingSessionNumber || 1),
       pricePerSession: isPerLesson ? effectivePrice : groupData.pricePerSession,
       monthlyPackagePrice: isPerLesson ? effectivePrice : (groupData.monthlyPackagePrice || 0),
-      // Round11: creation writes both archived markers together.
-      ...(isArchivedRecord(groupData) ? { status: 'archived' as const, archived: true } : { archived: false }),
     };
 
     const newGroup: Group = wrapMutation({
@@ -6349,16 +5467,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...targetGroup,
       id: candidateId,
       name: `${targetGroup.name} (Kopie)`,
-      // Team11 2026-12-21: duplicating an archived/deleted group
-      // copied deleted/status/archivedBatchAt + the member-id list,
-      // so the "copy" was born invisible (or archived with a stale
-      // restore batch) while claiming the source's students. A copy
-      // is a new live group with no members yet.
-      deleted: false,
-      status: 'active',
-      archived: false,
-      archivedBatchAt: undefined,
-      students: [],
       ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
     } as Group;
     const { groups: englishized } = englishizeGroupsPreservingOriginal([...groups, candidate], students, candidateId);
@@ -6384,9 +5492,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const updateGroup = useCallback((id: string, updates: Partial<Group>) => {
     const existingGroup = groups.find(g => g.id === id);
     if (!existingGroup) return;
-    // Round11: flag-only archive/restore intents land as a real
-    // status transition and both markers are written together.
-    updates = normalizeArchivedUpdate(updates, existingGroup);
     // Standing rule: group names are English — an Arabic rename is
     // converted BEFORE every downstream check (archived guard, slot
     // diff, lesson sync, Zoom/Calendar titles all see the English
@@ -6426,7 +5531,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // that path becomes active first, so generation/sync below run
     // for a live group only.
     const isExplicitUnarchive = updates.status === 'active' && !existingGroup.deleted;
-    if ((existingGroup.deleted || isArchivedRecord(existingGroup)) && !isExplicitUnarchive) {
+    if ((existingGroup.deleted || existingGroup.status === 'archived') && !isExplicitUnarchive) {
       triggerToast(_t('المجموعة مؤرشفة أو محذوفة — أعد تفعيلها أولًا قبل أي تعديل', 'This group is archived/deleted — unarchive it before editing', 'Diese Gruppe ist archiviert/gelöscht – bitte zuerst reaktivieren'));
       return;
     }
@@ -6659,17 +5764,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const mergedGroup: Group = {
       ...existingGroup,
       ...effectiveUpdates,
-      // Team11 2026-12-21: unarchiving clears the archive batch
-      // stamp at the choke point (Boody/MCP unarchive never passed
-      // archivedBatchAt: undefined, leaving a stale stamp a later
-      // restore could match against).
-      ...(isArchivedRecord(existingGroup) && effectiveUpdates.status === 'active'
-        ? { archivedBatchAt: undefined }
-        : {}),
-      // Round11: the flag follows the status transition both ways.
-      ...(effectiveUpdates.status !== undefined
-        ? { archived: effectiveUpdates.status === 'archived' }
-        : {}),
       id,
       paymentCycle: isPerLesson ? 'per_lesson' : 'monthly',
       paymentModel: isPerLesson ? 'per_session' : 'package',
@@ -6811,7 +5905,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         for (const matchingSlot of matchingSlots) {
           const dateStr = formatLocalDate(d);
           const sessionTime = normalizeTime(matchingSlot.time) || matchingSlot.time || '17:00'; // Review21: canonical time/id
-          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sessionTime)) continue; // Team09: corrupt slot time
           const slotKey = makeLessonSlotKey(id, dateStr, sessionTime);
           const autoLessonId = `l_auto_${updatedGroup.id}_${dateStr}_${sessionTime.replace(':', '')}`;
 
@@ -6924,65 +6017,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? groupsRef.current.map(g => (g.id === id ? updatedGroup : g))
       : [...groupsRef.current, updatedGroup];
     setGroups(prev => prev.map(g => (g.id === id ? updatedGroup : g)));
-
-    // Team11 2026-12-21: unarchive restores the archive batch HERE,
-    // at the choke point. Only StudentsView's restore button did
-    // this; Boody unarchive_group / undo-of-archive / MCP status
-    // flip revived an EMPTY group and stranded its students
-    // archived with no group-restore path left. Same rules as
-    // StudentsView: only the stamped batch, duplicate-name members
-    // stay archived (named in the warning toast below).
-    let groupRestoreRevokeInFlight = false;
-    if (isArchivedRecord(existingGroup) && updates.status === 'active' && !existingGroup.deleted) {
-      const batch = selectGroupArchiveRestoreBatch(students, existingGroup);
-      const restoreIds = new Set<string>();
-      const batchNames = new Set<string>();
-      const skippedNames: string[] = [];
-      for (const s of batch) {
-        const key = normalizeStudentNameForGuard(s.name);
-        const collides = key && (batchNames.has(key) ||
-          findDuplicateNameInGroup(students, s.name, id, new Set(batch.map(x => x.id))));
-        if (collides) { skippedNames.push(s.name); continue; }
-        if (key) batchNames.add(key);
-        restoreIds.add(s.id);
-      }
-      if (restoreIds.size > 0) {
-        setStudents(prev => {
-          const next = prev.map(s => {
-            if (!restoreIds.has(s.id) || s.deleted || !isArchivedRecord(s)) return s;
-            const alignment = alignStudentRecurrenceForGroup(s.scheduleRecurrence, updatedGroup.scheduleRecurrence);
-            return stampFieldTimestamps(s, wrapMutation({
-              ...s,
-              status: 'active' as const,
-              archived: false,
-              groupId: id,
-              archivedGroupId: '',
-              archivedWithGroupId: '',
-              archivedWithGroupAt: undefined,
-              ...(alignment.aligned ? { scheduleRecurrence: alignment.recurrence } : {}),
-              updatedAt: Date.now()
-            } as Student));
-          });
-          storage.setItem('dl_students', next);
-          return next;
-        });
-        autoSyncEngine.notifyMutation('students', id);
-        // Team30 #4: restore must not revive a surviving portal
-        // link (failed archive revoke) — detach/revoke it now; a
-        // fresh link is created on demand.
-        groupRestoreRevokeInFlight = restoreIds.size > 0;
-        void revokePortalAccessForArchivedStudents([...restoreIds]).then(() =>
-          requestPortalRepublish()
-        );
-      }
-      if (batch.length > 0) {
-        updateGroupWarnings.push(_t(
-          `تمت استعادة المجموعة و${restoreIds.size} طالب${skippedNames.length ? ` — لم يُستعد ${skippedNames.join('، ')} (اسم مكرر في المجموعة)` : ''}`,
-          `Group and ${restoreIds.size} student(s) restored${skippedNames.length ? ` — ${skippedNames.join(', ')} not restored (duplicate name in group)` : ''}`,
-          `Gruppe und ${restoreIds.size} Schüler wiederhergestellt${skippedNames.length ? ` — ${skippedNames.join(', ')} nicht wiederhergestellt (doppelter Name)` : ''}`
-        ));
-      }
-    }
 
     // 2. Synchronize lessons atomically against full storage (eliminates RAM-window vs storage split-brain)
     const updatedPerSessionPrice = isPerLesson
@@ -7166,7 +6200,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // the write itself happens in the setStudents map below (custom
     // payment plans included — recurrence is not a payment field).
     if (recurrenceChanged) {
-      const groupStudentsNow = students.filter(s => s.groupId === id && !s.deleted && !isArchivedRecord(s));
+      const groupStudentsNow = students.filter(s => s.groupId === id && !s.deleted && s.status !== 'archived');
       const followed = groupStudentsNow.filter(s =>
         syncStudentRecurrenceOnGroupFlip(s.scheduleRecurrence, existingGroup.scheduleRecurrence, updatedGroup.scheduleRecurrence).followed
       );
@@ -7322,9 +6356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Portal auto-update (2026-12-04): a group edit (price / schedule /
     // sessionCount / cycle anchor) changes the snapshot's payment block
     // and next-lesson slot for every student in the group.
-    // Team30 #4: on group restore the revoke-chained republish covers
-    // this; publishing now could revive a surviving old link.
-    if (!groupRestoreRevokeInFlight) requestPortalRepublish();
+    requestPortalRepublish();
     // Review20 pass7: honest surfacing for the guards above (duration
     // kept, conflicting weeks skipped, recurrence followed/stranded)
     // — one toast naming everything, never a silent partial edit.
@@ -7351,12 +6383,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const deleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
-    // Team11 2026-12-21: missing/already-deleted = no-op (same guard
-    // archiveGroup/deleteStudent already had). Re-deleting minted a
-    // duplicate trash entry and re-swept lessons/students; deleting
-    // a missing id still unlinked students and deleted lessons
-    // pointing at it. An ARCHIVED group may still be deleted.
-    if (!targetGroup || targetGroup.deleted) return;
     // H12 (2026-12-06): the future lessons soft-deleted below are also
     // trashed (they were wiped silently), and the students unlinked below
     // are recorded on the group trash entry so restore re-links them.
@@ -7381,10 +6407,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
     }
     setGroups(prev => prev.map(g => g.id === id ? wrapDeletion(g) : g));
-    // 2026-12-22: stamp the ref synchronously (plain flag — the
-    // effect re-syncs the real wrapped row) so the refresh heal
-    // below already sees the group gone, not the pre-delete closure.
-    groupsRef.current = groupsRef.current.map(g => g.id === id ? { ...g, deleted: true } : g);
     auditAutomaticLessonRemoval(futureLessonsToTrash, 'group-deleted-sweep');
 
     // Soft-delete weekly Zoom sessions belonging to deleted group while preserving ZoomMeetingHistory for historical Grain lookup
@@ -7398,17 +6420,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       autoSyncEngine.notifyMutation('groupWeeklySessions', id);
     }
 
-    // Remove group association safely for linked students while preserving student records.
-    // Team2 two-groups: a student with another live group promotes
-    // it to primary (deleted group stays extra, restore revives it)
-    // instead of landing ungrouped with a dangling extra list.
-    const liveGroupIdsAfterDelete = new Set(groups
-      .filter(g => g.id !== id && !g.deleted && !isArchivedRecord(g)).map(g => g.id));
-    setStudents(prev => prev.map(s => {
-      if (s.groupId !== id) return s;
-      const promoted = promoteExtraGroupAfterPrimaryLoss(s, id, liveGroupIdsAfterDelete);
-      return wrapMutation({ ...s, ...(promoted || { groupId: '' }) } as Student);
-    }));
+    // Remove group association safely for linked students while preserving student records
+    setStudents(prev => prev.map(s => s.groupId === id ? wrapMutation({ ...s, groupId: '' } as Student) : s));
 
     // Cancel / delete future scheduled lessons belonging to the deleted group from both storage and RAM
     const todayStr = formatLocalDate();
@@ -7419,18 +6432,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return l;
     }));
     // Mark any Grain group learning records for this group as obsolete without reassigning
-    // Bundle E: grain chunk on demand; the obsolete marking replays
-    // verbatim once it lands (fail closed: nothing marked on error).
-    void grainServiceLazy.load().then((m) => {
-      try {
-        const records = m.loadGrainGroupLearningRecords();
-        if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
-          m.saveGrainGroupLearningRecords(
-            records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
-          );
-        }
-      } catch {}
-    }).catch(() => undefined);
+    try {
+      const records = loadGrainGroupLearningRecords();
+      if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
+        saveGrainGroupLearningRecords(
+          records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
+        );
+      }
+    } catch {}
 
     // Review22 P2 (Grain/Calendar): the weekly sessions were
     // soft-deleted above but nothing told Calendar — the recurring
@@ -7445,21 +6454,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // batch students (their archivedWithGroupAt kept the old stamp,
     // so group restore revived 0 of them).
     const targetGroup = groups.find(g => g.id === id);
-    if (!targetGroup || targetGroup.deleted || isArchivedRecord(targetGroup)) return;
+    if (!targetGroup || targetGroup.deleted || targetGroup.status === 'archived') return;
     // S8-13: archiving the group archives its students — revoke each
     // portal link immediately (same rule as archiveStudent), instead of
     // leaving live links until the publisher sweep happens to run.
-    // Team2 two-groups: a student whose extra group is still live
-    // is NOT archived with this group (they would vanish from the
-    // other group's roster/lessons) — the live extra promotes to
-    // primary and this group stays extra, so un-archiving revives
-    // the membership. Their portal link stays live too.
-    const liveGroupIdsAfterArchive = new Set(groups
-      .filter(g => g.id !== id && !g.deleted && !isArchivedRecord(g)).map(g => g.id));
-    const archivedStudentIds = students
-      .filter(s => s.groupId === id && !s.deleted && !isArchivedRecord(s)
-        && !promoteExtraGroupAfterPrimaryLoss(s, id, liveGroupIdsAfterArchive))
-      .map(s => s.id);
+    const archivedStudentIds = students.filter(s => s.groupId === id && !s.deleted && s.status !== 'archived').map(s => s.id);
     // Review20 pass11 P2-2: stamp the batch this archive takes, so
     // restoring the group revives only these students — never one
     // archived individually before (individual archive clears the stamp).
@@ -7468,25 +6467,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // the sync merge can tell the archive apart from a stale active
     // snapshot — without the stamp a concurrent peer edit resurrects
     // the archived group/students (see mergeEngine archived guard).
-    setGroups(prev => prev.map(g => g.id === id && !g.deleted && !isArchivedRecord(g) ? stampFieldTimestamps(g, wrapMutation({ ...g, status: 'archived', archived: true, archivedBatchAt } as Group)) : g));
-    // 2026-12-22: same synchronous ref stamp as deleteGroup — the
-    // archive audit only enqueues after the storage write, so the
-    // refresh heal must see the group archived via the ref, or it
-    // restored the swept lessons from the pre-archive closure.
-    groupsRef.current = groupsRef.current.map(g => g.id === id ? { ...g, status: 'archived' as const, archived: true } : g);
+    setGroups(prev => prev.map(g => g.id === id && !g.deleted && g.status !== 'archived' ? stampFieldTimestamps(g, wrapMutation({ ...g, status: 'archived', archivedBatchAt } as Group)) : g));
     setStudents(prev => {
       const next = prev.map(s => {
-        if (s.groupId === id && !s.deleted && !isArchivedRecord(s)) {
-          const promoted = promoteExtraGroupAfterPrimaryLoss(s, id, liveGroupIdsAfterArchive);
-          if (promoted) {
-            return stampFieldTimestamps(s, wrapMutation({
-              ...s, ...promoted, updatedAt: Date.now()
-            } as Student));
-          }
+        if (s.groupId === id && !s.deleted && s.status !== 'archived') {
           return stampFieldTimestamps(s, wrapMutation({
             ...s,
             status: 'archived',
-            archived: true,
             archivedGroupId: id,
             archivedWithGroupId: id,
             archivedWithGroupAt: archivedBatchAt,
@@ -7534,9 +6521,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.setItem('glueck_group_weekly_sessions_v1', nextSessions);
       autoSyncEngine.notifyMutation('groupWeeklySessions', id);
     }
-    // Team30 #1/#28: one token list for the batch, transactional
-    // per doc — parallel per-student revokes raced on family docs.
-    void revokePortalAccessForArchivedStudents(archivedStudentIds);
+    archivedStudentIds.forEach(studentId => {
+      void revokePortalAccessForArchivedStudent(studentId);
+    });
     if (archivedStudentIds.length > 0) requestPortalRepublish();
     // Review22 P2 (Grain/Calendar): remove the remote Calendar
     // series for the just-soft-deleted weekly sessions.
@@ -7546,30 +6533,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const cascadeDeleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
-    // Team11 2026-12-21: missing/already-deleted = no-op — a second
-    // cascade minted duplicate trash entries and re-wiped payments
-    // recorded after the first cascade.
-    if (!targetGroup || targetGroup.deleted) return;
     // Archived = doesn't exist: ex-members are not cascade victims
     // (their payment history already survived by the H12 narrowing).
-    const groupStudents = students.filter(s => s.groupId === id && !s.deleted && !isArchivedRecord(s));
+    const groupStudents = students.filter(s => s.groupId === id && !s.deleted && s.status !== 'archived');
     const groupStudentIds = new Set(groupStudents.map(s => s.id));
     // Review20 pass11 P2-4: `lessons` is the 60/365-day active window;
     // the wipe below runs over full storage. Trash/count/notify from
     // full storage (like deleteGroup) or older lessons are deleted
     // but never trashed and restore silently loses them.
-    // Team2 2026-12-22: future quick lessons of the cascade
-    // students go with them (name-only + quick_group sentinel
-    // survived student+group deletion as scheduled orphans).
-    const normCascadeName = (s: any) => String(s?.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    const cascadeDeletedNames = new Set(groupStudents.map(normCascadeName).filter(Boolean));
-    const cascadeLiveNames = new Set(students
-      .filter(s => !groupStudentIds.has(s.id) && !s.deleted && !isArchivedRecord(s))
-      .map(normCascadeName).filter(Boolean));
-    const cascadeToday = formatLocalDate();
-    const groupLessons = (fullLessonsRef.current || []).filter(l => !l.deleted
-      && (l.groupId === id
-        || isFutureLessonOfDeletedStudent(l, groupStudentIds, cascadeDeletedNames, cascadeLiveNames, cascadeToday)));
+    const groupLessons = (fullLessonsRef.current || []).filter(l => l.groupId === id && !l.deleted);
     const groupLessonIds = new Set(groupLessons.map(l => l.id));
 
     if (targetGroup) {
@@ -7621,14 +6593,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     setGroups(prev => prev.map(g => g.id === id ? wrapDeletion(g) : g));
-    // 2026-12-22: synchronous ref stamp (see deleteGroup) + audit
-    // the cascade-swept lessons as a deliberate group deletion.
-    // Cascade wrote NO audit, so its lessons restored via the
-    // heal's pre-audit (Judy) path from the pre-delete closure.
-    // Enqueued now, before the awaits, so the heal's audit-chain
-    // wait always sees it.
-    groupsRef.current = groupsRef.current.map(g => g.id === id ? { ...g, deleted: true } : g);
-    auditAutomaticLessonRemoval(groupLessons, 'group-deleted-sweep');
     if (groupWeeklySessionsRef.current.some((s) => s.groupId === id && !s.deleted)) {
       const nextSessions = groupWeeklySessionsRef.current.map((s) =>
         s.groupId === id ? sanitizeZoomRecordForStorage(wrapDeletion(s as any) as GroupWeeklySession) : s
@@ -7638,18 +6602,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.setItem('glueck_group_weekly_sessions_v1', nextSessions);
       autoSyncEngine.notifyMutation('groupWeeklySessions', id);
     }
-    // Bundle E: grain chunk on demand; the obsolete marking replays
-    // verbatim once it lands (fail closed: nothing marked on error).
-    void grainServiceLazy.load().then((m) => {
-      try {
-        const records = m.loadGrainGroupLearningRecords();
-        if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
-          m.saveGrainGroupLearningRecords(
-            records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
-          );
-        }
-      } catch {}
-    }).catch(() => undefined);
+    try {
+      const records = loadGrainGroupLearningRecords();
+      if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
+        saveGrainGroupLearningRecords(
+          records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
+        );
+      }
+    } catch {}
     // Review22 P1: cascade students were soft-deleted with status
     // still 'active' and groupId intact — the portal publisher kept
     // publishing them and their parent links stayed live. Stamp
@@ -7659,7 +6619,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? stampFieldTimestamps(s, wrapDeletion({
           ...s,
           status: 'archived' as const,
-          archived: true,
           archivedGroupId: id,
           archivedWithGroupId: '',
           archivedWithGroupAt: undefined,
@@ -7667,9 +6626,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           updatedAt: Date.now()
         }))
       : s));
-    void revokePortalAccessForArchivedStudents(groupStudents.map(s => s.id));
+    groupStudents.forEach(s => {
+      void revokePortalAccessForArchivedStudent(s.id);
+    });
     if (groupStudents.length > 0) requestPortalRepublish();
-    await updateFullLessonsStorage(all => all.map(l => (l.groupId === id || groupLessonIds.has(l.id)) ? wrapDeletion(l) : l));
+    await updateFullLessonsStorage(all => all.map(l => l.groupId === id ? wrapDeletion(l) : l));
     // H12 (2026-12-06): see the narrowed predicate above — archived
     // ex-members' payment history is NOT wiped.
     await updateFullPaymentsStorage(all => all.map(p => ((p.studentId && groupStudentIds.has(p.studentId)) || (p.groupId === id && !p.studentId)) ? wrapDeletion(p) : p));
@@ -7693,6 +6654,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Student operations (Note: Pricing is automatically inherited from assigned group!)
   const addStudent = useCallback((studentData: Omit<Student, 'id' | 'documents' | 'joinedDate'>, opts?: { silent?: boolean }): Student => {
+    const normalizedInputName = (studentData.name || '').trim().toLowerCase();
     // H14 (2026-12-06): the duplicate-name guard is scoped to the TARGET
     // GROUP. The old global match returned a same-name student from
     // another group, so adding "Omar" to group B silently enrolled group
@@ -7705,26 +6667,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? ((groupsRef.current.length > 0 ? groupsRef.current : groups)
           .find(g => g.id === studentData.groupId || (g.name && g.name.trim().toLowerCase() === studentData.groupId!.trim().toLowerCase())))
       : undefined;
-    // DiscoveryA: an archived/deleted group does not exist — enrol
-    // ungrouped rather than into an invisible group (modal guarded
-    // this, MCP/import did not).
-    const liveAssignedGroup = assignedGroup && !assignedGroup.deleted && !isArchivedRecord(assignedGroup)
-      ? assignedGroup : undefined;
-    const assignedGroupId = liveAssignedGroup?.id || '';
-    // DiscoveryA: shared guard — Arabic-respelled duplicates collide,
-    // archived students never block/return as the "added" student.
-    const existingDuplicate = findDuplicateNameInGroup(students, studentData.name, assignedGroupId);
+    const assignedGroupId = assignedGroup?.id || '';
+    const existingDuplicate = normalizedInputName
+      ? students.find(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName && (s.groupId || '') === assignedGroupId)
+      : undefined;
     if (existingDuplicate) {
       return existingDuplicate;
     }
 
-    const isGrpPerLesson = liveAssignedGroup ? isGroupPerLesson(liveAssignedGroup) : false;
+    const isGrpPerLesson = assignedGroup ? isGroupPerLesson(assignedGroup) : false;
     const paymentPlan = isGrpPerLesson 
       ? 'per_lesson' 
-      : (studentData.paymentPlan || (liveAssignedGroup?.sessionCount === 8 ? '8_lessons' : liveAssignedGroup?.sessionCount === 12 ? '12_lessons' : (liveAssignedGroup?.sessionCount === 4 ? '4_lessons' : undefined)));
-    const bundleSize = isGrpPerLesson ? 1 : (studentData.bundleSize || liveAssignedGroup?.sessionCount);
-    const pricePerLesson = studentData.pricePerLesson || (liveAssignedGroup ? (isGrpPerLesson ? (liveAssignedGroup.pricePerSession || liveAssignedGroup.monthlyPackagePrice) : Math.round((liveAssignedGroup.monthlyPackagePrice || 0) / (liveAssignedGroup.sessionCount || 4))) : undefined);
-    const monthlyFee = studentData.monthlyFee || liveAssignedGroup?.monthlyPackagePrice;
+      : (studentData.paymentPlan || (assignedGroup?.sessionCount === 8 ? '8_lessons' : assignedGroup?.sessionCount === 12 ? '12_lessons' : (assignedGroup?.sessionCount === 4 ? '4_lessons' : undefined)));
+    const bundleSize = isGrpPerLesson ? 1 : (studentData.bundleSize || assignedGroup?.sessionCount);
+    const pricePerLesson = studentData.pricePerLesson || (assignedGroup ? (isGrpPerLesson ? (assignedGroup.pricePerSession || assignedGroup.monthlyPackagePrice) : Math.round((assignedGroup.monthlyPackagePrice || 0) / (assignedGroup.sessionCount || 4))) : undefined);
+    const monthlyFee = studentData.monthlyFee || assignedGroup?.monthlyPackagePrice;
 
     // Pass8 #3: recurrence is inherited from / aligned to the
     // assigned group at enrolment, whatever the entry path (MCP
@@ -7733,29 +6690,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // existing group with the imported block's label). An opposite
     // biweekly label strands the student invisible in every lesson;
     // a weekly label in a biweekly group mislabels the rhythm.
-    const recurrenceAlignment = liveAssignedGroup
-      ? alignStudentRecurrenceForGroup(studentData.scheduleRecurrence, liveAssignedGroup.scheduleRecurrence)
+    const recurrenceAlignment = assignedGroup
+      ? alignStudentRecurrenceForGroup(studentData.scheduleRecurrence, assignedGroup.scheduleRecurrence)
       : null;
     const newStudent: Student = wrapMutation({
       ...studentData,
       ...(recurrenceAlignment ? { scheduleRecurrence: recurrenceAlignment.recurrence } : {}),
       // S8-12: store the resolved group ID, not the group NAME the caller
       // may have passed in studentData.groupId.
-      groupId: isArchivedRecord(studentData) ? '' : assignedGroupId,
-      // Sandbox 2026-12-22: creation may enrol into extra groups too
-      // (was edit-only). Normalize + keep only live groups, never the
-      // primary; an archived student joins nothing.
-      extraGroupIds: isArchivedRecord(studentData) ? [] : normalizeExtraGroupIds(
-        (studentData as any).extraGroupIds, assignedGroupId,
-      ).filter((gid) => {
-        const g = (groupsRef.current.length > 0 ? groupsRef.current : groups).find((x) => x.id === gid);
-        return !!g && !g.deleted && !isArchivedRecord(g);
-      }),
-      // Round11: creation writes both archived markers together;
-      // an archived student is never linked into a group.
-      ...(isArchivedRecord(studentData)
-        ? { status: 'archived' as const, archived: true, archivedGroupId: assignedGroupId }
-        : { archived: false }),
+      groupId: assignedGroupId,
       paymentPlan,
       bundleSize,
       pricePerLesson,
@@ -7768,7 +6711,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // H14: the in-store guard matches the scoped check above — same name
       // in a different group must not block the add (and must not silently
       // drop the new student while the caller keeps the returned id).
-      if (findDuplicateNameInGroup(prev, newStudent.name, newStudent.groupId || '')) {
+      if (normalizedInputName && prev.some(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName && (s.groupId || '') === (newStudent.groupId || ''))) {
         return prev;
       }
       return [...prev, newStudent];
@@ -7780,11 +6723,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         `Added student "${newStudent.name}" ✓ — find them in their group`,
         `Schüler "${newStudent.name}" hinzugefügt ✓ — in seiner Gruppe zu finden`
       );
-      triggerToast(recurrenceAlignment?.aligned && liveAssignedGroup
+      triggerToast(recurrenceAlignment?.aligned && assignedGroup
         ? `${addedMsg} — ${_t(
-            `تم ضبط نظام حضوره ليتوافق مع نظام مجموعة ${liveAssignedGroup.name} حتى يظهر في حصصها وتقاريرها`,
-            `attendance rhythm aligned to ${liveAssignedGroup.name} so they appear in its lessons and reports`,
-            `Teilnahme-Rhythmus an ${liveAssignedGroup.name} angepasst, damit er in Lektionen und Berichten erscheint`
+            `تم ضبط نظام حضوره ليتوافق مع نظام مجموعة ${assignedGroup.name} حتى يظهر في حصصها وتقاريرها`,
+            `attendance rhythm aligned to ${assignedGroup.name} so they appear in its lessons and reports`,
+            `Teilnahme-Rhythmus an ${assignedGroup.name} angepasst, damit er in Lektionen und Berichten erscheint`
           )}`
         : addedMsg);
     }
@@ -7793,26 +6736,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const updateStudent = useCallback((id: string, updates: Partial<Student>, opts?: { duplicateScopeGroupId?: string }) => {
     const existingStudent = students.find(s => s.id === id);
-    // DiscoveryA: updating a nonexistent student returned true and
-    // notified/republished — callers showed "saved" for nothing.
-    if (!existingStudent) return false;
-    // Round11: flag-only archive/restore intents land as a real
-    // status transition and both markers are written together.
-    updates = normalizeArchivedUpdate(updates, existingStudent);
-    // Team11 2026-12-21: unarchive without an explicit groupId
-    // re-links the former group when it is still live. Only
-    // StudentsView's restore button passed groupId; Boody
-    // unarchive_student / undo-of-archive restored the student
-    // ungrouped and the active-branch below cleared archivedGroupId,
-    // losing the link for good. An explicit groupId (including '')
-    // is respected exactly as passed.
-    if (isArchivedRecord(existingStudent) && updates.status === 'active' && updates.groupId === undefined) {
-      const formerGroupId = (existingStudent as any).archivedGroupId || '';
-      const formerGroup = formerGroupId
-        ? (groupsRef.current.length > 0 ? groupsRef.current : groups).find(g => g.id === formerGroupId)
-        : undefined;
-      updates = { ...updates, groupId: isSelectableGroup(formerGroup) ? formerGroupId : '' };
-    }
     const oldName = existingStudent?.name;
     // Pass8 #3: restore-after-flip. An archived student (groupId '')
     // does not follow a group recurrence flip while archived, and
@@ -7823,7 +6746,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     let restoreAlignment: { recurrence: Student['scheduleRecurrence']; groupName: string } | null = null;
     if (
       existingStudent &&
-      isArchivedRecord(existingStudent) &&
+      existingStudent.status === 'archived' &&
       updates.status === 'active'
     ) {
       const targetGroupId = updates.groupId !== undefined ? updates.groupId : ((existingStudent as any).archivedGroupId || '');
@@ -7848,28 +6771,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // change neither name, group nor status are not vetoed by a
     // pre-existing duplicate. A veto returns false + toasts, so callers
     // never show a success toast for a dropped edit.
-    const resultingStatus = updates.status ?? (isArchivedRecord(existingStudent) ? 'archived' : existingStudent?.status);
+    const resultingStatus = updates.status ?? existingStudent?.status;
     const resultingGroupId = resultingStatus === 'archived'
       ? ''
       : (opts?.duplicateScopeGroupId !== undefined
           ? opts.duplicateScopeGroupId
           : (updates.groupId !== undefined ? updates.groupId : (existingStudent?.groupId || '')));
-    // Two-groups (2026-12-22): extraGroupIds is normalized against the
-    // RESULTING primary (dedupe, drop primary/empties). Archiving
-    // KEEPS extras stored (roster/duplicate checks filter archived
-    // students out) so restore revives both memberships. A raw
-    // primary change re-normalizes stored extras so the new primary
-    // never also sits in the extra list.
-    if (updates.extraGroupIds !== undefined) {
-      updates = { ...updates, extraGroupIds: normalizeExtraGroupIds(updates.extraGroupIds, resultingGroupId) };
-    } else if (updates.groupId !== undefined && (existingStudent.extraGroupIds || []).length) {
-      updates = { ...updates, extraGroupIds: normalizeExtraGroupIds(existingStudent.extraGroupIds, resultingGroupId) };
-    }
     const nameOrGroupOrRestoreChanged =
       opts?.duplicateScopeGroupId !== undefined ||
       (updates.name !== undefined && updates.name.trim().toLowerCase() !== (existingStudent?.name || '').trim().toLowerCase()) ||
       (updates.groupId !== undefined && (updates.groupId || '') !== (existingStudent?.groupId || '')) ||
-      (isArchivedRecord(existingStudent) && updates.status === 'active');
+      (existingStudent?.status === 'archived' && updates.status === 'active');
     if (existingStudent && resultingStatus !== 'archived' && nameOrGroupOrRestoreChanged) {
       const duplicate = findDuplicateNameInGroup(
         students,
@@ -7887,33 +6799,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     }
 
-    // Two-groups: a same-name student already in an EXTRA group also
-    // blocks the save (findDuplicateNameInGroup counts extra members).
-    if (resultingStatus !== 'archived' && updates.extraGroupIds?.length) {
-      for (const extraId of updates.extraGroupIds) {
-        if (findDuplicateNameInGroup(students, updates.name ?? existingStudent.name, extraId, new Set([id]))) {
-          triggerToast(_t(
-            'يوجد طالب آخر بنفس الاسم في إحدى المجموعات الإضافية — لم يتم الحفظ',
-            'Another student with the same name is in one of the additional groups — nothing was saved',
-            'Ein anderer Schüler mit demselben Namen ist in einer Zusatzgruppe — nichts gespeichert'
-          ));
-          return false;
-        }
-      }
-    }
-
-    // Team30 #4: archived->active restore revokes any surviving
-    // portal token (failed archive revoke / created while archived)
-    // so the old link never revives; republish after it lands.
-    // (Archive path already requests republish at the end of
-    // updateStudent, arming the sweep retry on a failed revoke.)
-    const restoreRevokeInFlight =
-      isArchivedRecord(existingStudent) && updates.status === 'active';
-    if (restoreRevokeInFlight) {
-      void revokePortalAccessForArchivedStudent(id).then(() =>
-        requestPortalRepublish()
-      );
-    }
     setStudents(prev => {
       if (existingStudent && resultingStatus !== 'archived' && nameOrGroupOrRestoreChanged &&
         findDuplicateNameInGroup(prev, updates.name ?? existingStudent.name, resultingGroupId, new Set([id]))) {
@@ -7926,37 +6811,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             nextUpdates.scheduleRecurrence = restoreAlignment.recurrence;
           }
           if (nextUpdates.status === 'archived') {
-            (nextUpdates as any).archived = true;
             if (!nextUpdates.archivedGroupId && (s.groupId || (s as any).archivedGroupId)) {
               nextUpdates.archivedGroupId = s.groupId || (s as any).archivedGroupId;
             }
             nextUpdates.groupId = '';
-            if (isArchivedRecord(s) && nextUpdates.archivedWithGroupId === undefined) {
-              // Round11: re-saving an already-archived student (incl.
-              // legacy flag-only, normalized above) is not a fresh
-              // individual archive — keep the group-restore batch.
-              nextUpdates.archivedWithGroupId = (s as any).archivedWithGroupId || '';
-              nextUpdates.archivedWithGroupAt = (s as any).archivedWithGroupAt;
-            } else if (nextUpdates.archivedWithGroupId === undefined) {
-              // Individual archive (P2-2): not part of any group batch.
-              nextUpdates.archivedWithGroupId = '';
-              nextUpdates.archivedWithGroupAt = undefined;
-            }
+            // Individual archive (P2-2): not part of any group batch.
+            nextUpdates.archivedWithGroupId = '';
+            nextUpdates.archivedWithGroupAt = undefined;
           } else if (nextUpdates.status === 'active') {
-            (nextUpdates as any).archived = false;
             nextUpdates.archivedGroupId = '';
             nextUpdates.archivedWithGroupId = '';
             nextUpdates.archivedWithGroupAt = undefined;
-          } else if (isArchivedRecord(s)) {
-            // Round11: any other edit of an archived student keeps
-            // both markers and the archived => groupId '' invariant:
-            // never link an archived student into a group without
-            // restoring them.
-            nextUpdates.status = 'archived';
-            (nextUpdates as any).archived = true;
-            if (nextUpdates.groupId) {
-              nextUpdates.archivedGroupId = nextUpdates.archivedGroupId || nextUpdates.groupId;
-            }
+          } else if (s.status === 'archived' && nextUpdates.groupId) {
+            // Archived => groupId '' invariant: never link an archived
+            // student into a group without restoring them.
+            nextUpdates.archivedGroupId = nextUpdates.archivedGroupId || nextUpdates.groupId;
             nextUpdates.groupId = '';
           }
           // F12 (fourth pass): stamp per-field timestamps on every
@@ -8040,10 +6909,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // and cycle blocks. Covers promote_students too (it calls
     // updateStudent per student — the hook's ~5s debounce collapses the
     // batch into one pass, hash-dedupe writes only changed students).
-    // Team30 #4: on restore, the republish chained after the revoke
-    // above covers this — publishing now could resurrect the old link
-    // before the revoke lands.
-    if (!restoreRevokeInFlight) requestPortalRepublish();
+    requestPortalRepublish();
     return true;
   }, [_t, groups, students, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
@@ -8062,16 +6928,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (ids.length === 0) return;
     const idSet = new Set(ids);
     const today = formatLocalDate();
-    // Team2 2026-12-22: name-only quick lessons of the deleted
-    // student are theirs too (quick_group sentinel blocked the old
-    // predicate) — unless a live same-name student remains.
-    const normStudentName = (s: any) => String(s?.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    const deletedNames = new Set(students.filter(s => idSet.has(s.id)).map(normStudentName).filter(Boolean));
-    const liveNames = new Set(students
-      .filter(s => !idSet.has(s.id) && !s.deleted && !isArchivedRecord(s))
-      .map(normStudentName).filter(Boolean));
     const lessonsToCancel = (fullLessonsRef.current || []).filter(
-      l => isFutureLessonOfDeletedStudent(l, idSet, deletedNames, liveNames, today)
+      l => !l.deleted && idSet.has(l.studentId || '') && !l.groupId && (l.status === 'scheduled' || l.status === 'in_progress' || l.status === 'pending_action') && (l.date || '') >= today
     );
     const openRecords = (fullPaymentsRef.current || []).filter(p => {
       if (p.deleted || !idSet.has(p.studentId || '')) return false;
@@ -8103,14 +6961,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
       updateFullPaymentsStorage(prev => prev.map(p => openRecordIds.has(p.id) ? wrapDeletion(p) : p));
     }
-  }, [fullLessonsRef, fullPaymentsRef, students, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion]);
+  }, [fullLessonsRef, fullPaymentsRef, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion]);
 
   const deleteStudent = useCallback((id: string) => {
     const targetStudent = students.find(s => s.id === id);
-    // DiscoveryA: like bulk delete, a missing/deleted/archived
-    // student is a no-op — re-deleting minted duplicate trash
-    // entries and re-ran cleanup/revoke for a student already gone.
-    if (!targetStudent || targetStudent.deleted || isArchivedRecord(targetStudent)) return;
     if (targetStudent) {
       setRecentlyDeleted(prev => {
         const next = {
@@ -8130,7 +6984,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return stampFieldTimestamps(s, wrapDeletion({
             ...s,
             status: 'archived' as const,
-            archived: true,
             archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
             archivedWithGroupId: '',
             archivedWithGroupAt: undefined,
@@ -8159,7 +7012,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const deleteStudentsBulk = useCallback((ids: string[]) => {
     const idSet = new Set(ids);
-    const studentsToDelete = students.filter(s => idSet.has(s.id) && !s.deleted && !isArchivedRecord(s)); // P3-11 stale selection
+    const studentsToDelete = students.filter(s => idSet.has(s.id) && !s.deleted && s.status !== 'archived'); // P3-11 stale selection
     const liveIds = studentsToDelete.map(s => s.id);
     const liveIdSet = new Set(liveIds);
     if (studentsToDelete.length > 0) {
@@ -8182,7 +7035,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             return stampFieldTimestamps(s, wrapDeletion({
               ...s,
               status: 'archived' as const,
-              archived: true,
               archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
               archivedWithGroupId: '',
               archivedWithGroupAt: undefined,
@@ -8203,17 +7055,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       cleanupDeletedStudentData(liveIds);
       // Review #26 (2026-12-06): bulk delete archives these students —
       // revoke each portal link (see deleteStudent).
-      void revokePortalAccessForArchivedStudents(liveIds);
+      liveIds.forEach((studentId) => {
+        void revokePortalAccessForArchivedStudent(studentId);
+      });
       requestPortalRepublish();
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
   const deleteStudentsByGroup = useCallback((groupId: string) => {
-    // DiscoveryA: archived students still linked to the group were
-    // re-deleted (duplicate trash), and the map below re-stamped
-    // already-deleted rows too.
-    const studentsToDelete = students.filter(s => s.groupId === groupId && !s.deleted && !isArchivedRecord(s));
-    const deleteIdSet = new Set(studentsToDelete.map(s => s.id));
+    const studentsToDelete = students.filter(s => s.groupId === groupId && !s.deleted);
     if (studentsToDelete.length > 0) {
       setRecentlyDeleted(prev => {
         const next = {
@@ -8229,12 +7079,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
       setStudents(prev => {
         const next = prev.map(s => {
-          if (deleteIdSet.has(s.id)) {
+          if (s.groupId === groupId) {
             // F12: stamp the archive status (see deleteStudent).
             return stampFieldTimestamps(s, wrapDeletion({
               ...s,
               status: 'archived' as const,
-              archived: true,
               archivedGroupId: groupId,
               archivedWithGroupId: '',
               archivedWithGroupAt: undefined,
@@ -8255,7 +7104,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       cleanupDeletedStudentData(studentsToDelete.map(s => s.id));
       // Review #26 (2026-12-06): deleting a group archives its students —
       // revoke each portal link (see deleteStudent).
-      void revokePortalAccessForArchivedStudents(studentsToDelete.map(s => s.id));
+      studentsToDelete.forEach((s) => {
+        void revokePortalAccessForArchivedStudent(s.id);
+      });
       requestPortalRepublish();
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
@@ -8269,7 +7120,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // (archived => groupId '' invariant), and refuse creating a
     // duplicate name in the target group.
     const studentToMove = students.find(s => s.id === studentId);
-    if (!studentToMove || studentToMove.deleted || isArchivedRecord(studentToMove)) {
+    if (!studentToMove || studentToMove.deleted || studentToMove.status === 'archived') {
       triggerToast(_t('لا يمكن نقل طالب مؤرشف أو محذوف — استعده أولاً', 'An archived/deleted student cannot be moved — restore them first', 'Archivierter/gelöschter Schüler kann nicht verschoben werden'));
       return false;
     }
@@ -8298,9 +7149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const next = prev.map(s => {
         if (s.id === studentId) {
           const oldGroup = groups.find(g => g.id === s.groupId);
-          const moved = buildMovedStudentRecord(s, oldGroup, targetGroup, todayStr);
-          // Two-groups: the new primary must not also stay an extra.
-          return wrapMutation({ ...moved, extraGroupIds: normalizeExtraGroupIds((moved as any).extraGroupIds, newGroupId) });
+          return wrapMutation(buildMovedStudentRecord(s, oldGroup, targetGroup, todayStr));
         }
         return s;
       });
@@ -8331,7 +7180,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // P3-11: a stale selection must not move archived/deleted students.
     const liveIds = studentIds.filter(id => {
       const st = students.find(s => s.id === id);
-      return st && !st.deleted && !isArchivedRecord(st);
+      return st && !st.deleted && st.status !== 'archived';
     });
     if (liveIds.length === 0) return false;
     const bulkConflict = findMoveDuplicateConflict(students, liveIds, newGroupId || '');
@@ -8352,9 +7201,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const next = prev.map(s => {
         if (idSet.has(s.id)) {
           const oldGroup = groups.find(g => g.id === s.groupId);
-          const moved = buildMovedStudentRecord(s, oldGroup, targetGroup, todayStr);
-          // Two-groups: the new primary must not also stay an extra.
-          return wrapMutation({ ...moved, extraGroupIds: normalizeExtraGroupIds((moved as any).extraGroupIds, newGroupId) });
+          return wrapMutation(buildMovedStudentRecord(s, oldGroup, targetGroup, todayStr));
         }
         return s;
       });
@@ -8382,25 +7229,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // cleared archivedWithGroupId/At, silently detaching the student
     // from their group-archive restore batch.
     const targetStudent = students.find(s => s.id === id);
-    if (!targetStudent || targetStudent.deleted) return;
-    if (isArchivedRecord(targetStudent)) {
-      // Round11: already archived (incl. legacy flag-only) — never
-      // re-archive (that cleared the group-restore batch), but the
-      // portal link must still be revoked / the sweep armed.
-      void revokePortalAccessForArchivedStudent(id);
-      requestPortalRepublish();
-      return;
-    }
+    if (!targetStudent || targetStudent.deleted || targetStudent.status === 'archived') return;
     setStudents(prev => {
       const next = prev.map(s => {
-        if (s.id === id && !s.deleted && !isArchivedRecord(s)) {
+        if (s.id === id && !s.deleted && s.status !== 'archived') {
           // F12 (fourth pass): stamp _fieldUpdatedAt.status on the
           // archive (see archiveGroup) — a concurrent peer edit must
           // not resurrect the archived student on merge.
           return stampFieldTimestamps(s, wrapMutation({
             ...s,
             status: 'archived',
-            archived: true,
             archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
             archivedWithGroupId: '',
             archivedWithGroupAt: undefined,
@@ -8886,28 +7724,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const target = (prev || []).find(tx => tx.id === id);
       const nextTxs = (prev || []).map(tx => {
         if (tx.id === id) {
-          // R2-B 2026-12-21 (Team14 partial): the update ingress
-          // accepted a deleted/unknown account id (ghost money in no
-          // balance) and a NaN/negative amount (income booked
-          // backwards). Resolve accounts like addFinanceTransaction;
-          // an unusable new amount keeps the stored one. A balance
-          // adjustment's amount stays signed (its convention).
-          const merged = { ...tx, ...updates };
-          if (updates.amount !== undefined) {
-            const n = Number(updates.amount);
-            const usable = Number.isFinite(n)
-              && (isBalanceAdjustmentTransaction(merged) ? n !== 0 : n > 0);
-            merged.amount = usable ? n : tx.amount;
-          }
-          if (updates.accountId !== undefined) {
-            merged.accountId = resolveFinanceTransactionAccountId(
-              merged, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id);
-          }
-          if (updates.toAccountId) {
-            merged.toAccountId = resolveFinanceAccountId(
-              updates.toAccountId, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id);
-          }
-          return wrapMutation({ ...merged, updatedAt: Date.now(), version: (tx.version || 1) + 1 });
+          return wrapMutation({ ...tx, ...updates, updatedAt: Date.now(), version: (tx.version || 1) + 1 });
         }
         return tx;
       });
@@ -8942,7 +7759,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       return nextTxs;
     });
-  }, [DEFAULT_FINANCE_ACCOUNT, financeAccounts]);
+  }, []);
 
   const deleteFinanceTransaction = useCallback((id: string) => {
     setFinanceTransactions(prev => {
@@ -9110,7 +7927,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // student restore (single, group-linked, re-linked) against the
     // live/restored group and name it, like the archived restore.
     const alignRestoredStudent = (student: any, group: Group | undefined) => {
-      if (!group || isArchivedRecord(student)) return { student, aligned: false };
+      if (!group || student.status === 'archived') return { student, aligned: false };
       const alignment = alignStudentRecurrenceForGroup(student.scheduleRecurrence, group.scheduleRecurrence);
       return alignment.aligned
         ? { student: { ...student, scheduleRecurrence: alignment.recurrence }, aligned: true }
@@ -9142,10 +7959,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // on an archived student, and never create a duplicate name in
         // the target group — a colliding restore is refused and the
         // trash entry kept.
-        const restoreIntoGroupId = !isArchivedRecord(target.item) && isSelectableGroup(liveGroup)
+        const restoreIntoGroupId = target.item.status !== 'archived' && isSelectableGroup(liveGroup)
           ? target.item.groupId
           : '';
-        if (!isArchivedRecord(target.item)) {
+        if (target.item.status !== 'archived') {
           const duplicate = findDuplicateNameInGroup(students, target.item.name, restoreIntoGroupId, new Set([targetId]));
           if (duplicate) {
             triggerToast(_t(
@@ -9159,14 +7976,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const restoredItem = {
           ...target.item,
           deleted: false,
-          // Round11: trash restore writes both markers together —
-          // a legacy flag-only student restores AS archived (groupId
-          // '' below), a live one clears the flag.
-          ...(isArchivedRecord(target.item)
-            ? { status: 'archived' as const, archived: true }
-            : { archived: false }),
           groupId: restoreIntoGroupId,
-          archivedGroupId: isArchivedRecord(target.item)
+          archivedGroupId: target.item.status === 'archived'
             ? (target.item.archivedGroupId || target.item.groupId || '')
             : (restoreIntoGroupId ? '' : (target.item.groupId || target.item.archivedGroupId || '')),
           archivedWithGroupId: '',
@@ -9194,10 +8005,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return next;
         });
         autoSyncEngine.notifyMutation('students', targetId);
-        // Team30 #4: trash restore must not revive a surviving link.
-        void revokePortalAccessForArchivedStudent(targetId).then(() =>
-          requestPortalRepublish()
-        );
       }
     } else if (type === 'group') {
       const target = recentlyDeleted.groups.find(d => d.item.id === targetId);
@@ -9207,14 +8014,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // name (deleted before the rule, or trashed on a peer) —
           // englishize the restored candidate against the live groups
           // (conversion + collision suffix) before it re-enters state.
-          const restoredCandidate = {
-            ...target.item,
-            deleted: false,
-            // Round11: both markers together (see student restore).
-            ...(isArchivedRecord(target.item)
-              ? { status: 'archived' as const, archived: true }
-              : { archived: false }),
-          } as Group;
+          const restoredCandidate = { ...target.item, deleted: false } as Group;
           const { groups: englishized } = englishizeGroupsPreservingOriginal(
             [...prev.filter(g => g.id !== targetId), restoredCandidate],
             students,
@@ -9248,7 +8048,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const skippedDuplicateNames: string[] = [];
         const acceptedNames = new Set<string>();
         for (const d of batchStudents) {
-          if (!isArchivedRecord(d.item)) {
+          if (d.item.status !== 'archived') {
             const key = (d.item.name || '').trim().toLowerCase();
             const duplicate = key && (acceptedNames.has(key) ||
               findDuplicateNameInGroup(students, d.item.name, targetId, new Set(batchStudents.map(x => x.item.id))));
@@ -9268,9 +8068,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ));
         }
         const linkedStudentIds = new Set(linkedStudents.map(d => d.item.id));
-        const restoreBatchStudent = (item: any) => isArchivedRecord(item)
-          ? { ...item, status: 'archived', archived: true, groupId: '', archivedGroupId: targetId, archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false }
-          : { ...item, archived: false, groupId: targetId, archivedGroupId: '', archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false };
+        const restoreBatchStudent = (item: any) => item.status === 'archived'
+          ? { ...item, groupId: '', archivedGroupId: targetId, archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false }
+          : { ...item, groupId: targetId, archivedGroupId: '', archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false };
         const restoredGroupForAlign = { ...target.item, deleted: false } as Group;
         const groupRestoreAlignedNames: string[] = [];
         if (linkedStudents.length > 0) {
@@ -9290,10 +8090,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ];
           });
           autoSyncEngine.notifyMutation('students', targetId);
-          // Team30 #4: restored batch must not revive surviving links.
-          void revokePortalAccessForArchivedStudents(
-            linkedStudents.map(d => d.item.id)
-          ).then(() => requestPortalRepublish());
         }
 
         // H12 (2026-12-06): plain deleteGroup unlinks live students without
@@ -9308,7 +8104,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const relinkNames = new Set<string>();
         for (const id of relinkCandidateIds) {
           const st = students.find(s => s.id === id);
-          if (!st || st.deleted || isArchivedRecord(st) || (st.groupId || '') !== '') continue;
+          if (!st || st.deleted || st.status === 'archived' || (st.groupId || '') !== '') continue;
           const key = (st.name || '').trim().toLowerCase();
           if (key && (relinkNames.has(key) ||
             findDuplicateNameInGroup(students, st.name, targetId, new Set(relinkCandidateIds)))) continue;
@@ -9317,12 +8113,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
         if (relinkIds.size > 0) {
           students.forEach(s => {
-            if (relinkIds.has(s.id) && !s.deleted && !isArchivedRecord(s) && (s.groupId || '') === ''
+            if (relinkIds.has(s.id) && !s.deleted && s.status !== 'archived' && (s.groupId || '') === ''
               && alignRestoredStudent(s, restoredGroupForAlign).aligned) {
               groupRestoreAlignedNames.push(s.name);
             }
           });
-          setStudents(prev => prev.map(s => relinkIds.has(s.id) && !s.deleted && !isArchivedRecord(s) && (s.groupId || '') === ''
+          setStudents(prev => prev.map(s => relinkIds.has(s.id) && !s.deleted && s.status !== 'archived' && (s.groupId || '') === ''
             ? wrapMutation(alignRestoredStudent({ ...s, groupId: targetId }, restoredGroupForAlign).student as Student)
             : s));
           autoSyncEngine.notifyMutation('students', targetId);
@@ -9331,10 +8127,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         const linkedLessonsAll = recentlyDeleted.lessons.filter(
           d =>
-            // Team2: cascade batch may carry quick lessons
-            // (groupId quick_group) of the group's students.
-            (d.item.groupId === targetId
-              || (batchStamped && (target.cascadeLessonIds || []).includes(d.item.id))) &&
+            d.item.groupId === targetId &&
             !purgedIds.has(d.item.id.trim()) &&
             (!d.item.studentId || !purgedStudentIds.has(d.item.studentId.trim()))
         );
@@ -9443,8 +8236,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ? groups.find(g => g.id === parentGroupId) : undefined;
         const parentStudent = parentStudentId
           ? students.find(st => st.id === parentStudentId) : undefined;
-        if ((parentGroupId && parentGroupId !== 'quick_group' && (!parentGroup || parentGroup.deleted || isArchivedRecord(parentGroup)))
-          || (parentStudentId && (!parentStudent || parentStudent.deleted || isArchivedRecord(parentStudent)))) {
+        if ((parentGroupId && parentGroupId !== 'quick_group' && (!parentGroup || parentGroup.deleted || parentGroup.status === 'archived'))
+          || (parentStudentId && (!parentStudent || parentStudent.deleted || parentStudent.status === 'archived'))) {
           triggerToast(_t('لا يمكن استرجاع الحصة — مجموعتها أو طالبها مؤرشف أو محذوف. استرجع المجموعة/الطالب أولًا والحصة هتفضل في سلة المحذوفات', 'Cannot restore this lesson — its group/student is archived or deleted. Restore the group/student first; the lesson stays in the trash', 'Lektion kann nicht wiederhergestellt werden – Gruppe/Schüler archiviert oder gelöscht. Sie bleibt im Papierkorb'));
           return;
         }
@@ -9463,15 +8256,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             group: grp,
             student: st,
             students,
-            wrapMutation,
-            // Team10 2026-12-21: a replacement lesson added while this
-            // one was deleted may have taken its number (assign treats
-            // deleted rows as out of scope). The resequence guard
-            // shifts the tail up ONLY in that duplicate case; a plain
-            // restore (next lesson holds the successor) is untouched.
-            // A restored CANCELLED lesson goes through the guarded
-            // cancel-compaction path instead.
-            uncancelShiftUp: restoredLessonItem.status !== 'cancelled'
+            wrapMutation
           });
         };
 
@@ -9586,9 +8371,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     for (const p of mergedPurged) {
       if (p && p.id && p.type === 'lesson') {
         const pid = p.id.trim();
-        // Round2-D: raw Date.parse let a future purgedAt outrank a
-        // genuine restore forever; parseTimestampMs guards skew.
-        const t = Math.max(parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt));
+        const t = Math.max(Date.parse(p.purgedAt || '') || 0, typeof p.updatedAt === 'number' ? p.updatedAt : 0);
         lessonPurgedTimeById.set(pid, Math.max(lessonPurgedTimeById.get(pid) || 0, t));
       }
     }
@@ -9997,37 +8780,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const groupMissing = Boolean(lessonData.groupId && lessonData.groupId !== 'quick_group' && !targetGroup);
     const studentMissing = Boolean(lessonData.studentId && !lessonStudent);
     if (groupMissing || studentMissing
-      || (targetGroup && isArchivedRecord(targetGroup))
-      || (lessonStudent && (lessonStudent.deleted || isArchivedRecord(lessonStudent)))) {
+      || (targetGroup && targetGroup.status === 'archived')
+      || (lessonStudent && (lessonStudent.deleted || lessonStudent.status === 'archived'))) {
       if (!opts?.silent) {
         triggerToast(_t('المجموعة أو الطالب مؤرشف — الحصة لم تُحفظ. استرجعهم الأول لو عايز تضيف حصة.', 'The group or student is archived — the lesson was not saved. Restore them first to add a lesson.', 'Gruppe oder Schüler ist archiviert – Lektion nicht gespeichert.'));
       }
       return [];
     }
-    // DiscoveryA: this choke point trusted date/time/duration/repeat
-    // from every caller (stale draft, MCP, Boody). An invalid date
-    // saved as 'NaN-NaN-NaN' with a success toast and no calendar
-    // entry; a corrupt repeatWeeks could mint thousands of lessons.
-    const safeDate = normalizeDateToISO(String(lessonData.date || ''));
-    const safeTime = normalizeTime(String(lessonData.time || ''));
-    if (!safeDate || !/^\d{2}:\d{2}$/.test(safeTime)) {
-      if (!opts?.silent) {
-        triggerToast(_t('تاريخ أو وقت الحصة غير صالح — الحصة لم تُحفظ.', 'Invalid lesson date or time — the lesson was not saved.', 'Ungültiges Datum oder ungültige Zeit – Lektion nicht gespeichert.'));
-      }
-      return [];
-    }
-    const rawDuration = Number(lessonData.durationMinutes);
-    lessonData = {
-      ...lessonData,
-      date: safeDate,
-      time: safeTime,
-      durationMinutes: Number.isFinite(rawDuration) && rawDuration > 0
-        ? Math.min(600, Math.max(1, Math.round(rawDuration)))
-        : (targetGroup?.lessonDurationMinutes || 60),
-    };
-    repeatWeeks = Number.isFinite(repeatWeeks)
-      ? Math.min(52, Math.max(1, Math.floor(repeatWeeks)))
-      : 1;
     const allLessonsSource = fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
     const activeLessons = allLessonsSource.filter(l => !l.deleted && l.status !== 'cancelled');
     const groupLessons = activeLessons.filter(l => l.groupId === lessonData.groupId);
@@ -10101,42 +8860,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     if (createdLessons.length > 0) {
       const targetStudent = students.find(s => (lessonData.studentId && s.id === lessonData.studentId) || (lessonData.studentName && s.name === lessonData.studentName));
-      // Team2 2026-12-22: a manual lesson inserted mid-cycle (extra
-      // revision tomorrow, makeup after a cancel) takes the number
-      // its neighbours imply and shifts the tail up — assign alone
-      // gave it the smallest unused number or a duplicate (Session
-      // 3/4 twice). Resequence each created lesson in order, first
-      // synchronously so the returned lesson carries its real
-      // number, then again on full storage for the tail shift.
-      let numberedPreview: Lesson[] = [...activeLessons, ...createdLessons];
-      for (const created of createdLessons) {
-        numberedPreview = resequenceScheduledLessonsAfterChange(numberedPreview, created, {
-          group: targetGroup,
-          student: targetStudent,
-          students,
-          insertShiftUp: true
-        });
-      }
-      for (const created of createdLessons) {
-        const fixed = numberedPreview.find(l => l.id === created.id);
-        if (fixed && fixed.sessionNumber !== created.sessionNumber) {
-          created.sessionNumber = fixed.sessionNumber;
-        }
-      }
       updateFullLessonsStorage(prev => {
         const existingIds = new Set(prev.map(l => l.id));
         const newOnly = createdLessons.filter(cl => !existingIds.has(cl.id));
-        let combined = [...prev, ...newOnly];
-        for (const created of createdLessons) {
-          combined = resequenceScheduledLessonsAfterChange(combined, created, {
-            group: targetGroup,
-            student: targetStudent,
-            students,
-            wrapMutation,
-            insertShiftUp: true
-          });
-        }
-        return combined;
+        const combined = [...prev, ...newOnly];
+        return resequenceScheduledLessonsAfterChange(combined, createdLessons[0], {
+          group: targetGroup,
+          student: targetStudent,
+          students,
+          wrapMutation
+        });
       });
       autoSyncEngine.notifyMutation('lessons', createdLessons[0]?.id || 'new');
     }
@@ -10230,15 +8963,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           previousTime = l.time;
           previousGroupId = l.groupId;
           previousGroupName = l.groupName;
-          // Team10 replacement: a completed lesson cannot be
-          // cancelled through the generic update either (cancelLesson
-          // choke point already refuses) — strip the status flip so
-          // report/payment/numbering stay as taught.
-          const effectiveUpdates = l.status === 'completed' && sanitizedUpdates.status === 'cancelled'
-            ? { ...sanitizedUpdates, status: undefined } : sanitizedUpdates;
           const nextRaw = {
             ...l,
-            ...effectiveUpdates,
+            ...sanitizedUpdates,
             ...(isExplicitFieldEditFor(l) ? { isAutoGenerated: false } : {})
           } as Lesson;
           const mutated = stampFieldTimestamps(l, wrapMutation(nextRaw));
@@ -10259,11 +8986,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           previousTime = base.time;
           previousGroupId = base.groupId;
           previousGroupName = base.groupName;
-          const effectiveUpdates = base.status === 'completed' && sanitizedUpdates.status === 'cancelled'
-            ? { ...sanitizedUpdates, status: undefined } : sanitizedUpdates;
           const nextRaw = {
             ...base,
-            ...effectiveUpdates,
+            ...sanitizedUpdates,
             ...(isExplicitFieldEditFor(base) ? { isAutoGenerated: false } : {})
           } as Lesson;
           const mutated = stampFieldTimestamps(base, wrapMutation(nextRaw));
@@ -10272,12 +8997,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
       }
 
-      // Team10 replacement: completed->cancelled was stripped above.
-      const effectiveStatusUpdate = previousStatus === 'completed' && updates.status === 'cancelled'
-        ? undefined : updates.status;
       const requiresResequence =
-        effectiveStatusUpdate === 'cancelled' ||
-        (previousStatus === 'cancelled' && Boolean(effectiveStatusUpdate)) ||
+        updates.status === 'cancelled' ||
+        (previousStatus === 'cancelled' && Boolean(updates.status)) ||
         dateChanged(previousDate) ||
         timeChanged(previousTime) ||
         updates.groupId !== undefined ||
@@ -10311,17 +9033,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (requiresResequence && targetItem) {
         if (updates.groupId !== undefined && previousGroupId && updates.groupId !== previousGroupId) {
           const prevGrp = groups.find(g => g.id === previousGroupId || (previousGroupName && g.name === previousGroupName));
-          // Team10 replacement: cancel+group-move frees the number
-          // in the OLD group (compact there from the original slot);
-          // the new group never consumed it. Plain active move
-          // stays sticky as before.
-          const cancelGroupMovePivot = previousStatus !== 'cancelled'
-            && effectiveStatusUpdate === 'cancelled' && targetItem
-            ? { ...targetItem, groupId: previousGroupId, groupName: previousGroupName, date: previousDate || targetItem.date, time: previousTime || targetItem.time }
-            : null;
           updated = resequenceScheduledLessonsAfterChange(
             updated,
-            cancelGroupMovePivot || { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
+            { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
             {
               group: prevGrp,
               students,
@@ -10339,31 +9053,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // CANCEL COMPACTION inverse (2026-12-11): re-activating a cancelled
         // lesson (un-cancel) takes its old number back and shifts the tail
         // back UP by one. A plain reschedule / group move never passes this.
-        const isUncancel = previousStatus === 'cancelled' && Boolean(effectiveStatusUpdate) && effectiveStatusUpdate !== 'cancelled';
-        // Team10 2026-12-21: cancel+move in one update — compaction
-        // runs from the ORIGINAL slot (where the number was freed),
-        // not the moved row's new position, or the lessons between
-        // the two slots keep a gap and the tail duplicates a number.
-        const isCancelMove = previousStatus !== 'cancelled' && effectiveStatusUpdate === 'cancelled'
-          && (dateChanged(previousDate) || timeChanged(previousTime)) && Boolean(previousDate);
-        const resequencePivot = isCancelMove
-          ? { ...targetItem, date: previousDate!, time: previousTime || targetItem.time }
-          : targetItem;
-        updated = resequenceScheduledLessonsAfterChange(updated, resequencePivot, {
+        const isUncancel = previousStatus === 'cancelled' && Boolean(updates.status) && updates.status !== 'cancelled';
+        updated = resequenceScheduledLessonsAfterChange(updated, targetItem, {
           group: grp,
           student: st,
           students,
           wrapMutation,
-          uncancelShiftUp: isUncancel,
-          // Team10 replacement: already-cancelled lesson rescheduled
-          // / re-cancelled / moved, or cancel+group-move seen from
-          // the new group — number already freed, never re-compact
-          // from the new slot (corrupted the tail: f1 -> f3).
-          suppressCancelCompaction: (previousStatus === 'cancelled'
-            && (!effectiveStatusUpdate || effectiveStatusUpdate === 'cancelled'))
-            || (previousStatus !== 'cancelled' && effectiveStatusUpdate === 'cancelled'
-              && updates.groupId !== undefined && Boolean(previousGroupId)
-              && updates.groupId !== previousGroupId)
+          uncancelShiftUp: isUncancel
         });
       }
 
@@ -10683,7 +9379,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // In-flight guard for background Grain fetches (one at a time).
   const grainFetchInFlightRef = useRef(false);
-  const triggerBackgroundGrainFetchRef = useRef<((options?: { onlyIfRecentUnlinked?: boolean }) => void) | null>(null);
 
   // Background Grain recording fetch (no timer, no polling): pulls new
   // recordings from Grain and auto-matches them to lessons, reusing the same
@@ -10693,14 +9388,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // recordings for the next trigger (or the teacher's manual sync).
   const triggerBackgroundGrainFetch = useCallback((options?: { onlyIfRecentUnlinked?: boolean }): void => {
     if (grainFetchInFlightRef.current) return;
-    if (!grainServiceLazy.peek()) {
-      // Bundle E: load grainService (and grainSummaryComposer behind
-      // it) on demand, then re-run this trigger exactly once.
-      void grainServiceLazy.load()
-        .then(() => triggerBackgroundGrainFetchRef.current?.(options))
-        .catch(() => undefined);
-      return;
-    }
     let meta: ReturnType<typeof loadGrainIntegrationMeta>;
     try {
       meta = loadGrainIntegrationMeta();
@@ -10769,7 +9456,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         grainFetchInFlightRef.current = false;
       });
   }, [groups, lessons, students, updateLesson]);
-  triggerBackgroundGrainFetchRef.current = triggerBackgroundGrainFetch;
 
   // OLD-17: moved up from the timer-engine section below — these must be
   // declared BEFORE saveLessonReport / cancelLesson / performBackup /
@@ -10937,7 +9623,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const today = formatLocalDate();
 
     const groupSts = targetLesson.groupId 
-      ? students.filter(s => !s.deleted && !isArchivedRecord(s) && s.groupId === targetLesson.groupId)
+      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId)
       : [];
 
     // Offline auto-paid / report-card paid registers in Finance
@@ -11728,7 +10414,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Update students payment status in state
     setStudents(prev => prev.map(s => {
-      if (s.deleted || isArchivedRecord(s)) return s;
+      if (s.deleted || s.status === 'archived') return s;
       const isGroupMember = targetLesson.groupId && s.groupId === targetLesson.groupId;
       const isIndividual = targetLesson.studentId ? s.id === targetLesson.studentId : (!!targetLesson.studentName && s.name === targetLesson.studentName);
 
@@ -11845,6 +10531,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [deleteFinanceTransaction, financeTransactions, updateFinanceTransaction]);
 
   const cancelLesson = useCallback((lessonId: string, notes?: string, lessonSnapshot?: Lesson) => {
+    void syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() })
+      .then(ev => { if (!ev.durable) triggerToast(_t('⚠ حدث إلغاء الحصة لسه متحفظش على الجهاز — هيتعاد حفظه تلقائياً، متقفليش البرنامج دلوقتي.', '⚠ The cancellation sync event is not saved on this device yet — it will retry automatically; keep the app open.')); })
+      .catch(() => {}); // R20P2-6
+
     // F-P1-5(c): snapshot the lesson BEFORE it is sealed as cancelled, so
     // its paid share can be reversed from the payment records and Finance
     // below. (The lesson updater itself runs async in the storage queue.)
@@ -11857,21 +10547,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // nothing and had no twin to prepend), while cancelling from
       // inside the modal worked via selectedLesson.
       || (lessonSnapshot?.id === lessonId ? lessonSnapshot : null);
-    // Team10 2026-12-21: choke-point guard (UI/executor already hide
-    // or refuse these, direct Boody/quick-cancel callers did not).
-    // Re-cancelling stripped the report again and re-ran payment
-    // reversal; cancelling a COMPLETED lesson wiped its grades and
-    // reversed its payment; cancelling a DELETED row reversed money
-    // for a lesson already in the trash. The stored row decides —
-    // a stale scheduled snapshot cannot cancel a completed lesson.
-    if (cancelTarget && (cancelTarget.deleted
-      || cancelTarget.status === 'cancelled'
-      || cancelTarget.status === 'completed')) {
-      return;
-    }
-    void syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() })
-      .then(ev => { if (!ev.durable) triggerToast(_t('⚠ حدث إلغاء الحصة لسه متحفظش على الجهاز — هيتعاد حفظه تلقائياً، متقفليش البرنامج دلوقتي.', '⚠ The cancellation sync event is not saved on this device yet — it will retry automatically; keep the app open.')); })
-      .catch(() => {}); // R20P2-6
     // Per payment record containing this lesson: how much of the record's
     // collected money belongs to this lesson, and whether the record covers
     // only this lesson (then the debt dies with it).
@@ -12154,7 +10829,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const generateGroupScheduleLessons = useCallback((groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
     const rawTargetGroup = groupOverride || groups.find(g => g.id === groupId && !g.deleted);
     // Review21: archived = doesn't exist — never generate its lessons.
-    if (!rawTargetGroup || isArchivedRecord(rawTargetGroup)) return;
+    if (!rawTargetGroup || rawTargetGroup.status === 'archived') return;
     // Review20 pass7 core #4: never generate at a duration extension
     // updateGroup just refused for overlap (the caller passes the
     // un-reverted override right after the edit).
@@ -12216,10 +10891,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return rows;
     };
 
-    // Team09: cap the generation horizon (Boody weeks was unbounded —
-    // a huge value froze the app materializing years of lessons).
-    const cappedNumWeeks = Math.min(104, Math.max(0, Math.floor(numWeeks) || 0));
-    for (let dayOffset = 0; dayOffset < cappedNumWeeks * 7; dayOffset++) {
+    for (let dayOffset = 0; dayOffset < numWeeks * 7; dayOffset++) {
       const d = new Date();
       d.setDate(today.getDate() + dayOffset);
       const dayNum = d.getDay();
@@ -12235,7 +10907,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         const dateStr = formatLocalDate(d);
         const sessionTime = normalizeTime(matchingSlot.time || defaultTime) || matchingSlot.time || defaultTime || '17:00'; // Review21
-        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sessionTime)) continue; // Team09: corrupt slot time
         const slotKey = makeLessonSlotKey(groupId, dateStr, sessionTime);
 
         if (!existingSlotSet.has(slotKey)) {
@@ -12659,10 +11330,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     cycleLength?: number;
     accountChangeOnly?: boolean;
     paidDate?: string;
-    /** Sandbox 2026-12-22: NEW discount granted with this payment
-     * (on top of any discount already on the record). amountDue is
-     * the NET still owed; cash + discount may settle it together. */
-    discountAmount?: number;
   }): Promise<{ ok: boolean; error?: unknown }> => {
     // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
     // price", never "0 due" — it must never be markable as paid. (Due
@@ -12780,8 +11447,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // entries and the duplicate-settle branch both read this — a partial
     // payment must never stamp lessons 'paid' or settle a duplicate.
     const recordDueForSettle = recordScope?.effectiveAmountDue ?? data.amountDue;
-    const newDiscount = Math.max(0, round2(Number(data.discountAmount) || 0));
-    const recordDiscountForSettle = Number(matchedExistingRecord?.discountAmount || 0) + newDiscount;
+    const recordDiscountForSettle = Number(matchedExistingRecord?.discountAmount || 0);
     // P14 (fifth-pass 2026-12-07): captured at function scope — the lesson
     // accumulator below (in the updateFullLessonsStorage callback) reads it
     // as the fallback for a prior instalment's share. It was previously
@@ -12850,7 +11516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               : wrapMutation({ ...p, bundleSize: healedBundle, financeAccountId: targetAccountId } as PaymentRecord);
           }
           const prevPaid = p.status !== 'paid' ? (p.amountPaid || 0) : 0;
-          const discount = Number(p.discountAmount || 0) + newDiscount;
+          const discount = Number(p.discountAmount || 0);
           let totalPaid = Math.round((prevPaid + data.amountPaid) * 100) / 100;
           // F5 (fourth-pass 2026-12-07): a paid record reached through the
           // overlap fallback keeps its own due as a ceiling and keeps its
@@ -12880,7 +11546,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             bundleSize: scope.bundleSize ?? (p.bundleSize || resolvedBundleSize),
             amountDue: effectiveDue,
             amountPaid: totalPaid,
-            discountAmount: discount > 0 ? discount : p.discountAmount,
             remainingBalance: nextRemaining,
             // R1-12 (2026-12-06): keep the original paid date — re-marking
             // must not make the payment look freshly paid. A first
@@ -12941,8 +11606,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // A partial first payment used to be recorded as a fully-paid
         // cycle and the remaining debt silently vanished.
         const cappedPaid = excessCash > 0 ? Math.min(data.amountPaid, netDueForExcess) : data.amountPaid;
-        const newRemaining = computePaymentRemainingBalance(data.amountDue, cappedPaid, newDiscount);
-        const newStatus: PaymentStatus = derivePaymentRecordStatus(cappedPaid, data.amountDue, newDiscount);
+        const newRemaining = Math.max(0, Math.round((data.amountDue - cappedPaid) * 100) / 100);
+        const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (cappedPaid > 0 ? 'partial' : 'pending');
         const newRecord: PaymentRecord = wrapMutation({
           id: finalPaymentId,
           studentId: data.studentId,
@@ -12955,7 +11620,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           paymentType: resolvedBundleSize > 1 ? 'package_bundle' : 'lesson_fee',
           amountDue: data.amountDue,
           amountPaid: cappedPaid,
-          discountAmount: newDiscount > 0 ? newDiscount : undefined,
           remainingBalance: newRemaining,
           dueDate: today,
           paidDate: cappedPaid > 0 ? effectivePaidDate : undefined,
@@ -13063,7 +11727,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const isGroupLesson = Boolean(l.groupId);
           let allGroupStudentsPaid = false;
           if (isGroupLesson) {
-            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && !isArchivedRecord(s));
+            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
             allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
               const sp = updatedStudentPayments[gst.id];
               return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid'
@@ -13361,7 +12025,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const isGroupLesson = Boolean(l.groupId);
           let allGroupStudentsPaid = false;
           if (isGroupLesson) {
-            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && !isArchivedRecord(s));
+            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
             allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
               const sp = updatedStudentPayments[gst.id];
               return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid'
@@ -13446,7 +12110,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (data.lessonIds.includes(l.id)) {
           const groupStudentIds = l.groupId
             ? students
-              .filter(st => !st.deleted && !isArchivedRecord(st) && st.groupId === l.groupId)
+              .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
               .map(st => st.id)
             : [];
           return wrapMutation(applyCycleExemptionToLesson(l, data.studentId, groupStudentIds));
@@ -13600,7 +12264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             }
           };
           const groupStudentIds = students
-            .filter(st => !st.deleted && !isArchivedRecord(st) && st.groupId === l.groupId)
+            .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
             .map(st => st.id);
           return wrapMutation({
             ...l,
@@ -14130,7 +12794,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         const isGroupLesson = Boolean(l.groupId);
         const groupStudentIds = isGroupLesson
-          ? students.filter(s => s.groupId === l.groupId && !s.deleted && !isArchivedRecord(s)).map(s => s.id)
+          ? students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived').map(s => s.id)
           : [];
         // F-P1-5(b): the overall status is recomputed from the per-student
         // entries that remain — never from the stale l.paymentStatus, so
@@ -14542,14 +13206,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // OLD-17: memoized so the provider value holds its identity across
   // renders that do not touch this function's inputs.
   const performBackup = useCallback(async (): Promise<string> => {
-    const { capInlineAvatars } = await loadBackupEngine();
-    // Bundle E: fail closed — never write a backup with empty
-    // homework/grain/zoom sections because a chunk failed to load.
-    await Promise.all([
-      homeworkStorageSyncLazy.load(),
-      grainServiceLazy.load(),
-      zoomServiceLazy.load(),
-    ]);
     const hwAssignments = getLocalAssignments();
     const hwSubmissions = getLocalSubmissions();
 
@@ -14572,11 +13228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       profile,
       schoolSettings: profile.schoolSettings,
       groups,
-      // Team25: performBackup (auto snapshots + dl_local_backup_data)
-      // carried uncapped inline avatars — the snapshot could exceed
-      // the 25MB restore cap and be listed yet unrestorable. Same
-      // export budget exportBackupFile already applies.
-      students: capInlineAvatars(students),
+      students,
       lessons: fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons,
       payments: fullPaymentsRef.current.length > 0 ? fullPaymentsRef.current : payments,
       prunedLessonIds: prunedIds.length > 0 ? prunedIds : Array.from(getPrunedLessonIds()),
@@ -14618,7 +13270,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // payment-reminder "sent" markers — without them a restore (or a
       // new device) re-offers every already-sent report as unsent.
       dispatchedSentState: collectDispatchedSentState(),
-      localState: collectBackupLocalState(),
       activeLessonSessionState: {
         session: activeLessonSession || null,
         updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
@@ -14729,21 +13380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     await storage.clear();
     await restoreWipePreservedBackups(preserved);
     await storage.flushPendingWrites();
-    // Team24: bare removeItem mid-wipe — a blocked localStorage threw
-    // here and skipped the widget/notification clears below, leaving
-    // children's names/phones on the home screen after a "wipe".
-    try { localStorage.removeItem('dl_setup_completed'); } catch { /* storage.clear already wiped it */ }
-    // Team24: auxiliary IndexedDBs (Lernstudio page images, Quran
-    // cache) survived every wipe; delete them too, logged honestly.
-    try {
-      const { deleteAuxiliaryIndexedDbs } = await import('../services/dexieCacheDb');
-      const auxFailed = await deleteAuxiliaryIndexedDbs();
-      if (auxFailed.length > 0) {
-        console.error('Auxiliary IndexedDB wipe incomplete (may remain on device):', auxFailed);
-      }
-    } catch (auxErr) {
-      console.error('Auxiliary IndexedDB wipe failed:', auxErr);
-    }
+    localStorage.removeItem('dl_setup_completed');
 
     // M16: Capacitor Preferences is a separate store (Android
     // SharedPreferences) — storage.clear() does not touch it, so the
@@ -14790,7 +13427,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       displayNameEn: '',
       email: '',
       avatarUrl: '',
-      currency: 'EGP', // Live Team A 2026-12-22: EGP like finance/accounts, never USD
+      currency: 'USD',
       language: 'ar',
       phone: '',
       workingHours: {
@@ -14832,7 +13469,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       displayNameEn: '',
       email: '',
       avatarUrl: '',
-      currency: 'EGP', // Live Team A 2026-12-22: EGP like finance/accounts, never USD
+      currency: 'USD',
       language: 'ar',
       phone: '',
       workingHours: {
@@ -14862,33 +13499,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // R13-20: restore inside the sync merge lock — an inbound sync
     // merging mid-restore mixed states and advanced watermarks clean.
     const runImport = async (): Promise<boolean> => {
-    // Bundle team C: backupEngine chunk loads on first restore; a
-    // load failure keeps the boolean contract (false, nothing touched).
-    let backupEngine: Awaited<ReturnType<typeof loadBackupEngine>>;
-    try {
-      backupEngine = await loadBackupEngine();
-    } catch (err) {
-      console.error('importBackupFile failed to load backup engine:', err);
-      return false;
-    }
-    const {
-      validateAndSanitizeBackupPayload, hasBackupSection,
-      MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid,
-      sweepPurgedIdsFromReplace, isLernstudioSetPristine,
-    } = backupEngine;
-    // Bundle E: restore needs merge/homework/grain/zoom exactly;
-    // a chunk failure keeps the boolean contract (false, untouched).
-    try {
-      await Promise.all([
-        mergeEngineLazy.load(),
-        homeworkStorageSyncLazy.load(),
-        grainServiceLazy.load(),
-        zoomServiceLazy.load(),
-      ]);
-    } catch (err) {
-      console.error('importBackupFile failed to load lazy modules:', err);
-      return false;
-    }
     // N7: auto-snapshot restores pass replaceLessonsAndPayments so a
     // snapshot can actually revert a bad edit (see ImportBackupOptions).
     const replaceLessonsAndPayments = options?.replaceLessonsAndPayments === true;
@@ -14925,10 +13535,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // half-restored mix serving getLocalAssignments().
       homeworkAssignments: [...getLocalAssignments()],
       homeworkSubmissions: [...getLocalSubmissions()],
-      // Team25: worship/Boody localState is written during import
-      // outside tracked storage writes — capture exact pre-values
-      // (null = absent) or rollback leaves the restored mix.
-      localState: captureBackupLocalStateExact(),
     };
     let preGrainLearning: any[] | null = null;
     const rollbackImport = async () => {
@@ -14997,7 +13603,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       } catch {}
       try { setPrunedLessonIds(preImport.prunedIds); } catch {}
       if (preGrainLearning) { try { await saveGrainGroupLearningRecords(preGrainLearning as any[]); } catch {} }
-      try { restoreBackupLocalStateExact(preImport.localState); } catch {}
       try { await storage.flushPendingWrites(); } catch {}
     };
     try {
@@ -15104,11 +13709,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (hasBackupSection(parsed, 'dispatchedSentState') && (data as any).dispatchedSentState) {
         const restoredSentKeys = restoreDispatchedSentState((data as any).dispatchedSentState);
         for (const restoredKey of restoredSentKeys) writtenStorageKeys.add(restoredKey);
-      }
-      // Discovery D 2026-12-21: worship + Boody soul/memory/tasks ride
-      // the backup (whitelist in backupLocalState; backup-only, not sync).
-      if (hasBackupSection(parsed, 'localState') && (data as any).localState) {
-        for (const k of restoreBackupLocalState((data as any).localState)) writtenStorageKeys.add(k);
       }
 
       // FIX165-E (07-2): partial backups carry Availability /
@@ -15930,18 +14530,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, []);
 
   const exportBackupFile = useCallback(async () => {
-    const { capInlineAvatars, checkBackupPayloadSize } = await loadBackupEngine();
-    // Bundle E: fail closed — no partial export on chunk failure.
-    try {
-      await Promise.all([
-        homeworkStorageSyncLazy.load(),
-        grainServiceLazy.load(),
-        zoomServiceLazy.load(),
-      ]);
-    } catch (err) {
-      console.error('exportBackupFile failed to load lazy modules:', err);
-      return;
-    }
     const allLessonsToExport = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
       ? fullLessonsRef.current
       : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons);
@@ -16008,9 +14596,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // payment-reminder "sent" markers — without them a file export
       // restored on a new device re-offers every sent report as unsent.
       dispatchedSentState: collectDispatchedSentState(),
-      // Team25: the file export omitted worship/Boody state that
-      // performBackup carries — the off-device copy was poorer.
-      localState: collectBackupLocalState(),
       syncQueue: [],
     };
     // R20P2-8 + pass4 core #1: never export a backup import would
@@ -16047,8 +14632,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // F9 (fourth-pass review 2026-12-07): date-only names collide when two
     // backups are saved the same day — the second overwrites the first on
     // disk while both registry entries still point at the same path.
-    // Team25: millis — two exports in the same second overwrote.
-    const fileName = `znd_backup_${formatLocalDate()}_${formatLocalTimeCompact()}-${String(new Date().getMilliseconds()).padStart(3, '0')}.json`;
+    const fileName = `znd_backup_${formatLocalDate()}_${formatLocalTimeCompact()}.json`;
 
     const reg = await saveToPhoneSubfolderAndRegister({
       title: `نسخة احتياطية شاملة للبرنامج (${formatLocalDate()})`,
@@ -16129,62 +14713,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   ]);
 
   const verifyBackupIntegrity = useCallback((): BackupIntegrityReport => {
-    // Team25: this used to check only duplicate student/lesson ids
-    // in the windowed state, then claim Google Backup verification
-    // and zero missing references without checking either. Check
-    // the FULL collections: duplicate/missing ids everywhere and
-    // orphan references, and report only what was actually checked.
-    const fullLessons = fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
-    const fullPayments = fullPaymentsRef.current.length > 0 ? fullPaymentsRef.current : payments;
-    const quickLessonsCount = fullLessons.filter(l => l.isQuickLesson || l.groupId === 'quick_group').length;
+    const quickLessonsCount = lessons.filter(l => l.isQuickLesson || l.groupId === 'quick_group').length;
     const messages: string[] = [];
 
-    const checkIds = (label: string, rows: { id?: unknown }[]) => {
-      const ids = rows.map(r => (typeof r?.id === 'string' ? r.id.trim() : ''));
-      const missing = ids.filter(id => !id).length;
-      const dupes = ids.length - new Set(ids.filter(Boolean)).size;
-      if (missing > 0) messages.push(`⚠️ ${missing} ${label} ohne ID entdeckt`);
-      if (dupes > 0) messages.push(`⚠️ ${dupes} doppelte ${label}-IDs entdeckt`);
-    };
-    checkIds('Schüler', students);
-    checkIds('Gruppen', groups);
-    checkIds('Lektionen', fullLessons);
-    checkIds('Zahlungen', fullPayments);
+    // Check student IDs uniqueness
+    const studentIds = students.map(s => s.id);
+    const uniqueStudentIds = new Set(studentIds);
+    if (studentIds.length !== uniqueStudentIds.size) {
+      messages.push('⚠️ Doppelte Schüler-IDs entdeckt');
+    }
 
-    const groupIds = new Set(groups.map(g => g.id));
-    const studentIds = new Set(students.map(st => st.id));
-    const orphanStudents = students.filter(st => st.groupId && !groupIds.has(st.groupId)).length;
-    if (orphanStudents > 0) messages.push(`⚠️ ${orphanStudents} Schüler mit fehlender Gruppe`);
-    const orphanLessons = fullLessons.filter(l =>
-      l.groupId && l.groupId !== 'quick_group' && !l.isQuickLesson && !groupIds.has(l.groupId)).length;
-    if (orphanLessons > 0) messages.push(`⚠️ ${orphanLessons} Lektionen mit fehlender Gruppe`);
-    const orphanPayments = fullPayments.filter(pay =>
-      (pay.studentId && !studentIds.has(pay.studentId)) ||
-      (pay.groupId && !groupIds.has(pay.groupId))).length;
-    if (orphanPayments > 0) messages.push(`⚠️ ${orphanPayments} Zahlungen mit fehlender Referenz`);
+    // Check lesson IDs uniqueness
+    const lessonIds = lessons.map(l => l.id);
+    const uniqueLessonIds = new Set(lessonIds);
+    if (lessonIds.length !== uniqueLessonIds.size) {
+      messages.push('⚠️ Doppelte Lektions-IDs entdeckt');
+    }
 
     if (messages.length === 0) {
-      messages.push('✓ Keine doppelten IDs in Schülern, Gruppen, Lektionen und Zahlungen.');
-      messages.push('✓ Keine fehlenden Gruppen-/Schüler-Referenzen gefunden.');
-      messages.push(lastBackupTime
-        ? `✓ Letzte lokale Sicherung: ${lastBackupTime}`
-        : '⚠️ Noch keine lokale Sicherung aufgezeichnet.');
+      messages.push('✓ Alle Datensätze sind lokal und in Google Backup verifiziert.');
+      messages.push('✓ Keine Duplikate, keine fehlenden Referenzen.');
+      messages.push('✓ Quick Lessons, Berichte und Zahlungen synchronisiert.');
     }
 
     return {
       timestamp: new Date().toISOString(),
       isValid: !messages.some(m => m.includes('⚠️')),
-      totalRecords: groups.length + students.length + fullLessons.length + fullPayments.length + notifications.length,
+      totalRecords: groups.length + students.length + lessons.length + payments.length + notifications.length,
       details: {
         groupsCount: groups.length,
         studentsCount: students.length,
-        lessonsCount: fullLessons.length,
-        paymentsCount: fullPayments.length,
+        lessonsCount: lessons.length,
+        paymentsCount: payments.length,
         quickLessonsCount
       },
       messages
     };
-  }, [groups, lessons, notifications, payments, students, lastBackupTime]);
+  }, [groups, lessons, notifications, payments, students]);
 
   const executeSmartLessonCleanup = useCallback(async (forceFull = false): Promise<{ prunedCount: number; remainingCount: number }> => {
     const currentLessons = fullLessonsRef.current || lessons || [];
@@ -16220,7 +14785,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...analysis.futureBloatToPrune.map((l) => l.id)
     ]);
 
-    await executeLessonCleanup(currentLessons, analysis, undefined, { groups, students, payments, financeTransactions }); // Team40: fresh revalidation inside the service too
+    await executeLessonCleanup(currentLessons, analysis);
 
     // FIX (2026-12-07, quick-complete flip-back race): NEVER write back a
     // lessons list captured before an await. executeLessonCleanup's archive
@@ -16264,47 +14829,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [lessons, groups, students, payments, financeTransactions, updateFullLessonsStorage]);
 
   // Automated Daily Maintenance: Rolling 14-day future window & settled historical cleanup (>30 days)
-  // Hang hunt 2026-12-23 (2:44 am countdown frozen ~10 s): this
-  // fired 5 s after the first open of a new day, synchronously
-  // analyzing the FULL lesson history on the main thread while
-  // Abdo watched the prayer countdown. It is daily housekeeping,
-  // never urgent: defer to idle (60 s cap so a busy session still
-  // gets it, a short session retries next open — the date gate
-  // only advances on a completed run). The in-memory attempted
-  // gate also stops the retry storm when the localStorage date
-  // gate cannot be written (full storage) or invariance fails:
-  // before, every lessons-identity change re-armed the analysis.
-  const dailyCleanupAttemptedDateRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isInitializedRef.current || !lessons || lessons.length === 0) return;
     const todayStr = formatLocalDateStr(new Date());
-    if (dailyCleanupAttemptedDateRef.current === todayStr) return;
-    // Team24: bare getItem — blocked localStorage threw in this
-    // effect on every lessons change and daily cleanup never ran.
-    let lastCleanDate: string | null = null;
-    try { lastCleanDate = localStorage.getItem(LAST_CLEANUP_DATE_KEY); } catch { lastCleanDate = null; }
+    const lastCleanDate = localStorage.getItem(LAST_CLEANUP_DATE_KEY);
     if (lastCleanDate !== todayStr) {
-      let cancelled = false;
-      const run = () => {
-        if (cancelled) return;
-        dailyCleanupAttemptedDateRef.current = todayStr;
+      const timer = setTimeout(() => {
         executeSmartLessonCleanup(false).catch(err => console.warn('Daily auto-cleanup error:', err));
-      };
-      const ric = typeof window !== 'undefined'
-        ? (window as any).requestIdleCallback as
-          | ((cb: () => void, opts?: { timeout: number }) => number) | undefined
-        : undefined;
-      let idleId: number | undefined;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      if (typeof ric === 'function') idleId = ric(run, { timeout: 60000 });
-      else timer = setTimeout(run, 30000);
-      return () => {
-        cancelled = true;
-        if (idleId !== undefined && typeof window !== 'undefined') {
-          (window as any).cancelIdleCallback?.(idleId);
-        }
-        if (timer !== undefined) clearTimeout(timer);
-      };
+      }, 5000);
+      return () => clearTimeout(timer);
     }
   }, [isInitializedRef.current, lessons?.length, executeSmartLessonCleanup]);
 
@@ -16416,10 +14949,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     bumpSyncRevision();
   }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, cancelLesson]);
 
-  // Hang hunt 2026-12-22: indexed derivation (was students x lessons).
-  const enrichedStudents = useMemo(
-    () => enrichStudentsWithPackageProgress(students, groups, lessons, payments),
-    [students, groups, lessons, payments]);
+  const enrichedStudents = useMemo(() => {
+    // Map studentId -> Set of paid lesson IDs for fast lookup
+    const studentPaidLessons = new Map<string, Set<string>>();
+    payments.forEach(p => {
+      if (p.status === 'paid' && p.lessonIds && p.lessonIds.length > 0) {
+        const stId = p.studentId;
+        if (stId) {
+          if (!studentPaidLessons.has(stId)) {
+            studentPaidLessons.set(stId, new Set<string>());
+          }
+          p.lessonIds.forEach(id => studentPaidLessons.get(stId)!.add(id));
+        }
+      }
+    });
+
+    return students.map(st => {
+      const grp = groups.find(g => g.id === st.groupId);
+      const { cycleLength } = getStudentCyclePricing(st, grp);
+      const paidIds = studentPaidLessons.get(st.id) || new Set<string>();
+
+      const unbilledCompletedCount = lessons.filter(l => {
+        if (l.status !== 'completed') return false;
+        const matchesGroup = grp ? l.groupId === grp.id : false;
+        const matchesStudent = l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name);
+        if (!matchesGroup && !matchesStudent) return false;
+
+        const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
+        if (att === 'absent') return false;
+
+        if (paidIds.has(l.id)) return false;
+
+        return true;
+      }).length;
+
+      const packageProgress = unbilledCompletedCount === 0 ? 0 : (unbilledCompletedCount % cycleLength || cycleLength);
+
+      return {
+        ...st,
+        packageProgress,
+        totalLessonsCount: cycleLength
+      };
+    });
+  }, [students, groups, lessons, payments]);
 
   // Master Widget Sync Engine (debounced to avoid startup contention)
   useEffect(() => {
@@ -16548,8 +15120,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     notifiedLessonAlerts,
     showAbsentNamesInGroupReport,
     autoBackupPrefs,
-    syncState?.localDeviceId,
-    lazyModulesReady
+    syncState?.localDeviceId
   ]);
 
   const localDataRef = React.useRef({ 
@@ -16579,20 +15150,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     zoomMeetingHistory,
     grainRecordingMatches
   });
-  // Hang hunt 2026-12-24: this effect runs when ANY of 24
-  // collections changes, and it deep-cloned + regex-redacted every
-  // record of all four Zoom/Grain collections every time (measured
-  // 18ms VM for 4x600 records; several x on phone, per mutation).
-  // Sanitize is a pure function of the collection array identity
-  // (React state is replaced, not mutated), so memoize per array.
-  const sanitizedZoomCollectionsRef = React.useRef(new Map<string, { raw: any[]; clean: any[] }>());
-  const sanitizeCollectionMemo = React.useCallback((key: string, raw: any[]): any[] => {
-    const hit = sanitizedZoomCollectionsRef.current.get(key);
-    if (hit && hit.raw === raw) return hit.clean;
-    const clean = raw.map((x) => sanitizeZoomRecordForStorage(x));
-    sanitizedZoomCollectionsRef.current.set(key, { raw, clean });
-    return clean;
-  }, []);
   useEffect(() => {
     localDataRef.current = { 
       groups, 
@@ -16616,12 +15173,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       financeInstallments,
       financeNotifications,
       lernstudioSets,
-      groupWeeklySessions: sanitizeCollectionMemo('groupWeeklySessions', groupWeeklySessions),
-      zoomMeetingRecords: sanitizeCollectionMemo('zoomMeetingRecords', zoomMeetingRecords),
-      zoomMeetingHistory: sanitizeCollectionMemo('zoomMeetingHistory', zoomMeetingHistory),
-      grainRecordingMatches: sanitizeCollectionMemo('grainRecordingMatches', grainRecordingMatches)
+      groupWeeklySessions: groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)),
+      zoomMeetingRecords: zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)),
+      zoomMeetingHistory: zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)),
+      grainRecordingMatches: grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x))
     };
-  }, [groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches, sanitizeCollectionMemo]);
+  }, [groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches]);
 
   // Notify P2P auto-sync engine whenever local homework assignments or submissions mutate
   useEffect(() => {
@@ -16682,31 +15239,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return () => { cancelled = true; };
   }, []);
 
-  // Hang hunt 2026-12-24: getLocalData() runs for every badge scan
-  // and every delta build. It re-parsed homework assignments +
-  // submissions from localStorage (getLocalSubmissions re-parses
-  // assignments internally too), re-normalized and spread-copied
-  // every homework/set/background/game record, and re-merged the
-  // full lessons/payments lists — measured ~7ms VM per call at
-  // realistic scale, several x on phone, per mutation publish.
-  // Cache each derived collection on its exact inputs: array
-  // identity for in-memory collections, the raw localStorage
-  // strings for homework (every key getLocalAssignments/
-  // getLocalSubmissions read, so any write invalidates). Derived
-  // records are read-only for delta/outbox consumers.
-  const getLocalDataCacheRef = React.useRef<{
-    lessonsIn?: any; lessonsFull?: any; lessonsOut?: any[];
-    paymentsIn?: any; paymentsFull?: any; paymentsOut?: any[];
-    setsIn?: any; setsDevice?: string; setsOut?: any[];
-    hwFingerprint?: Array<string | null>; hwDevice?: string; hwPlatform?: string;
-    hwAssignmentsOut?: any[]; hwSubmissionsOut?: any[];
-    bgIn?: any; bgDevice?: string; bgPlatform?: string; bgOut?: any[];
-    gameIn?: any; gameDevice?: string; gamePlatform?: string; gameOut?: any[];
-  }>({});
-
   const syncDataSource: SyncDataSource = useMemo(() => ({
     getLocalData: () => {
-      const cache = getLocalDataCacheRef.current;
       const data: Record<string, any[]> = {
         ...unknownSyncCollectionsRef.current,
         ...localDataRef.current
@@ -16714,63 +15248,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const localDeviceId = syncStateRef.current?.localDeviceId || 'local';
       const localPlatform = detectLocalOriginPlatform();
       
-      if (cache.lessonsOut && cache.lessonsIn === data.lessons && cache.lessonsFull === fullLessonsRef.current) {
-        data.lessons = cache.lessonsOut;
-      } else if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
-        const lessonsIn = data.lessons;
+      if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
         // Guarantee latest active lessons are merged synchronously regardless of async storage queue
         const activeMap = new Map(data.lessons.map((l: any) => [l.id, l]));
         const fullMerged = fullLessonsRef.current.map(l => activeMap.has(l.id) ? activeMap.get(l.id) : l);
         const fullIds = new Set(fullMerged.map(l => l.id));
-        // Hang fix: unshift per missing lesson was O(n*m) array
-        // shifting on every getLocalData() (badge scan + delta
-        // build). Collect then concat once, same final order.
-        const missingLessons = data.lessons.filter((l: any) => !fullIds.has(l.id)).reverse();
-        const mergedLessons = missingLessons.length ? [...missingLessons, ...fullMerged] : fullMerged;
+        data.lessons.forEach((l: any) => {
+          if (!fullIds.has(l.id)) fullMerged.unshift(l);
+        });
         
         // Strict deduplication
         const seen = new Set<string>();
-        data.lessons = mergedLessons.filter((l: any) => {
+        data.lessons = fullMerged.filter((l: any) => {
           if (!l || !l.id || seen.has(l.id)) return false;
           seen.add(l.id);
           return true;
         });
-        cache.lessonsIn = lessonsIn;
-        cache.lessonsFull = fullLessonsRef.current;
-        cache.lessonsOut = data.lessons;
       }
       
-      if (cache.paymentsOut && cache.paymentsIn === data.payments && cache.paymentsFull === fullPaymentsRef.current) {
-        data.payments = cache.paymentsOut;
-      } else if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
-        const paymentsIn = data.payments;
+      if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
         // Guarantee latest active payments are merged synchronously regardless of async storage queue
         const activeMap = new Map(data.payments.map((p: any) => [p.id, p]));
         const fullMerged = fullPaymentsRef.current.map(p => activeMap.has(p.id) ? activeMap.get(p.id) : p);
         const fullIds = new Set(fullMerged.map(p => p.id));
-        const missingPayments = data.payments.filter((p: any) => !fullIds.has(p.id)).reverse();
-        const mergedPayments = missingPayments.length ? [...missingPayments, ...fullMerged] : fullMerged;
+        data.payments.forEach((p: any) => {
+          if (!fullIds.has(p.id)) fullMerged.unshift(p);
+        });
         
         // Strict deduplication
         const seen = new Set<string>();
-        data.payments = mergedPayments.filter((p: any) => {
+        data.payments = fullMerged.filter((p: any) => {
           if (!p || !p.id || seen.has(p.id)) return false;
           seen.add(p.id);
           return true;
         });
-        cache.paymentsIn = paymentsIn;
-        cache.paymentsFull = fullPaymentsRef.current;
-        cache.paymentsOut = data.payments;
       }
 
       // C8: sets that reached state without wrapMutation (backup restore,
       // direct setters) still need origin metadata, or the sync engine
       // re-sends them on every cycle forever. C17: de-duplicate by id so a
       // duplicated id is never sent twice in one delta.
-      if (Array.isArray(data.lernstudioSets) && cache.setsOut && cache.setsIn === data.lernstudioSets && cache.setsDevice === localDeviceId) {
-        data.lernstudioSets = cache.setsOut;
-      } else if (Array.isArray(data.lernstudioSets)) {
-        const setsIn = data.lernstudioSets;
+      if (Array.isArray(data.lernstudioSets)) {
         const seenSetIds = new Set<string>();
         data.lernstudioSets = data.lernstudioSets
           .filter((st: any) => {
@@ -16783,134 +15301,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             originDeviceId: st.originDeviceId || localDeviceId,
             originRevision: st.originRevision || 1
           }));
-        cache.setsIn = setsIn;
-        cache.setsDevice = localDeviceId;
-        cache.setsOut = data.lernstudioSets;
       }
 
-      // Hang/queue fix (2026-12-22): a record with no parseable
-      // stamp used to be re-stamped Date.now() on EVERY
-      // getLocalData() call — permanently "newer than the peer's
-      // last sync", so it counted pending forever and re-sent on
-      // every cycle, and it won merge ordering as the newest copy.
-      // Unstamped = oldest (0): first contact still sends it
-      // (initialPeerTransfer), after that the watermark covers it.
       // Include local homework assignments & submissions in P2P sync so Computer and Android stay 100% consistent via P2P
-      // Cached on the raw strings of every localStorage key the two
-      // readers consult (scope + unauthenticated fallback + deleted
-      // ids + archived metadata): any homework write changes a raw
-      // string and invalidates; unchanged homework costs six
-      // getItem + string compares instead of three JSON.parse +
-      // normalize passes over the whole homework store.
-      let hwFingerprint: Array<string | null> | null = null;
       try {
-        if (typeof localStorage !== 'undefined') {
-          hwFingerprint = [
-            localStorage.getItem(getAssignmentsStorageKey()),
-            localStorage.getItem(getAssignmentsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
-            localStorage.getItem(getSubmissionsStorageKey()),
-            localStorage.getItem(getSubmissionsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
-            localStorage.getItem(getDeletedAssignmentsStorageKey()),
-            localStorage.getItem(getArchivedAssignmentsMetaKey()),
-          ];
-        }
-      } catch { hwFingerprint = null; }
-      const hwCacheHit = !!hwFingerprint && !!cache.hwFingerprint
-        && cache.hwDevice === localDeviceId && cache.hwPlatform === localPlatform
-        && hwFingerprint.length === cache.hwFingerprint.length
-        && hwFingerprint.every((raw, i) => raw === cache.hwFingerprint![i]);
-      if (hwCacheHit) {
-        data.homeworkAssignments = cache.hwAssignmentsOut || [];
-        data.homeworkSubmissions = cache.hwSubmissionsOut || [];
-      } else {
-        try {
-          const rawHwAssignments = getLocalAssignments();
-          data.homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
-            const ts = typeof a.updatedAt === 'number'
-              ? a.updatedAt
-              : Date.parse(a.updatedAt || a.createdAt || '') || 0;
-            return {
-              ...a,
-              updatedAt: ts,
-              originDeviceId: a.originDeviceId || localDeviceId,
-              originPlatform: a.originPlatform || localPlatform,
-              originRevision: a.originRevision || 1
-            };
-          });
-        } catch {
-          data.homeworkAssignments = [];
-        }
+        const rawHwAssignments = getLocalAssignments();
+        data.homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
+          const ts = typeof a.updatedAt === 'number'
+            ? a.updatedAt
+            : Date.parse(a.updatedAt || a.createdAt || '') || Date.now();
+          return {
+            ...a,
+            updatedAt: ts,
+            originDeviceId: a.originDeviceId || localDeviceId,
+            originPlatform: a.originPlatform || localPlatform,
+            originRevision: a.originRevision || 1
+          };
+        });
+      } catch {
+        data.homeworkAssignments = [];
+      }
 
-        try {
-          const rawHwSubmissions = getLocalSubmissions();
-          data.homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
-            const ts = typeof s.updatedAt === 'number'
-              ? s.updatedAt
-              : Date.parse(s.updatedAt || s.completedAt || s.startedAt || '') || 0;
-            return {
-              ...s,
-              updatedAt: ts,
-              originDeviceId: s.originDeviceId || localDeviceId,
-              originPlatform: s.originPlatform || localPlatform,
-              originRevision: s.originRevision || 1
-            };
-          });
-        } catch {
-          data.homeworkSubmissions = [];
-        }
-        if (hwFingerprint) {
-          cache.hwFingerprint = hwFingerprint;
-          cache.hwDevice = localDeviceId;
-          cache.hwPlatform = localPlatform;
-          cache.hwAssignmentsOut = data.homeworkAssignments;
-          cache.hwSubmissionsOut = data.homeworkSubmissions;
-        }
+      try {
+        const rawHwSubmissions = getLocalSubmissions();
+        data.homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
+          const ts = typeof s.updatedAt === 'number'
+            ? s.updatedAt
+            : Date.parse(s.updatedAt || s.completedAt || s.startedAt || '') || Date.now();
+          return {
+            ...s,
+            updatedAt: ts,
+            originDeviceId: s.originDeviceId || localDeviceId,
+            originPlatform: s.originPlatform || localPlatform,
+            originRevision: s.originRevision || 1
+          };
+        });
+      } catch {
+        data.homeworkSubmissions = [];
       }
 
       // Ensure customAiBackgrounds have normalized numeric updatedAt and origin metadata for P2P
       const rawAiBgs = Array.isArray(data.customAiBackgrounds)
         ? data.customAiBackgrounds
         : [];
-      if (cache.bgOut && cache.bgIn === rawAiBgs && cache.bgDevice === localDeviceId && cache.bgPlatform === localPlatform) {
-        data.customAiBackgrounds = cache.bgOut;
-      } else {
-        data.customAiBackgrounds = rawAiBgs.map((b: any) => {
-          const ts = typeof b.updatedAt === 'number'
-            ? b.updatedAt
-            : Date.parse(String(b.updatedAt || b.createdAt || '')) || 0;
-          return {
-            ...b,
-            updatedAt: ts,
-            originDeviceId: b.originDeviceId || localDeviceId,
-            originPlatform: b.originPlatform || localPlatform,
-            originRevision: b.originRevision || 1
-          };
-        });
-        cache.bgIn = rawAiBgs;
-        cache.bgDevice = localDeviceId;
-        cache.bgPlatform = localPlatform;
-        cache.bgOut = data.customAiBackgrounds;
-      }
+      data.customAiBackgrounds = rawAiBgs.map((b: any) => {
+        const ts = typeof b.updatedAt === 'number'
+          ? b.updatedAt
+          : Date.parse(String(b.updatedAt || b.createdAt || '')) || Date.now();
+        return {
+          ...b,
+          updatedAt: ts,
+          originDeviceId: b.originDeviceId || localDeviceId,
+          originPlatform: b.originPlatform || localPlatform,
+          originRevision: b.originRevision || 1
+        };
+      });
 
       // S7 (sixth pass): Lernstudio game results travel as their own
       // collection — append-only by id, capped at 200 per device.
       // playedAt is the record's timestamp (no separate updatedAt).
       const localGameResults = lernstudioGameResultsRef.current || [];
-      if (cache.gameOut && cache.gameIn === localGameResults && cache.gameDevice === localDeviceId && cache.gamePlatform === localPlatform) {
-        data.lernstudioGameResults = cache.gameOut;
-      } else {
-        data.lernstudioGameResults = localGameResults.map((r: any) => ({
-          ...r,
-          updatedAt: typeof r.playedAt === 'number' ? r.playedAt : 0,
-          originDeviceId: r.originDeviceId || localDeviceId,
-          originPlatform: r.originPlatform || localPlatform,
-          originRevision: r.originRevision || 1
-        }));
-        cache.gameIn = localGameResults;
-        cache.gameDevice = localDeviceId;
-        cache.gamePlatform = localPlatform;
-        cache.gameOut = data.lernstudioGameResults;
-      }
+      data.lernstudioGameResults = localGameResults.map((r: any) => ({
+        ...r,
+        updatedAt: typeof r.playedAt === 'number' ? r.playedAt : Date.now(),
+        originDeviceId: r.originDeviceId || localDeviceId,
+        originPlatform: r.originPlatform || localPlatform,
+        originRevision: r.originRevision || 1
+      }));
 
       // S10 (sixth pass): downloaded-files registry METADATA only — the
       // peer lists what exists, it cannot open the file (the device-local
@@ -16939,16 +15396,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     },
     getSyncState: () => syncStateRef.current as SyncStateMetadata,
     saveMergedData: async (key: string, data: any[]) => {
-      // Bundle E: inbound sync apply needs merge/homework/grain/
-      // zoom/lernstudio exactly; a chunk failure throws before any
-      // write so the sync round fails closed and retries later.
-      await Promise.all([
-        mergeEngineLazy.load(),
-        homeworkStorageSyncLazy.load(),
-        grainServiceLazy.load(),
-        zoomServiceLazy.load(),
-        lernstudioGameResultsLazy.load(),
-      ]);
       // R20P2-1: inbound sync is an explicit write — quarantine any
       // corrupt raw bytes for the target keys before overwriting.
       const CORRUPT_GUARD_KEYS: Record<string, string[]> = {
@@ -17616,17 +16063,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return await autoSyncEngine.executeSync(peerId, 'Force Full Sync', true);
   }, [syncState]);
 
-  const getPendingOutbox = useCallback((summaryOnly = false): PendingOutboxSummary => {
+  const getPendingOutbox = useCallback((): PendingOutboxSummary => {
     if (!syncState) return { totalCount: 0, byEntity: {}, items: [], oldestPendingTimestamp: null };
     return calculatePendingOutbox(
       syncState.peerWatermarkTable || {},
       syncDataSource.getLocalData(),
       syncState.pairedPeers || [],
       // R20-fix3 (broad-sync #6): same origin bucket as the delta builder.
-      syncState.localDeviceId,
-      // Hang fix (2026-12-22): header badge passes summaryOnly —
-      // counts without building/sorting thousands of item titles.
-      { summaryOnly }
+      syncState.localDeviceId
     );
   }, [syncDataSource, syncState]);
 

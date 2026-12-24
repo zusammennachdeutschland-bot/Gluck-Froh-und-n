@@ -74,10 +74,7 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
       nameAr: cleanedAr || primaryName,
       email: email.trim(),
       currency,
-      // R23R3: avatarUrl was explicitly undefined here — updateProfile
-      // spreads updates over the profile, so every profile save wiped
-      // the teacher avatar (shown in the desktop sidebar) even though
-      // this section has no avatar editor. Omit it to keep it.
+      avatarUrl: undefined,
       weeklyIncomeGoal: parsedWeekly && !isNaN(parsedWeekly) && parsedWeekly > 0 ? parsedWeekly : undefined,
       monthlyIncomeGoal: parsedMonthly && !isNaN(parsedMonthly) && parsedMonthly > 0 ? parsedMonthly : undefined,
       weeklyWorkingHours: weeklyHours

@@ -112,7 +112,7 @@ export const ElegantTemplate: React.FC<TemplateProps> = ({ certificate }) => {
 
         <div className="flex flex-col items-center text-center min-w-[110px] sm:min-w-[150px]">
           <div className="h-7 sm:h-9 flex items-end justify-center px-2 pb-0.5 text-[#fbbf24]">
-            <CertificateTeacherSignature name={teacherName} isRtl={isRtl} signatureUrl={certificate.signatureUrl} />
+            <CertificateTeacherSignature name={teacherName} isRtl={isRtl} />
           </div>
           <div className="w-28 sm:w-40 h-[1.5px] bg-[#fbbf24]/60 my-1" />
           <span className={`text-[9px] sm:text-xs text-[#a7f3d0] uppercase ${isRtl ? 'tracking-normal font-semibold' : 'tracking-wider font-semibold'}`}>

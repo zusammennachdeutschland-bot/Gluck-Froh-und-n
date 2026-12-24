@@ -90,13 +90,6 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
   };
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
-  // Team21 one-action: entering the 6th digit IS the action (same as
-  // a QR scan auto-connecting) — no extra "Connect & Pair" tap.
-  // Guarded once per PIN+target so a failed attempt never loops;
-  // deleting a digit re-arms it for a corrected retype.
-  const pinInputRef = useRef<HTMLInputElement | null>(null);
-  const autoSubmittedPinRef = useRef<string>('');
-  const pairingInFlightRef = useRef(false);
 
   // Camera scanning refs & state
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -138,18 +131,6 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
               'سجّل الدخول بنفس حساب Google على الجهازين لاكتشافهما تلقائياً.',
               'Sign in with the same Google account on both devices for auto-discovery.',
               'Melden Sie sich auf beiden Geräten mit demselben Google-Konto an.'
-            )
-          );
-        } else if (res.roomStatus === 'connecting' || res.roomStatus === 'error' || res.roomStatus === 'idle') {
-          // Team21: discovery itself is not up yet — saying "no
-          // device appeared" blamed the other device for a local
-          // room that never joined.
-          setDiscoveryFeedback(null);
-          setDiscoveryError(
-            _t(
-              'البحث عن الأجهزة لسه بيتصل — استنى لحظة واضغط بحث تاني.',
-              'Device discovery is still connecting — wait a moment and tap Search again.',
-              'Gerätesuche verbindet noch — kurz warten und erneut suchen.'
             )
           );
         } else if (res.discoveredCount > 0) {
@@ -246,10 +227,6 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
         return;
       }
 
-      // Auto-submit + button/Enter can race in the same tick; the
-      // state flag alone is not set yet. One attempt at a time.
-      if (pairingInFlightRef.current) return;
-      pairingInFlightRef.current = true;
       setIsPairing(true);
       setErrorMessage(null);
       setSuccessMessage(null);
@@ -263,7 +240,6 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
       } catch (err: any) {
         setErrorMessage(err?.message || 'Pairing failed.');
       } finally {
-        pairingInFlightRef.current = false;
         setIsPairing(false);
       }
     },
@@ -549,16 +525,6 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
                           setTargetDeviceId(dev.deviceId);
                           setTargetDeviceName(dev.deviceName);
                           setErrorMessage(null);
-                          // One-action: selecting a discovered device
-                          // goes straight to code entry; if a full
-                          // code is already typed, pair immediately.
-                          const typedPin = pinInput.replace(/\D/g, '');
-                          if (typedPin.length === 6 && !isPairing) {
-                            autoSubmittedPinRef.current = `${dev.deviceId}:${typedPin}`;
-                            void handleConnect(dev.deviceId, typedPin);
-                          } else {
-                            pinInputRef.current?.focus();
-                          }
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer shrink-0 ${
                           isSelected
@@ -609,27 +575,13 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
                   {_t('رمز الاقتران (6 أرقام)', '6-Digit Pairing Code', '6-stelliger Kopplungscode')}
                 </label>
                 <input
-                  ref={pinInputRef}
                   type="text"
                   inputMode="numeric"
-                  autoComplete="one-time-code"
                   maxLength={6}
                   value={pinInput}
                   onChange={(e) => {
-                    const nextPin = e.target.value.replace(/\D/g, '').slice(0, 6);
-                    setPinInput(nextPin);
+                    setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
                     setErrorMessage(null);
-                    if (nextPin.length < 6) {
-                      autoSubmittedPinRef.current = '';
-                    } else if (!isPairing && autoSubmittedPinRef.current !== `${targetDeviceId}:${nextPin}`) {
-                      autoSubmittedPinRef.current = `${targetDeviceId}:${nextPin}`;
-                      void handleConnect(targetDeviceId, nextPin);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !isPairing && pinInput.replace(/\D/g, '').length === 6) {
-                      void handleConnect();
-                    }
                   }}
                   placeholder="123456"
                   className="w-full px-3 py-2 rounded-xl border border-surface-border bg-background text-base font-mono font-bold tracking-[0.22em] text-text-main tabular-nums focus:outline-none focus:ring-2 focus:ring-primary"

@@ -8,9 +8,8 @@ import {
   getCertificateDefaultText
 } from '../../data/certificateTypes';
 import { formatLocalDate } from '../../utils/timeUtils';
-import { getTeacherEnglishName, TEACHER_BRAND_NAME } from '../../utils/teacherUtils';
-import { resolveCertificateRecipientName, validateCertificateForm, isCertificateRecordGone } from '../../utils/certificateUtils';
-import { studentBelongsToGroup } from '../../utils/studentGroups'; // Team2 two-groups roster
+import { getTeacherEnglishName } from '../../utils/teacherUtils';
+import { resolveCertificateRecipientName, validateCertificateForm } from '../../utils/certificateUtils';
 import { getSavedAIBackgrounds } from '../../utils/aiBackgroundUtils';
 import { CertificateTemplateThumbnail } from './CertificateTemplateThumbnail';
 import { X, Check, Sparkles, CheckCircle2, Layers, AlertTriangle, Image as ImageIcon } from 'lucide-react';
@@ -28,21 +27,14 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
 }) => {
   const { students, groups, profile, addCertificatesBulk, updateStudentCertificateNamesBulk, _t } = useApp();
 
-  // F2: archived/deleted groups are not bulk targets (the dropdown
-  // listed them and the default selection could land on one).
-  const activeGroups = groups.filter((g: any) => !isCertificateRecordGone(g));
-  const initialEffectiveGroupId =
-    initialGroupId && activeGroups.some(g => g.id === initialGroupId)
-      ? initialGroupId
-      : (activeGroups[0]?.id || 'all');
-  const [selectedGroupId, setSelectedGroupId] = useState<string>(initialEffectiveGroupId);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(initialGroupId || (groups[0]?.id || 'all'));
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(() => {
     // S8-93: exclude deleted too, and select only the initially shown
     // group's students so the issue count matches what will be issued.
-    const effectiveGroupId = initialEffectiveGroupId;
+    const effectiveGroupId = initialGroupId || (groups[0]?.id || 'all');
     const active = students.filter(s => {
-      if (isCertificateRecordGone(s)) return false; // R23 R34
-      if (effectiveGroupId !== 'all') return studentBelongsToGroup(s, effectiveGroupId);
+      if (s.deleted || s.status === 'archived') return false;
+      if (effectiveGroupId !== 'all') return s.groupId === effectiveGroupId;
       return true;
     });
     return new Set(active.map(s => s.id));
@@ -59,20 +51,16 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
     getSavedAIBackgrounds().then(setSavedAIBackgrounds);
   }, []);
 
-  // F2: default language is 'de' — the title defaulted to English
-  // while the description defaulted to German on the same certificate.
-  const [courseOrLevelTitle, setCourseOrLevelTitle] = useState<string>(
-    () => getCertificateDefaultText('achievement', 'de').title
-  );
+  const [courseOrLevelTitle, setCourseOrLevelTitle] = useState<string>('Certificate of Achievement');
 
   const [description, setDescription] = useState<string>(() => {
     const defaults = getCertificateDefaultText(type, language);
     return defaults.description;
   });
 
-  const currentTeacherName = getTeacherEnglishName(profile, TEACHER_BRAND_NAME);
+  const currentTeacherName = getTeacherEnglishName(profile, 'Teacher');
   const [issueDate, setIssueDate] = useState<string>(formatLocalDate());
-  const [instructorName, setInstructorName] = useState<string>(currentTeacherName || TEACHER_BRAND_NAME);
+  const [instructorName, setInstructorName] = useState<string>(currentTeacherName || 'Lehrer/in');
   const [centerOrSchoolName, setCenterOrSchoolName] = useState<string>('');
 
   const [latinNamesEdits, setLatinNamesEdits] = useState<Record<string, string>>({});
@@ -80,14 +68,14 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
   const [issuedCount, setIssuedCount] = useState<number | null>(null);
 
   const groupStudents = students.filter(s => {
-    if (isCertificateRecordGone(s)) return false; // R23 R34
+    if (s.deleted || s.status === 'archived') return false;
     if (selectedGroupId === 'all') return true;
-    return studentBelongsToGroup(s, selectedGroupId);
+    return s.groupId === selectedGroupId;
   });
 
   const handleGroupChange = (newGid: string) => {
     setSelectedGroupId(newGid);
-    const filtered = students.filter(s => !isCertificateRecordGone(s) && (newGid === 'all' || studentBelongsToGroup(s, newGid)));
+    const filtered = students.filter(s => !s.deleted && s.status !== 'archived' && (newGid === 'all' || s.groupId === newGid));
     setSelectedStudentIds(new Set(filtered.map(s => s.id)));
     setValidationError(null);
   };
@@ -124,11 +112,6 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
   };
 
   const handleLanguageChange = (newLang: CertificateLanguage) => {
-    // F2: name edits are script-specific — Arabic edits carried into
-    // a German bulk run (blocked) and Latin edits into an Arabic run
-    // (saved silently as the Arabic recipient). Crossing ar<->Latin
-    // drops them; de<->en keeps the Latin edits.
-    if ((language === 'ar') !== (newLang === 'ar')) setLatinNamesEdits({});
     setLanguage(newLang);
     const defaults = getCertificateDefaultText(type, newLang);
     setDescription(defaults.description);
@@ -254,12 +237,12 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
         customBackgroundUrl: isCustomBg ? selectedCustomBg.imageUrl : undefined,
         customBackgroundTextColor: isCustomBg ? selectedCustomBg.textColorMode : undefined,
         language,
-        title: courseOrLevelTitle.trim() || getCertificateDefaultText(type, language).title,
-        courseOrLevelTitle: courseOrLevelTitle.trim() || getCertificateDefaultText(type, language).title,
+        title: courseOrLevelTitle.trim() || 'Certificate',
+        courseOrLevelTitle: courseOrLevelTitle.trim() || 'Certificate',
         description: description.trim(),
         issueDate,
-        instructorName: instructorName.trim() || currentTeacherName || TEACHER_BRAND_NAME,
-        teacherName: instructorName.trim() || currentTeacherName || TEACHER_BRAND_NAME,
+        instructorName: instructorName.trim() || currentTeacherName || 'Lehrer/in',
+        teacherName: instructorName.trim() || currentTeacherName || 'Lehrer/in',
         centerOrSchoolName: centerOrSchoolName.trim() || undefined
       };
     });
@@ -345,7 +328,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                 className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
               >
                 <option value="all">{_t('جميع الطلاب النشطين', 'All Active Students', 'Alle aktiven Schüler')}</option>
-                {activeGroups.map(g => (
+                {groups.map(g => (
                   <option key={g.id} value={g.id}>{g.name} ({g.grade || 'General'})</option>
                 ))}
               </select>

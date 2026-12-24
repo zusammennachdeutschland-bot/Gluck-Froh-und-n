@@ -12,28 +12,6 @@ import {
   resolveLinkedOnlineHomeworkForLesson
 } from '../utils/lessonHomeworkLinkUtils';
 
-// Review23 round27: variant type/location tokens (' Center ',
-// 'HOME', ' Private ') badged as generic in-person, and a padded
-// groupId missed its offline group so the lesson badged online.
-export type TomorrowLessonBadgeKind = 'online' | 'center' | 'home' | 'private' | 'in_person';
-export function resolveTomorrowLessonBadgeKind(
-  lesson: Lesson,
-  groups: Array<{ id?: unknown; type?: unknown }> | null | undefined
-): TomorrowLessonBadgeKind {
-  const norm = (v: unknown) => typeof v === 'string' ? v.trim().toLowerCase() : '';
-  const idKey = (v: unknown) => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
-  const targetGroup = (lesson as any)?.groupId
-    ? (groups || []).find((g) => idKey(g?.id) === idKey((lesson as any).groupId))
-    : undefined;
-  if (isEffectivelyOnlineLesson(lesson, targetGroup)) return 'online';
-  const type = norm((lesson as any)?.type);
-  const location = norm((lesson as any)?.location);
-  if (type === 'center' || location === 'center') return 'center';
-  if (type === 'home' || location === 'home') return 'home';
-  if (type === 'private') return 'private';
-  return 'in_person';
-}
-
 export const TomorrowsLessonsWidget: React.FC = () => {
   const { lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, profile, openLessonControl, _t, t, students } = useApp();
   const { assignments: syncedAssignments, currentOwnerUid } = useSyncedHomeworkData();
@@ -57,25 +35,6 @@ export const TomorrowsLessonsWidget: React.FC = () => {
     );
   }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, tomorrowStr, profile.defaultZoomLink, students]);
 
-  // Hang hunt 2026-12-24: the prev-homework lookup ran in the
-  // render body per row — a full-history scan per tomorrow lesson
-  // on EVERY context re-render (tab switch, resume tick, any data
-  // change), although its inputs only change with the data below.
-  const prevOnlineHwByLessonId = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof resolveLinkedOnlineHomeworkForLesson>>();
-    for (const lesson of tomorrowsLessons) {
-      const prevEligibleLesson = findLatestEligiblePreviousLesson(lesson, lessons, {
-        requireCompletedOrReported: true
-      });
-      map.set(lesson.id, prevEligibleLesson?.report?.onlineHomeworkAssignmentId
-        ? resolveLinkedOnlineHomeworkForLesson(prevEligibleLesson, syncedAssignments, {
-            currentOwnerUid
-          })
-        : null);
-    }
-    return map;
-  }, [tomorrowsLessons, lessons, syncedAssignments, currentOwnerUid]);
-
   // N22 (third pass): the online badge follows effective online-ness
   // (R1-7) — a lesson mistyped 'online' for an offline group shows the
   // in-person badge. The other badges still follow the stored type.
@@ -83,9 +42,11 @@ export const TomorrowsLessonsWidget: React.FC = () => {
     // LessonType is 'online' | 'offline', but legacy stored lessons may
     // carry loose type/location strings ('center' | 'home' | 'private') —
     // keep the comparison loose, as the old (type?: string) signature did.
-    const kind = resolveTomorrowLessonBadgeKind(lesson, groups);
+    const type = lesson.type as string;
+    const location = (lesson as any).location as string | undefined;
+    const targetGroup = lesson.groupId ? groups.find(g => g.id === lesson.groupId) : undefined;
     let label = '';
-    if (kind === 'online') {
+    if (isEffectivelyOnlineLesson(lesson, targetGroup)) {
       label = t('auto_online');
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary dark:text-primary bg-primary-soft dark:bg-primary-soft/60 px-2 py-0.5 rounded-md border border-primary-border dark:border-primary-border">
@@ -94,7 +55,7 @@ export const TomorrowsLessonsWidget: React.FC = () => {
         </span>
       );
     }
-    if (kind === 'center') {
+    if (type === 'center' || location === 'center') {
       label = t('auto_center');
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary dark:text-primary bg-primary-soft dark:bg-primary-soft px-2 py-0.5 rounded-md border border-primary-border dark:border-primary-border">
@@ -103,7 +64,7 @@ export const TomorrowsLessonsWidget: React.FC = () => {
         </span>
       );
     }
-    if (kind === 'home') {
+    if (type === 'home' || location === 'home') {
       label = t('auto_home');
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary dark:text-primary bg-primary-soft dark:bg-primary-soft px-2 py-0.5 rounded-md border border-primary-border dark:border-primary-border">
@@ -112,7 +73,7 @@ export const TomorrowsLessonsWidget: React.FC = () => {
         </span>
       );
     }
-    if (kind === 'private') {
+    if (type === 'private') {
       label = t('auto_private');
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary dark:text-primary bg-primary-soft dark:bg-primary-soft px-2 py-0.5 rounded-md border border-primary-border dark:border-primary-border">
@@ -158,7 +119,14 @@ export const TomorrowsLessonsWidget: React.FC = () => {
         <div className="space-y-1.5">
           {tomorrowsLessons.map((lesson) => {
             const displayName = lesson.title || lesson.studentName || lesson.groupName || (t('auto_lesson'));
-            const prevOnlineHw = prevOnlineHwByLessonId.get(lesson.id) ?? null;
+            const prevEligibleLesson = findLatestEligiblePreviousLesson(lesson, lessons, {
+              requireCompletedOrReported: true
+            });
+            const prevOnlineHw = prevEligibleLesson?.report?.onlineHomeworkAssignmentId
+              ? resolveLinkedOnlineHomeworkForLesson(prevEligibleLesson, syncedAssignments, {
+                  currentOwnerUid
+                })
+              : null;
 
             return (
               <div
