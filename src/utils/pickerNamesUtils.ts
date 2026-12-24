@@ -96,21 +96,6 @@ export function readMergedPickerNames(): { names: string[] | null; needsMirrorSy
     const canonicalList = canonical || [];
     const legacyList = legacy || [];
 
-    // R23 R9: an explicit canonical [] is an intentional clear whose
-    // legacy mirror write failed (quota) — unioning the stale legacy
-    // list resurrected every cleared name. Canonical empty wins and
-    // the mirror is re-synced. (Legacy-only data has canonical null,
-    // not [], so first-run migration is unaffected.)
-    if (canonical !== null && canonical.length === 0 && legacyList.length > 0) {
-      if (pickerNamesMemory !== null && !pickerNamesPersisted && pickerNamesMemory.length > 0) {
-        // Our own unpersisted write is newer than the stored clear.
-      } else {
-        pickerNamesMemory = [];
-        pickerNamesPersisted = true;
-        return { names: [], needsMirrorSync: true };
-      }
-    }
-
     // If canonical exists as explicit [] and legacy doesn't exist, it's an intentional empty list
     // If both exist and differ ONLY because one wasn't synced yet, preserve any non-empty entries safely.
     const merged: string[] = [];

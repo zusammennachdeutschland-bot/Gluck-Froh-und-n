@@ -94,12 +94,12 @@ export const KNOWN_VODAFONE_CASH_SENDER_IDS: readonly string[] = [
 /** True when the SMS sender ID is a known Vodafone Cash sender. */
 export function isKnownVodafoneCashSender(senderId?: string | null): boolean {
   if (!senderId) return false;
-  // Team15: exact match after removing separators only. The old
-  // substring check let any sender CONTAINING "vodafone"
-  // ("NotVodafone", "VodafoneEgyptPromo") through the whitelist.
-  const compact = senderId.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const normalized = senderId.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
   return KNOWN_VODAFONE_CASH_SENDER_IDS.some(
-    (known) => compact === known.replace(/[\s_-]+/g, '')
+    (known) =>
+      normalized === known ||
+      normalized === known.replace(/-/g, ' ') ||
+      normalized.includes(known)
   );
 }
 
@@ -125,21 +125,14 @@ export function foldEgyptianPhoneDigits(raw: string | undefined | null): string 
   if (digits.startsWith('0020')) digits = digits.slice(4);
   else if (digits.startsWith('20') && digits.length === 12) digits = digits.slice(2);
   if (/^1\d{9}$/.test(digits)) digits = `0${digits}`;
-  // R29: never truncate — a 12-digit sender sliced to 11 became a
-  // different valid-looking wallet identity. Extra digits stay and
-  // fail isEgyptianMobile, so the parse rejects instead of guessing.
-  return digits;
+  return digits.slice(0, 11);
 }
 
-// R29: colon/space-grouped amount, على محفظتك wallet, space/hyphen
-// grouped txn id captured whole (truncating 0123 4567… to "0123"
-// collided dedup keys), txn label without colon.
-const AMOUNT_RE = /مبلغ\s*:?\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,٬٫]*(?:\s\d{3})*)\s*(?:جنيه|جم|ج\.م\.?)/;
+const AMOUNT_RE = /مبلغ\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,]*)\s*(?:جنيه|جم)/;
 const SENDER_PHONE_RE = /من رقم\s*(\+?[0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
-const SENDER_NAME_RE = /المسجل\s+ب[إا]سم\s+(.+?)\s+على (?:رقم )?محفظتك/;
-const WALLET_RE = /على (?:رقم )?محفظتك\s*(\+?[0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
-const TXN_RE = /رقم العملية\s*:?\s*([0-9٠-٩۰-۹]+(?:[\s-][0-9٠-٩۰-۹]+)*)/;
-const stripArabicMarks = (t: string) => t.replace(/[ـً-ٰٟ]/g, '');
+const SENDER_NAME_RE = /المسجل\s+ب[إا]سم\s+(.+?)\s+على رقم محفظتك/;
+const WALLET_RE = /على رقم محفظتك\s*(\+?[0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
+const TXN_RE = /رقم العملية:\s*([0-9٠-٩۰-۹]+)/;
 /** «تاريخ العملية: 14:42 26-11-01» — HH:MM then YY-MM-DD. The
  * (?!\d) guard is load-bearing (P3-37): without it this pattern
  * prefix-matches a DD-MM-YYYY date ("05-11-2026" → yy=05, dd=20)
@@ -153,17 +146,11 @@ function messageDateToIso(
   dmy: RegExpMatchArray | null,
   fallbackMs: number
 ): string {
-  if (!Number.isFinite(fallbackMs)) fallbackMs = Date.now();
   const valid = (yyyy: string, mm: string, dd: string, hh: string, min: string): string | null => {
     const [y, mo, d, h, mi] = [yyyy, mm, dd, hh, min].map(Number);
     if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
-    const date = new Date(y, mo - 1, d, h, mi);
+    const date = new Date(y, mo - 1, d);
     if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d) return null;
-    // Team15: mirror the AI parser's proximity window (-90d / +2d
-    // vs receive time) — a far-off message date must not become
-    // the payment's paidDate; fall back to the receive time.
-    const deltaMs = date.getTime() - fallbackMs;
-    if (deltaMs > 2 * 24 * 60 * 60 * 1000 || deltaMs < -90 * 24 * 60 * 60 * 1000) return null;
     return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
   };
   // DMY first: its 4-digit year is unambiguous.
@@ -177,8 +164,7 @@ function messageDateToIso(
     const iso = valid(`20${yy}`, mm, dd, hh, min);
     if (iso) return iso;
   }
-  // Review23 round6: corrupt receive time must not stamp NaN dates.
-  const d = new Date(Number.isFinite(fallbackMs) ? fallbackMs : Date.now());
+  const d = new Date(fallbackMs);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
 }
@@ -192,7 +178,7 @@ export function parseVodafoneCashSms(
   body: string | undefined | null,
   receivedAtMs: number = Date.now()
 ): VodafoneCashParseResult {
-  const text = stripArabicMarks((body || '').trim());
+  const text = (body || '').trim();
   if (!isKnownVodafoneCashSender(senderId)) {
     return { ok: false, reason: 'unknown_sender' };
   }
@@ -200,12 +186,9 @@ export function parseVodafoneCashSms(
     return { ok: false, reason: 'not_a_transfer' };
   }
   // Direction: «تم استلام» = inbound. «تم تحويل» / «تم إرسال» = outbound.
-  const inbound = /تم (?:استلام|الاستلام|الإستلام)/.test(text);
-  const outbound = /تم (?:تحويل|إرسال|ارسال|خصم)/.test(text);
-  // Team15: a sent-money marker anywhere wins — a message carrying
-  // both «تم تحويل» and «تم استلام» is not a clean inbound parent
-  // payment and must not reach the confirmation card as one.
-  if (outbound) return { ok: false, reason: 'outbound' };
+  const inbound = /تم استلام/.test(text);
+  const outbound = /تم (تحويل|إرسال|ارسال)/.test(text);
+  if (outbound && !inbound) return { ok: false, reason: 'outbound' };
   if (!inbound) return { ok: false, reason: 'unknown_direction' };
 
   const amountMatch = text.match(AMOUNT_RE);
@@ -232,14 +215,12 @@ export function parseVodafoneCashSms(
   }
 
   const txnMatch = text.match(TXN_RE);
-  const reference = normalizeArabicIndicDigits(txnMatch?.[1] || '').replace(/[^0-9]/g, '');
+  const reference = normalizeArabicIndicDigits(txnMatch?.[1] || '').trim();
   if (!reference) return { ok: false, reason: 'missing_reference' };
 
-  // Team15: the date may be written in Arabic-Indic digits.
-  const digitText = normalizeArabicIndicDigits(text);
   const transferDateIso = messageDateToIso(
-    digitText.match(DATE_YMD_RE),
-    digitText.match(DATE_DMY_RE),
+    text.match(DATE_YMD_RE),
+    text.match(DATE_DMY_RE),
     receivedAtMs
   );
 
@@ -271,13 +252,10 @@ export function parseVodafoneCashSms(
  * validated AI answer.
  */
 export function hasVodafoneCashTransferMarkers(body: string | undefined | null): boolean {
-  const text = stripArabicMarks((body || '').trim());
+  const text = (body || '').trim();
   if (!text || !/[0-9٠-٩۰-۹]/.test(text)) return false;
-  if (/تم (?:تحويل|إرسال|ارسال|خصم)/.test(text)) return false;
-  if (/تم (?:استلام|الاستلام|الإستلام)/.test(text) && /مبلغ/.test(text)) return true;
+  if (/تم استلام/.test(text) && /مبلغ/.test(text)) return true;
   const lower = text.toLowerCase();
-  // R29: "you sent … recipient received it in their wallet" passed.
-  if (/you sent|sent from|debited/.test(lower)) return false;
   return /received/.test(lower) && /(vodafone cash|wallet)/.test(lower);
 }
 

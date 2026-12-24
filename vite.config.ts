@@ -13,7 +13,7 @@ export const CANONICAL_APP_VERSION = '3.0.0';
 // ignored in a <meta> policy. Keep in sync with vercel.json/server.ts —
 // review20Build.test.ts pins all three equal (modulo frame-ancestors).
 const META_CSP =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/ 'sha256-hga5OHrGaYbDZh0ZITurLK0kvY41RZv3sDwGnu/w6LA=' 'sha256-pUqNYQNIAmDwFXLkQszAfgmxa6vOvmaxuw/dFTLEU9Y=' 'sha256-NL6WuhU2kx5ZUkBKtFm+XLTujoPf9LXzwtneiwG/GDA=' https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: data: https://cdn.islamic.network; connect-src 'self' https://cdn.jsdelivr.net/npm/ https://huggingface.co https://*.hf.co https://*.huggingface.co https://api.open-meteo.com https://api.alquran.cloud https://er4-race.er4-mgr.workers.dev https://firestore.googleapis.com https://firebase.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://api.github.com https://release-assets.githubusercontent.com https://0.peerjs.com wss://0.peerjs.com https://glueck-c8621.firebaseapp.com https://www.google.com https://www.gstatic.com https://firebaseappcheck.googleapis.com https://firebasevertexai.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com https://connectivitycheck.gstatic.com https://1.1.1.1 https://dns.google https://github.com https://gluck-froh-und-n-br5l.vercel.app wss://firestore.googleapis.com; frame-src 'self' https://glueck-c8621.firebaseapp.com https://www.google.com https://geo.dailymotion.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self' blob:";
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/ 'sha256-hga5OHrGaYbDZh0ZITurLK0kvY41RZv3sDwGnu/w6LA=' 'sha256-pUqNYQNIAmDwFXLkQszAfgmxa6vOvmaxuw/dFTLEU9Y=' https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: data: https://cdn.islamic.network; connect-src 'self' https://cdn.jsdelivr.net/npm/ https://huggingface.co https://*.hf.co https://*.huggingface.co https://api.open-meteo.com https://api.alquran.cloud https://er4-race.er4-mgr.workers.dev https://firestore.googleapis.com https://firebase.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://api.github.com https://release-assets.githubusercontent.com https://0.peerjs.com wss://0.peerjs.com https://glueck-c8621.firebaseapp.com https://www.google.com https://www.gstatic.com https://firebaseappcheck.googleapis.com https://firebasevertexai.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com https://connectivitycheck.gstatic.com https://1.1.1.1 https://dns.google https://github.com https://gluck-froh-und-n-br5l.vercel.app wss://firestore.googleapis.com; frame-src 'self' https://glueck-c8621.firebaseapp.com https://www.google.com https://geo.dailymotion.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self' blob:";
 
 function cspMetaPlugin(): Plugin {
   return {
@@ -79,39 +79,6 @@ function excludeAiStudioAttachmentsPlugin(): Plugin {
   };
 }
 
-// Stamp the per-build asset-cache name into dist/sw.js (2026-12-23):
-// public/sw.js cache-firsts content-hashed /assets/*.(js|css) so lazy
-// tab chunks persist across launches despite Capacitor's no-cache
-// local serving. The stamp makes every build a new service worker,
-// whose activate purges the previous build's asset cache — storage
-// stays bounded instead of growing ~24 MB per OTA. Same
-// writeBundle+closeBundle double-run as the strip plugin above,
-// because public/ copying races bundle writing.
-function stampServiceWorkerBuildPlugin(stamp: string): Plugin {
-  let resolvedOutDir = path.resolve(__dirname, 'dist');
-  const safeStamp = stamp.replace(/[^A-Za-z0-9._-]/g, '-');
-  const stampSw = () => {
-    const target = path.join(resolvedOutDir, 'sw.js');
-    if (!fs.existsSync(target)) return;
-    const source = fs.readFileSync(target, 'utf8');
-    if (!source.includes('__GLUCK_BUILD__')) return;
-    fs.writeFileSync(target, source.split('__GLUCK_BUILD__').join(safeStamp));
-  };
-  return {
-    name: 'stamp-service-worker-build',
-    apply: 'build',
-    configResolved(config) {
-      resolvedOutDir = path.resolve(config.root, config.build.outDir);
-    },
-    writeBundle() {
-      stampSw();
-    },
-    closeBundle() {
-      stampSw();
-    },
-  };
-}
-
 export default defineConfig(() => {
   const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
 
@@ -146,12 +113,6 @@ export default defineConfig(() => {
     plugins: [
       cspMetaPlugin(),
       excludeAiStudioAttachmentsPlugin(),
-      stampServiceWorkerBuildPlugin(
-        process.env.OTA_VERSION ||
-          process.env.VERCEL_GIT_COMMIT_SHA ||
-          process.env.GITHUB_SHA ||
-          buildTime,
-      ),
       react(),
       tailwindcss(),
     ],
@@ -176,27 +137,15 @@ export default defineConfig(() => {
             'assets/[name]-[hash].[ext]',
           manualChunks(id) {
             if (id.includes('node_modules')) {
-              // Perf 2026-12-22: without an explicit react chunk, Rollup
-              // parked react/react-dom inside vendor-charts (a manual
-              // chunk that depends on them), so the entry statically
-              // imported all of recharts at startup. Pin react first.
-              if (/node_modules\/(react|react-dom|scheduler|react-is)\//.test(id)) {
-                return 'vendor-react';
-              }
               if (id.includes('lucide-react')) {
                 return 'vendor-icons';
               }
               if (id.includes('recharts')) {
                 return 'vendor-charts';
               }
-              // Hang hunt team 5 (2026-12-24): jspdf/html2canvas are
-              // dynamic-imported at export time (loadJsPdf /
-              // renderWithHtml2Canvas). Do NOT pin them into one
-              // manual chunk: that forced a 580 KB vendor-export-pdf
-              // parse on first entry into six tabs (static export-util
-              // chains) and would still make a PNG-only export parse
-              // jspdf too. Unpinned, each gets its own lazy chunk.
-              // canvas-confetti: homework-only, follows its lazy chunk.
+              if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('canvas-confetti')) {
+                return 'vendor-export-pdf';
+              }
               if (id.includes('@capacitor') || id.includes('localforage')) {
                 return 'vendor-capacitor-storage';
               }

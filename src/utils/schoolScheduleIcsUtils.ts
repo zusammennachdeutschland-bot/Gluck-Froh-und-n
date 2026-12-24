@@ -36,36 +36,18 @@ export function teacherOwnCustomSessions(
 /** Review20 #32: normalize '7:30' / '7:30 PM' / Arabic digits to HHMMSS.
  * The old replace(':','')+'00' produced 5-digit '73000' DTSTARTs. */
 export function icsTimeHhMmSs(time?: string | null): string {
-  // R23R9: Persian digits (۰-۹) too — only Arabic-Indic (٠-٩) were
-  // normalized, so '۷:۳۰' exported as a midnight event.
-  const raw = String(time || '').trim()
-    .replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660))
-    .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0));
-  // R23R11: single-digit minutes ('7:5') exported as midnight.
-  // R23R16: German dot notation ('7.30') too, and invalid clock
-  // values wrapped (25:99 -> 01:39, 7:60 -> 07:00) instead of
-  // taking the midnight fallback.
-  const m = raw.match(/(\d{1,2})[:.](\d{1,2})/);
+  const raw = String(time || '').trim().replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
+  const m = raw.match(/(\d{1,2}):(\d{2})/);
   if (!m) return '000000';
   let hh = parseInt(m[1], 10);
   const mm = parseInt(m[2], 10);
-  if (mm > 59) return '000000';
   // Pass2 #7: JS \b is ASCII-only, so \bم\b never matched '7:30 م'.
   // Arabic markers: standalone ص/م token (attached or spaced), صباحًا/مساءً.
-  // R23R11: dotted 'p.m.'/'a.m.' markers were missed (\bPM\b never
-  // matches), exporting an afternoon session in the morning.
-  // R23R17: German markers (nachmittags/abends/morgens/vormittags).
-  // R23R18: ظهراً/عصراً/ليلاً/فجراً and mittags/nachts too.
-  // R23R19: 'p.m' without trailing dot + colloquial day-parts.
-  const isMidnight = /منتصف الليل|نص الليل/.test(raw);
-  const isPm = !isMidnight && (/\bPM\b|\bp\.m\.?/i.test(raw) || /(?:^|[\s:\d])م(?=$|[\s.])/.test(raw) || /مساء|ظهر|ضهر|عصر|ليل|مغرب|عشا/.test(raw)
-    || /\b(nachmittags|abends|mittags|nachts)\b/i.test(raw));
-  const isAm = isMidnight || /\bAM\b|\ba\.m\.?/i.test(raw) || /(?:^|[\s:\d])ص(?=$|[\s.])/.test(raw) || /صباح|صبح|فجر/.test(raw)
-    || /\b(morgens|vormittags)\b/i.test(raw);
-  if ((isPm || isAm) ? (hh < 1 || hh > 12) : hh > 23) return '000000'; // R23R16
+  const isPm = /\bPM\b/i.test(raw) || /(?:^|[\s:\d])م(?=$|[\s.])/.test(raw) || /مساء/.test(raw);
+  const isAm = /\bAM\b/i.test(raw) || /(?:^|[\s:\d])ص(?=$|[\s.])/.test(raw) || /صباح/.test(raw);
   if (isPm && hh < 12) hh += 12;
   if (isAm && hh === 12) hh = 0;
-  return `${String(hh).padStart(2, '0')}${String(mm).padStart(2, '0')}00`;
+  return `${String(hh % 24).padStart(2, '0')}${String(mm % 60).padStart(2, '0')}00`;
 }
 
 /** Review20 #27: TZID without a VTIMEZONE definition is read as
@@ -154,10 +136,7 @@ export const DAY_KEY_TO_RRULE_BYDAY: Record<string, string> = {
  * Calculates the date of the nearest matching day of week for startDT in recurring events
  */
 export function getUpcomingDateForDayKey(dayKey: string, baseDate = new Date()): string {
-  // R23R16: Arabic/Persian-digit dayKey ('٣') resolved to today.
-  const parsed = parseInt(String(dayKey ?? '')
-    .replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660))
-    .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0)), 10);
+  const parsed = parseInt(dayKey, 10);
   const targetDay = Number.isFinite(parsed) ? ((parsed % 7) + 7) % 7 : baseDate.getDay();
   const currentDay = baseDate.getDay();
   let diff = targetDay - currentDay;
@@ -200,15 +179,11 @@ export function formatIcsEventBlock(event: SchoolIcsEventItem, reminderMinutes =
   lines.push('CATEGORIES:SCHOOL,EDUCATION');
 
   // Reminders / Alarms
-  // R23R11: a fractional reminder produced invalid TRIGGER:-PT15.5M
-  // (strict clients drop the alarm/event); Infinity produced PTInfinityM.
-  const reminderMins = Number.isFinite(reminderMinutes)
-    ? Math.max(0, Math.min(10080, Math.round(reminderMinutes))) : 0;
-  if (reminderMins > 0) {
+  if (reminderMinutes > 0) {
     lines.push('BEGIN:VALARM');
-    lines.push(`TRIGGER:-PT${reminderMins}M`);
+    lines.push(`TRIGGER:-PT${reminderMinutes}M`);
     lines.push('ACTION:DISPLAY');
-    lines.push(`DESCRIPTION:${escapeIcsText(event.summary)} in ${reminderMins} minutes`);
+    lines.push(`DESCRIPTION:${escapeIcsText(event.summary)} in ${reminderMinutes} minutes`);
     lines.push('END:VALARM');
   }
 

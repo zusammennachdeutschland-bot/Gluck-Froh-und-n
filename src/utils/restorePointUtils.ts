@@ -30,24 +30,12 @@ export function pickNewerRestorePoint(
   fromStorage: RestorePointSnapshot | null | undefined,
   fromLocal: RestorePointSnapshot | null | undefined
 ): RestorePointSnapshot | null {
-  // R23R8: an array is typeof 'object' — a corrupt '[]' restore
-  // point was picked and Undo applied its undefined sections.
-  const isSnap = (v: any) => !!v && typeof v === 'object' && !Array.isArray(v);
-  const a = isSnap(fromStorage) ? fromStorage : null;
-  const b = isSnap(fromLocal) ? fromLocal : null;
+  const a = fromStorage && typeof fromStorage === 'object' ? fromStorage : null;
+  const b = fromLocal && typeof fromLocal === 'object' ? fromLocal : null;
   if (!a) return b;
   if (!b) return a;
-  // R23R9: a far-future corrupt timestamp ('2999-…') won over the
-  // real point forever, and a numeric epoch stamp was unparseable.
-  // Beyond 48h of clock slack a stamp is corrupt, not newer.
-  const stampOf = (v: any): number => {
-    const t = typeof v?.timestamp === 'number' ? v.timestamp
-      : Date.parse(v?.timestamp || '');
-    return Number.isFinite(t) && t > 0 && t <= Date.now() + 48 * 60 * 60 * 1000
-      ? t : NaN;
-  };
-  const ta = stampOf(a);
-  const tb = stampOf(b);
+  const ta = Date.parse(a.timestamp || '');
+  const tb = Date.parse(b.timestamp || '');
   if (Number.isFinite(tb) && (!Number.isFinite(ta) || tb > ta)) return b;
   return a;
 }
@@ -62,8 +50,7 @@ export async function loadRestorePointSnapshot(): Promise<RestorePointSnapshot |
     const raw = localStorage.getItem('dl_restore_point_snapshot');
     if (raw) {
       const parsed = JSON.parse(raw);
-      fromLocal = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as RestorePointSnapshot) : null;
+      fromLocal = parsed && typeof parsed === 'object' ? (parsed as RestorePointSnapshot) : null;
     }
   } catch {}
   return pickNewerRestorePoint(fromStorage, fromLocal);
@@ -124,12 +111,6 @@ export interface RestorePointSnapshotInput {
   // the snapshot, so Undo/rollback left the restored values in place.
   pickerNames?: string[] | null;
   dispatchedSentState?: Record<string, string>;
-  // Team25: worship + Boody soul/memory/tasks (backup localState)
-  // were applied by restores but never snapshotted, so Undo and
-  // commit rollback left the restored values in place. Exact
-  // capture: null = key absent before the restore. Undefined =
-  // legacy snapshot without the field (leave current untouched).
-  localState?: Record<string, string | null>;
 }
 
 export interface RestorePointSnapshot extends RestorePointSnapshotInput {
@@ -144,7 +125,7 @@ export interface RestorePointSnapshot extends RestorePointSnapshotInput {
  * the tombstones.
  */
 export function buildRestorePointSnapshot(input: RestorePointSnapshotInput): RestorePointSnapshot {
-  const snapshot: RestorePointSnapshot = {
+  return {
     timestamp: new Date().toISOString(),
     students: input.students,
     groups: input.groups,
@@ -168,28 +149,29 @@ export function buildRestorePointSnapshot(input: RestorePointSnapshotInput): Res
     financeTransactions: input.financeTransactions,
     financeRecurring: input.financeRecurring,
     financeInstallments: input.financeInstallments,
-    recentlyDeleted: input.recentlyDeleted
+    recentlyDeleted: input.recentlyDeleted,
+    // F7: the full BackupData field set — passed through when the caller
+    // provides them so Undo can revert the sections the restore applied.
+    homeworkAssignments: input.homeworkAssignments,
+    homeworkSubmissions: input.homeworkSubmissions,
+    financeNotifications: input.financeNotifications,
+    zoomMeetingRecords: input.zoomMeetingRecords,
+    zoomMeetingHistory: input.zoomMeetingHistory,
+    grainRecordingMatches: input.grainRecordingMatches,
+    groupWeeklySessions: input.groupWeeklySessions,
+    grainGroupLearningRecords: input.grainGroupLearningRecords,
+    dismissedDashboardLessons: input.dismissedDashboardLessons,
+    prunedLessonIds: input.prunedLessonIds,
+    customAiBackgrounds: input.customAiBackgrounds,
+    theme: input.theme,
+    accentColor: input.accentColor,
+    reportLanguage: input.reportLanguage,
+    mobileBottomNavOrder: input.mobileBottomNavOrder,
+    sidebarNavOrder: input.sidebarNavOrder,
+    activeLessonSessionState: input.activeLessonSessionState,
+    pickerNames: input.pickerNames,
+    dispatchedSentState: input.dispatchedSentState
   };
-  // F7: the full BackupData field set — passed through when the caller
-  // provides them so Undo can revert the sections the restore applied.
-  // Team40: optional sections the caller did NOT provide are omitted
-  // entirely (not carried as explicit undefined) so an apply-side
-  // replace can never wipe a section the snapshot never captured.
-  const optionalKeys = [
-    'homeworkAssignments', 'homeworkSubmissions', 'financeNotifications',
-    'zoomMeetingRecords', 'zoomMeetingHistory', 'grainRecordingMatches',
-    'groupWeeklySessions', 'grainGroupLearningRecords',
-    'dismissedDashboardLessons', 'prunedLessonIds', 'customAiBackgrounds',
-    'theme', 'accentColor', 'reportLanguage', 'mobileBottomNavOrder',
-    'sidebarNavOrder', 'activeLessonSessionState', 'pickerNames',
-    'dispatchedSentState', 'localState'
-  ] as const;
-  for (const key of optionalKeys) {
-    if (input[key] !== undefined) {
-      (snapshot as any)[key] = input[key];
-    }
-  }
-  return snapshot;
 }
 
 /**

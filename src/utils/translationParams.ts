@@ -11,16 +11,9 @@ export function interpolateTranslation(
   template: string,
   params?: TranslationParams,
 ): string {
-  if (typeof template !== 'string') return '';
-  // R18: {toString}/{constructor} resolved through the prototype
-  // chain and leaked native function code to the screen; NaN/Infinity
-  // params printed verbatim. Own, finite/string params only.
-  let out = template.replace(/\{(\w+)\}/g, (_m, name: string) => {
-    if (!params || !Object.prototype.hasOwnProperty.call(params, name)) return '';
-    const value = params[name];
-    return typeof value === 'string' ? value
-      : typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
-  });
+  let out = template.replace(/\{(\w+)\}/g, (_m, name: string) =>
+    params && params[name] !== undefined ? String(params[name]) : '',
+  );
   // Defensive: a legacy value that still carries ${...} must never
   // reach the screen (or a saved record) as raw code.
   if (out.includes('${')) out = cleanLegacyPlaceholderText(out);
@@ -69,7 +62,7 @@ export function cleanLegacyPlaceholderText(text: string): string {
 export function cleanLegacyPlaceholderNote<T extends { notes?: string }>(
   record: T,
 ): T {
-  if (!record || typeof record.notes !== 'string' || !record.notes.includes('${')) return record;
+  if (!record || !record.notes || !record.notes.includes('${')) return record;
   const cleaned = cleanLegacyPlaceholderText(record.notes);
   return cleaned === record.notes ? record : { ...record, notes: cleaned };
 }

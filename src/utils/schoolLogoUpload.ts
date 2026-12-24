@@ -19,7 +19,6 @@
  * resized via createImageBitmap where available.
  */
 import {
-  dataUrlApproxBytes as guardDataUrlApproxBytes,
   IMAGE_DECODE_MAX_EDGE_PX,
   IMAGE_DECODE_MAX_PIXELS,
   imageDimensionsTooLargeError,
@@ -85,14 +84,11 @@ export async function validateSchoolLogoDimensions(
   return { ok: true, width: dims?.width, height: dims?.height };
 }
 
-/** Rough byte size of a data URL. R23R8: delegate to the shared
- * guard — the local 0.75 formula undercounted non-base64 (SVG text)
- * payloads and let oversized logos past the byte cap. */
+/** Rough byte size of a base64 data URL (4 chars ≈ 3 bytes). */
 export function dataUrlApproxBytes(dataUrl: string): number {
-  if (typeof dataUrl !== 'string' || !/^data:/i.test(dataUrl)) {
-    return typeof dataUrl === 'string' ? dataUrl.length : 0;
-  }
-  return guardDataUrlApproxBytes(dataUrl);
+  const comma = dataUrl.indexOf(',');
+  const body = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  return Math.floor(body.length * 0.75);
 }
 
 /** Probe dimensions from a data URL's header bytes (no decode). */

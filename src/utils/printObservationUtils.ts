@@ -1,17 +1,14 @@
 import { SchoolSettings, VisitRecord, StageFollowUpRecord, StudentActionPlan } from '../types';
-import { loadJsPdf } from './loadJsPdf';
-import type { jsPDF } from 'jspdf';
+import jsPDF from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { escapeHtml } from './securityUtils';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { renderWithHtml2Canvas, sanitizeClonedDocumentForHtml2Canvas } from './html2canvasColorSanitize';
-import { captureElementToCanvas } from './domCapture';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName, getReportSchoolNameHtml } from './alsunLogoData';
 import { formatLocalDate } from './timeUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
 import { pdfImageSliceOffsets } from './schoolUtils';
 import { wirePrintWindow } from './printWindow';
-import { localizeOverallCategory } from './overallCategory';
 import { buildWhatsAppUrl, openWhatsAppUrl } from './phoneUtils';
 
 export function getVisitsForStageReport(
@@ -77,13 +74,13 @@ export function generateStageFollowUpFirstPageContentHtml(
       td.customNotes ? `<b>ملاحظات:</b> ${escapeHtml(td.customNotes)}` : ''
     ].filter(Boolean).join('<br/>');
 
-    const visitsInfo = td.visitsCount > 0 ? `${escapeHtml(td.visitsCount)} زيارة (متوسط ${escapeHtml(td.visitsAvgScore)}/75)` : 'لا توجد زيارات جديدة';
-    const complaintsInfo = td.complaintsCount > 0 ? `${escapeHtml(td.complaintsCount)} شكوى` : 'لا توجد شكاوى';
+    const visitsInfo = td.visitsCount > 0 ? `${td.visitsCount} زيارة (متوسط ${td.visitsAvgScore}/75)` : 'لا توجد زيارات جديدة';
+    const complaintsInfo = td.complaintsCount > 0 ? `${td.complaintsCount} شكوى` : 'لا توجد شكاوى';
 
     return '<tr>' +
       `<td style="text-align: center; font-weight: bold; vertical-align: middle;">${index + 1}</td>` +
       `<td style="text-align: right; font-weight: bold; padding: 5px 6px; vertical-align: middle;">${escapeHtml(td.teacherName)}</td>` +
-      `<td style="text-align: center; vertical-align: middle; padding: 5px;">${escapeHtml((Array.isArray(td.assignedClasses) ? td.assignedClasses : []).join(', ') || '-')}<br/><small style="color: #475569;">(${escapeHtml(td.totalSessions || 0)} حصة/أسبوع)</small></td>` +
+      `<td style="text-align: center; vertical-align: middle; padding: 5px;">${escapeHtml((td.assignedClasses || []).join(', ') || '-')}<br/><small style="color: #475569;">(${td.totalSessions || 0} حصة/أسبوع)</small></td>` +
       `<td style="text-align: center; font-size: 8.5pt; vertical-align: middle; padding: 5px;"><div style="margin-bottom: 2px;">${visitsInfo}</div><div style="color: ${td.complaintsCount > 0 ? '#dc2626' : '#16a34a'}; font-weight: bold;">${complaintsInfo}</div></td>` +
       `<td style="text-align: right; font-size: 8.5pt; line-height: 1.35; padding: 5px 6px; vertical-align: middle;">${evals || 'لا توجد تقييمات مسجلة.'}</td>` +
     '</tr>';
@@ -91,29 +88,41 @@ export function generateStageFollowUpFirstPageContentHtml(
 
   const formattedHodName = escapeHtml(hodName.replace(/^أ[\.\/]\s*/, ''));
 
-  return [
-    '<div class="stage-report-single-page">' + '<div class="stage-report-main-content">' +
-    '<div class="header">' + '<div class="header-logo">' + logoHtml + '</div>' + '<div class="header-text">' +
-    schoolNameHtml + '<p>' + departmentName + ' | ' + academicYear + ' - ' + term,
-    '</p>' + '</div>' + '<div>' + flagHtml + '</div>' + '</div>' +
-    '<div class="title">تقرير متابعة وتقييم معلمي المرحلة (' + periodLabel + weekLabel + ')</div>' +
-    '<div class="meta-grid">' + '<div class="meta-item"><span class="meta-label">المرحلة / الصفوف:</span> ' +
-    escapeHtml(record.gradeBand) + '</div>',
-    '<div class="meta-item"><span class="meta-label">مدير المرحلة:</span> ' +
-    escapeHtml(record.stageManagerName || '..................................') + '</div>' +
-    '<div class="meta-item"><span class="meta-label">نوع المتابعة:</span> متابعة ' + periodLabel + '</div>' +
-    '<div class="meta-item"><span class="meta-label">رقم الأسبوع:</span> الأسبوع ' +
-    escapeHtml(record.weekNumber || 1) + '</div>' +
-    '<div class="meta-item"><span class="meta-label">تاريخ المتابعة:</span> ' + escapeHtml(record.date) +
-    '</div>' + '<div class="meta-item"><span class="meta-label">رئيس القسم:</span> ' + formattedHodName,
-    '</div>' +
-    '<div class="meta-item" style="grid-column: span 2;"><span class="meta-label">عدد المعلمين التابعين:</span> ' +
-    record.teachersData.length + ' معلم</div>' + '</div>' + '<table>' + '<thead>' + '<tr>' +
-    '<th style="width: 5%;">#</th>' + '<th style="width: 22%;">اسم المعلم</th>' +
-    '<th style="width: 18%;">الفصول والحصص</th>' + '<th style="width: 23%;">الزيارات والشكاوى</th>' +
-    '<th style="width: 32%;">التقييمات والملاحظات</th>' + '</tr>',
-    '</thead>' + '<tbody>' + teacherRowsHtml + '</tbody>' + '</table>' +
-    ((record.includeVisits && record.includedVisits && record.includedVisits.length > 0) ? (
+  return '<div class="stage-report-single-page">' +
+    '<div class="stage-report-main-content">' +
+      '<div class="header">' +
+        '<div class="header-logo">' + logoHtml + '</div>' +
+        '<div class="header-text">' +
+          schoolNameHtml +
+          '<p>' + departmentName + ' | ' + academicYear + ' - ' + term + '</p>' +
+        '</div>' +
+        '<div>' + flagHtml + '</div>' +
+      '</div>' +
+      '<div class="title">تقرير متابعة وتقييم معلمي المرحلة (' + periodLabel + weekLabel + ')</div>' +
+      '<div class="meta-grid">' +
+        '<div class="meta-item"><span class="meta-label">المرحلة / الصفوف:</span> ' + escapeHtml(record.gradeBand) + '</div>' +
+        '<div class="meta-item"><span class="meta-label">مدير المرحلة:</span> ' + escapeHtml(record.stageManagerName || '..................................') + '</div>' +
+        '<div class="meta-item"><span class="meta-label">نوع المتابعة:</span> متابعة ' + periodLabel + '</div>' +
+        '<div class="meta-item"><span class="meta-label">رقم الأسبوع:</span> الأسبوع ' + escapeHtml(record.weekNumber || 1) + '</div>' +
+        '<div class="meta-item"><span class="meta-label">تاريخ المتابعة:</span> ' + escapeHtml(record.date) + '</div>' +
+        '<div class="meta-item"><span class="meta-label">رئيس القسم:</span> ' + formattedHodName + '</div>' +
+        '<div class="meta-item" style="grid-column: span 2;"><span class="meta-label">عدد المعلمين التابعين:</span> ' + record.teachersData.length + ' معلم</div>' +
+      '</div>' +
+      '<table>' +
+        '<thead>' +
+          '<tr>' +
+            '<th style="width: 5%;">#</th>' +
+            '<th style="width: 22%;">اسم المعلم</th>' +
+            '<th style="width: 18%;">الفصول والحصص</th>' +
+            '<th style="width: 23%;">الزيارات والشكاوى</th>' +
+            '<th style="width: 32%;">التقييمات والملاحظات</th>' +
+          '</tr>' +
+        '</thead>' +
+        '<tbody>' +
+          teacherRowsHtml +
+        '</tbody>' +
+      '</table>' +
+      ((record.includeVisits && record.includedVisits && record.includedVisits.length > 0) ? (
         '<div style="margin-top: 8px; margin-bottom: 8px;">' +
           '<div style="font-weight: bold; font-size: 8.5pt; margin-bottom: 3px; text-transform: uppercase;">ملخص الزيارات الصفية المعتمدة والمرفقة بالتقرير (' + record.includedVisits.length + ' زيارة - مفصلة بالصفحات التالية):</div>' +
           '<table>' +
@@ -135,8 +144,7 @@ export function generateStageFollowUpFirstPageContentHtml(
                 const topic = escapeHtml(v.lessonTopic || v.topic || v.focusAreas || 'زيارة صفية دورية');
                 const scoreVal = v.overallScore ?? v.totalScore ?? v.score;
                 const scoreText = (scoreVal !== undefined && scoreVal !== null) ? `${escapeHtml(scoreVal)}/75` : '-';
-                const catLabel = localizeOverallCategory(v.overallCategory, scoreVal, 'ar');
-                const catText = catLabel ? ` (${escapeHtml(catLabel)})` : '';
+                const catText = v.overallCategory ? ` (${escapeHtml(v.overallCategory)})` : '';
                 return '<tr>' +
                   `<td style="text-align: center; font-weight: bold;">${i + 1}</td>` +
                   `<td style="text-align: right; font-weight: bold;">${teacherName}</td>` +
@@ -150,7 +158,7 @@ export function generateStageFollowUpFirstPageContentHtml(
           '</table>' +
         '</div>'
       ) : '') +
-    ((record.includeComplaints && record.includedComplaints && record.includedComplaints.length > 0) ? (
+      ((record.includeComplaints && record.includedComplaints && record.includedComplaints.length > 0) ? (
         '<div style="margin-top: 8px; margin-bottom: 8px;">' +
           '<div style="font-weight: bold; font-size: 8.5pt; margin-bottom: 3px; text-transform: uppercase;">ملخص الشكاوى وملاحظات أولياء الأمور (' + record.includedComplaints.length + '):</div>' +
           '<table>' +
@@ -176,7 +184,7 @@ export function generateStageFollowUpFirstPageContentHtml(
           '</table>' +
         '</div>'
       ) : '') +
-    ((record.includeActionPlans && record.includedActionPlans && record.includedActionPlans.length > 0) ? (
+      ((record.includeActionPlans && record.includedActionPlans && record.includedActionPlans.length > 0) ? (
         '<div style="margin-top: 8px; margin-bottom: 8px;">' +
           '<div style="font-weight: bold; font-size: 8.5pt; margin-bottom: 3px; text-transform: uppercase;">خطط الدعم الأكاديمي والعلاجية المشمولة (' + record.includedActionPlans.length + '):</div>' +
           '<table>' +
@@ -194,7 +202,7 @@ export function generateStageFollowUpFirstPageContentHtml(
                 return '<tr>' +
                   `<td style="text-align: center; font-weight: bold;">${i + 1}</td>` +
                   `<td style="text-align: right; font-weight: bold;">${escapeHtml(plan.studentNameAr || plan.studentNameEn)} (${escapeHtml(plan.gradeClass)})</td>` +
-                  `<td style="text-align: right;">أ/ ${escapeHtml(plan.teacherName)} — ${escapeHtml((Array.isArray(plan.weaknessAreas) ? plan.weaknessAreas : []).join('، '))}</td>` +
+                  `<td style="text-align: right;">أ/ ${escapeHtml(plan.teacherName)} — ${escapeHtml((plan.weaknessAreas || []).join('، '))}</td>` +
                   `<td style="text-align: center; font-weight: bold;">${isResolved ? 'مغلقة' : 'نشطة'}</td>` +
                 '</tr>';
               }).join('') +
@@ -202,7 +210,7 @@ export function generateStageFollowUpFirstPageContentHtml(
           '</table>' +
         '</div>'
       ) : '') +
-    ((record.includeAttendance !== false) ? (
+      ((record.includeAttendance !== false) ? (
         record.periodType === 'weekly' ? (
           '<div style="margin-top: 8px; margin-bottom: 8px;">' +
             '<div style="font-weight: bold; font-size: 8.5pt; margin-bottom: 3px; text-transform: uppercase;">انضباط وحضور المعلمين (Teacher Attendance & Discipline):</div>' +
@@ -234,69 +242,82 @@ export function generateStageFollowUpFirstPageContentHtml(
                     return '<tr>' +
                       `<td style="text-align: center; font-weight: bold;">${i + 1}</td>` +
                       `<td style="text-align: right; font-weight: bold; padding: 4px 6px;">${escapeHtml(td.teacherName)}</td>` +
-                      `<td style="text-align: center; color: ${absences > 0 ? '#dc2626' : '#16a34a'}; font-weight: bold;">${escapeHtml(absences)}</td>` +
-                      `<td style="text-align: center; color: ${late > 0 ? '#d97706' : '#16a34a'}; font-weight: bold;">${escapeHtml(late)}</td>` +
-                      `<td style="text-align: center; color: ${early > 0 ? '#ea580c' : '#16a34a'}; font-weight: bold;">${escapeHtml(early)}</td>` +
-                      `<td style="text-align: center; font-weight: bold;">${escapeHtml(delayMins)}m</td>` +
-                      `<td style="text-align: center; font-weight: bold; color: ${score >= 90 ? '#16a34a' : score >= 75 ? '#d97706' : '#dc2626'};">${escapeHtml(score)}%</td>` +
+                      `<td style="text-align: center; color: ${absences > 0 ? '#dc2626' : '#16a34a'}; font-weight: bold;">${absences}</td>` +
+                      `<td style="text-align: center; color: ${late > 0 ? '#d97706' : '#16a34a'}; font-weight: bold;">${late}</td>` +
+                      `<td style="text-align: center; color: ${early > 0 ? '#ea580c' : '#16a34a'}; font-weight: bold;">${early}</td>` +
+                      `<td style="text-align: center; font-weight: bold;">${delayMins}m</td>` +
+                      `<td style="text-align: center; font-weight: bold; color: ${score >= 90 ? '#16a34a' : score >= 75 ? '#d97706' : '#dc2626'};">${score}%</td>` +
                     '</tr>';
                   }).join('') +
               '</tbody>' +
             '</table>' +
           '</div>'
         ) : (
-          [
-            '<div style="margin-top: 8px; margin-bottom: 8px;">' +
+          '<div style="margin-top: 8px; margin-bottom: 8px;">' +
             '<div style="font-weight: bold; font-size: 8.5pt; margin-bottom: 3px; text-transform: uppercase;">ملخص الحضور والانضباط الشهري (Monthly Staff Attendance Summary):</div>' +
-            '<table style="margin-bottom: 6px;">' + '<thead>' + '<tr>' +
-            '<th style="width: 20%;">Total Absences (الغياب)</th>' +
-            '<th style="width: 20%;">Total Late (التأخير)</th>' +
-            '<th style="width: 20%;">Early Leaves (الانصراف)</th>' +
-            '<th style="width: 20%;">Delay Mins (دقائق)</th>' +
-            '<th style="width: 20%;">Lost Hours (ساعات مفقودة)</th>' + '</tr>' + '</thead>' + '<tbody>' +
-            '<tr>' +
-            `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #dc2626;">${escapeHtml(record.attendanceSummary?.totalAbsences || 0)}</td>` +
-            `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #d97706;">${escapeHtml(record.attendanceSummary?.totalLateArrivals || 0)}</td>` +
-            `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #ea580c;">${escapeHtml(record.attendanceSummary?.totalEarlyLeaves || 0)}</td>` +
-            `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #2563eb;">${escapeHtml(record.attendanceSummary?.totalDelayMinutes || 0)}m</td>` +
-            `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #4f46e5;">${escapeHtml(record.attendanceSummary?.totalLostHours || 0)}h</td>`,
-            '</tr>' + '</tbody>' + '</table>' + '<div style="display: flex; gap: 6px; margin-top: 4px;">' +
-            '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
-            '<b style="color: #dc2626;">المعلمون الأكثر غياباً (Most Absent):</b><br/>' +
-            ((record.attendanceSummary?.mostAbsentTeachers && record.attendanceSummary.mostAbsentTeachers.length > 0)
-                  ? record.attendanceSummary.mostAbsentTeachers.map(t => `${escapeHtml(t.name)} (${escapeHtml(t.count)} أيام)`).join('، ')
+            '<table style="margin-bottom: 6px;">' +
+              '<thead>' +
+                '<tr>' +
+                  '<th style="width: 20%;">Total Absences (الغياب)</th>' +
+                  '<th style="width: 20%;">Total Late (التأخير)</th>' +
+                  '<th style="width: 20%;">Early Leaves (الانصراف)</th>' +
+                  '<th style="width: 20%;">Delay Mins (دقائق)</th>' +
+                  '<th style="width: 20%;">Lost Hours (ساعات مفقودة)</th>' +
+                '</tr>' +
+              '</thead>' +
+              '<tbody>' +
+                '<tr>' +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #dc2626;">${record.attendanceSummary?.totalAbsences || 0}</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #d97706;">${record.attendanceSummary?.totalLateArrivals || 0}</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #ea580c;">${record.attendanceSummary?.totalEarlyLeaves || 0}</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #2563eb;">${record.attendanceSummary?.totalDelayMinutes || 0}m</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #4f46e5;">${record.attendanceSummary?.totalLostHours || 0}h</td>` +
+                '</tr>' +
+              '</tbody>' +
+            '</table>' +
+            '<div style="display: flex; gap: 6px; margin-top: 4px;">' +
+              '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
+                '<b style="color: #dc2626;">المعلمون الأكثر غياباً (Most Absent):</b><br/>' +
+                ((record.attendanceSummary?.mostAbsentTeachers && record.attendanceSummary.mostAbsentTeachers.length > 0)
+                  ? record.attendanceSummary.mostAbsentTeachers.map(t => `${escapeHtml(t.name)} (${t.count} أيام)`).join('، ')
                   : 'لا توجد حالات غياب') +
-            '</div>' +
-            '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
-            '<b style="color: #d97706;">الأكثر تأخيراً (Most Late):</b><br/>' +
-            ((record.attendanceSummary?.mostLateTeachers && record.attendanceSummary.mostLateTeachers.length > 0)
-                  ? record.attendanceSummary.mostLateTeachers.map(t => `${escapeHtml(t.name)} (${escapeHtml(t.minutes)}m)`).join('، ')
+              '</div>' +
+              '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
+                '<b style="color: #d97706;">الأكثر تأخيراً (Most Late):</b><br/>' +
+                ((record.attendanceSummary?.mostLateTeachers && record.attendanceSummary.mostLateTeachers.length > 0)
+                  ? record.attendanceSummary.mostLateTeachers.map(t => `${escapeHtml(t.name)} (${t.minutes}m)`).join('، ')
                   : 'لا توجد تأخيرات') +
+              '</div>' +
+              '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
+                '<b style="color: #ea580c;">الأكثر انصرافاً مبكراً (Early Leave):</b><br/>' +
+                ((record.attendanceSummary?.mostEarlyLeaveTeachers && record.attendanceSummary.mostEarlyLeaveTeachers.length > 0)
+                  ? record.attendanceSummary.mostEarlyLeaveTeachers.map(t => `${escapeHtml(t.name)} (${t.minutes}m)`).join('، ')
+                  : 'لا توجد حالات') +
+              '</div>' +
             '</div>' +
-            '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
-            '<b style="color: #ea580c;">الأكثر انصرافاً مبكراً (Early Leave):</b><br/>' +
-            ((record.attendanceSummary?.mostEarlyLeaveTeachers && record.attendanceSummary.mostEarlyLeaveTeachers.length > 0)
-                  ? record.attendanceSummary.mostEarlyLeaveTeachers.map(t => `${escapeHtml(t.name)} (${escapeHtml(t.minutes)}m)`).join('، ')
-                  : 'لا توجد حالات'),
-            '</div>' + '</div>' + '</div>',
-          ].join('')
+          '</div>'
         )
       ) : '') +
-    (record.overallStageNotes ? (
+      (record.overallStageNotes ? (
         '<div class="feedback-section">' +
           '<div class="feedback-title">توصيات وملاحظات رئيس القسم العامة للمرحلة:</div>' +
           '<div style="font-size: 9pt; font-weight: 500; line-height: 1.4; white-space: pre-wrap;">' + escapeHtml(record.overallStageNotes) + '</div>' +
         '</div>'
       ) : '') +
-    '</div>' + '<div class="signatures">' + '<div class="sig-block">' +
-    '<div class="sig-job-title">رئيس قسم اللغة الألمانية</div>',
-    '<div class="sig-person-name">أ/ ' + formattedHodName + '</div>' +
-    '<div class="sig-dotted-line">..................................</div>' + '</div>' +
-    '<div class="sig-block">' + '<div class="sig-job-title">مدير المرحلة</div>' +
-    '<div class="sig-person-name" style="letter-spacing: 2px; color: #64748b; font-weight: normal;">' +
-    escapeHtml(record.stageManagerName || '..................................') + '</div>' +
-    '<div class="sig-dotted-line">..................................</div>' + '</div>' + '</div>' + '</div>',
-  ].join('');
+    '</div>' +
+    '<div class="signatures">' +
+      '<div class="sig-block">' +
+        '<div class="sig-job-title">رئيس قسم اللغة الألمانية</div>' +
+        '<div class="sig-person-name">أ/ ' + formattedHodName + '</div>' +
+        '<div class="sig-dotted-line">..................................</div>' +
+      '</div>' +
+      '<div class="sig-block">' +
+        '<div class="sig-job-title">مدير المرحلة</div>' +
+        '<div class="sig-person-name" style="letter-spacing: 2px; color: #64748b; font-weight: normal;">' + escapeHtml(record.stageManagerName || '..................................') + '</div>' +
+        '<div class="sig-dotted-line">..................................</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
 }
 
 export function generateStageFollowUpFirstPageHtml(
@@ -311,43 +332,47 @@ export function generateStageFollowUpFirstPageHtml(
   // wirePrintWindow, which reads these body markers.
   const bodyLoadAttr = 'data-print-auto="true" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
 
-  return [
-    '<!DOCTYPE html>' + '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' + '<head>' +
-    '<meta charset="UTF-8">' + '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
-    '<title>Stage Follow-Up - ' + escapeHtml(record.stageManagerName) + '</title>' +
-    '<link rel="preconnect" href="https://fonts.googleapis.com">' +
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
-    '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
-    '<style>' + '@page { size: A4 portrait; margin: 8mm 10mm; }' +
-    '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
-    'html, body { height: 100%; margin: 0; padding: 0; background: #fff; }' +
-    'body { color: #0f172a; line-height: 1.35; font-size: 9pt; width: 100%; min-height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' +
-    (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') +
-    '; -webkit-font-smoothing: antialiased; }' +
-    '.stage-report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
-    '.stage-report-main-content { flex: 1; display: flex; flex-direction: column; }' +
-    '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
-    '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }',
-    '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
-    '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
-    '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
-    '.title { text-align: center; font-size: 12.5pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
-    '.meta-item { font-size: 9pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; text-align: ' +
-    (isRtl ? 'right' : 'left') + '; color: #1e293b; }' +
-    '.meta-label { font-weight: 800; margin-left: 5px; margin-right: 5px; display: inline-block; white-space: nowrap; color: #0f172a; }' +
-    'table { width: 100%; border-collapse: collapse; margin-bottom: 8px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
-    'th, td { border: 1px solid #0f172a; padding: 5px 6px; vertical-align: middle; font-size: 9pt; line-height: 1.3; word-break: break-word; overflow-wrap: break-word; }' +
-    'th { background: #f1f5f9; font-weight: 800; font-size: 9pt; height: 26px; text-align: center; vertical-align: middle; color: #0f172a; }' +
-    '.feedback-section { margin-top: 8px; border: 1.5px solid #0f172a; padding: 8px 12px; min-height: 50px; background: #f8fafc; border-radius: 4px; }' +
-    '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }',
-    '.signatures { margin-top: auto; padding-top: 18px; padding-bottom: 4px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; break-inside: avoid; }' +
-    '.sig-block { width: 40%; display: flex; flex-direction: column; align-items: center; page-break-inside: avoid; break-inside: avoid; }' +
-    '.sig-job-title { font-weight: 900; font-size: 10pt; color: #0f172a; margin-bottom: 3px; line-height: 1.4; }' +
-    '.sig-person-name { font-size: 9.5pt; font-weight: 700; color: #334155; margin-bottom: 10px; line-height: 1.4; }' +
-    '.sig-dotted-line { width: 190px; text-align: center; color: #64748b; font-weight: normal; letter-spacing: 2px; font-size: 10pt; }' +
-    '</style>' + '</head>' + '<body ' + bodyLoadAttr + '>' + page1Content + '</body>' + '</html>',
-  ].join('');
+  return '<!DOCTYPE html>' +
+    '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' +
+    '<head>' +
+      '<meta charset="UTF-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+      '<title>Stage Follow-Up - ' + escapeHtml(record.stageManagerName) + '</title>' +
+      '<link rel="preconnect" href="https://fonts.googleapis.com">' +
+      '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
+      '<style>' +
+        '@page { size: A4 portrait; margin: 8mm 10mm; }' +
+        '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
+        'html, body { height: 100%; margin: 0; padding: 0; background: #fff; }' +
+        'body { color: #0f172a; line-height: 1.35; font-size: 9pt; width: 100%; min-height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' + (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') + '; -webkit-font-smoothing: antialiased; }' +
+        '.stage-report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
+        '.stage-report-main-content { flex: 1; display: flex; flex-direction: column; }' +
+        '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
+        '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
+        '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
+        '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
+        '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
+        '.title { text-align: center; font-size: 12.5pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
+        '.meta-item { font-size: 9pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; text-align: ' + (isRtl ? 'right' : 'left') + '; color: #1e293b; }' +
+        '.meta-label { font-weight: 800; margin-left: 5px; margin-right: 5px; display: inline-block; white-space: nowrap; color: #0f172a; }' +
+        'table { width: 100%; border-collapse: collapse; margin-bottom: 8px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
+        'th, td { border: 1px solid #0f172a; padding: 5px 6px; vertical-align: middle; font-size: 9pt; line-height: 1.3; word-break: break-word; overflow-wrap: break-word; }' +
+        'th { background: #f1f5f9; font-weight: 800; font-size: 9pt; height: 26px; text-align: center; vertical-align: middle; color: #0f172a; }' +
+        '.feedback-section { margin-top: 8px; border: 1.5px solid #0f172a; padding: 8px 12px; min-height: 50px; background: #f8fafc; border-radius: 4px; }' +
+        '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.signatures { margin-top: auto; padding-top: 18px; padding-bottom: 4px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; break-inside: avoid; }' +
+        '.sig-block { width: 40%; display: flex; flex-direction: column; align-items: center; page-break-inside: avoid; break-inside: avoid; }' +
+        '.sig-job-title { font-weight: 900; font-size: 10pt; color: #0f172a; margin-bottom: 3px; line-height: 1.4; }' +
+        '.sig-person-name { font-size: 9.5pt; font-weight: 700; color: #334155; margin-bottom: 10px; line-height: 1.4; }' +
+        '.sig-dotted-line { width: 190px; text-align: center; color: #64748b; font-weight: normal; letter-spacing: 2px; font-size: 10pt; }' +
+      '</style>' +
+    '</head>' +
+    '<body ' + bodyLoadAttr + '>' +
+      page1Content +
+    '</body>' +
+    '</html>';
 }
 
 export function generateStageFollowUpReportHtml(
@@ -369,62 +394,68 @@ export function generateStageFollowUpReportHtml(
     return `<div class="report-page visit-page ${isLast ? 'last-page' : ''}">${visitContent}</div>`;
   }).join('');
 
-  return [
-    '<!DOCTYPE html>' + '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' + '<head>' +
-    '<meta charset="UTF-8">' + '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
-    '<title>Stage Follow-Up - ' + escapeHtml(record.stageManagerName) + '</title>' +
-    '<link rel="preconnect" href="https://fonts.googleapis.com">' +
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
-    '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
-    '<style>' + '@page { size: A4 portrait; margin: 8mm 10mm; }' +
-    '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
-    'html, body { height: 100%; margin: 0; padding: 0; background: #fff; }' +
-    'body { color: #0f172a; line-height: 1.35; font-size: 9pt; width: 100%; min-height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' +
-    (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') +
-    '; -webkit-font-smoothing: antialiased; }' +
-    '.report-page { page-break-after: always; break-after: page; width: 100%; background: #ffffff; padding: 0; margin-bottom: 25px; }' +
-    '.report-page.last-page { page-break-after: auto; break-after: auto; margin-bottom: 0; }' +
-    '.report-page.stage-first-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
-    '.report-page.stage-first-page .stage-report-single-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }',
-    '.report-page.visit-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
-    '.report-page.visit-page .report-single-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
-    '@media print { ' + '.report-page { margin-bottom: 0; page-break-after: always; break-after: page; } ' +
-    '.report-page.last-page { page-break-after: auto; break-after: auto; } ' +
-    '.report-page.stage-first-page { min-height: 275mm; } ' +
-    '.report-page.visit-page { min-height: 275mm; } ' + '}' +
-    '.stage-report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
-    '.stage-report-main-content { flex: 1; display: flex; flex-direction: column; }' +
-    '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
-    '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
-    '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
-    '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }',
-    '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
-    '.title { text-align: center; font-size: 12.5pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
-    '.meta-item { font-size: 9pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; text-align: ' +
-    (isRtl ? 'right' : 'left') + '; color: #1e293b; }' +
-    '.meta-label { font-weight: 800; margin-left: 5px; margin-right: 5px; display: inline-block; white-space: nowrap; color: #0f172a; }' +
-    'table { width: 100%; border-collapse: collapse; margin-bottom: 8px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
-    'th, td { border: 1px solid #0f172a; padding: 5px 6px; vertical-align: middle; font-size: 9pt; line-height: 1.3; word-break: break-word; overflow-wrap: break-word; }' +
-    'th { background: #f1f5f9; font-weight: 800; font-size: 9pt; height: 26px; text-align: center; vertical-align: middle; color: #0f172a; }' +
-    '.criteria-col { text-align: ' + (isRtl ? 'right' : 'left') +
-    '; width: 55%; font-weight: 700; vertical-align: middle; padding-left: 6px; padding-right: 6px; line-height: 1.3; color: #1e293b; }' +
-    '.rating-col { width: 9%; font-weight: bold; font-size: 9.5pt; text-align: center; vertical-align: middle; line-height: 1; }',
-    '.category-title { font-size: 8.5pt; font-weight: 800; margin-top: 4px; margin-bottom: 2px; background: #e2e8f0; padding: 3px 6px; border: 1px solid #0f172a; border-bottom: none; line-height: 1.3; vertical-align: middle; color: #0f172a; }' +
-    '.feedback-section { margin-top: 8px; border: 1.5px solid #0f172a; padding: 8px 12px; min-height: 50px; background: #f8fafc; border-radius: 4px; }' +
-    '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.overall-box { margin-top: 6px; padding: 5px 8px; border: 1.5px solid #0f172a; font-weight: 800; text-align: center; font-size: 9.5pt; display: flex; justify-content: space-around; align-items: center; background: #f8fafc; line-height: 1.3; border-radius: 4px; }' +
-    '.signatures { margin-top: auto; padding-top: 18px; padding-bottom: 4px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; break-inside: avoid; }' +
-    '.sig-block { width: 40%; display: flex; flex-direction: column; align-items: center; page-break-inside: avoid; break-inside: avoid; }' +
-    '.sig-job-title { font-weight: 900; font-size: 10pt; color: #0f172a; margin-bottom: 3px; line-height: 1.4; }' +
-    '.sig-person-name { font-size: 9.5pt; font-weight: 700; color: #334155; margin-bottom: 10px; line-height: 1.4; }' +
-    '.sig-dotted-line { width: 190px; text-align: center; color: #64748b; font-weight: normal; letter-spacing: 2px; font-size: 10pt; }' +
-    '.sig-title { font-weight: 800; font-size: 9pt; margin-bottom: 16px; line-height: 1.3; color: #0f172a; }' +
-    '.sig-line { border-top: 1px solid #0f172a; padding-top: 3px; font-size: 8.5pt; font-weight: 800; line-height: 1.3; color: #1e293b; }' +
-    '</style>' + '</head>' + '<body ' + bodyLoadAttr,
-    '>' + `<div class="report-page stage-first-page ${visitsToRender.length === 0 ? 'last-page' : ''}">` +
-    page1Content + '</div>' + visitPagesHtml + '</body>' + '</html>',
-  ].join('');
+  return '<!DOCTYPE html>' +
+    '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' +
+    '<head>' +
+      '<meta charset="UTF-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+      '<title>Stage Follow-Up - ' + escapeHtml(record.stageManagerName) + '</title>' +
+      '<link rel="preconnect" href="https://fonts.googleapis.com">' +
+      '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
+      '<style>' +
+        '@page { size: A4 portrait; margin: 8mm 10mm; }' +
+        '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
+        'html, body { height: 100%; margin: 0; padding: 0; background: #fff; }' +
+        'body { color: #0f172a; line-height: 1.35; font-size: 9pt; width: 100%; min-height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' + (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') + '; -webkit-font-smoothing: antialiased; }' +
+        '.report-page { page-break-after: always; break-after: page; width: 100%; background: #ffffff; padding: 0; margin-bottom: 25px; }' +
+        '.report-page.last-page { page-break-after: auto; break-after: auto; margin-bottom: 0; }' +
+        '.report-page.stage-first-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
+        '.report-page.stage-first-page .stage-report-single-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
+        '.report-page.visit-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
+        '.report-page.visit-page .report-single-page { min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
+        '@media print { ' +
+          '.report-page { margin-bottom: 0; page-break-after: always; break-after: page; } ' +
+          '.report-page.last-page { page-break-after: auto; break-after: auto; } ' +
+          '.report-page.stage-first-page { min-height: 275mm; } ' +
+          '.report-page.visit-page { min-height: 275mm; } ' +
+        '}' +
+        '.stage-report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
+        '.stage-report-main-content { flex: 1; display: flex; flex-direction: column; }' +
+        '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
+        '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
+        '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
+        '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
+        '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
+        '.title { text-align: center; font-size: 12.5pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
+        '.meta-item { font-size: 9pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; text-align: ' + (isRtl ? 'right' : 'left') + '; color: #1e293b; }' +
+        '.meta-label { font-weight: 800; margin-left: 5px; margin-right: 5px; display: inline-block; white-space: nowrap; color: #0f172a; }' +
+        'table { width: 100%; border-collapse: collapse; margin-bottom: 8px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
+        'th, td { border: 1px solid #0f172a; padding: 5px 6px; vertical-align: middle; font-size: 9pt; line-height: 1.3; word-break: break-word; overflow-wrap: break-word; }' +
+        'th { background: #f1f5f9; font-weight: 800; font-size: 9pt; height: 26px; text-align: center; vertical-align: middle; color: #0f172a; }' +
+        '.criteria-col { text-align: ' + (isRtl ? 'right' : 'left') + '; width: 55%; font-weight: 700; vertical-align: middle; padding-left: 6px; padding-right: 6px; line-height: 1.3; color: #1e293b; }' +
+        '.rating-col { width: 9%; font-weight: bold; font-size: 9.5pt; text-align: center; vertical-align: middle; line-height: 1; }' +
+        '.category-title { font-size: 8.5pt; font-weight: 800; margin-top: 4px; margin-bottom: 2px; background: #e2e8f0; padding: 3px 6px; border: 1px solid #0f172a; border-bottom: none; line-height: 1.3; vertical-align: middle; color: #0f172a; }' +
+        '.feedback-section { margin-top: 8px; border: 1.5px solid #0f172a; padding: 8px 12px; min-height: 50px; background: #f8fafc; border-radius: 4px; }' +
+        '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.overall-box { margin-top: 6px; padding: 5px 8px; border: 1.5px solid #0f172a; font-weight: 800; text-align: center; font-size: 9.5pt; display: flex; justify-content: space-around; align-items: center; background: #f8fafc; line-height: 1.3; border-radius: 4px; }' +
+        '.signatures { margin-top: auto; padding-top: 18px; padding-bottom: 4px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; break-inside: avoid; }' +
+        '.sig-block { width: 40%; display: flex; flex-direction: column; align-items: center; page-break-inside: avoid; break-inside: avoid; }' +
+        '.sig-job-title { font-weight: 900; font-size: 10pt; color: #0f172a; margin-bottom: 3px; line-height: 1.4; }' +
+        '.sig-person-name { font-size: 9.5pt; font-weight: 700; color: #334155; margin-bottom: 10px; line-height: 1.4; }' +
+        '.sig-dotted-line { width: 190px; text-align: center; color: #64748b; font-weight: normal; letter-spacing: 2px; font-size: 10pt; }' +
+        '.sig-title { font-weight: 800; font-size: 9pt; margin-bottom: 16px; line-height: 1.3; color: #0f172a; }' +
+        '.sig-line { border-top: 1px solid #0f172a; padding-top: 3px; font-size: 8.5pt; font-weight: 800; line-height: 1.3; color: #1e293b; }' +
+      '</style>' +
+    '</head>' +
+    '<body ' + bodyLoadAttr + '>' +
+      `<div class="report-page stage-first-page ${visitsToRender.length === 0 ? 'last-page' : ''}">` +
+        page1Content +
+      '</div>' +
+      visitPagesHtml +
+    '</body>' +
+    '</html>';
 }
 
 /**
@@ -444,14 +475,6 @@ export async function renderContainerToCanvas(
   const width = options?.width || 794;
   const height = options?.height || 1123;
 
-  // Primary: modern-screenshot; any failure falls back to the
-  // html2canvas path below, unchanged — see domCapture.ts.
-  return captureElementToCanvas(container, {
-    scale: 2,
-    width,
-    height,
-    backgroundColor: '#ffffff',
-    fallback: async () => {
   try {
     return await renderWithHtml2Canvas(container, {
       scale: 2,
@@ -490,8 +513,6 @@ export async function renderContainerToCanvas(
       }
     });
   }
-    }
-  });
 }
 
 export async function generateStageFollowUpPdfInstance(
@@ -502,7 +523,6 @@ export async function generateStageFollowUpPdfInstance(
 ): Promise<jsPDF> {
   const visitsToRender = getVisitsForStageReport(record, settings);
 
-  const jsPDF = await loadJsPdf();
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -790,36 +810,44 @@ export function generateObservationReportContentHtml(
       '</table>';
   }).join('');
 
-  return [
-    '<div class="report-single-page">' + '<div class="header">' + '<div class="header-logo">' + logoHtml +
-    '</div>' + '<div class="header-text">' + schoolNameHtml + '<p>' + escapeHtml(departmentName) + ' | ' +
-    escapeHtml(academicYear) + ' - ' + escapeHtml(term) + '</p>',
-    '</div>' + '<div>' + flagHtml + '</div>' + '</div>' + '<div class="title">' +
-    t('Teacher Classroom Observation Form', 'نموذج تقييم زيارة صفية للمعلم') + '</div>' +
-    '<div class="meta-grid">' + '<div class="meta-item"><span class="meta-label">' +
-    t('Teacher Name:', 'اسم المعلم:') + '</span> ' + escapeHtml(visit.teacherName) + '</div>',
-    '<div class="meta-item"><span class="meta-label">' + t('Subject:', 'المادة:') + '</span> ' +
-    t('German', 'لغة ألمانية') + '</div>' + '<div class="meta-item"><span class="meta-label">' +
-    t('Grade/Class:', 'الفصل:') + '</span> ' + escapeHtml(visit.className) + '</div>' +
-    '<div class="meta-item"><span class="meta-label">' + t('Period:', 'الحصة:') + '</span> ' +
-    escapeHtml(visit.periodNumber || '-'),
-    '</div>' + '<div class="meta-item"><span class="meta-label">' + t('Date:', 'التاريخ:') + '</span> ' +
-    escapeHtml(visit.visitedDate) + '</div>' + '<div class="meta-item"><span class="meta-label">' +
-    t('Observer:', 'المشرف:') + '</span> ' + escapeHtml(hodName) + '</div>' + '</div>' + categoriesHtml +
-    '<div class="overall-box">',
-    '<span>' + t('Total Score', 'النتيجة الكلية') + ': <b>' + escapeHtml(String(visit.overallScore || '-')) +
-    '/75</b></span>' + '<span>' + t('Category', 'التقييم العام') + ': <b>' +
-    escapeHtml(localizeOverallCategory(visit.overallCategory, visit.overallScore, isRtl ? 'ar' : 'en') || '-') +
-    '</b></span>' + '</div>' + '<div class="feedback-section">' + '<div class="feedback-title">' +
-    t('Supervisor Notes & Recommendations', 'ملاحظات وتوصيات المشرف'),
-    '</div>' + '<div class="feedback-content">' +
-    escapeHtml(visit.consolidatedNotes || 'لا توجد ملاحظات إضافية.') + '</div>' + '</div>' +
-    '<div class="signatures">' + '<div class="sig-block">' + '<div class="sig-title">' +
-    t('Teacher\'s Signature', 'توقيع المعلم') + '</div>' + '<div class="sig-line">' +
-    escapeHtml(visit.teacherName) + '</div>' + '</div>',
-    '<div class="sig-block">' + '<div class="sig-title">' + t('Supervisor\'s Signature', 'توقيع المشرف') +
-    '</div>' + '<div class="sig-line">' + escapeHtml(hodName) + '</div>' + '</div>' + '</div>' + '</div>',
-  ].join('');
+  return '<div class="report-single-page">' +
+    '<div class="header">' +
+      '<div class="header-logo">' + logoHtml + '</div>' +
+      '<div class="header-text">' +
+        schoolNameHtml +
+        '<p>' + escapeHtml(departmentName) + ' | ' + escapeHtml(academicYear) + ' - ' + escapeHtml(term) + '</p>' +
+      '</div>' +
+      '<div>' + flagHtml + '</div>' +
+    '</div>' +
+    '<div class="title">' + t('Teacher Classroom Observation Form', 'نموذج تقييم زيارة صفية للمعلم') + '</div>' +
+    '<div class="meta-grid">' +
+      '<div class="meta-item"><span class="meta-label">' + t('Teacher Name:', 'اسم المعلم:') + '</span> ' + escapeHtml(visit.teacherName) + '</div>' +
+      '<div class="meta-item"><span class="meta-label">' + t('Subject:', 'المادة:') + '</span> ' + t('German', 'لغة ألمانية') + '</div>' +
+      '<div class="meta-item"><span class="meta-label">' + t('Grade/Class:', 'الفصل:') + '</span> ' + escapeHtml(visit.className) + '</div>' +
+      '<div class="meta-item"><span class="meta-label">' + t('Period:', 'الحصة:') + '</span> ' + escapeHtml(visit.periodNumber || '-') + '</div>' +
+      '<div class="meta-item"><span class="meta-label">' + t('Date:', 'التاريخ:') + '</span> ' + escapeHtml(visit.visitedDate) + '</div>' +
+      '<div class="meta-item"><span class="meta-label">' + t('Observer:', 'المشرف:') + '</span> ' + escapeHtml(hodName) + '</div>' +
+    '</div>' +
+    categoriesHtml +
+    '<div class="overall-box">' +
+      '<span>' + t('Total Score', 'النتيجة الكلية') + ': <b>' + escapeHtml(String(visit.overallScore || '-')) + '/75</b></span>' +
+      '<span>' + t('Category', 'التقييم العام') + ': <b>' + escapeHtml(visit.overallCategory || '-') + '</b></span>' +
+    '</div>' +
+    '<div class="feedback-section">' +
+      '<div class="feedback-title">' + t('Supervisor Notes & Recommendations', 'ملاحظات وتوصيات المشرف') + '</div>' +
+      '<div class="feedback-content">' + escapeHtml(visit.consolidatedNotes || 'لا توجد ملاحظات إضافية.') + '</div>' +
+    '</div>' +
+    '<div class="signatures">' +
+      '<div class="sig-block">' +
+        '<div class="sig-title">' + t('Teacher\'s Signature', 'توقيع المعلم') + '</div>' +
+        '<div class="sig-line">' + escapeHtml(visit.teacherName) + '</div>' +
+      '</div>' +
+      '<div class="sig-block">' +
+        '<div class="sig-title">' + t('Supervisor\'s Signature', 'توقيع المشرف') + '</div>' +
+        '<div class="sig-line">' + escapeHtml(hodName) + '</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
 }
 
 export function generateObservationReportHtml(
@@ -834,47 +862,50 @@ export function generateObservationReportHtml(
   const bodyLoadAttr = 'data-print-auto="true" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
   const innerContent = generateObservationReportContentHtml(visit, settings, isRtl, lang);
 
-  return [
-    '<!DOCTYPE html>' + '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' + '<head>' +
-    '<meta charset="UTF-8">' + '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
-    '<title>Observation Report - ' + escapeHtml(visit.teacherName) + '</title>' +
-    '<link rel="preconnect" href="https://fonts.googleapis.com">' +
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
-    '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
-    '<style>' + '@page { size: A4 portrait; margin: 8mm 10mm; }' +
-    '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
-    'html, body { height: 100%; margin: 0; padding: 0; background: #fff; }' +
-    'body { color: #0f172a; line-height: 1.35; font-size: 9.5pt; width: 100%; min-height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' +
-    (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') +
-    '; -webkit-font-smoothing: antialiased; }' +
-    '.report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
-    '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
-    '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
-    '.header-text { text-align: center; flex: 1; padding: 0 10px; }',
-    '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
-    '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
-    '.title { text-align: center; font-size: 13pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
-    '.meta-item { font-size: 9.5pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; color: #1e293b; }' +
-    '.meta-label { font-weight: 800; margin-right: 5px; margin-left: 5px; display: inline-block; color: #0f172a; white-space: nowrap; }' +
-    '.category-title { font-size: 9.5pt; font-weight: 800; margin-top: 5px; margin-bottom: 0px; background: #e2e8f0; padding: 4px 8px; border: 1.5px solid #0f172a; border-bottom: none; line-height: 1.3; vertical-align: middle; color: #0f172a; }' +
-    'table { width: 100%; border-collapse: collapse; margin-bottom: 4px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
-    'th, td { border: 1px solid #0f172a; padding: 4.5px 6px; text-align: center; vertical-align: middle; font-size: 9.5pt; line-height: 1.25; }' +
-    'th { background: #f1f5f9; font-weight: 800; font-size: 9.5pt; height: 24px; color: #0f172a; }' +
-    '.criteria-col { text-align: ' + (isRtl ? 'right' : 'left') +
-    '; width: 55%; font-weight: 600; vertical-align: middle; padding-left: 8px; padding-right: 8px; line-height: 1.3; color: #1e293b; }' +
-    '.rating-col { width: 9%; font-weight: bold; font-size: 10.5pt; text-align: center; vertical-align: middle; line-height: 1; }',
-    '.overall-box { margin-top: 6px; margin-bottom: 6px; padding: 6px 10px; border: 1.5px solid #0f172a; font-weight: 800; text-align: center; font-size: 10.5pt; display: flex; justify-content: space-around; align-items: center; background: #f8fafc; line-height: 1.3; border-radius: 4px; }' +
-    '.feedback-section { margin-top: 6px; margin-bottom: 6px; border: 1.5px solid #0f172a; padding: 7px 12px; min-height: 65px; flex: 1; background: #f8fafc; border-radius: 4px; display: flex; flex-direction: column; }' +
-    '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.feedback-content { white-space: pre-wrap; margin-top: 3px; font-size: 9pt; line-height: 1.4; color: #1e293b; }' +
-    '.signatures { margin-top: auto; padding-top: 14px; padding-bottom: 2px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; }' +
-    '.sig-block { width: 38%; }' +
-    '.sig-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 20px; line-height: 1.3; color: #0f172a; }' +
-    '.sig-line { border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 9.5pt; font-weight: 800; line-height: 1.3; color: #1e293b; }' +
-    '</style>' + '</head>' + '<body ' + bodyLoadAttr + '>' + innerContent,
-    '</body>' + '</html>',
-  ].join('');
+  return '<!DOCTYPE html>' +
+    '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' +
+    '<head>' +
+      '<meta charset="UTF-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+      '<title>Observation Report - ' + escapeHtml(visit.teacherName) + '</title>' +
+      '<link rel="preconnect" href="https://fonts.googleapis.com">' +
+      '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
+      '<style>' +
+        '@page { size: A4 portrait; margin: 8mm 10mm; }' +
+        '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
+        'html, body { height: 100%; margin: 0; padding: 0; background: #fff; }' +
+        'body { color: #0f172a; line-height: 1.35; font-size: 9.5pt; width: 100%; min-height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' + (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') + '; -webkit-font-smoothing: antialiased; }' +
+        '.report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
+        '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
+        '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
+        '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
+        '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
+        '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
+        '.title { text-align: center; font-size: 13pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
+        '.meta-item { font-size: 9.5pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; color: #1e293b; }' +
+        '.meta-label { font-weight: 800; margin-right: 5px; margin-left: 5px; display: inline-block; color: #0f172a; white-space: nowrap; }' +
+        '.category-title { font-size: 9.5pt; font-weight: 800; margin-top: 5px; margin-bottom: 0px; background: #e2e8f0; padding: 4px 8px; border: 1.5px solid #0f172a; border-bottom: none; line-height: 1.3; vertical-align: middle; color: #0f172a; }' +
+        'table { width: 100%; border-collapse: collapse; margin-bottom: 4px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
+        'th, td { border: 1px solid #0f172a; padding: 4.5px 6px; text-align: center; vertical-align: middle; font-size: 9.5pt; line-height: 1.25; }' +
+        'th { background: #f1f5f9; font-weight: 800; font-size: 9.5pt; height: 24px; color: #0f172a; }' +
+        '.criteria-col { text-align: ' + (isRtl ? 'right' : 'left') + '; width: 55%; font-weight: 600; vertical-align: middle; padding-left: 8px; padding-right: 8px; line-height: 1.3; color: #1e293b; }' +
+        '.rating-col { width: 9%; font-weight: bold; font-size: 10.5pt; text-align: center; vertical-align: middle; line-height: 1; }' +
+        '.overall-box { margin-top: 6px; margin-bottom: 6px; padding: 6px 10px; border: 1.5px solid #0f172a; font-weight: 800; text-align: center; font-size: 10.5pt; display: flex; justify-content: space-around; align-items: center; background: #f8fafc; line-height: 1.3; border-radius: 4px; }' +
+        '.feedback-section { margin-top: 6px; margin-bottom: 6px; border: 1.5px solid #0f172a; padding: 7px 12px; min-height: 65px; flex: 1; background: #f8fafc; border-radius: 4px; display: flex; flex-direction: column; }' +
+        '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.feedback-content { white-space: pre-wrap; margin-top: 3px; font-size: 9pt; line-height: 1.4; color: #1e293b; }' +
+        '.signatures { margin-top: auto; padding-top: 14px; padding-bottom: 2px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; }' +
+        '.sig-block { width: 38%; }' +
+        '.sig-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 20px; line-height: 1.3; color: #0f172a; }' +
+        '.sig-line { border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 9.5pt; font-weight: 800; line-height: 1.3; color: #1e293b; }' +
+      '</style>' +
+    '</head>' +
+    '<body ' + bodyLoadAttr + '>' +
+      innerContent +
+    '</body>' +
+    '</html>';
 }
 
 /**
@@ -897,50 +928,53 @@ export function generateCombinedObservationReportsHtml(
     return `<div class="report-page ${isLast ? 'last-page' : ''}">${inner}</div>`;
   }).join('');
 
-  return [
-    '<!DOCTYPE html>' + '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' + '<head>' +
-    '<meta charset="UTF-8">' + '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
-    '<title>Combined Observation Reports (' + visits.length + ')</title>' +
-    '<link rel="preconnect" href="https://fonts.googleapis.com">' +
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
-    '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
-    '<style>' + '@page { size: A4 portrait; margin: 8mm 10mm; }' +
-    '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
-    'html, body { margin: 0; padding: 0; background: #fff; }' +
-    'body { color: #0f172a; line-height: 1.35; font-size: 9.5pt; width: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' +
-    (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') +
-    '; -webkit-font-smoothing: antialiased; }' +
-    '.report-page { page-break-after: always; break-after: page; width: 100%; background: #ffffff; padding: 0; margin-bottom: 25px; min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
-    '.report-page.last-page { page-break-after: auto; break-after: auto; margin-bottom: 0; }' +
-    '@media print { .report-page { margin-bottom: 0; min-height: 275mm; page-break-after: always; break-after: page; } .report-page.last-page { page-break-after: auto; break-after: auto; } }' +
-    '.report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }',
-    '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
-    '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
-    '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
-    '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
-    '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
-    '.title { text-align: center; font-size: 13pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
-    '.meta-item { font-size: 9.5pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; color: #1e293b; }' +
-    '.meta-label { font-weight: 800; margin-right: 5px; margin-left: 5px; display: inline-block; color: #0f172a; white-space: nowrap; }' +
-    '.category-title { font-size: 9.5pt; font-weight: 800; margin-top: 5px; margin-bottom: 0px; background: #e2e8f0; padding: 4px 8px; border: 1.5px solid #0f172a; border-bottom: none; line-height: 1.3; vertical-align: middle; color: #0f172a; }' +
-    'table { width: 100%; border-collapse: collapse; margin-bottom: 4px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
-    'th, td { border: 1px solid #0f172a; padding: 4.5px 6px; text-align: center; vertical-align: middle; font-size: 9.5pt; line-height: 1.25; }' +
-    'th { background: #f1f5f9; font-weight: 800; font-size: 9.5pt; height: 24px; color: #0f172a; }' +
-    '.criteria-col { text-align: ' + (isRtl ? 'right' : 'left'),
-    '; width: 55%; font-weight: 600; vertical-align: middle; padding-left: 8px; padding-right: 8px; line-height: 1.3; color: #1e293b; }' +
-    '.rating-col { width: 9%; font-weight: bold; font-size: 10.5pt; text-align: center; vertical-align: middle; line-height: 1; }' +
-    '.overall-box { margin-top: 6px; margin-bottom: 6px; padding: 6px 10px; border: 1.5px solid #0f172a; font-weight: 800; text-align: center; font-size: 10.5pt; display: flex; justify-content: space-around; align-items: center; background: #f8fafc; line-height: 1.3; border-radius: 4px; }' +
-    '.feedback-section { margin-top: 6px; margin-bottom: 6px; border: 1.5px solid #0f172a; padding: 7px 12px; min-height: 65px; flex: 1; background: #f8fafc; border-radius: 4px; display: flex; flex-direction: column; }' +
-    '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
-    '.feedback-content { white-space: pre-wrap; margin-top: 3px; font-size: 9pt; line-height: 1.4; color: #1e293b; }' +
-    '.signatures { margin-top: auto; padding-top: 14px; padding-bottom: 2px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; }' +
-    '.sig-block { width: 38%; }' +
-    '.sig-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 20px; line-height: 1.3; color: #0f172a; }' +
-    '.sig-line { border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 9.5pt; font-weight: 800; line-height: 1.3; color: #1e293b; }' +
-    '</style>' + '</head>' + '<body ' + bodyLoadAttr,
-    '>' + pagesHtml + '</body>' + '</html>',
-  ].join('');
+  return '<!DOCTYPE html>' +
+    '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' +
+    '<head>' +
+      '<meta charset="UTF-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+      '<title>Combined Observation Reports (' + visits.length + ')</title>' +
+      '<link rel="preconnect" href="https://fonts.googleapis.com">' +
+      '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
+      '<style>' +
+        '@page { size: A4 portrait; margin: 8mm 10mm; }' +
+        '* { box-sizing: border-box; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
+        'html, body { margin: 0; padding: 0; background: #fff; }' +
+        'body { color: #0f172a; line-height: 1.35; font-size: 9.5pt; width: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; direction: ' + (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') + '; -webkit-font-smoothing: antialiased; }' +
+        '.report-page { page-break-after: always; break-after: page; width: 100%; background: #ffffff; padding: 0; margin-bottom: 25px; min-height: 275mm; height: 100%; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }' +
+        '.report-page.last-page { page-break-after: auto; break-after: auto; margin-bottom: 0; }' +
+        '@media print { .report-page { margin-bottom: 0; min-height: 275mm; page-break-after: always; break-after: page; } .report-page.last-page { page-break-after: auto; break-after: auto; } }' +
+        '.report-single-page { display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 275mm; height: 100%; box-sizing: border-box; }' +
+        '.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }' +
+        '.header-logo { display: flex; align-items: center; justify-content: center; min-width: 65px; }' +
+        '.header-text { text-align: center; flex: 1; padding: 0 10px; }' +
+        '.header h1 { font-size: 14pt; margin: 0 0 2px; font-weight: 800; line-height: 1.3; color: #0f172a; }' +
+        '.header p { font-size: 9.5pt; margin: 0; font-weight: 700; line-height: 1.3; color: #334155; }' +
+        '.title { text-align: center; font-size: 13pt; font-weight: 800; margin-bottom: 8px; text-decoration: underline; text-underline-offset: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-bottom: 8px; border: 1.5px solid #0f172a; padding: 7px 12px; background: #f8fafc; align-items: center; border-radius: 4px; }' +
+        '.meta-item { font-size: 9.5pt; font-weight: 600; line-height: 1.35; display: flex; align-items: center; color: #1e293b; }' +
+        '.meta-label { font-weight: 800; margin-right: 5px; margin-left: 5px; display: inline-block; color: #0f172a; white-space: nowrap; }' +
+        '.category-title { font-size: 9.5pt; font-weight: 800; margin-top: 5px; margin-bottom: 0px; background: #e2e8f0; padding: 4px 8px; border: 1.5px solid #0f172a; border-bottom: none; line-height: 1.3; vertical-align: middle; color: #0f172a; }' +
+        'table { width: 100%; border-collapse: collapse; margin-bottom: 4px; table-layout: fixed; border: 1.5px solid #0f172a; }' +
+        'th, td { border: 1px solid #0f172a; padding: 4.5px 6px; text-align: center; vertical-align: middle; font-size: 9.5pt; line-height: 1.25; }' +
+        'th { background: #f1f5f9; font-weight: 800; font-size: 9.5pt; height: 24px; color: #0f172a; }' +
+        '.criteria-col { text-align: ' + (isRtl ? 'right' : 'left') + '; width: 55%; font-weight: 600; vertical-align: middle; padding-left: 8px; padding-right: 8px; line-height: 1.3; color: #1e293b; }' +
+        '.rating-col { width: 9%; font-weight: bold; font-size: 10.5pt; text-align: center; vertical-align: middle; line-height: 1; }' +
+        '.overall-box { margin-top: 6px; margin-bottom: 6px; padding: 6px 10px; border: 1.5px solid #0f172a; font-weight: 800; text-align: center; font-size: 10.5pt; display: flex; justify-content: space-around; align-items: center; background: #f8fafc; line-height: 1.3; border-radius: 4px; }' +
+        '.feedback-section { margin-top: 6px; margin-bottom: 6px; border: 1.5px solid #0f172a; padding: 7px 12px; min-height: 65px; flex: 1; background: #f8fafc; border-radius: 4px; display: flex; flex-direction: column; }' +
+        '.feedback-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 3px; border-bottom: 1px dotted #0f172a; padding-bottom: 3px; line-height: 1.3; color: #0f172a; }' +
+        '.feedback-content { white-space: pre-wrap; margin-top: 3px; font-size: 9pt; line-height: 1.4; color: #1e293b; }' +
+        '.signatures { margin-top: auto; padding-top: 14px; padding-bottom: 2px; display: flex; justify-content: space-around; align-items: flex-end; text-align: center; page-break-inside: avoid; }' +
+        '.sig-block { width: 38%; }' +
+        '.sig-title { font-weight: 800; font-size: 9.5pt; margin-bottom: 20px; line-height: 1.3; color: #0f172a; }' +
+        '.sig-line { border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 9.5pt; font-weight: 800; line-height: 1.3; color: #1e293b; }' +
+      '</style>' +
+    '</head>' +
+    '<body ' + bodyLoadAttr + '>' +
+      pagesHtml +
+    '</body>' +
+    '</html>';
 }
 
 /**
@@ -981,7 +1015,6 @@ export async function generateCombinedObservationReportsPdfInstance(
     throw new Error('No visit records provided');
   }
 
-  const jsPDF = await loadJsPdf();
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1221,7 +1254,6 @@ export async function generateObservationReportPdfInstance(
     });
 
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
-    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
@@ -1308,7 +1340,7 @@ export async function shareObservationReportViaWhatsApp(
     `🏫 *الفصل:* ${visit.className}\n` +
     `📅 *التاريخ:* ${visit.visitedDate || '-'}\n` +
     `⏰ *الحصة:* ${visit.periodNumber || '-'}\n` +
-    `📊 *النتيجة الكلية:* ${visit.overallScore || '-'}/75 (${localizeOverallCategory(visit.overallCategory, visit.overallScore, 'ar') || '-'})\n\n` +
+    `📊 *النتيجة الكلية:* ${visit.overallScore || '-'}/75 (${visit.overallCategory || '-'})\n\n` +
     `✍️ *ملاحظات وتوصيات المشرف:*\n${visit.consolidatedNotes || 'لا توجد ملاحظات.'}` +
     (settings.hodName ? `\n\n👨‍🏫 *المشرف:* ${settings.hodName}` : '');
 
@@ -1514,8 +1546,8 @@ export function generateActionPlansReportHtml(
   const tableRowsHtml = filteredPlans.length === 0
     ? '<tr><td colspan="7" style="text-align:center; padding: 12px; color: #64748b; font-style: italic;">لا توجد خطط دعم مسجلة تطابق محددات التصفية المختارة.</td></tr>'
     : filteredPlans.map((p, idx) => {
-        const weaknessStr = Array.isArray(p.weaknessAreas) && p.weaknessAreas.length > 0 ? escapeHtml(p.weaknessAreas.join(' • ')) : '-';
-        const actionStr = Array.isArray(p.actionSteps) && p.actionSteps.length > 0 ? escapeHtml(p.actionSteps.join(' • ')) : '-';
+        const weaknessStr = p.weaknessAreas && p.weaknessAreas.length > 0 ? escapeHtml(p.weaknessAreas.join(' • ')) : '-';
+        const actionStr = p.actionSteps && p.actionSteps.length > 0 ? escapeHtml(p.actionSteps.join(' • ')) : '-';
         const statusBadge = p.status === 'ACTIVE'
           ? '<span style="background-color: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 4px; border: 1px solid #fcd34d; font-size: 8pt; font-weight: bold;">🟡 قيد المتابعة</span>'
           : '<span style="background-color: #d1fae5; color: #065f46; padding: 2px 8px; border-radius: 4px; border: 1px solid #6ee7b7; font-size: 8pt; font-weight: bold;">🟢 تم الإغلاق</span>';
@@ -1533,77 +1565,104 @@ export function generateActionPlansReportHtml(
 
   const logoHtml = getReportSchoolLogoHtml(settings, { height: 50 });
 
-  return [
-    '<!DOCTYPE html>' + '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' + '<head>' +
-    '<meta charset="UTF-8">' + '<title>تقرير خطط الدعم الأكاديمي الشامل</title>' +
-    '<link rel="preconnect" href="https://fonts.googleapis.com">' +
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
-    '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
-    '<style>' + '@page { size: A4 portrait; margin: 10mm; }',
-    '@media print { body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; } }' +
-    '* { box-sizing: border-box; margin: 0; padding: 0; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
-    'body { padding: 15px; color: #0f172a; background: #fff; direction: ' + (isRtl ? 'rtl' : 'ltr') +
-    '; text-align: ' + (isRtl ? 'right' : 'left') +
-    '; font-size: 9.5pt; line-height: 1.4; -webkit-font-smoothing: antialiased; }' +
-    '.formal-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid #047857; padding-bottom: 10px; margin-bottom: 12px; }' +
-    '.brand-section { display: flex; align-items: center; gap: 14px; }' +
-    '.logo-img { max-height: 52px; max-width: 120px; object-fit: contain; }' +
-    '.school-name { font-size: 14pt; font-weight: 900; color: #0f172a; line-height: 1.3; }' +
-    '.dept-name { font-size: 10pt; font-weight: 700; color: #047857; line-height: 1.3; }' +
-    '.doc-title-box { text-align: left; }' +
-    '.doc-title { font-size: 11pt; font-weight: 900; color: #065f46; background: #ecfdf5; padding: 4px 12px; border-radius: 6px; border: 1px solid #a7f3d0; display: inline-block; }',
-    '.metadata-bar { display: flex; align-items: center; justify-content: space-between; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 14px; margin-bottom: 14px; font-size: 9pt; font-weight: 700; }' +
-    '.meta-item { display: flex; align-items: center; gap: 5px; }' +
-    '.meta-label { color: #64748b; font-weight: 600; }' + '.meta-value { color: #0f172a; }' +
-    '.metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; text-align: center; }' +
-    '.metric-card { padding: 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; }' +
-    '.metric-title { font-size: 8pt; color: #64748b; font-weight: 700; }' +
-    '.metric-val { font-size: 13pt; font-weight: 900; color: #0f172a; margin-top: 2px; }' +
-    'table { width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 8.5pt; }' +
-    'th { background-color: #047857; color: #ffffff; padding: 6px 8px; border: 1px solid #047857; font-weight: 900; text-align: right; }' +
-    'td { padding: 6px 8px; border: 1px solid #cbd5e1; vertical-align: top; }' +
-    'tr:nth-child(even) { background-color: #f8fafc; }' +
-    '.signatures-container { margin-top: 30px; display: flex; justify-content: space-between; align-items: flex-start; padding: 0 30px; page-break-inside: avoid; break-inside: avoid; }' +
-    '.sig-block { width: 42%; text-align: center; display: flex; flex-direction: column; align-items: center; }',
-    '.sig-job-title { font-size: 10pt; font-weight: 900; color: #0f172a; margin-bottom: 4px; }' +
-    '.sig-person-name { font-size: 9.5pt; font-weight: 700; color: #334155; margin-bottom: 18px; }' +
-    '.sig-dotted-line { width: 180px; text-align: center; color: #64748b; font-weight: normal; letter-spacing: 2px; font-size: 10pt; }' +
-    '</style>' + '</head>' + '<body ' + bodyLoadAttr + '>' + '<div class="formal-header">' +
-    '<div class="brand-section">' + logoHtml + '<div>' + schoolNameHtml + '<div class="dept-name">' +
-    departmentName,
-    '</div>' + '</div>' + '</div>' + '<div class="doc-title-box">' +
-    '<div class="doc-title">تقرير خطط الدعم الأكاديمي</div>' + '</div>' + '</div>' +
-    '<div class="metadata-bar">' +
-    '<div class="meta-item"><span class="meta-label">المرحلة التعليمية:</span> <span class="meta-value">' +
-    escapeHtml(stageName) + '</span></div>' +
-    '<div class="meta-item"><span class="meta-label">مدير المرحلة:</span> <span class="meta-value">' +
-    escapeHtml(stageManagerName) + '</span></div>',
-    '<div class="meta-item"><span class="meta-label">الفصل الدراسي:</span> <span class="meta-value">' +
-    currentTerm + '</span></div>' +
-    '<div class="meta-item"><span class="meta-label">تاريخ الإصدار:</span> <span class="meta-value">' +
-    new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }) +
-    '</span></div>' + '</div>' + '<div class="metrics-grid">' +
-    '<div class="metric-card"><div class="metric-title">إجمالي الخُطط</div><div class="metric-val">' +
-    totalCount + '</div></div>' +
-    '<div class="metric-card" style="background: #fffbeb; border-color: #fde68a;"><div class="metric-title" style="color: #92400e;">قيد المتابعة</div><div class="metric-val" style="color: #92400e;">' +
-    activeCount + '</div></div>',
-    '<div class="metric-card" style="background: #ecfdf5; border-color: #a7f3d0;"><div class="metric-title" style="color: #065f46;">تم الإغلاق والتمكن</div><div class="metric-val" style="color: #065f46;">' +
-    resolvedCount + '</div></div>' +
-    '<div class="metric-card"><div class="metric-title">نسبة النجاح والتمكن</div><div class="metric-val">' +
-    successRate + '%</div></div>' + '</div>' + '<table>' + '<thead>' + '<tr>' +
-    '<th style="width: 25px; text-align: center;">#</th>' + '<th style="width: 120px;">اسم الطالب</th>' +
-    '<th style="width: 50px; text-align: center;">الفصل</th>' +
-    '<th style="width: 100px;">المعلم المسؤول</th>',
-    '<th>نقاط الضعف المرصودة</th>' + '<th>الإجراءات والحلول العلاجية</th>' +
-    '<th style="width: 85px; text-align: center;">الحالة الحالية</th>' + '</tr>' + '</thead>' + '<tbody>' +
-    tableRowsHtml + '</tbody>' + '</table>' + '<div class="signatures-container">' + '<div class="sig-block">' +
-    '<div class="sig-job-title">رئيس قسم اللغة الألمانية</div>' + '<div class="sig-person-name">أ/ ' + hodName,
-    '</div>' + '<div class="sig-dotted-line">..................................</div>' + '</div>' +
-    '<div class="sig-block">' + '<div class="sig-job-title">مدير المرحلة</div>' +
-    '<div class="sig-person-name">أ/ ' + escapeHtml(stageManagerName) + '</div>' +
-    '<div class="sig-dotted-line">..................................</div>' + '</div>' + '</div>' + '</body>' +
-    '</html>',
-  ].join('');
+  return '<!DOCTYPE html>' +
+    '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' +
+    '<head>' +
+      '<meta charset="UTF-8">' +
+      '<title>تقرير خطط الدعم الأكاديمي الشامل</title>' +
+      '<link rel="preconnect" href="https://fonts.googleapis.com">' +
+      '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">' +
+      '<style>' +
+        '@page { size: A4 portrait; margin: 10mm; }' +
+        '@media print { body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; } }' +
+        '* { box-sizing: border-box; margin: 0; padding: 0; font-family: "Cairo", "Tajawal", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }' +
+        'body { padding: 15px; color: #0f172a; background: #fff; direction: ' + (isRtl ? 'rtl' : 'ltr') + '; text-align: ' + (isRtl ? 'right' : 'left') + '; font-size: 9.5pt; line-height: 1.4; -webkit-font-smoothing: antialiased; }' +
+        '.formal-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid #047857; padding-bottom: 10px; margin-bottom: 12px; }' +
+        '.brand-section { display: flex; align-items: center; gap: 14px; }' +
+        '.logo-img { max-height: 52px; max-width: 120px; object-fit: contain; }' +
+        '.school-name { font-size: 14pt; font-weight: 900; color: #0f172a; line-height: 1.3; }' +
+        '.dept-name { font-size: 10pt; font-weight: 700; color: #047857; line-height: 1.3; }' +
+        '.doc-title-box { text-align: left; }' +
+        '.doc-title { font-size: 11pt; font-weight: 900; color: #065f46; background: #ecfdf5; padding: 4px 12px; border-radius: 6px; border: 1px solid #a7f3d0; display: inline-block; }' +
+        '.metadata-bar { display: flex; align-items: center; justify-content: space-between; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 14px; margin-bottom: 14px; font-size: 9pt; font-weight: 700; }' +
+        '.meta-item { display: flex; align-items: center; gap: 5px; }' +
+        '.meta-label { color: #64748b; font-weight: 600; }' +
+        '.meta-value { color: #0f172a; }' +
+        '.metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; text-align: center; }' +
+        '.metric-card { padding: 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; }' +
+        '.metric-title { font-size: 8pt; color: #64748b; font-weight: 700; }' +
+        '.metric-val { font-size: 13pt; font-weight: 900; color: #0f172a; margin-top: 2px; }' +
+        'table { width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 8.5pt; }' +
+        'th { background-color: #047857; color: #ffffff; padding: 6px 8px; border: 1px solid #047857; font-weight: 900; text-align: right; }' +
+        'td { padding: 6px 8px; border: 1px solid #cbd5e1; vertical-align: top; }' +
+        'tr:nth-child(even) { background-color: #f8fafc; }' +
+        '.signatures-container { margin-top: 30px; display: flex; justify-content: space-between; align-items: flex-start; padding: 0 30px; page-break-inside: avoid; break-inside: avoid; }' +
+        '.sig-block { width: 42%; text-align: center; display: flex; flex-direction: column; align-items: center; }' +
+        '.sig-job-title { font-size: 10pt; font-weight: 900; color: #0f172a; margin-bottom: 4px; }' +
+        '.sig-person-name { font-size: 9.5pt; font-weight: 700; color: #334155; margin-bottom: 18px; }' +
+        '.sig-dotted-line { width: 180px; text-align: center; color: #64748b; font-weight: normal; letter-spacing: 2px; font-size: 10pt; }' +
+      '</style>' +
+    '</head>' +
+    '<body ' + bodyLoadAttr + '>' +
+      '<div class="formal-header">' +
+        '<div class="brand-section">' +
+          logoHtml +
+          '<div>' +
+            schoolNameHtml +
+            '<div class="dept-name">' + departmentName + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="doc-title-box">' +
+          '<div class="doc-title">تقرير خطط الدعم الأكاديمي</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="metadata-bar">' +
+        '<div class="meta-item"><span class="meta-label">المرحلة التعليمية:</span> <span class="meta-value">' + escapeHtml(stageName) + '</span></div>' +
+        '<div class="meta-item"><span class="meta-label">مدير المرحلة:</span> <span class="meta-value">' + escapeHtml(stageManagerName) + '</span></div>' +
+        '<div class="meta-item"><span class="meta-label">الفصل الدراسي:</span> <span class="meta-value">' + currentTerm + '</span></div>' +
+        '<div class="meta-item"><span class="meta-label">تاريخ الإصدار:</span> <span class="meta-value">' + new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }) + '</span></div>' +
+      '</div>' +
+
+      '<div class="metrics-grid">' +
+        '<div class="metric-card"><div class="metric-title">إجمالي الخُطط</div><div class="metric-val">' + totalCount + '</div></div>' +
+        '<div class="metric-card" style="background: #fffbeb; border-color: #fde68a;"><div class="metric-title" style="color: #92400e;">قيد المتابعة</div><div class="metric-val" style="color: #92400e;">' + activeCount + '</div></div>' +
+        '<div class="metric-card" style="background: #ecfdf5; border-color: #a7f3d0;"><div class="metric-title" style="color: #065f46;">تم الإغلاق والتمكن</div><div class="metric-val" style="color: #065f46;">' + resolvedCount + '</div></div>' +
+        '<div class="metric-card"><div class="metric-title">نسبة النجاح والتمكن</div><div class="metric-val">' + successRate + '%</div></div>' +
+      '</div>' +
+
+      '<table>' +
+        '<thead>' +
+          '<tr>' +
+            '<th style="width: 25px; text-align: center;">#</th>' +
+            '<th style="width: 120px;">اسم الطالب</th>' +
+            '<th style="width: 50px; text-align: center;">الفصل</th>' +
+            '<th style="width: 100px;">المعلم المسؤول</th>' +
+            '<th>نقاط الضعف المرصودة</th>' +
+            '<th>الإجراءات والحلول العلاجية</th>' +
+            '<th style="width: 85px; text-align: center;">الحالة الحالية</th>' +
+          '</tr>' +
+        '</thead>' +
+        '<tbody>' +
+          tableRowsHtml +
+        '</tbody>' +
+      '</table>' +
+
+      '<div class="signatures-container">' +
+        '<div class="sig-block">' +
+          '<div class="sig-job-title">رئيس قسم اللغة الألمانية</div>' +
+          '<div class="sig-person-name">أ/ ' + hodName + '</div>' +
+          '<div class="sig-dotted-line">..................................</div>' +
+        '</div>' +
+        '<div class="sig-block">' +
+          '<div class="sig-job-title">مدير المرحلة</div>' +
+          '<div class="sig-person-name">أ/ ' + escapeHtml(stageManagerName) + '</div>' +
+          '<div class="sig-dotted-line">..................................</div>' +
+        '</div>' +
+      '</div>' +
+    '</body>' +
+    '</html>';
 }
 
 export function printActionPlansReport(
@@ -1671,7 +1730,6 @@ export async function downloadActionPlansPdf(
     const canvas = await renderContainerToCanvas(container, { width: 794, height: Math.max(1123, container.scrollHeight || 1123) });
 
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
-    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF('p', 'mm', 'a4');
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();

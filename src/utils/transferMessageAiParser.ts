@@ -93,22 +93,16 @@ export function buildTransferMessagePrompt(messageText: string): string {
 
 /** Strips markdown fences the model may wrap around its JSON answer. */
 export function stripAiJsonFences(text: string): string {
-  const cleaned = String(text || '')
+  return String(text || '')
     .replace(/^```[a-zA-Z]*\s*$/gm, '')
     .replace(/```$/gm, '')
     .trim();
-  // R29: prose around the JSON ("Here is the result: {...}") made
-  // JSON.parse fail and dropped a real transfer to the regex path.
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  return start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 function fallbackIso(fallbackMs: number): string {
-  // R29: NaN/Infinity receive time stamped "NaN-NaN-NaN…" paidDate.
-  const d = new Date(Number.isFinite(fallbackMs) ? fallbackMs : Date.now());
+  const d = new Date(fallbackMs);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`;
 }
 
@@ -119,9 +113,7 @@ function fallbackIso(fallbackMs: number): string {
  * Anything else → the receive-time fallback.
  */
 export function normalizeAiDateTime(raw: unknown, fallbackMs: number): string {
-  if (!Number.isFinite(fallbackMs)) fallbackMs = Date.now();
-  // R29: Arabic-Indic digits in the model's date fell to receive time.
-  const text = normalizeArabicIndicDigits(String(raw || '').trim());
+  const text = String(raw || '').trim();
   if (!text) return fallbackIso(fallbackMs);
   // army22 #4 remainder: shape alone is not a date — '2026-13-99T99:99'
   // and far-future '2099-01-01' passed straight through. Validate the
@@ -140,9 +132,9 @@ export function normalizeAiDateTime(raw: unknown, fallbackMs: number): string {
     }
     return `${y}-${pad2(mo)}-${pad2(d)}T${pad2(hh)}:${pad2(mm)}:00`;
   };
-  const iso = text.match(/^(\d{4})[-/](\d{2})[-/](\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
   if (iso) return checked(+iso[1], +iso[2], +iso[3], +iso[4], +iso[5]);
-  const isoDateOnly = text.match(/^(\d{4})[-/](\d{2})[-/](\d{2})$/);
+  const isoDateOnly = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (isoDateOnly) return checked(+isoDateOnly[1], +isoDateOnly[2], +isoDateOnly[3], 0, 0);
   // Vodafone Cash shape, time first: "14:42 26-11-05" = 1 Nov 2026, 14:42.
   const timeFirstYmd = text.match(/^(\d{2}):(\d{2}) (\d{2})-(\d{2})-(\d{2})$/);
@@ -170,35 +162,28 @@ export function foldEgyptianPhone(raw: string): string {
   if (digits.startsWith('0020')) digits = digits.slice(4);
   else if (digits.startsWith('20') && digits.length === 12) digits = digits.slice(2);
   if (/^1\d{9}$/.test(digits)) digits = `0${digits}`;
-  // R29: never truncate — extra digits stay and fail the mobile
-  // check instead of becoming a different valid-looking sender.
-  return digits;
+  return digits.slice(0, 11);
 }
 
 function parseAiAmount(raw: unknown): number | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw <= 0) return null;
-    const rounded = Math.round(raw * 100) / 100;
-    // R29: 0.004 rounded to a 0.00 "transfer" — 0 never parses.
-    return rounded > 0 ? rounded : null;
+    return Math.round(raw * 100) / 100;
   }
   if (typeof raw === 'string') {
-    // R29: "٣٠٠ جنيه" / "300 EGP" / EU "1.200,50" were rejected;
-    // strip currency words and let parseAmountText read grouping.
     const cleaned = normalizeArabicIndicDigits(raw.trim())
-      .replace(/جنيهًا|جنيه|جم|ج\.م\.?|EGP|LE/gi, '')
-      .trim();
-    const value = parseAmountText(cleaned);
-    if (value === null || value <= 0) return null;
-    return value;
+      .replace(/[٬,]/g, '')
+      .replace(/[٫]/g, '.')
+      .replace(/\s+/g, '');
+    if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+    const value = Number(cleaned);
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return Math.round(value * 100) / 100;
   }
   return null;
 }
 
 function cleanAiString(raw: unknown): string | null {
-  // R29: the model often emits reference/phone/last4 as JSON numbers
-  // (12345678901) — rejecting them dropped the whole transfer.
-  if (typeof raw === 'number' && Number.isFinite(raw)) raw = String(raw);
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   return value ? value : null;
@@ -235,97 +220,16 @@ function aiFieldsAppearInMessage(
   const normalized = normalizeArabicIndicDigits(messageText)
     .replace(/[٬]/g, ',')
     .replace(/[٫]/g, '.');
-  // R29: when the message states currency-adjacent amounts, the
-  // transfer amount must be one of THOSE — matching only the year
-  // (2026) or a phone fragment proved nothing.
-  // R30 (R29 partial): the BALANCE/FEE amount is currency-adjacent
-  // too ("رصيدك الحالي: 1500.50 جنيه", "رسوم العملية: 5 جنيه",
-  // "your balance is 1500.50 EGP") — a model picking it over the
-  // real 300 booked the balance as the transfer. A currency amount
-  // labelled balance/fee (label close before it with no other
-  // number in between, or right after it) is not a transfer
-  // candidate. It still passes when the same value ALSO appears as
-  // the transfer amount (balance coincidentally equals it, or the
-  // transfer amount is stated without a currency word) — position,
-  // not value, is excluded, so real transfers are not rejected.
-  const nonTransferLabel = /(رصيد|balance|رسوم|مصاريف|عمولة|fees?|charges?)/gi;
-  const isLabelledNonTransfer = (start: number, end: number): boolean => {
-    const before = normalized.slice(Math.max(0, start - 48), start);
-    let last: RegExpMatchArray | null = null;
-    for (const m of before.matchAll(nonTransferLabel)) last = m;
-    if (last && last.index !== undefined) {
-      const between = before.slice(last.index + last[0].length);
-      if (between.length <= 30 && !/\d/.test(between)) return true;
-    }
-    const after = normalized.slice(end, end + 28);
-    return /^\s*(?:جنيه|جم|ج\.م|EGP|LE)?\s*[:\-]?\s*(رصيد|balance|رسوم|مصاريف|عمولة|fees?|charges?)\b/i.test(after);
-  };
-  const currencyOccurrences = [
-    ...normalized.matchAll(/(\d[\d,.]*\d|\d)\s*(?:جنيه|جم|ج\.م|EGP|LE\b)/gi),
-    ...normalized.matchAll(/(?:EGP|LE)\s*(\d[\d,.]*\d|\d)/gi),
-  ].map((m) => {
-    const start = (m.index ?? 0) + m[0].indexOf(m[1]);
-    return { value: parseAmountText(m[1]), start, end: start + m[1].length };
-  });
-  const candidates = currencyOccurrences.filter((o) => !isLabelledNonTransfer(o.start, o.end));
-  if (candidates.some((o) => o.value === fields.amount)) {
-    // Transfer amount stated with its currency — proven.
-  } else if (candidates.length > 0) {
-    return false;
-  } else {
-    // No unlabelled currency amount: the amount must match a plain
-    // number token that is not itself a labelled balance/fee token.
-    const excludedRanges = currencyOccurrences
-      .filter((o) => isLabelledNonTransfer(o.start, o.end))
-      .map((o) => [o.start, o.end] as const);
-    const plainHit = [...normalized.matchAll(/\d[\d,.]*\d|\d/g)].some((m) => {
-      const start = m.index ?? 0;
-      if (excludedRanges.some(([s, e]) => start >= s && start < e)) return false;
-      return parseAmountText(m[0]) === fields.amount;
-    });
-    if (!plainHit) return false;
-  }
+  const amountTokens = normalized.match(/\d[\d,]*(?:\.\d+)?/g) || [];
+  if (!amountTokens.some((token) => parseAmountText(token) === fields.amount)) return false;
   // army22 transfer validation: a short reference ("123") appears
   // inside almost any phone/account number — it cannot be the dedup
   // key, and substring-matching it proves nothing. Real references
   // are longer; require >= 6 canonical chars.
   if (fields.reference.length < 6) return false;
   if (!normalizeTransferReference(messageText).includes(fields.reference)) return false;
-  // R30 (R29 partial): substring matching let a single token pass
-  // from inside a longer word ("حمد" inside "أحمد") or from an
-  // unrelated mention. The sender name must appear as whole words;
-  // a ONE-word sender must additionally sit in sender context
-  // (من / باسم / from / sender … before it, أرسل / sent after it) —
-  // a real "من أحمد" still passes, a stray first name does not.
-  const wordsOf = (s: string): string[] =>
-    normalizeSearchText(s).match(/[\p{L}\p{N}]+/gu) || [];
-  const messageWords = wordsOf(messageText);
-  const senderWords = wordsOf(fields.senderName);
-  if (senderWords.length === 0) return false;
-  const occurrences: number[] = [];
-  for (let i = 0; i + senderWords.length <= messageWords.length; i++) {
-    if (senderWords.every((w, k) => messageWords[i + k] === w)) occurrences.push(i);
-  }
-  if (occurrences.length === 0) return false;
-  if (senderWords.length === 1) {
-    const beforeCues = new Set(['من', 'باسم', 'المرسل', 'مرسل', 'from', 'sender']);
-    const afterCues = new Set(['ارسل', 'sent', 'transferred']);
-    // Words allowed between cue and name ("من السيد أحمد",
-    // "من رقم 0100 أحمد", "from Mr Ahmed") — a name word in
-    // between means this token is the 2nd+ word of a stated full
-    // name ("باسم أحمد محمد"), not a one-word sender.
-    const betweenOk = new Set(['رقم', 'السيد', 'السيده', 'حساب', 'محفظه', 'mr', 'mrs', 'miss', 'account', 'number', 'phone']);
-    const inSenderContext = occurrences.some((i) => {
-      if (afterCues.has(messageWords[i + 1] || '')) return true;
-      for (let d = 1; d <= 4 && i - d >= 0; d++) {
-        if (!beforeCues.has(messageWords[i - d])) continue;
-        const between = messageWords.slice(i - d + 1, i);
-        if (between.every((w) => betweenOk.has(w) || /^\d+$/.test(w))) return true;
-      }
-      return false;
-    });
-    if (!inSenderContext) return false;
-  }
+  const collapse = (s: string) => normalizeSearchText(s).replace(/\s+/g, ' ').trim();
+  if (!collapse(messageText).includes(collapse(fields.senderName))) return false;
   // The wallet sender phone is the sender identity — a hallucinated
   // one would misattribute the transfer, so it must appear too.
   if (fields.senderPhone) {
@@ -363,30 +267,27 @@ export function validateAiTransferJson(
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
-  // R29: variant tokens ("Vodafone_Cash", " Inbound ") rejected real
-  // transfers; normalize separators/case like every other reader.
-  const channelToken = String(parsed.channel ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const channel = channelToken === 'instapay' ? 'instapay'
-    : channelToken === 'vodafonecash' ? 'vodafonecash'
-    : channelToken === 'bank' ? 'bank' : null;
-  if (!channel) return null;
-  if (String(parsed.direction ?? '').trim().toLowerCase() !== 'inbound') return null;
+  const channel = parsed.channel;
+  if (channel !== 'instapay' && channel !== 'vodafonecash' && channel !== 'bank') {
+    return null;
+  }
+  if (parsed.direction !== 'inbound') return null;
 
   const amount = parseAiAmount(parsed.amount);
   if (amount === null) return null;
 
   const currency = cleanAiString(parsed.currency);
-  if (currency && !/^(egp|le\.?|جنيه( مصري)?|جم|ج\.م\.?|egyptian pounds?)$/i.test(currency)) return null;
-  // army22 + R29: the message stating a foreign currency (and no EGP)
-  // must not book as EGP — even when the model claims EGP.
-  if (messageText !== undefined) {
+  if (currency && !/^(egp|le|جنيه|جم|egyptian pounds?)$/i.test(currency)) return null;
+  // army22: currency omitted by the model while the message itself
+  // states a foreign currency must not book as EGP.
+  if (!currency && messageText !== undefined) {
     const foreign = /\b(USD|EUR|GBP|SAR|AED|KWD|QAR|dollars?|euros?)\b|\$|€|£/i.test(messageText);
     const egpStated = /EGP|جنيه|جم|\bLE\b/i.test(messageText);
     if (foreign && !egpStated) return null;
   }
 
   const senderName = cleanAiString(parsed.senderName);
-  if (!senderName || /^\d+$/.test(senderName)) return null;
+  if (!senderName) return null;
 
   const referenceRaw = cleanAiString(parsed.reference);
   const reference = referenceRaw ? normalizeTransferReference(referenceRaw) : '';

@@ -6,26 +6,6 @@ import {
   StageManager, 
   StageSecretary 
 } from '../types';
-import { calculatePeriodsTimings, parseTimeToMinutes } from './schoolUtils';
-import { isValidTimeString, normalizeDateToISO, parseTime } from './timeUtils';
-import {
-  isHodRecordDeleted,
-  normalizeStaffAttendanceType as hodStaffType,
-  normalizeAbsenceScope,
-  normalizeAbsenceStatus,
-} from './hodRecordUtils';
-
-// R2-B 2026-12-21 (Team12 partial P3/P4): a legacy record date in
-// variant form ('21.12.2026') compared lexicographically against ISO
-// bounds — read as future/out-of-range in discipline + metrics.
-// Normalize once; an unparseable date is '' (never a real day).
-const recordIsoDate = (date?: string | null): string =>
-  normalizeDateToISO(String(date || '')) || '';
-// A clock time is usable only as a real time: fractional components
-// ('8.5:30') parsed as 8:30-ish, AM/PM forms read as 0. parseTime
-// honours 12-hour/Arabic forms; isValidTimeString rejects the rest.
-const clockMinutes = (time?: string | null): number | null =>
-  time && isValidTimeString(time) ? parseTime(time) : null;
 
 /**
  * CROSS165-X2: legacy records carry upper-case type/scope values
@@ -37,52 +17,31 @@ const clockMinutes = (time?: string | null): number | null =>
  * absent teacher could be offered as substitute / double-booked.
  * Normalize centrally here.
  */
-// R23R34: these were lowercase-only — every Arabic/German type
-// (تأخير/حضور متأخر/انصراف مبكر/verspätet), scope (حصص/يوم كامل)
-// and excuse spelling (بدون عذر/معذور) counted nothing in metrics,
-// discipline and the detailed modal, while HodHub/backup read them
-// through hodRecordUtils. One shared reading; unknown values keep
-// their raw lowercase form for the comparisons that expect it.
 export function normalizeStaffAttendanceType(type?: string | null): string {
-  const t = typeof type === 'string'
-    ? type.trim().toLowerCase().replace(/[-\s]+/g, '_') : '';
-  // Team12 real fix 2026-12-21: hodStaffType defaults EVERY unknown
-  // value to 'absence', so a 'note'/corrupt row invented an absence +
-  // violation + discipline hit, defeating the unknown-is-not-a-
-  // violation rule above. Known absence spellings (backupEngine's
-  // alias set) still read absence; late/early keep the shared hod
-  // reading; anything else keeps its raw token and counts nowhere.
-  if (['absence', 'absent', 'sick', 'sick_leave', 'غياب', 'غائب',
-    'غائبة', 'إجازة_مرضية', 'مريض', 'مريضة', 'إجازة', 'اجازة',
-    'abwesend', 'krank', 'urlaub', 'fehlend'].includes(t)) {
-    return 'absence';
-  }
-  if (['تأخير_عن_الحصة', 'تأخر_عن_الطابور', 'تأخير_عن_الطابور'].includes(t)) {
-    return 'late_arrival';
-  }
-  const known = hodStaffType(type);
-  return known === 'absence' ? t : known;
+  return String(type || '').trim().toLowerCase();
 }
 export function normalizeStaffAttendanceScope(scope?: string | null): string {
-  return normalizeAbsenceScope(scope)
-    ?? String(scope || '').trim().toLowerCase();
+  return String(scope || '').trim().toLowerCase();
 }
 export function normalizeStaffAttendanceAbsenceStatus(
   record: { absenceStatus?: string | null; absenceReasonType?: string | null } | null | undefined
 ): string {
-  return normalizeAbsenceStatus(record?.absenceStatus)
-    ?? normalizeAbsenceStatus(record?.absenceReasonType)
-    ?? String(record?.absenceStatus || record?.absenceReasonType || '')
-      .trim().toLowerCase();
+  const status = String(record?.absenceStatus || '').trim().toLowerCase();
+  if (status) return status;
+  return String(record?.absenceReasonType || '').trim().toLowerCase();
 }
 
 /**
  * Calculates delay in minutes between scheduled and actual arrival time (HH:MM).
  */
 export function calculateDelayMinutes(scheduled: string, actual: string): number {
-  const scheduledTotal = clockMinutes(scheduled);
-  const actualTotal = clockMinutes(actual);
-  if (scheduledTotal === null || actualTotal === null) return 0;
+  if (!scheduled || !actual) return 0;
+  const [sH, sM] = scheduled.split(':').map(Number);
+  const [aH, aM] = actual.split(':').map(Number);
+  if (isNaN(sH) || isNaN(sM) || isNaN(aH) || isNaN(aM)) return 0;
+
+  const scheduledTotal = sH * 60 + sM;
+  const actualTotal = aH * 60 + aM;
   const diff = actualTotal - scheduledTotal;
   return diff > 0 ? diff : 0;
 }
@@ -91,9 +50,13 @@ export function calculateDelayMinutes(scheduled: string, actual: string): number
  * Calculates lost minutes between scheduled departure and actual early leave time (HH:MM).
  */
 export function calculateLostMinutes(scheduled: string, actual: string): number {
-  const scheduledTotal = clockMinutes(scheduled);
-  const actualTotal = clockMinutes(actual);
-  if (scheduledTotal === null || actualTotal === null) return 0;
+  if (!scheduled || !actual) return 0;
+  const [sH, sM] = scheduled.split(':').map(Number);
+  const [aH, aM] = actual.split(':').map(Number);
+  if (isNaN(sH) || isNaN(sM) || isNaN(aH) || isNaN(aM)) return 0;
+
+  const scheduledTotal = sH * 60 + sM;
+  const actualTotal = aH * 60 + aM;
   const diff = scheduledTotal - actualTotal;
   return diff > 0 ? diff : 0;
 }
@@ -109,16 +72,12 @@ export function calculateTeacherDisciplineScore(
   range?: { from?: string; to?: string }
 ): number {
   const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
-  const activeRecords = (records || []).filter(r => {
-    if (!r || isHodRecordDeleted(r)) return false; // R23R34 raw flag
-    const iso = recordIsoDate(r.date);
-    if (r.date && !iso) return false; // unparseable date: not a real day
-    const from = recordIsoDate(range?.from) || range?.from;
-    const to = recordIsoDate(range?.to) || range?.to;
-    return (!iso || iso <= todayIso)
-      && (!from || iso >= from)
-      && (!to || (iso !== '' && iso <= to) || (!iso && !range?.from));
-  });
+  const activeRecords = records.filter(r =>
+    !r.deleted &&
+    (!r.date || r.date <= todayIso) &&
+    (!range?.from || (r.date || '') >= range.from) &&
+    (!range?.to || (r.date || '') <= range.to)
+  );
   if (activeRecords.length === 0) return 100;
 
   let score = 100;
@@ -162,14 +121,7 @@ export function getTeacherStageName(
   schoolSettings?: SchoolSettings, 
   matchedManager?: StageManager
 ): string {
-  if (teacher.stage) {
-    // Team12: stored casing ("primary") never matched the canonical
-    // stage filter ("Primary") and the teacher vanished from reports.
-    const canonical = SYSTEM_STAGES.find(
-      st => st.id.toLowerCase() === String(teacher.stage).trim().toLowerCase()
-    );
-    return canonical ? canonical.id : teacher.stage;
-  }
+  if (teacher.stage) return teacher.stage;
 
   // Review20 fix2 (army25 #12): normalize dash variants once — a
   // hyphen-typed band ("1-3") must resolve like the en-dash form.
@@ -201,9 +153,7 @@ export function getTeacherStageName(
     if (/sec|g1[0-2](?![0-9])/i.test(str)) return 'Secondary';
   }
 
-  // Team35: unknown stage is '', not Primary — the invented stage
-  // leaked records/teachers into Primary filters and secretary routing.
-  return '';
+  return 'Primary';
 }
 
 /**
@@ -265,11 +215,8 @@ export function absentTeachersOnDate(
 ): Map<string, Set<number> | null> {
   const blocked = new Map<string, Set<number> | null>();
   if (!date) return blocked;
-  // R23R7: legacy variant dates ('21.12.2026') never equalled the ISO
-  // query date, so an absent teacher was offered as a substitute.
-  const queryIso = recordIsoDate(date) || date;
   for (const r of schoolSettings?.staffAttendanceRecords || []) {
-    if (isHodRecordDeleted(r) || normalizeStaffAttendanceType(r.type) !== 'absence' || recordIsoDate(r.date) !== queryIso) continue;
+    if (r.deleted || normalizeStaffAttendanceType(r.type) !== 'absence' || r.date !== date) continue;
     if (excludeRecordId && r.id === excludeRecordId) continue;
     if (normalizeStaffAttendanceScope(r.absenceScope) === 'lesson_based' && r.periodNumber) {
       const prev = blocked.get(r.teacherId);
@@ -311,24 +258,6 @@ export function isTeacherBusyInPeriod(
     };
   }
 
-  // Team35: custom timed sessions occupy the teacher too — they were
-  // invisible here (mirror rows are periodNumber 0), so a teacher in
-  // a custom session was suggested as a substitute for that period.
-  const period = calculatePeriodsTimings(schoolSettings.periodSettings as any)
-    .find(p => p.periodNumber === Number(periodNumber));
-  if (period) {
-    const pStart = parseTimeToMinutes(period.startTime);
-    const pEnd = parseTimeToMinutes(period.endTime);
-    const clash = (schoolSettings.customTimedSessions || []).find(cs =>
-      cs.dayKey === dayKey
-      && (cs.teacherId === teacherId || (teacherId === 'hod' && (!cs.teacherId || cs.teacherId === 'hod')))
-      && parseTimeToMinutes(cs.startTime) < pEnd
-      && parseTimeToMinutes(cs.endTime) > pStart);
-    if (clash) {
-      return { isBusy: true, busyClassName: clash.className || clash.subjectName || 'حصة مخصصة' };
-    }
-  }
-
   return { isBusy: false };
 }
 
@@ -359,11 +288,8 @@ export function autoSuggestReplacements(
     if (a.manual) manualByPeriod.set(Number(a.periodNumber), a);
   }
   const eligibleTeachers = (teachers || []).filter(
-    t => t && t.id !== absentTeacherId && t.isActive !== false && !isHodRecordDeleted(t) // R23R34 raw flag
+    t => t.id !== absentTeacherId && t.isActive !== false
   );
-  // Team12: two classes in the SAME period could both be handed to
-  // one substitute — track who already covers each period.
-  const coveringPeriod = new Map<number, Set<string>>();
 
   const assignedCounts = new Map<string, number>();
   eligibleTeachers.forEach(t => assignedCounts.set(t.id, 0));
@@ -376,8 +302,7 @@ export function autoSuggestReplacements(
     from.setDate(from.getDate() - 14);
     const fromIso = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}-${String(from.getDate()).padStart(2, '0')}`;
     for (const r of schoolSettings?.staffAttendanceRecords || []) {
-      const rIso = recordIsoDate(r?.date);
-      if (!r || isHodRecordDeleted(r) || !rIso || rIso < fromIso || rIso >= (recordIsoDate(options.date) || options.date)) continue;
+      if (r.deleted || !r.date || r.date < fromIso || r.date >= options.date) continue;
       if (options.excludeRecordId && r.id === options.excludeRecordId) continue;
       const ids = (r.replacementAssignments || []).map(a => a.replacementTeacherId).filter(Boolean) as string[];
       if (ids.length === 0 && r.replacementTeacherId) ids.push(r.replacementTeacherId);
@@ -392,9 +317,6 @@ export function autoSuggestReplacements(
     const manual = manualByPeriod.get(Number(p.periodNumber));
     if (manual) {
       if (manual.replacementTeacherId) {
-        const set = coveringPeriod.get(Number(p.periodNumber)) || new Set<string>();
-        set.add(manual.replacementTeacherId);
-        coveringPeriod.set(Number(p.periodNumber), set);
         assignedCounts.set(manual.replacementTeacherId, (assignedCounts.get(manual.replacementTeacherId) || 0) + 1);
       }
       return { ...manual, periodNumber: p.periodNumber, className: p.className };
@@ -402,7 +324,6 @@ export function autoSuggestReplacements(
     // Find teachers who do not have a conflict in this period and are
     // not absent that day (whole day, or this period for lesson-based).
     const available = eligibleTeachers.filter(t => {
-      if (coveringPeriod.get(Number(p.periodNumber))?.has(t.id)) return false;
       const blocked = absentThatDay.get(t.id);
       if (blocked === null) return false;
       if (blocked && blocked.has(Number(p.periodNumber))) return false;
@@ -423,14 +344,11 @@ export function autoSuggestReplacements(
     available.sort((a, b) => {
       const countA = assignedCounts.get(a.id) || 0;
       const countB = assignedCounts.get(b.id) || 0;
-      return countA - countB || String(a.name || '').localeCompare(String(b.name || ''));
+      return countA - countB || a.name.localeCompare(b.name);
     });
 
     const chosen = available[0];
     assignedCounts.set(chosen.id, (assignedCounts.get(chosen.id) || 0) + 1);
-    const covering = coveringPeriod.get(Number(p.periodNumber)) || new Set<string>();
-    covering.add(chosen.id);
-    coveringPeriod.set(Number(p.periodNumber), covering);
 
     return {
       periodNumber: p.periodNumber,
@@ -489,23 +407,17 @@ export function formatSecretaryNotification(
   dateStr: string, 
   minutes?: number
 ): string {
-  // Team12: legacy upper-case type fell through to the generic note;
-  // unpadded dates and negative/NaN minutes printed as-is.
-  const [y, m, d] = (recordIsoDate(dateStr) || String(dateStr || '')).split('-');
-  const formattedDate = d && m && y
-    ? `${d.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`
-    : String(dateStr || '');
-  const safeMinutes = Number.isFinite(minutes) ? Math.max(0, Math.round(minutes as number)) : 0;
-  const normalizedType = normalizeStaffAttendanceType(type);
+  const [y, m, d] = dateStr.split('-');
+  const formattedDate = d && m && y ? `${d}/${m}/${y}` : dateStr;
 
-  if (normalizedType === 'absence') {
+  if (type === 'absence') {
     return `تم تسجيل غياب للمدرس ${teacherName} بتاريخ ${formattedDate}.`;
   }
-  if (normalizedType === 'late_arrival') {
-    return `تم تسجيل تأخير صباحي للمدرس ${teacherName} بمقدار ${safeMinutes} دقيقة.`;
+  if (type === 'late_arrival') {
+    return `تم تسجيل تأخير صباحي للمدرس ${teacherName} بمقدار ${minutes || 0} دقيقة.`;
   }
-  if (normalizedType === 'early_leave') {
-    return `تم تسجيل انصراف مبكر للمدرس ${teacherName} بمقدار ${safeMinutes} دقيقة.`;
+  if (type === 'early_leave') {
+    return `تم تسجيل انصراف مبكر للمدرس ${teacherName} بمقدار ${minutes || 0} دقيقة.`;
   }
   return `تم تسجيل ملاحظة انضباط للمدرس ${teacherName} بتاريخ ${formattedDate}.`;
 }
@@ -513,23 +425,10 @@ export function formatSecretaryNotification(
 /**
  * Checks if a date string (YYYY-MM-DD) falls within the current week (Mon-Sun or Sun-Sat).
  */
-/** F3: parse YYYY-MM-DD as a LOCAL calendar date; `new Date(str)`
- * is UTC midnight (previous evening west of UTC) and rolls
- * impossible dates (2026-02-31 -> Mar 3) into a real week/month. */
-function parseCalendarDate(dateStr: string): Date | null {
-  // R2-B: variant stored dates ('21.12.2026') are the same day.
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(recordIsoDate(dateStr));
-  if (!m) return null;
-  const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return target.getFullYear() === Number(m[1])
-    && target.getMonth() === Number(m[2]) - 1
-    && target.getDate() === Number(m[3]) ? target : null;
-}
-
 export function isDateInCurrentWeek(dateStr: string): boolean {
   if (!dateStr) return false;
-  const target = parseCalendarDate(dateStr);
-  if (!target) return false;
+  const target = new Date(dateStr);
+  if (isNaN(target.getTime())) return false;
 
   const now = new Date();
   const day = now.getDay();
@@ -550,8 +449,8 @@ export function isDateInCurrentWeek(dateStr: string): boolean {
  */
 export function isDateInCurrentMonth(dateStr: string): boolean {
   if (!dateStr) return false;
-  const target = parseCalendarDate(dateStr);
-  if (!target) return false;
+  const target = new Date(dateStr);
+  if (isNaN(target.getTime())) return false;
   const now = new Date();
   return target.getFullYear() === now.getFullYear() && target.getMonth() === now.getMonth();
 }
@@ -633,12 +532,7 @@ export function calculateStaffAttendanceMetrics(
   // Review20 fix2 (army25 #14): future-dated records must not count
   // in this-month/all totals or discipline scores today.
   const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
-  const activeRecords = (allRecords || []).filter(r => {
-    if (!r || isHodRecordDeleted(r)) return false; // R23R34 raw flag
-    const iso = recordIsoDate(r.date);
-    if (r.date && !iso) return false;
-    return (!iso || iso <= todayIso) && (!scopedTeacherIds || scopedTeacherIds.has(r.teacherId));
-  });
+  const activeRecords = (allRecords || []).filter(r => !r.deleted && (!r.date || r.date <= todayIso) && (!scopedTeacherIds || scopedTeacherIds.has(r.teacherId)));
 
   // Filter records by time period
   const filteredRecords = activeRecords.filter(r => {
@@ -661,19 +555,9 @@ export function calculateStaffAttendanceMetrics(
     r => isDateInCurrentWeek(r.date) && recordMatchesStage(r, teachers, schoolSettings, stageFilter)
   );
   const weekAbsences = thisWeekRecords.filter(r => normalizeStaffAttendanceType(r.type) === 'absence').length;
-  // Team12: zero-minute late/early and unknown-type records are not
-  // violations (discipline score already says so) — the week card
-  // and violator count must agree with it.
-  const isViolation = (r: StaffAttendanceRecord): boolean => {
-    const t = normalizeStaffAttendanceType(r.type);
-    if (t === 'absence') return true;
-    if (t === 'late_arrival') return Number.isFinite(r.delayMinutes) && (r.delayMinutes || 0) > 0;
-    if (t === 'early_leave') return Number.isFinite(r.lostMinutes) && (r.lostMinutes || 0) > 0;
-    return false;
-  };
-  const weekLate = thisWeekRecords.filter(r => normalizeStaffAttendanceType(r.type) === 'late_arrival' && isViolation(r)).length;
-  const weekEarly = thisWeekRecords.filter(r => normalizeStaffAttendanceType(r.type) === 'early_leave' && isViolation(r)).length;
-  const weekViolatorsSet = new Set(thisWeekRecords.filter(isViolation).map(r => r.teacherId));
+  const weekLate = thisWeekRecords.filter(r => normalizeStaffAttendanceType(r.type) === 'late_arrival').length;
+  const weekEarly = thisWeekRecords.filter(r => normalizeStaffAttendanceType(r.type) === 'early_leave').length;
+  const weekViolatorsSet = new Set(thisWeekRecords.map(r => r.teacherId));
   const weekTeachersWithViolations = weekViolatorsSet.size;
 
   // Review20 #2: the attendance rate must describe the SELECTED period,
@@ -685,10 +569,6 @@ export function calculateStaffAttendanceMetrics(
   // Numerator subtracts distinct teacher+date full-day absences only.
   const stageTeachers = (teachers || []).filter(
     t => t.isActive !== false &&
-      // F3: the explicit teacher scope must shrink the attendance
-      // denominator too — scoped absences over the whole roster
-      // inflated the rate toward 100%.
-      (!scopedTeacherIds || scopedTeacherIds.has(t.id)) &&
       (stageFilter === 'all' || getTeacherStageName(t, schoolSettings) === stageFilter)
   );
   const stageTeacherIds = new Set(stageTeachers.map(t => t.id));
@@ -707,8 +587,7 @@ export function calculateStaffAttendanceMetrics(
     capStart.setDate(capStart.getDate() - 365);
     periodStart = capStart;
     const recordDates = filteredRecords
-      // R23R7: variant stored dates count for the period start too.
-      .map(r => recordIsoDate(r.date))
+      .map(r => r.date)
       .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d || ''))
       .sort();
     for (const ds of recordDates) {
@@ -736,11 +615,9 @@ export function calculateStaffAttendanceMetrics(
         normalizeStaffAttendanceType(r.type) === 'absence' &&
         normalizeStaffAttendanceScope(r.absenceScope) !== 'lesson_based' &&
         stageTeacherIds.has(r.teacherId) &&
-        // R23R7: raw variant date never hit the ISO elapsed-day set,
-        // so the absence vanished from the attendance-rate numerator.
-        elapsedDaySet.has(recordIsoDate(r.date))
+        elapsedDaySet.has(r.date)
       )
-      .map(r => `${r.teacherId}|${recordIsoDate(r.date)}`)
+      .map(r => `${r.teacherId}|${r.date}`)
   ).size;
   const averageAttendanceRate = possibleDays === 0
     ? 100
@@ -751,8 +628,6 @@ export function calculateStaffAttendanceMetrics(
 
   // Initialize for all teachers
   teachers.forEach(t => {
-    // F3: out-of-scope teachers got zero rows in a scoped report.
-    if (scopedTeacherIds && !scopedTeacherIds.has(t.id)) return;
     if (stageFilter !== 'all' && getTeacherStageName(t, schoolSettings) !== stageFilter) return;
     statsMap.set(t.id, {
       teacherId: t.id,
@@ -785,7 +660,7 @@ export function calculateStaffAttendanceMetrics(
       stat = {
         teacherId: r.teacherId,
         teacherName: r.teacherName,
-        stageName: r.stageName || '',
+        stageName: r.stageName || 'Primary',
         absences: 0,
         unexcusedAbsences: 0,
         excusedAbsences: 0,
@@ -802,16 +677,9 @@ export function calculateStaffAttendanceMetrics(
     }
 
     stat.records.push(r);
+    stat.totalViolations += 1;
+
     const recordType = normalizeStaffAttendanceType(r.type);
-    const finiteMinutes = (v: unknown) =>
-      typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
-    if (
-      recordType === 'absence' ||
-      (recordType === 'late_arrival' && finiteMinutes(r.delayMinutes) > 0) ||
-      (recordType === 'early_leave' && finiteMinutes(r.lostMinutes) > 0)
-    ) {
-      stat.totalViolations += 1;
-    }
     if (recordType === 'absence') {
       totalAbsences += 1;
       stat.absences += 1;
@@ -821,22 +689,19 @@ export function calculateStaffAttendanceMetrics(
       if (normalizeStaffAttendanceAbsenceStatus(r as any) === 'unexcused') {
         stat.unexcusedAbsences += 1;
         totalUnexcusedAbsences += 1;
-      } else if (normalizeStaffAttendanceAbsenceStatus(r as any) === 'excused') {
-        // Team35: an absence with no excuse flag is unknown, not excused.
+      } else {
         stat.excusedAbsences += 1;
       }
-    } else if (recordType === 'late_arrival' && finiteMinutes(r.delayMinutes) > 0) {
+    } else if (recordType === 'late_arrival') {
       totalLateArrivals += 1;
       stat.lateArrivals += 1;
-      // F3: corrupt negative minutes subtracted from the totals.
-      // Team12: Infinity poisoned them outright.
-      const delay = finiteMinutes(r.delayMinutes);
+      const delay = r.delayMinutes || 0;
       stat.delayMinutes += delay;
       totalDelayMinutes += delay;
-    } else if (recordType === 'early_leave' && finiteMinutes(r.lostMinutes) > 0) {
+    } else if (recordType === 'early_leave') {
       totalEarlyLeaves += 1;
       stat.earlyLeaves += 1;
-      const lost = finiteMinutes(r.lostMinutes);
+      const lost = r.lostMinutes || 0;
       stat.lostMinutes += lost;
       totalLostMinutes += lost;
     }
@@ -923,10 +788,8 @@ export function findStaffAttendanceConflict(
   // grandfather) exactly like their lower-case equivalents.
   const candType = normalizeStaffAttendanceType(candidate.type);
   const candScope = normalizeStaffAttendanceScope(candidate.absenceScope);
-  // R23R7: same-day means same calendar day in any stored spelling.
-  const candIso = recordIsoDate(candidate.date) || candidate.date;
   const sameKey = (r: StaffAttendanceRecord) =>
-    r.teacherId === candidate.teacherId && recordIsoDate(r.date) === candIso &&
+    r.teacherId === candidate.teacherId && r.date === candidate.date &&
     normalizeStaffAttendanceType(r.type) === candType &&
     (candType !== 'absence' ||
       (normalizeStaffAttendanceScope(r.absenceScope) || 'full_day') === (candScope || 'full_day')) &&
@@ -935,10 +798,10 @@ export function findStaffAttendanceConflict(
   const isFullDayAbsence = (type?: string, scope?: string) =>
     normalizeStaffAttendanceType(type) === 'absence' && normalizeStaffAttendanceScope(scope) !== 'lesson_based';
   // Grandfather check first, regardless of list order.
-  const self = candidate.id ? (records || []).find(r => r.id === candidate.id && !isHodRecordDeleted(r)) : undefined;
+  const self = candidate.id ? (records || []).find(r => r.id === candidate.id && !r.deleted) : undefined;
   if (self && sameKey(self)) return null;
   for (const r of records || []) {
-    if (isHodRecordDeleted(r) || r.teacherId !== candidate.teacherId || recordIsoDate(r.date) !== candIso) continue;
+    if (r.deleted || r.teacherId !== candidate.teacherId || r.date !== candidate.date) continue;
     if (candidate.id && r.id === candidate.id) continue;
     if (isFullDayAbsence(candidate.type, candidate.absenceScope)) return r;
     if (isFullDayAbsence(r.type, r.absenceScope)) return r;
