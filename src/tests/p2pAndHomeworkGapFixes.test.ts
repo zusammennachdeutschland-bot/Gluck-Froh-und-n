@@ -46,8 +46,7 @@ import {
   mergePurgedTombstones,
   enforcePurgedTombstonesOnWorkspace
 } from '../services/sync/mergeEngine';
-import { buildOutboundDelta, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
-await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
+import { buildOutboundDelta } from '../services/sync/deltaBuilder';
 import { runSyncCycle, SyncDataSource } from '../services/sync/syncOrchestrator';
 import { readMergedPickerNames, writeSyncedPickerNames, PICKER_CANONICAL_KEY, PICKER_LEGACY_KEY } from '../utils/pickerNamesUtils';
 import {
@@ -476,8 +475,7 @@ async function runAll16GapFixTests() {
     assert.equal(mergedTombs.length, tombstones.length);
     for (const orig of tombstones) {
       const found = mergedTombs.find((m) => m.id === orig.id);
-      // checkpoint: tombstone kinds canonicalise (lernstudioSets -> lernstudioSet)
-      assert.equal(found?.type, orig.type === 'lernstudioSets' ? 'lernstudioSet' : orig.type, `Expected type ${orig.type} to be preserved`);
+      assert.equal(found?.type, orig.type, `Expected type ${orig.type} to be preserved`);
     }
 
     const validated = validateAndSanitizeBackupPayload({
@@ -1183,7 +1181,7 @@ async function runAll16GapFixTests() {
     assert.equal(badTokenSubmit.status, 403);
 
     // Expired deadline is rejected immediately
-    const updRes = await expressFetch('http://localhost:3000/api/teacher/assignments', {
+    await expressFetch('http://localhost:3000/api/teacher/assignments', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1194,13 +1192,12 @@ async function runAll16GapFixTests() {
         shortId: 'CachOp1',
         shareToken: 'tok_cache_opt',
         title: 'واجب منتهي الموعد',
-        deadline: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(), // checkpoint: deadline closes at Cairo end-of-day (S7-34)
+        deadline: new Date(Date.now() - 60000).toISOString(),
         isActive: true,
         status: 'active',
         audienceMode: 'open'
       })
     });
-    assert.equal(updRes.status, 200);
     const expiredSubmit = await expressFetch('http://localhost:3000/api/homework/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -124,21 +124,15 @@ export function getMirrorPortalFreshness(nowMs: number = Date.now()): {
   const mirror = getFirestoreReadFreshness('mirror', nowMs);
   const portal = getFirestoreReadFreshness('portal', nowMs);
   // The scope with the older (or missing) read is the one the banner reports.
-  // Review23 round12: a future/malformed stamp is STALE but has the
-  // LARGEST lastReadAt, so the older-read comparison picked the
-  // other (fresh) scope and the banner stayed hidden. A stale scope
-  // always outranks a fresh one; among stale scopes, missing /
-  // malformed (ageMs null) outranks merely old.
-  const rank = (f: FirestoreReadFreshness): number =>
-    !f.isStale ? 0 : f.ageMs === null ? 2 : 1;
-  const stalest = rank(mirror) !== rank(portal)
-    ? (rank(mirror) > rank(portal) ? mirror : portal)
-    : mirror.lastReadAt === null
+  const stalest =
+    mirror.lastReadAt === null && portal.lastReadAt === null
       ? mirror
-      : portal.lastReadAt === null
-        ? portal
-        : mirror.lastReadAt <= portal.lastReadAt
-          ? mirror
-          : portal;
+      : mirror.lastReadAt === null
+        ? mirror
+        : portal.lastReadAt === null
+          ? portal
+          : mirror.lastReadAt <= portal.lastReadAt
+            ? mirror
+            : portal;
   return { mirror, portal, stalest };
 }

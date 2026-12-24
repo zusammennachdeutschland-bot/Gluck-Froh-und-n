@@ -16,8 +16,7 @@ import {
   __setHomeworkSyncTransportForTests,
   __setHomeworkAuthUserForTests
 } from '../shared/homeworkStorageSync';
-import { resolveLinkedOnlineHomeworkForLesson, preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
-await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
+import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { computeWorkspaceDelta, seedWatermarksFromData } from '../services/firebaseWorkspaceSync';
 import { mergePurgedTombstones } from '../services/sync/mergeEngine';
 

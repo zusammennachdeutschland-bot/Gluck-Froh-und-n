@@ -292,8 +292,7 @@ await check('S8-112 deep links anchored to our schemes; todo completion confirms
 await check('S8-33 widget sync date-stamps + drops cancelled/deleted; native filters', () => {
   const svc = read('src/services/widgetService.ts');
   assert.ok(svc.includes('date: todayStr'), 'date stamp written');
-  // Pin updated: tok34() normalises status (Arabic/case variants) — stronger.
-  assert.ok((svc.match(/tok34\(l\.status\) !== 'cancelled'/g) || []).length >= 3, 'cancelled excluded in syncs');
+  assert.ok((svc.match(/status !== 'cancelled'/g) || []).length >= 3, 'cancelled excluded in syncs');
   const j = (f: string) => read(`android/app/src/main/java/com/glueck/app/${f}`);
   assert.ok(j('TodayLessonsWidgetFactory.java').includes('today.equals(obj.optString("date"))'));
   assert.ok(j('ContactReminderWidgetFactory.java').includes('today.equals(obj.optString("date"))'));

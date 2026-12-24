@@ -187,12 +187,8 @@ async function runHlcAndBackpressureTests() {
     updatedAt: m5Now, originRevision: 1, hlc: slowStamp
   };
   // Control: without stamps the fast clock wins on updatedAt alone.
-  // Integrator: within the 5-minute clock-skew allowance — beyond it
-  // parseTimestampMs now (Round2-D) reads a far-future updatedAt as 0
-  // so a poisoned/badly-fast clock cannot win every merge forever;
-  // the old +600000 control pinned that bug.
   const control = mergeEntities(
-    [{ ...fastRecord, hlc: undefined, updatedAt: m5Now + 240000 }],
+    [{ ...fastRecord, hlc: undefined }],
     [{ ...slowRecord, hlc: undefined }],
     'students'
   );
@@ -208,10 +204,8 @@ async function runHlcAndBackpressureTests() {
   // M5: setState never rewinds the counter (a persisted older state must
   // not resurrect duplicate counter values).
   const m5Clock = new HybridLogicalClock('device_m5');
-  // Integrator: pt must be >= the clock's init wall time — with pt in
-  // the past setState rightly ignores the counter (timing flake).
-  m5Clock.setState({ pt: m5Now + 60000, c: 5, nodeId: 'device_m5' });
-  m5Clock.setState({ pt: m5Now + 60000, c: 2, nodeId: 'device_m5' });
+  m5Clock.setState({ pt: m5Now, c: 5, nodeId: 'device_m5' });
+  m5Clock.setState({ pt: m5Now, c: 2, nodeId: 'device_m5' });
   if (m5Clock.getState().c !== 5) {
     throw new Error('M5 failed: setState rewound the HLC counter');
   }

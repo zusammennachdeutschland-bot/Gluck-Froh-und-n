@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 30 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 29 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -59,7 +59,6 @@ export const TEACHER_COMMAND_TYPES = [
   'add_lesson',
   'delete_lesson',
   'edit_group',
-  'set_lesson_session_number',
 ] as const;
 
 export type TeacherCommandType = (typeof TEACHER_COMMAND_TYPES)[number];
@@ -99,7 +98,6 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   add_lesson: 'إضافة حصة لمرة واحدة',
   delete_lesson: 'حذف حصة واحدة',
   edit_group: 'تعديل مجموعة',
-  set_lesson_session_number: 'ضبط رقم الحصة في الدورة',
 };
 
 /**
@@ -370,20 +368,7 @@ export function isValidMeetingLink(value: unknown, kind: 'zoom' | 'meet' | 'http
     return false;
   }
   if (url.protocol !== 'https:' || url.username || url.password) return false;
-  // Team38: a meeting/recording link must be a public named host on the
-  // standard https port — never an IP literal, localhost/*.local, or a
-  // non-standard port (SSRF/phishing-shaped links planted for parents).
-  if (url.port && url.port !== '443') return false;
   const host = url.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
-    host.includes(':') // IPv6 literal
-  ) {
-    return false;
-  }
   if (kind === 'zoom') {
     return host === 'zoom.us' || host.endsWith('.zoom.us') || host === 'zoom.com' || host.endsWith('.zoom.com');
   }
@@ -397,43 +382,24 @@ export const TEACHER_COMMAND_MAX_PAYLOAD_CHARS = 100000;
 
 function payloadWithinSizeCaps(payload: unknown): boolean {
   let total = 0;
-  // Team38: object KEYS count toward the caps too (a 100KB key used to
-  // pass), and nesting depth is bounded so a pathological doc cannot
-  // make the card/executor walk an arbitrarily deep tree.
-  const stack: Array<{ v: unknown; depth: number }> = [{ v: payload, depth: 0 }];
+  const stack: unknown[] = [payload];
   let nodes = 0;
   while (stack.length > 0) {
-    const { v, depth } = stack.pop() as { v: unknown; depth: number };
-    if (++nodes > 5000 || depth > 20) return false;
+    const v = stack.pop();
+    if (++nodes > 5000) return false;
     if (typeof v === 'string') {
       if (v.length > TEACHER_COMMAND_MAX_STRING_CHARS) return false;
       total += v.length;
       if (total > TEACHER_COMMAND_MAX_PAYLOAD_CHARS) return false;
     } else if (Array.isArray(v)) {
       if (v.length > 500) return false;
-      for (const item of v) stack.push({ v: item, depth: depth + 1 });
+      stack.push(...v);
     } else if (v && typeof v === 'object') {
-      for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
-        if (key.length > TEACHER_COMMAND_MAX_STRING_CHARS) return false;
-        total += key.length;
-        if (total > TEACHER_COMMAND_MAX_PAYLOAD_CHARS) return false;
-        stack.push({ v: val, depth: depth + 1 });
-      }
+      stack.push(...Object.values(v as Record<string, unknown>));
     }
   }
   return true;
 }
-
-/** Team38: real YYYY-MM-DD calendar date (2026-02-30 is not a date). */
-export function isValidTeacherCommandDate(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
-/** The only createdBy values the MCP server ever stamps (client ids). */
-export const TEACHER_COMMAND_CREATED_BY = ['muse', 'gemini', 'instinct'] as const;
 
 export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
@@ -444,12 +410,6 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
   if (!isTeacherCommandType(d.type)) return { ok: false, reason: 'unknown_type' };
   if (!isNonEmptyString(d.ownerUid)) return { ok: false, reason: 'missing_owner' };
   if (!isNonEmptyString(d.createdBy)) return { ok: false, reason: 'missing_created_by' };
-  // Team38: createdBy is stamped by the MCP server from the matched
-  // client token — anything else is a planted/spoofed source and must
-  // never reach the confirmation card as if a known assistant sent it.
-  if (!(TEACHER_COMMAND_CREATED_BY as readonly string[]).includes(d.createdBy)) {
-    return { ok: false, reason: 'unknown_created_by' };
-  }
   if (d.status !== 'pending') return { ok: false, reason: 'not_pending' };
   if (!d.payload || typeof d.payload !== 'object' || Array.isArray(d.payload)) {
     return { ok: false, reason: 'invalid_payload' };
@@ -460,17 +420,6 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     return { ok: false, reason: 'invalid_dates' };
   }
   if (expiresMs <= Date.now()) return { ok: false, reason: 'expired' };
-  // Team38: enforce the 24h TTL window itself, not only "not yet
-  // expired" — a doc expiring years out (or created in the future)
-  // would otherwise stay confirmable indefinitely. 5-minute skew
-  // covers device/server clock drift; the server stamps exactly
-  // createdAt + TEACHER_COMMAND_TTL_MS.
-  const SKEW_MS = 5 * 60 * 1000;
-  if (createdMs > Date.now() + SKEW_MS) return { ok: false, reason: 'created_in_future' };
-  if (expiresMs - createdMs > TEACHER_COMMAND_TTL_MS + SKEW_MS) {
-    return { ok: false, reason: 'ttl_too_long' };
-  }
-  if (expiresMs <= createdMs) return { ok: false, reason: 'invalid_dates' };
   // Review13 #15: a 100KB note must never reach the confirm card.
   if (!payloadWithinSizeCaps(d.payload)) return { ok: false, reason: 'payload_too_large' };
 
@@ -478,23 +427,10 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
   const missing = (field: string): TeacherCommandValidation => ({ ok: false, reason: `missing_field:${field}` });
   const needStr = (field: string): TeacherCommandValidation | null =>
     isNonEmptyString(p[field]) ? null : missing(field);
-  // Team38: an optional field present with the wrong type used to pass
-  // validation, stay hidden on the card (typeof-string display guards),
-  // and still act in the executor (e.g. update_set_word sentence:123
-  // silently DELETED the sentence). Present-but-not-a-string now fails.
-  const optStr = (field: string): TeacherCommandValidation | null =>
-    p[field] === undefined || typeof p[field] === 'string' ? null : missing(field);
-  const needDate = (field: string): TeacherCommandValidation | null =>
-    isValidTeacherCommandDate(p[field]) ? null : missing(field);
 
   switch (d.type as TeacherCommandType) {
     case 'promote_students': {
-      if (
-        p.exceptStudentIds !== undefined &&
-        (!Array.isArray(p.exceptStudentIds) ||
-          p.exceptStudentIds.length > 500 ||
-          !p.exceptStudentIds.every((id) => isNonEmptyString(id)))
-      ) {
+      if (p.exceptStudentIds !== undefined && !Array.isArray(p.exceptStudentIds)) {
         return { ok: false, reason: 'missing_field:exceptStudentIds' };
       }
       return { ok: true };
@@ -505,7 +441,7 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
         (typeof p.weekday !== 'number' || !Number.isInteger(p.weekday) || p.weekday < 0 || p.weekday > 6
           ? missing('weekday')
           : null) ??
-        (isValidTimeStr(p.time) ? null : missing('time')) ??
+        needStr('time') ??
         { ok: true }
       );
     }
@@ -515,23 +451,12 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       if (typeof p.amount !== 'number' || !Number.isFinite(p.amount)) return missing('amount');
       // Standing rule: a 0-amount lesson can NEVER be marked paid.
       if (p.amount <= 0) return { ok: false, reason: 'zero_amount_never_paid' };
-      return optStr('method') ?? optStr('notes') ?? { ok: true };
-    }
-    case 'create_homework': {
-      const bad = needStr('setId') ?? optStr('groupId') ?? optStr('title') ?? optStr('dueDate');
-      if (bad) return bad;
-      if (
-        p.studentIds !== undefined &&
-        (!Array.isArray(p.studentIds) ||
-          p.studentIds.length > 200 ||
-          !p.studentIds.every((id) => isNonEmptyString(id)))
-      ) {
-        return missing('studentIds');
-      }
       return { ok: true };
     }
+    case 'create_homework':
+      return needStr('setId') ?? { ok: true };
     case 'reschedule_lesson': {
-      const bad = needStr('lessonId') ?? needDate('newDate');
+      const bad = needStr('lessonId') ?? needStr('newDate');
       if (bad) return bad;
       // MCP8 (G5 date-only note): newTime is optional — when present it
       // must be a valid HH:MM time; the executor keeps the lesson's
@@ -542,7 +467,7 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       return { ok: true };
     }
     case 'cancel_lesson':
-      return needStr('lessonId') ?? optStr('notes') ?? { ok: true };
+      return needStr('lessonId') ?? { ok: true };
     case 'add_student': {
       // MCP8 A1/A2: groupId + certificateName are required — the app
       // refuses groupless students and blocks saving without a
@@ -557,26 +482,18 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       if (p.gender !== undefined && p.gender !== 'male' && p.gender !== 'female') {
         return missing('gender');
       }
-      const badOpt = optStr('phone') ?? optStr('parentName') ?? optStr('notes');
-      if (badOpt) return badOpt;
-      // Round-28: dirty-but-real recurrence (' Biweekly_B ')
-      // validates — the executor normalizes it; garbage refuses.
       if (
         p.scheduleRecurrence !== undefined &&
-        !['weekly', 'biweekly_a', 'biweekly_b'].includes(
-          typeof p.scheduleRecurrence === 'string'
-            ? p.scheduleRecurrence.trim().toLowerCase() : '')
+        p.scheduleRecurrence !== 'weekly' &&
+        p.scheduleRecurrence !== 'biweekly_a' &&
+        p.scheduleRecurrence !== 'biweekly_b'
       ) {
         return missing('scheduleRecurrence');
       }
       return { ok: true };
     }
     case 'prepare_parent_reports':
-      return (
-        optStr('groupId') ??
-        (p.date !== undefined && !isValidTeacherCommandDate(p.date) ? missing('date') : null) ??
-        { ok: true }
-      );
+      return { ok: true };
     case 'generate_certificate': {
       const bad = needStr('studentId');
       if (bad) return bad;
@@ -595,13 +512,13 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     case 'move_student_to_group':
       return needStr('studentId') ?? needStr('toGroupId') ?? { ok: true };
     case 'extend_homework_deadline':
-      return needStr('assignmentId') ?? needDate('newDueDate') ?? { ok: true };
+      return needStr('assignmentId') ?? needStr('newDueDate') ?? { ok: true };
     case 'regenerate_portal_link':
       return needStr('studentId') ?? { ok: true };
     case 'send_payment_reminder':
       return needStr('studentId') ?? { ok: true };
     case 'block_date':
-      return needDate('date') ?? optStr('reason') ?? { ok: true };
+      return needStr('date') ?? { ok: true };
     case 'create_learning_set': {
       // Gap 1 (audit §17): school grades are valid levels — the executor
       // maps them to level A1 + grade (same rule as create_set, push 22).
@@ -613,17 +530,10 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       if (!(CREATE_LEARNING_SET_TYPES as readonly string[]).includes(String(p.type))) {
         return missing('type');
       }
-      // R39: fullwidth/Arabic-digit level ('ａ２'/'A٢') refused a valid
-      // set; 'ｂ１' missed the above-A2 reason. Canonicalise first.
-      const levelStr = typeof p.level === 'string'
-        ? p.level.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-            .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-            .trim() : '';
-      const cefr = levelStr.toUpperCase();
-      if (cefr === 'A1' || cefr === 'A2'
-        || LEARNING_SET_SCHOOL_GRADES.some((g) => g.toLowerCase() === levelStr.toLowerCase())) {
+      const levelStr = typeof p.level === 'string' ? p.level.trim() : '';
+      if (levelStr === 'A1' || levelStr === 'A2' || LEARNING_SET_SCHOOL_GRADES.includes(levelStr)) {
         // allowed
-      } else if (cefr === 'B1' || cefr === 'B2' || cefr === 'C1' || cefr === 'C2') {
+      } else if (levelStr === 'B1' || levelStr === 'B2' || levelStr === 'C1' || levelStr === 'C2') {
         return { ok: false, reason: 'level_above_a2' };
       } else {
         return missing('level');
@@ -632,56 +542,8 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
         return { ok: false, reason: 'missing_field:words' };
       }
       for (const w of p.words as unknown[]) {
-        if (!w || typeof w !== 'object' || Array.isArray(w) || !isNonEmptyString((w as Record<string, unknown>).de)) {
+        if (!w || typeof w !== 'object' || !isNonEmptyString((w as Record<string, unknown>).de)) {
           return { ok: false, reason: 'missing_field:words.de' };
-        }
-        const wr = w as Record<string, unknown>;
-        for (const f of ['ar', 'article', 'verbId'] as const) {
-          if (wr[f] !== undefined && typeof wr[f] !== 'string') {
-            return { ok: false, reason: `missing_field:words.${f}` };
-          }
-        }
-        const wt = typeof wr.wordType === 'string'
-          ? wr.wordType.normalize('NFKC').trim().toLowerCase() : wr.wordType;
-        if (wr.wordType !== undefined && wt !== 'noun' && wt !== 'verb'
-          && wt !== 'اسم' && wt !== 'فعل') { // R39 variant wordType refused
-          return { ok: false, reason: 'missing_field:words.wordType' };
-        }
-        if (wr.conjugation !== undefined) {
-          if (!wr.conjugation || typeof wr.conjugation !== 'object' || Array.isArray(wr.conjugation)) {
-            return { ok: false, reason: 'missing_field:words.conjugation' };
-          }
-          if (!Object.values(wr.conjugation as Record<string, unknown>).every((v) => typeof v === 'string')) {
-            return { ok: false, reason: 'missing_field:words.conjugation' };
-          }
-        }
-      }
-      if (optStr('series') || optStr('edition') || optStr('grade')) {
-        return missing('series');
-      }
-      if (p.grammar !== undefined) {
-        if (!p.grammar || typeof p.grammar !== 'object' || Array.isArray(p.grammar)) {
-          return missing('grammar');
-        }
-        const g = p.grammar as Record<string, unknown>;
-        if (g.explanation !== undefined && typeof g.explanation !== 'string') {
-          return missing('grammar.explanation');
-        }
-        if (g.exercises !== undefined) {
-          if (!Array.isArray(g.exercises) || g.exercises.length > 100) return missing('grammar.exercises');
-          for (const ex of g.exercises as unknown[]) {
-            if (!ex || typeof ex !== 'object' || Array.isArray(ex)) return missing('grammar.exercises');
-            const er = ex as Record<string, unknown>;
-            if (!isNonEmptyString(er.question) || !isNonEmptyString(er.correctAnswer)) {
-              return missing('grammar.exercises');
-            }
-            if (
-              er.options !== undefined &&
-              (!Array.isArray(er.options) || !er.options.every((o) => typeof o === 'string'))
-            ) {
-              return missing('grammar.exercises.options');
-            }
-          }
         }
       }
       return { ok: true };
@@ -706,14 +568,8 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
         return { ok: false, reason: 'missing_field:words' };
       }
       for (const w of p.words as unknown[]) {
-        if (!w || typeof w !== 'object' || Array.isArray(w) || !isNonEmptyString((w as Record<string, unknown>).german)) {
+        if (!w || typeof w !== 'object' || !isNonEmptyString((w as Record<string, unknown>).german)) {
           return { ok: false, reason: 'missing_field:words.german' };
-        }
-        const wr = w as Record<string, unknown>;
-        for (const f of ['arabic', 'article', 'sentence', 'emoji'] as const) {
-          if (wr[f] !== undefined && typeof wr[f] !== 'string') {
-            return { ok: false, reason: `missing_field:words.${f}` };
-          }
         }
       }
       return { ok: true };
@@ -724,13 +580,6 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       const fields = ['german', 'arabic', 'article', 'sentence', 'emoji'] as const;
       if (!fields.some((f) => p[f] !== undefined)) return { ok: false, reason: 'missing_field:updates' };
       if (p.german !== undefined && !isNonEmptyString(p.german)) return missing('german');
-      const badOpt =
-        optStr('arabic') ?? optStr('article') ?? optStr('sentence') ?? optStr('emoji');
-      if (badOpt) return badOpt;
-      if (typeof p.article === 'string' && p.article.trim()) {
-        const a = p.article.trim().toLowerCase();
-        if (a !== 'der' && a !== 'die' && a !== 'das') return missing('article');
-      }
       return { ok: true };
     }
     case 'delete_set_word':
@@ -744,7 +593,7 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       if (hasAmount && (typeof p.amount !== 'number' || !Number.isFinite(p.amount) || p.amount < 0)) {
         return { ok: false, reason: 'missing_field:amount' };
       }
-      if (hasDate && (!isValidTeacherCommandDate(p.paidDate))) {
+      if (hasDate && (typeof p.paidDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.paidDate))) {
         return { ok: false, reason: 'missing_field:paidDate' };
       }
       return { ok: true };
@@ -824,35 +673,20 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     case 'add_lesson': {
       const bad = needStr('groupId') ?? needStr('date') ?? needStr('time');
       if (bad) return bad;
-      if (!isValidTeacherCommandDate(p.date)) return missing('date');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date))) return missing('date');
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(p.time))) return missing('time');
       if (p.durationMinutes !== undefined) {
         if (typeof p.durationMinutes !== 'number' || !Number.isInteger(p.durationMinutes) || p.durationMinutes < 15 || p.durationMinutes > 240) {
           return missing('durationMinutes');
         }
       }
-      // Round-26: ' Offline '/'ONLINE' from an MCP client was rejected
-      // by exact match — case/space-insensitive, executor normalises.
-      if (p.type !== undefined && !['online', 'offline'].includes(String(p.type).trim().toLowerCase())) return missing('type');
+      if (p.type !== undefined && p.type !== 'online' && p.type !== 'offline') return missing('type');
       if (p.studentId !== undefined && !isNonEmptyString(p.studentId)) return missing('studentId');
       if (p.title !== undefined && typeof p.title !== 'string') return missing('title');
       return { ok: true };
     }
     case 'delete_lesson':
       return needStr('lessonId') ?? { ok: true };
-    case 'set_lesson_session_number': {
-      const badId = needStr('lessonId');
-      if (badId) return badId;
-      if (
-        typeof p.sessionNumber !== 'number' ||
-        !Number.isInteger(p.sessionNumber) ||
-        p.sessionNumber < 1 ||
-        p.sessionNumber > 52
-      ) {
-        return missing('sessionNumber');
-      }
-      return { ok: true };
-    }
     case 'edit_group': {
       const badId = needStr('groupId');
       if (badId) return badId;
@@ -1271,11 +1105,6 @@ export interface TeacherCommandPayloads {
    * schedule days/recurrence are NOT covered — they stay in the app
    * (change_group_time covers the time of one weekday).
    */
-  /**
-   * Anchor one lesson at a session number inside its cycle (the pencil
-   * correction) — the tail resequences from it. Money never changes.
-   */
-  set_lesson_session_number: { lessonId: string; sessionNumber: number };
   edit_group: {
     groupId: string;
     name?: string;
@@ -1367,15 +1196,6 @@ export interface TeacherCommandContext {
    * from the saved record, exactly like CreateCertificateModal. Optional:
    * executors fail honestly when it is absent.
    */
-  /**
-   * set_lesson_session_number: AppContext's own cycle anchor (the pencil
-   * correction path). Optional: executor fails honestly when absent.
-   */
-  setLessonSessionNumberAnchor?: (
-    lesson: Partial<Lesson>,
-    desiredSessionNumber: number,
-    targetGroupOverride?: Partial<Group> | null,
-  ) => void;
   addCertificate?: (
     cert: Omit<CertificateRecord, 'id' | 'createdAt'> & { id?: string },
   ) => CertificateRecord;

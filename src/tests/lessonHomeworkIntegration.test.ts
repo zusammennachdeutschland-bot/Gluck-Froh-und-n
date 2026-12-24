@@ -8,19 +8,15 @@ import {
   formatStudentPersonalPreviousHwLines,
   isOnlineHomeworkValid,
   resolveLinkedOnlineHomeworkForLesson,
-  resolveStudentPersonalOnlineHomeworkResult,
-  preloadHomeworkLinkModule
+  resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
 import { buildOnlineAwareHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildQueueMessageForStudent } from '../utils/whatsappQueueUtils';
 import { resolveSavedReportHomework } from '../components/LessonControlModal';
 import {
   HOMEWORK_CACHE_STALE_AFTER_MS,
-  isHomeworkCacheStale,
-  preloadSyncedHomeworkModule
+  isHomeworkCacheStale
 } from '../hooks/useSyncedHomeworkData';
-await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
-await preloadSyncedHomeworkModule();
 
 console.log('Running Lesson-Homework & Reports Integration Tests...');
 

@@ -28,9 +28,8 @@ assert.ok(
   reportsView.includes("targets.forEach(t => updateLessonPaymentStatus(lesson.id, 'paid', t.amount, undefined, t.studentId))"),
   'L1: group mark-as-paid loops per owing target student with targetStudentId'
 );
-// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 assert.ok(
-  reportsView.includes("amountPaid: (money21(l.amountPaid)) + newMoney"),
+  reportsView.includes("amountPaid: (l.amountPaid || 0) + newMoney"),
   'L1: optimistic local total adds only newly collected money'
 );
 assert.ok(

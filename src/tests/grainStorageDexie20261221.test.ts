@@ -100,10 +100,9 @@ async function main(): Promise<void> {
   assert.equal(saved, true, 'save succeeds via Dexie despite full localStorage');
   const envelope: any = dexie.get(KEY);
   assert.equal(envelope.recordings.length, 5, 'persisted count = fetched count');
-  // Round31: naive Cairo start canonicalizes to the same instant in Z.
   assert.equal(
     envelope.recordings[0].startDatetime,
-    '2026-12-20T19:15:00.000Z',
+    '2026-12-20T21:15:00',
     'persisted newest = fetched newest'
   );
 

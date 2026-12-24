@@ -43,12 +43,7 @@ check('S8-1 exempted excluded, no date/partial settling', () => {
   has(ctx, "p.status === 'paid' && p.paymentType !== 'exemption'", 'exempted not in paid map');
   lacks(ctx, 'paidDateSignaturesByStudent', 'date signatures removed');
   lacks(ctx, 'p.dueDate === paid.dueDate && p.amountDue === paid.amountDue', 'dueDate+amount match removed');
-  // Hang hunt 2026-12-24: O(P^2) per-candidate Set rebuild replaced
-  // by paidCoverageByLesson index (paid, non-deleted records only,
-  // built once); full-coverage + same-student + not-self unchanged.
-  has(ctx, 'realIds.every(id => paid.ids.has(id))', 'full coverage required');
-  has(ctx, 'if (!paid || paid.deleted || paid.status !== \'paid\') continue;', 'index holds paid non-deleted only');
-  has(ctx, 'paid.id === p.id || paid.studentId !== p.studentId', 'self/other-student excluded');
+  has(ctx, 'realIds.every(id => paidIds.has(id))', 'full coverage required');
 });
 
 // S8-2 auto-heal
@@ -77,12 +72,9 @@ check('S8-4 wipe clears refs and stops save effects', () => {
 // S8-11/12/13
 check('S8-11 group edit upcoming only; S8-12 groupId; S8-13 archive revoke', () => {
   has(ctx, 'S8-11: group edits sync UPCOMING lessons only', 'upcoming only');
-  // Integrator: archived enrolment stores ungrouped + archivedGroupId;
-  // live enrolment still stores the resolved group id.
-  has(ctx, "groupId: isArchivedRecord(studentData) ? '' : assignedGroupId,", 'resolved id stored');
-  // Integrator: batch revoke (one server pass for all archived ids)
-  // replaced the per-student forEach.
-  has(ctx, 'void revokePortalAccessForArchivedStudents(archivedStudentIds);', 'archive revokes each');
+  has(ctx, 'groupId: assignedGroupId,', 'resolved id stored');
+  has(ctx, 'archivedStudentIds.forEach(studentId => {', 'archive revokes each');
+  has(ctx, 'void revokePortalAccessForArchivedStudent(studentId);', 'revoke call');
 });
 
 // S8-14/15 App
@@ -91,7 +83,7 @@ check('S8-14 repair stops without emergency backup; S8-15 single tree', () => {
   assert.ok(repair.indexOf('return;') < repair.indexOf('setLoadError(false)'), 'returns before mounting empty');
   has(app, "window.matchMedia('(min-width: 768px)')", 'matchMedia tree choice');
   // Review20: single tree via ternaries, not dual conditional trees.
-  has(app, '{isDesktopLayout ? <React.Suspense fallback={null}><DesktopSidebar /></React.Suspense> : <Header />}', 'mobile/desktop conditional');
+  has(app, '{isDesktopLayout ? <DesktopSidebar /> : <Header />}', 'mobile/desktop conditional');
   has(app, '{isDesktopLayout ? null : <UiMountBoundary label="bottom-nav"><BottomNav /></UiMountBoundary>}', 'dock mobile only');
   lacks(app, 'md:hidden max-w-lg', 'no CSS-hidden mobile tree');
   lacks(app, 'hidden md:flex h-[100dvh]', 'no CSS-hidden desktop tree');
@@ -122,8 +114,7 @@ check('S8-19 advance allocation inside updater from prev', () => {
 // replaces the per-record mint — collected-only now lives in the planner)
 check('S8-20 income from amountPaid only, defaults not resurrected', () => {
   has(ctx, 'planStartupIncomeReconcile(payments, financeTransactions)', 'reconcile planner wired');
-  // Pin updated: recordedMoney() also rejects Infinity/string junk — stronger.
-  has(read('src/utils/paymentUtils.ts'), 'recordedMoney(p.amountPaid) > 0', 'collected only');
+  has(read('src/utils/paymentUtils.ts'), '(Number(p.amountPaid) || 0) > 0', 'collected only');
   has(ctx, 'if (financeAccounts.length === 0) {', 'account tombstone guard');
   has(ctx, 'financeCategories.length === 0', 'category tombstone guard');
 });
@@ -168,10 +159,7 @@ check('S8-106 import merges notifications and rolls back tracked writes', () => 
 
 // S8-107 hooks
 check('S8-107 hook race guards', () => {
-  // Perf updater: missing state still clears (next=null), identity is
-  // kept only when the whole metadata is unchanged.
-  has(read('src/hooks/useDlSyncState.ts'), 'const next = state || null;', 'clears stale');
-  has(read('src/hooks/useDlSyncState.ts'), 'JSON.stringify(prev) === JSON.stringify(next)', 'identity only on identical metadata');
+  has(read('src/hooks/useDlSyncState.ts'), 'setSyncState(state || null);', 'clears stale');
   has(read('src/hooks/useParentPortalTokens.ts'), 'refreshSeqRef', 'token sequence');
   has(read('src/hooks/useAutomatedDailyBackup.ts'), 'backupInFlightRef', 'backup in-flight');
 });

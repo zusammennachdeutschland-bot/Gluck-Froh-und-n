@@ -30,9 +30,9 @@ check('pattern: decorative only — aria-hidden, no pointer events, text above i
   assert.match(home, /aria-hidden="true"/);
   assert.match(home, /focusable="false"/);
   assert.match(home, /pointer-events-none absolute/);
-  // Button and expanded list paint above the pattern (relative + z-10).
-  assert.match(home, /className="relative z-10 w-full min-h-\[44px\][^\"]*flex flex-col/);
-  assert.match(home, /<ul dir="rtl" className="relative z-10 mx-3 mb-3[^\"]*bg-black\/25/);
+  // Button and expanded list paint above the pattern.
+  assert.match(home, /className="relative w-full min-h-\[44px\][^\"]*flex flex-col/);
+  assert.match(home, /<ul dir="rtl" className="relative mx-3 mb-3[^\"]*bg-black\/25/);
 });
 
 check('pattern: subtle — R20 opacity 0.12 with top fade mask', () => {
@@ -45,7 +45,7 @@ check('scene v2: sky gradients live in CSS, card TSX has no hex palette', () => 
   assert.match(home, /stroke="currentColor"/);
   assert.match(home, /fill="none"/);
   assert.match(home, /data-weather-scene=\{scene\}/);
-  assert.match(home, /weatherSceneFor\(weather, now, settings\.cityId\)/);
+  assert.match(home, /weatherSceneFor\(weather, now\)/);
   for (const scene of ['sunny', 'day', 'cloudy', 'rain', 'night', 'snow']) {
     assert.match(css, new RegExp(`\\.wx-scene-${scene} \\{ background: linear-gradient`));
     // Variant 1 (2026-12-19): sky in shades of the theme colour —

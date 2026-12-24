@@ -3211,20 +3211,13 @@ check('PP-26.5: every archive path revokes the portal link (source pin)', () => 
     fileURLToPath(new URL('../context/AppContext.tsx', import.meta.url)),
     'utf8'
   );
-  // Team30 (2026-12-21): bulk paths (archiveGroup, cascade delete,
-  // deleteStudentsBulk, deleteStudentsByGroup) now call the one-list
-  // bulk helper revokePortalAccessForArchivedStudents; single-student
-  // paths keep the singular revoke. Import line also matches the bulk
-  // name, so bulk call sites = total bulk matches - 1 import.
-  // Integrator: +1 trash-restore single revoke (Team30 #4) = 6.
+  // One import + five fire-and-forget call sites: updateStudent (guarded
+  // on status → archived), deleteStudent, deleteStudentsBulk,
+  // deleteStudentsByGroup, archiveStudent.
   assert.equal(
     appSrc.split('void revokePortalAccessForArchivedStudent(').length - 1,
-    6,
-    'single-student archive paths call revokePortalAccessForArchivedStudent'
-  );
-  assert.ok(
-    appSrc.split('revokePortalAccessForArchivedStudents(').length - 1 >= 5,
-    'bulk archive paths call the one-list bulk revoke helper'
+    7,
+    'all seven archive paths call revokePortalAccessForArchivedStudent (incl. archiveGroup eighth-pass + Review22 cascade)'
   );
   assert.ok(
     appSrc.includes("if (updates.status === 'archived') {\n      void revokePortalAccessForArchivedStudent(id);"),
@@ -3254,19 +3247,16 @@ check('PP-26.5: every archive path revokes the portal link (source pin)', () => 
     fileURLToPath(new URL('../components/WhatsAppDispatchQueueModal.tsx', import.meta.url)),
     'utf8'
   );
-  // Integrator: normalized status + legacy archived flag (stronger).
   assert.ok(
-    modalSrc.includes("isDispatchQueueStudentLive(s) && trimId26(s.id) === trimId26(ls.studentId)"), // checkpoint: helper form
+    modalSrc.includes('s.id === ls.studentId && !s.deleted && s.status !== \'archived\''),
     'dispatch queue skips archived 1:1 students, like the group branch does'
   );
   const queueSrc = readFileSync(
     fileURLToPath(new URL('../utils/whatsappQueueUtils.ts', import.meta.url)),
     'utf8'
   );
-  // Integrator: effective-archived helper (legacy flag too).
   assert.ok(
-    // Integrator: deleted check via helper too.
-    queueSrc.includes('s.id === ls.studentId && !isDeletedStudent20(s) && !isArchivedStudent20(s)'),
+    queueSrc.includes('s.id === ls.studentId && !s.deleted && s.status !== \'archived\''),
     'morning count skips archived 1:1 students, like the group branch does'
   );
   const dailySrc = readFileSync(

@@ -456,9 +456,8 @@ check('PP-R6g: memorization + listening wired through modal, publisher, portal, 
   for (const pool of ['germanMemorization', 'germanListening', 'englishMemorization', 'englishListening', 'arabicMemorizationMale', 'arabicMemorizationFemale', 'arabicListeningMale', 'arabicListeningFemale']) {
     assert.ok(gen.includes(pool), `feedback pool ${pool} must exist`);
   }
-  // Integrator: local renamed performance -> perf; banding unchanged.
-  assert.ok(gen.includes('scoreBand(perf.memorizationScore)'), 'feedback must band memorization by score');
-  assert.ok(gen.includes('scoreBand(perf.listeningScore)'), 'feedback must band listening by score');
+  assert.ok(gen.includes('scoreBand(performance.memorizationScore)'), 'feedback must band memorization by score');
+  assert.ok(gen.includes('scoreBand(performance.listeningScore)'), 'feedback must band listening by score');
   const server = read('src/api/expressApp.ts');
   assert.ok(server.includes('.slice(0, 8)'), 'server DTO must pass all 8 skills');
   const rules = read('firestore.rules');
@@ -762,7 +761,7 @@ check('P0: snapshot hash is stable across lastUpdatedAt changes; content change 
   assert.notEqual(hashParentPortalSnapshot(changed), hashParentPortalSnapshot(base), 'a real content change must change the hash');
 });
 
-check('P0: publisher is event-triggered (no timer, no mount publish) — 23 trigger sites', () => {
+check('P0: publisher is event-triggered (no timer, no mount publish) — 19 trigger sites', () => {
   const hook = read('src/hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(!hook.includes('setInterval'), 'hook must not run on a timer');
   assert.ok(hook.includes('PORTAL_REPUBLISH_EVENT'), 'hook must listen for the republish event');
@@ -778,12 +777,7 @@ check('P0: publisher is event-triggered (no timer, no mount publish) — 23 trig
   // Review22 (2026-12-20): +cascade-archive, +cascade-delete, and two
   // failed-revoke retry republishes (archive/delete student paths) —
   // all still the same debounced event, no timer/mount publish.
-  // Team30 (2026-12-21): +4 restore-revoke republishes (updateStudent
-  // unarchive, group unarchive, trash student restore, trash group
-  // restore) so a restored student's surviving link is revoked before
-  // the next publish pass.
-  // Integrator: +1 trash-restore revoke-republish (Team30 #4) = 24.
-  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 24, 'exactly twenty-four trigger sites (see enumeration; +archiveStudents eighth-pass; +Review22 cascade/revoke-retry; +Team30 restore-revoke)');
+  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 19, 'exactly nineteen trigger sites (see enumeration; +archiveStudents eighth-pass; +Review22 cascade/revoke-retry)');
   // Manual one-shot publishes stay: the teacher-pressed "update now"
   // buttons are not background triggers.
   const modal = read('src/components/StudentProfileModal.tsx');
@@ -832,11 +826,7 @@ check('P0-AUTO-2: every lesson/student/group mutation function triggers a republ
   ];
   for (const marker of sites) {
     const body = fnBody(ctx, marker);
-    // Team30 #4: updateStudent has a second, restore-only trigger
-    // chained after the surviving-link revoke lands (the unconditional
-    // end trigger is suppressed in that case, so still one pass).
-    const expected = marker === 'const updateStudent = useCallback' || marker === 'const updateGroup = useCallback' ? 2 : 1;
-    assert.equal(body.split('requestPortalRepublish()').length - 1, expected, `${marker} must trigger exactly ${expected} time(s)`);
+    assert.equal(body.split('requestPortalRepublish()').length - 1, 1, `${marker} must trigger exactly once`);
   }
   // addLesson fires only when a lesson was actually created.
   const addLesson = fnBody(ctx, 'const addLesson = useCallback');

@@ -463,10 +463,10 @@ async function runMcpServerTests() {
     }
 
     // Test 5: initialize handshake + tools/list exposes exactly 44 tools
-    // (17 read + 28 write), read tools readOnly, write tools not.
-    // (30 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
+    // (17 read + 27 write), read tools readOnly, write tools not.
+    // (29 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
     // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
-    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 28 write tools...');
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 27 write tools...');
     {
       const init = await postMcp(
         {
@@ -485,7 +485,7 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      assert.equal(tools.length, 45, `tools/list must expose exactly 45 tools, got ${tools.length}`);
+      assert.equal(tools.length, 44, `tools/list must expose exactly 44 tools, got ${tools.length}`);
       const expected = [
         ...READ_TOOLS,
         ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
@@ -500,15 +500,10 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.openWorldHint, false, `${tool.name} must be openWorldHint false`);
         } else {
           assert.equal(tool.annotations?.readOnlyHint, false, `${tool.name} must NOT be readOnlyHint`);
-          // Team38: destructiveHint is honest about the queued
-          // command's effect (deletes/cancels/link regen/bulk promote),
-          // so MCP clients do not auto-approve queueing them; the
-          // on-device confirmation remains the execution gate.
-          const DESTRUCTIVE = ['promote_students','cancel_lesson','delete_lesson','delete_payment_record','delete_set_word','regenerate_portal_link','cancel_pending_command','update_payment_record','move_student_to_group'];
-          assert.equal(tool.annotations?.destructiveHint, DESTRUCTIVE.includes(tool.name), `${tool.name} destructiveHint`);
+          assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 28 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 27 write tools');
     }
 
     // Test 5b: the two disabled write tools are rejected as unknown tools
@@ -978,7 +973,6 @@ async function runMcpServerTests() {
           {
             commandId: 'cmd_live',
             type: 'record_payment',
-            createdBy: 'muse',
             student: { id: 'stu_1', name: 'Judy Hossam' },
             details: { studentId: 'stu_1', amount: 500 },
             createdAt: '2026-12-03T10:00:00.000Z'
@@ -986,7 +980,6 @@ async function runMcpServerTests() {
           {
             commandId: 'cmd_phone',
             type: 'add_student',
-            createdBy: 'muse',
             student: null,
             details: { name: 'New Kid', grade: 'Grade 1', extra: {} },
             createdAt: '2026-12-03T11:00:00.000Z'
@@ -994,7 +987,6 @@ async function runMcpServerTests() {
           {
             commandId: 'cmd_name_only',
             type: 'send_payment_reminder',
-            createdBy: 'muse',
             student: { id: null, name: 'Ghost Kid' },
             details: { studentName: 'Ghost Kid' },
             createdAt: '2026-12-03T12:00:00.000Z'

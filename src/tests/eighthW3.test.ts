@@ -47,23 +47,20 @@ check('S8-92 Arabic certificate does not overwrite Latin certificateName', () =>
 
 check('S8-93 bulk certs + gender assign exclude deleted; real issue count', () => {
   const bulk = src('src/components/certificates/BulkCertificateModal.tsx');
-  // Pin updated: isCertificateRecordGone covers deleted/archived variants — stronger.
-  assert.ok(bulk.includes('isCertificateRecordGone(s)'));
+  assert.ok(bulk.includes('s.deleted || s.status'));
   assert.ok(bulk.includes('selectedInGroupCount'));
   assert.ok(bulk.includes('effectiveGroupId'));
   const qg = src('src/components/QuickGenderAssignModal.tsx');
-  // Pin updated: isGoneEntityRow covers deleted/archived variants — stronger.
-  assert.ok(qg.includes('!isGoneEntityRow(s)'));
+  assert.ok(qg.includes('!s.deleted && s.status'));
 });
 
 check('S8-94 group analytics uses canonical fields, excludes deleted/archived', () => {
   const s = src('src/components/GroupAnalyticsModal.tsx');
-  // Integrator finisher: canonical type/mode + isGone22 (deleted/archived) pins.
-  assert.ok(s.includes('normTok22(g?.type) || normTok22(g?.mode)'));
-  assert.ok(s.includes('lesson.report?.studentAttendance'));
-  assert.ok(s.includes('lesson.report?.attendanceStatus'));
-  assert.ok(s.includes('money22(pay.amountPaid)'));
-  assert.ok(s.includes('!isGone22(g)'));
+  assert.ok(s.includes('g?.type || g?.mode'));
+  assert.ok(s.includes('report?.studentAttendance'));
+  assert.ok(s.includes('report?.attendanceStatus'));
+  assert.ok(s.includes("typeof p.amountPaid === 'number'"));
+  assert.ok(s.includes('!g.deleted'));
   assert.ok(!s.includes("return g?.mode === 'online'"));
 });
 
@@ -88,10 +85,8 @@ check('S8-97 lesson-notes picker reads gradeClass with legacy fallback', () => {
 
 check('S8-98 monthly calendar export excludes cancelled/deleted', () => {
   const s = src('src/components/ExportMonthlyCalendarModal.tsx');
-  // Integrator finisher: boolish22/normTok22 form; cancelled/deleted still excluded.
-  // Pin updated: isGone22 covers deleted/archived tombstone variants — stronger.
-  assert.ok(s.includes("isGone22(l) || normTok22(l.status) === 'cancelled'"));
-  assert.ok(s.includes('!isGone22(g)'));
+  assert.ok(s.includes("l.deleted || l.status === 'cancelled'"));
+  assert.ok(s.includes('!g.deleted'));
 });
 
 check('S8-158 draft group does not override opening group', () => {

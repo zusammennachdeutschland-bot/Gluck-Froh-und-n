@@ -87,10 +87,8 @@ export function buildVerbEntryFromTuple(
     classifications.push('regelmäßig');
   }
 
-  // R23 R12: a bare 'T' flag with no 'prefix|stem' spec claimed
-  // trennbar while the conjugation kept the prefix glued on
-  // (ich aufstehe) — separable requires an actual prefix.
-  if (isSeparable) {
+  if (isSeparable || flagTokens.includes('T')) {
+    isSeparable = true;
     if (!classifications.includes('trennbar')) {
       classifications.push('trennbar');
     }
@@ -110,15 +108,13 @@ export function buildVerbEntryFromTuple(
   if (prepSpec && prepSpec.trim()) {
     const plusIdx = prepSpec.indexOf('+');
     if (plusIdx !== -1) {
-      preposition = prepSpec.slice(0, plusIdx).trim() || undefined;
+      preposition = prepSpec.slice(0, plusIdx).trim();
       const rawCase = prepSpec.slice(plusIdx + 1).trim();
-      // Unknown case stays unknown — defaulting to Akkusativ taught
-      // a wrong case as verified curriculum.
-      prepositionCase = preposition ? CASE_MAP[rawCase] : undefined;
+      prepositionCase = CASE_MAP[rawCase] || 'Akkusativ';
     } else {
       preposition = prepSpec.trim();
     }
-    if (preposition && !classifications.includes('Verb mit Präposition')) {
+    if (!classifications.includes('Verb mit Präposition')) {
       classifications.push('Verb mit Präposition');
     }
   } else if (flagTokens.includes('P') && !classifications.includes('Verb mit Präposition')) {
@@ -167,23 +163,15 @@ export function buildVerbListForLevel(
   level: VerbLevel
 ): VerbEntry[] {
   const seenInfinitives = new Set<string>();
-  const seenIds = new Set<string>();
   const result: VerbEntry[] = [];
 
   for (const tuple of tuples) {
     const entry = buildVerbEntryFromTuple(tuple, level);
-    const key = `${entry.infinitive.toLowerCase()}|${entry.preposition || ''}|${entry.prepositionCase || ''}`;
+    const key = entry.infinitive.toLowerCase();
     if (seenInfinitives.has(key)) {
       throw new Error(`Duplicate verb infinitive detected in ${level}: ${entry.infinitive}`);
     }
     seenInfinitives.add(key);
-    // Preposition variants (warten auf / warten mit) share the base
-    // id; suffix only the later variant so existing saved verbIds
-    // for singleton/prep-first entries keep resolving.
-    if (seenIds.has(entry.id)) {
-      entry.id = `${entry.id}_${normalizeIdPart(entry.preposition || 'prep')}`;
-    }
-    seenIds.add(entry.id);
     result.push(entry);
   }
 

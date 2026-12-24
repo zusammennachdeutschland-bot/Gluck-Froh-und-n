@@ -135,11 +135,7 @@ console.log('aiAssistant full-name + plus camera/gallery ok');
 assert.ok(!viewSrc.includes('gluckFloat')&&!viewSrc.includes('gluckFlap'),'no bobbing/flap animation');
 assert.ok(viewSrc.includes('var(--gluck-dock-top-offset,0px)')&&viewSrc.includes('var(--gluck-dock-edge-x,0px)'),'Boody rides dock morph top+edge offsets');
 const navSrc=readFs2(new URL('../components/BottomNav.tsx',import.meta.url),'utf8');
-// Hang hunt 2026-12-24: geometry cached (dockSizeRef, no per-frame
-// offsetHeight/offsetWidth layout reads) and var writes deduped via
-// setDockVar — top offset still published whenever its value changes.
-assert.ok(navSrc.includes("setDockVar('--gluck-dock-top-offset'"),'dock publishes top offset per frame');
-assert.ok(navSrc.includes('dockSizeRef.current.h')&&navSrc.includes('dockVarsRef.current[name] === value'),'dock geometry cached + var writes deduped');
+assert.ok(navSrc.includes("setProperty(\n        '--gluck-dock-top-offset'"),'dock publishes top offset per frame');
 console.log('aiAssistant static + dock-ride ok');
 // 2026-12-19: tucked robot (no raised arm/flying book) + avatar life:
 // blinking eyelids, antenna glow, breathing — in place only.
@@ -157,9 +153,7 @@ assert.ok(robotSrc.includes('BOODY_PEEK_HANDS_IMG')&&cssSrc.includes('.boody-han
 assert.ok(robotSrc.includes('BOODY_PEEK_IMG')&&robotSrc.includes('both hands leaning/gripping'),'peek asset present');
 assert.ok(navSrc.includes("'--gluck-dock-edge-x'")&&navSrc.includes("'--gluck-dock-progress'"),'dock publishes edge-x + progress for peek ride/lean');
 assert.ok(cssSrc.includes('.boody-peek-lean')&&cssSrc.includes('--gluck-dock-progress'),'peek lean follows dock shrink');
-// Body layer is a Tailwind arbitrary value (underscores for spaces),
-// hands layer an inline style (real spaces) — same inset either way.
-assert.ok((viewSrc.match(/max\(calc\(4%[\s_]\+[\s_]26px\),\s?calc\(50%[\s_]?-[\s_]218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
+assert.ok((viewSrc.match(/max\(calc\(4% \+ 26px\), calc\(50% - 218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
 assert.ok((viewSrc.match(/w-\[52px\] h-\[76px\]/g)||[]).length===2&&!viewSrc.includes('w-[60px] h-[88px]'),'peek Boody shrunk a bit more (52x76, was 60x88) on both layers, hands stay aligned');
 assert.ok(!viewSrc.includes('justify-center [&>span]:w-full')&&viewSrc.includes('boody-badge-pulse absolute'),'float button must not stretch direct span children: badge is one, it covered Boody as a green arch (2026-12-20)');
 console.log('aiAssistant peek-behind-dock ok');
@@ -647,7 +641,7 @@ assert.equal(act2({type:'portal_link',op:'whatsapp',studentId:'judyH',label:'x'}
 assert.equal(act2({type:'portal_link',op:'create',studentId:'judyH',label:'x'},'ابعت رابط بوابة جودي حسام الدين واتساب').actions?.length,0,'5 create needs create verb');
 assert.equal(act2({type:'portal_link',op:'status',studentId:'judyH',label:'x'},'اعمل رابط بوابة جودي حسام الدين').actions?.length,0,'5 status needs status question');
 assert.equal(act2({type:'portal_link',op:'whatsapp',studentId:'judyH',label:'x'},'ابعت رابط البوابة واتساب').actions?.length,0,'5 guessed student no name stripped');
-assert.equal(loc2('احذف طالبة جودي حسام الدين وابعت رابط بوابتها واتساب'),null,'5 delete+send-link: whole message to model (round-22/24 routing, supersedes local whatsapp)');
+assert.equal(loc2('احذف طالبة جودي حسام الدين وابعت رابط بوابتها واتساب')?.actions?.[0]?.op,'whatsapp','5 local delete-student+send-link is whatsapp');
 assert.ok(portalVerbOk('revoke','احذف رابط بوابة جودي')&&!portalVerbOk('revoke','احذف طالبة جودي وابعت رابط'),'5 verb helper');
 // 6 ambiguity holes
 assert.equal(ambiguousNamesIn('لجودي حصة امتى',cross2).length,1,'6 لجودي clitic ambiguous');
@@ -758,7 +752,7 @@ assert.ok(pkgSrc.includes('"gsap"'),'gsap dependency declared');
 console.log('boody living gsap ok');
 
 // --- Zod validation gate 2026-12-20 ---
-const aiSrcZod=readFs2(new URL('../utils/aiAssistantCore.ts',import.meta.url),'utf8');
+const aiSrcZod=readFs2(new URL('../utils/aiAssistant.ts',import.meta.url),'utf8');
 assert.ok(aiSrcZod.includes("from 'zod'")&&aiSrcZod.includes('boodyActionSchema')&&aiSrcZod.includes('safeParse'),'zod gate wired');
 assert.ok(pkgSrc.includes('"zod"'),'zod dependency declared');
 assert.equal(act2({type:'record_payment',paymentId:'pJ',amount:'100',label:'x'}).actions?.length,0,'zod string amount rejected');
@@ -958,7 +952,7 @@ const view3=readFileSync(new URL('../components/AiAssistantView.tsx',import.meta
 const css3=readFileSync(new URL('../index.css',import.meta.url),'utf8');
 assert.ok(view3.includes('canon(a)!==canon(todo[i])'),'stale card canonical payload compare');
 assert.ok(view3.includes('livePending')&&view3.includes('10*60*1000'),'pending in-session expiry in ask');
-assert.ok(view3.includes('(bgAlertsRead?0:bgAlerts.length)+transfers.length')&&view3.includes('briefKept'),'badge read/dismiss + new transfer');
+assert.ok(view3.includes('bgAlerts.length+transfers.length')&&view3.includes('briefKept'),'badge read/dismiss + new transfer');
 assert.ok(view3.includes("scrubMsgText(memDraft.trim())"),'memory editor scrubbed');
 assert.ok(view3.includes('useId')&&view3.includes('url(#${uid}-'),'unique SVG gradient ids');
 assert.ok(css3.includes('.boody-hands-mood-clap')&&css3.includes('GSAP-only'),'clap hands sync with body (GSAP)');

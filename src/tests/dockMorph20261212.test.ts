@@ -109,14 +109,7 @@ assert.ok(nav.includes('bg-white dark:bg-black border'), 'dock surface fully opa
 assert.ok(nav.includes('dark:bg-black') && !nav.includes('dark:bg-black/85'), 'R20-visual12: dark dock fully opaque, no ghosting');
 assert.ok(!nav.includes('backdrop-blur'), 'no backdrop blur on dock');
 assert.ok(!nav.includes('BackdropFilter'), 'no WebkitBackdropFilter on dock');
-// Hang hunt 2026-12-24: due cycles via useDuePaymentCycles —
-// identity-cached (peek) + deferred to idle on a miss, so the
-// derivation never runs inside the tab-tap commit.
-assert.ok(nav.includes('const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);'), 'due cycles memoized+deferred via hook');
-assert.ok(!nav.includes('calculateDuePaymentCycles('), 'dock never derives due cycles synchronously');
-const dueHook = readFileSync(join(here, '../hooks/useDuePaymentCycles.ts'), 'utf8');
-assert.ok(dueHook.includes('peekCachedDuePaymentCycles'), 'hook paints from identity cache');
-assert.ok(dueHook.includes('requestIdleCallback'), 'hook defers derivation to idle');
+assert.ok(/useMemo\(\s*\(\) => calculateDuePaymentCycles/.test(nav), 'due cycles memoized');
 assert.ok(!nav.includes('setDockCompact'), 'scroll never re-renders the dock');
 
 console.log('dockMorph20261212: all assertions passed');

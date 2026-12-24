@@ -221,14 +221,14 @@ check('P2-3: payment toggle refuses a 0 fee', () => {
 
 check('toggle (per-student): paid tap on an absent student records pending', () => {
   assert.ok(
-    modal.includes("const effectiveMarkPaid = markPaid && normTok22(studentAttendance[stId]) !== 'absent';"),
+    modal.includes("const effectiveMarkPaid = markPaid && studentAttendance[stId] !== 'absent';"),
     'handleTogglePaymentPaid (stId branch) must refuse to fund an absent student'
   );
 });
 
 check('toggle (group/single): mark-all-paid skips absent students', () => {
   assert.ok(
-    modal.includes("const stMarkPaid = markPaid && normTok22(studentAttendance[st.id]) !== 'absent' && fee > 0;"),
+    modal.includes("const stMarkPaid = markPaid && studentAttendance[st.id] !== 'absent' && fee > 0;"),
     'group mark-all-paid must skip absent students (P2-3: and fee-less ones)'
   );
   assert.ok(
@@ -260,7 +260,7 @@ check('offline-Grain gating preserved: Grain panel renders for online lessons on
   // lessonUtils.ts — the modal calls it, the helper keeps the rule.
   assert.ok(
     modal.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
-      readFileSync(join(root, 'src/utils/lessonUtils.ts'), 'utf8').includes("normToken(lesson.type) === 'online' && !(isUntargetedGroupLesson && normToken(targetGroup?.type) === 'offline')"),
+      readFileSync(join(root, 'src/utils/lessonUtils.ts'), 'utf8').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
     'isEffectivelyOnline still requires an online lesson type'
   );
 });

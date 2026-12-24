@@ -9,8 +9,6 @@ import {
   applyFullPaymentsUpdate,
 } from '../services/financeService';
 import { FinanceAccount, FinanceTransaction, PaymentRecord } from '../types';
-import { lookupFinanceRecordedToken, lookupPaymentRecordedToken } from '../shared/recordedTokenSynonyms';
-import { normalizeRecordedToken } from '../utils/paymentUtils';
 
 export function runFinanceServiceTests(): { passed: boolean; log: string[] } {
   const log: string[] = [];
@@ -260,19 +258,6 @@ export function runFinanceServiceTests(): { passed: boolean; log: string[] } {
   assert.equal(nextFull.find(p => p.id === 'pay_quick_1')?.status, 'paid', 'Toggled status persisted in fullPaymentsRef');
   assert.equal(nextActive.find(p => p.id === 'pay_quick_1')?.amountPaid, 400, 'Active state updated in sync with fullPaymentsRef');
   log.push('[PASS] Fix #3: applyFullPaymentsUpdate keeps fullPaymentsRef and active payments in sync');
-
-  // Bundle split 2026-12-23: shared recorded-token synonyms keep the
-  // exact per-consumer readings of the old duplicated R58-R164 stacks.
-  assert.equal(normalizeRecordedToken('مدفوع'), 'paid');
-  assert.equal(normalizeRecordedToken('قبضت مبلغ التجمع البيئي بالكامل'), 'paid');
-  assert.equal(lookupPaymentRecordedToken('anzahlung_geleistet'), 'advance_payment');
-  assert.equal(lookupFinanceRecordedToken('anzahlung_geleistet'), 'partial');
-  assert.equal(lookupPaymentRecordedToken('zoom'), 'online');
-  assert.equal(lookupFinanceRecordedToken('zoom'), undefined, 'payment-only key must not leak into finance');
-  assert.equal(lookupFinanceRecordedToken('محفظة'), 'wallet');
-  assert.equal(lookupPaymentRecordedToken('محفظة'), undefined, 'finance-only key must not leak into payment');
-  assert.equal(lookupPaymentRecordedToken('__unknown_token__'), undefined);
-  log.push('[PASS] recorded-token synonyms: shared map + exact per-consumer deltas');
 
   return { passed, log };
 }

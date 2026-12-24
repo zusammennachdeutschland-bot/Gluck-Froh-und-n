@@ -100,103 +100,6 @@ const OPEN_PARTICIPANT_PREFIX = 'glueck_hw_open_pid_';
 const STUDENT_DEVICE_TOKEN_PREFIX = 'glueck_hw_dev_tok_';
 const STUDENT_ATTEMPT_SECRET_PREFIX = 'glueck_hw_att_sec_';
 
-// R23 R28: synced/imported records carry numeric ids, padded tokens,
-// 'true'/'false'-string flags and Arabic-Indic digit numbers. These
-// helpers canonicalise once so every helper below reads them alike.
-const hwCleanStr = (v: unknown): string =>
-  typeof v === 'string' ? v.trim()
-  : typeof v === 'number' || typeof v === 'bigint' ? String(v).trim() : '';
-const hwAsciiDigits = (v: string): string =>
-  v.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
-   .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
-const hwNumber = (v: unknown): number =>
-  typeof v === 'number' ? v
-  : typeof v === 'string' && v.trim() ? Number(hwAsciiDigits(v.trim())) : NaN;
-// R23 R35: Arabic/fullwidth flag spellings ('نعم'/'لا'/'١'/'ｔｒｕｅ',
-// ZWSP twins) read as neither true nor false here, so variant
-// tombstones stayed open and live 'لا' records dropped elsewhere.
-const hwKey = (v: unknown): string =>
-  typeof v === 'string'
-    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-        .trim().toLowerCase().replace(/[\s-]+/g, '_')
-    : '';
-const hwFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
-    .includes(hwKey(v));
-const hwFlagOrNull = (v: unknown): boolean | null =>
-  hwFlag(v) ? true
-  : v === false || v === 0 ||
-    ['false', 'no', 'off', '0', '٠', 'لا'].includes(hwKey(v))
-    ? false : null;
-const hwStamp = (v: unknown): boolean =>
-  v === true || (typeof v === 'number' && Number.isFinite(v) && v > 0) ||
-  (typeof v === 'string' &&
-    !['', 'false', 'no', 'off', '0', 'null', 'undefined', 'لا']
-      .includes(hwKey(v)));
-const HW_GONE_STATUSES = [
-  'archived', 'is_archived', 'deleted', 'is_deleted', 'inactive',
-  'revoked', 'closed', 'محذوف', 'مؤرشف', 'مغلق', 'gelöscht',
-  'archiviert', 'geschlossen',
-];
-const hwNameKey = (v: unknown): string =>
-  hwCleanStr(v).normalize('NFC').replace(/\s+/g, ' ').toLowerCase();
-const hwGone = (raw: any): boolean =>
-  hwFlag(raw?.deleted) || hwFlag(raw?.isDeleted) ||
-  hwFlag(raw?.archived) || hwFlag(raw?.isArchived) ||
-  hwFlag(raw?.revoked) ||
-  hwStamp(raw?.deletedAt) || hwStamp(raw?.archivedAt) ||
-  hwFlagOrNull(raw?.isActive) === false ||
-  HW_GONE_STATUSES.includes(hwKey(raw?.status));
-// Deleted-only (closed/archived homework may still be reopened/edited).
-const hwDeletedOnly = (raw: any): boolean =>
-  hwFlag(raw?.deleted) || hwFlag(raw?.isDeleted) || hwFlag(raw?.revoked) ||
-  hwStamp(raw?.deletedAt) ||
-  ['deleted', 'is_deleted', 'revoked', 'محذوف', 'gelöscht']
-    .includes(hwKey(raw?.status));
-// R23 R37: the writers below still read raw deleted/isActive/status, so
-// deleted:'false' deleted live homework and status:'مغلق' kept its link.
-const hwClosedLike = (raw: any): boolean =>
-  hwFlagOrNull(raw?.isActive) === false ||
-  ['closed', 'inactive', 'مغلق', 'geschlossen'].includes(hwKey(raw?.status));
-// R23 R38: homework modal read raw isActive/status/allowReplay/
-// cloudSynced, so isActive:'لا' showed open + toggle closed it again.
-export const isHomeworkClosedLike = hwClosedLike;
-export const homeworkFlagValue = hwFlagOrNull;
-// R23 R38b: submission status read raw everywhere ('مكتملة' /
-// ' Completed ' / fullwidth counted not-completed, completedAt:'false'
-// counted completed) — one canonical reader for sync + modal + cloud.
-const HW_COMPLETED_STATUSES = ['completed', 'complete', 'done', 'finished',
-  'مكتملة', 'مكتمل', 'تم', 'abgeschlossen', 'fertig'];
-const HW_IN_PROGRESS_STATUSES = ['in_progress', 'inprogress', 'started',
-  'جارية', 'جاري', 'قيد_التنفيذ', 'in_bearbeitung'];
-export const isHomeworkSubmissionCompleted = (sub: any): boolean =>
-  !!sub && typeof sub === 'object' &&
-  (HW_COMPLETED_STATUSES.includes(hwKey(sub.status)) ||
-    (!hwKey(sub.status) && hwStamp(sub.completedAt)));
-export const isHomeworkSubmissionInProgress = (sub: any): boolean =>
-  !!sub && typeof sub === 'object' &&
-  HW_IN_PROGRESS_STATUSES.includes(hwKey(sub.status)) &&
-  !isHomeworkSubmissionCompleted(sub);
-const hwTimeMs = (v: unknown): number => {
-  const n = hwNumber(v);
-  if (Number.isFinite(n) && n > 0) return n;
-  const parsed = typeof v === 'string' ? Date.parse(hwAsciiDigits(v.trim())) : NaN;
-  return Number.isFinite(parsed) ? parsed : 0;
-};
-const hwYmd = (v: unknown): string => {
-  if (typeof v === 'string') {
-    const m = hwAsciiDigits(v.trim()).match(/^(\d{4}-\d{2}-\d{2})/);
-    if (m) return m[1];
-  }
-  const ms = hwTimeMs(v);
-  if (!ms) return '';
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
-      .format(new Date(ms));
-  } catch { return new Date(ms).toISOString().slice(0, 10); }
-};
-
 export interface ArchivedAssignmentMeta {
   id: string;
   title: string;
@@ -209,7 +112,7 @@ export interface ArchivedAssignmentMeta {
   ownerUid?: string;
 }
 
-export function getArchivedAssignmentsMetaKey(explicitUid?: string | null): string {
+function getArchivedAssignmentsMetaKey(explicitUid?: string | null): string {
   const scope = sanitizeDocId(getActiveHomeworkScopeUid(explicitUid));
   return `glueck_hw_archived_meta_v1_${scope}`;
 }
@@ -224,35 +127,7 @@ export function getArchivedAssignmentsMetadata(explicitUid?: string | null): Arc
   try {
     const raw = localStorage.getItem(getArchivedAssignmentsMetaKey(explicitUid));
     const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return [];
-    // R23 R28: junk/duplicate rows survived verbatim and a null row
-    // crashed saveArchivedAssignmentMetadata's filter, so every later
-    // archive save silently never landed.
-    const seen = new Set<string>();
-    const out: ArchivedAssignmentMeta[] = [];
-    for (const row of parsed) {
-      if (!row || typeof row !== 'object') continue;
-      const id = hwCleanStr((row as any).id);
-      if (!id || seen.has(sanitizeDocId(id))) continue;
-      seen.add(sanitizeDocId(id));
-      const count = hwNumber((row as any).questionCount);
-      const mode = hwCleanStr((row as any).audienceMode).toLowerCase();
-      out.push({
-        id,
-        title: hwCleanStr((row as any).title) || 'واجب محذوف',
-        ...(hwCleanStr((row as any).createdAt)
-          ? { createdAt: hwCleanStr((row as any).createdAt) } : {}),
-        deletedAt: hwCleanStr((row as any).deletedAt) || new Date(0).toISOString(),
-        ...(mode === 'open' || mode === 'group'
-          ? { audienceMode: mode as HomeworkAudienceMode } : {}),
-        ...(hwCleanStr((row as any).groupId) ? { groupId: hwCleanStr((row as any).groupId) } : {}),
-        ...(hwCleanStr((row as any).groupName) ? { groupName: hwCleanStr((row as any).groupName) } : {}),
-        ...(Number.isFinite(count) && count >= 0
-          ? { questionCount: Math.floor(count) } : {}),
-        ...(hwCleanStr((row as any).ownerUid) ? { ownerUid: hwCleanStr((row as any).ownerUid) } : {}),
-      });
-    }
-    return out;
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
@@ -262,24 +137,22 @@ export function saveArchivedAssignmentMetadata(
   hw: Partial<HomeworkAssignment>,
   explicitUid?: string | null
 ): void {
-  if (typeof window === 'undefined' || !hwCleanStr(hw?.id)) return;
+  if (typeof window === 'undefined' || !hw?.id) return;
   try {
-    const cleanId = hwCleanStr(hw.id);
-    const safeId = sanitizeDocId(cleanId);
+    const safeId = sanitizeDocId(hw.id);
     const current = getArchivedAssignmentsMetadata(explicitUid).filter(
-      (item) => item.id !== cleanId && sanitizeDocId(item.id) !== safeId
+      (item) => item.id !== hw.id && sanitizeDocId(item.id) !== safeId
     );
-    const count = hwNumber(hw.questionCount);
     current.unshift({
-      id: cleanId,
-      title: hwCleanStr(hw.title) || 'واجب محذوف',
-      createdAt: hwCleanStr(hw.createdAt) || undefined,
+      id: hw.id,
+      title: hw.title || 'واجب محذوف',
+      createdAt: hw.createdAt,
       deletedAt: new Date().toISOString(),
       audienceMode: hw.audienceMode,
-      groupId: hwCleanStr(hw.groupId) || undefined,
-      groupName: hwCleanStr(hw.groupName) || undefined,
-      questionCount: Number.isFinite(count) && count >= 0 ? Math.floor(count) : undefined,
-      ownerUid: hwCleanStr(hw.ownerUid) || undefined
+      groupId: hw.groupId,
+      groupName: hw.groupName,
+      questionCount: hw.questionCount,
+      ownerUid: hw.ownerUid
     });
     localStorage.setItem(getArchivedAssignmentsMetaKey(explicitUid), JSON.stringify(current.slice(0, 150)));
   } catch {
@@ -288,17 +161,11 @@ export function saveArchivedAssignmentMetadata(
 }
 
 export function getHomeworkLastRefreshTimestamp(key: string, explicitUid?: string | null): number {
-  const cleanKey = hwCleanStr(key);
-  if (typeof window === 'undefined' || !cleanKey) return 0;
+  if (typeof window === 'undefined' || !key) return 0;
   try {
     const raw = localStorage.getItem(getLastRefreshStorageKey(explicitUid));
     const parsed = raw ? JSON.parse(raw) : {};
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 0;
-    // R23 R28: a string timestamp read as never-refreshed, while a
-    // far-future one suppressed refresh for years and a negative one
-    // poisoned age maths. Clamp to [0, now].
-    const n = hwNumber(parsed[cleanKey]);
-    return Number.isFinite(n) ? Math.min(Math.max(0, n), Date.now()) : 0;
+    return typeof parsed?.[key] === 'number' ? parsed[key] : 0;
   } catch {
     return 0;
   }
@@ -306,26 +173,20 @@ export function getHomeworkLastRefreshTimestamp(key: string, explicitUid?: strin
 
 export function recordHomeworkLastRefreshTimestamp(
   key: string,
-  timestampMs: number = Date.now(),
+  timestampMs = Date.now(),
   explicitUid?: string | null
 ): number {
-  const cleanKey = hwCleanStr(key);
-  const rawTs = hwNumber(timestampMs);
-  const safeTs = Number.isFinite(rawTs)
-    ? Math.min(Math.max(0, rawTs), Date.now()) : Date.now();
-  if (typeof window === 'undefined' || !cleanKey) return safeTs;
+  if (typeof window === 'undefined' || !key) return timestampMs;
   try {
     const storageKey = getLastRefreshStorageKey(explicitUid);
     const raw = localStorage.getItem(storageKey);
     const parsed = raw ? JSON.parse(raw) : {};
-    const base = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed : {};
-    const next = { ...base, [cleanKey]: safeTs };
+    const next = { ...(parsed && typeof parsed === 'object' ? parsed : {}), [key]: timestampMs };
     localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     // Ignore storage quota errors
   }
-  return safeTs;
+  return timestampMs;
 }
 
 export const HOMEWORK_AUTO_CLOSE_AFTER_DUE_DAYS = 14;
@@ -357,12 +218,10 @@ export function isHomeworkAssignmentOpenForStudents(
   hw: Partial<HomeworkAssignment> | null | undefined,
   nowMs: number = Date.now()
 ): boolean {
-  if (!hw || typeof hw.id !== 'string' || !hw.id.trim()) return false;
-  // R23 R20: synced/legacy variants (' Closed ', 'ARCHIVED',
-  // archived:true, isActive:'false') stayed open for students.
-  // R23 R35: Arabic/fullwidth variants (deleted:'نعم', isActive:'لا',
-  // status:'مغلق') still read as open — one central gone predicate.
-  if (hwGone(hw)) return false;
+  if (!hw || !hw.id) return false;
+  if ((hw as any).deleted) return false;
+  if (hw.isActive === false) return false;
+  if (hw.status === 'closed') return false;
   if (isHomeworkAutoClosedAfterDueDate(hw, nowMs)) return false;
   return true;
 }
@@ -486,15 +345,12 @@ export const GRAMMAR_QUESTION_TYPE_META: QuestionTypeMetaItem[] = [
 ];
 
 export function getQuestionTypeMeta(id: HomeworkQuestionType): QuestionTypeMetaItem {
-  // R23 R28: a variant token (' Missing-Letter ') fell through to the
-  // generic meta instead of the stage's own label.
-  const canonical = hwCleanStr(id).toLowerCase().replace(/[\s-]+/g, '_');
   return (
-    QUESTION_TYPE_META.find((m) => m.id === canonical) ||
-    VERB_QUESTION_TYPE_META.find((m) => m.id === canonical) ||
-    GRAMMAR_QUESTION_TYPE_META.find((m) => m.id === canonical) ||
-    LEGACY_QUESTION_TYPE_META.find((m) => m.id === canonical) || {
-      id: (canonical || 'interactive') as HomeworkQuestionType,
+    QUESTION_TYPE_META.find((m) => m.id === id) ||
+    VERB_QUESTION_TYPE_META.find((m) => m.id === id) ||
+    GRAMMAR_QUESTION_TYPE_META.find((m) => m.id === id) ||
+    LEGACY_QUESTION_TYPE_META.find((m) => m.id === id) || {
+      id,
       labelAr: 'سؤال تفاعلي',
       labelDe: 'Übung',
       descAr: 'تمرين تفاعلي',
@@ -504,9 +360,7 @@ export function getQuestionTypeMeta(id: HomeworkQuestionType): QuestionTypeMetaI
 }
 
 function simpleStringHash(input: string): string {
-  // R23 R28: an NFD name hashed differently from its NFC twin, so the
-  // same open participant minted two identities.
-  const clean = hwCleanStr(input).normalize('NFC').replace(/\s+/g, ' ').toLowerCase();
+  const clean = (input || '').trim().toLowerCase();
   let h = 2166136261;
   for (let i = 0; i < clean.length; i++) {
     h ^= clean.charCodeAt(i);
@@ -520,18 +374,14 @@ function simpleStringHash(input: string): string {
  * including backward-compatible inference for legacy assignments.
  * Legacy assignments without a specific groupId (or with groupId === 'all') resolve to 'open'.
  */
-// Round27: synced/imported token spellings (' Group ', ' ALL ')
-// classify like the canonical token, as status/mode tokens do.
-const normAudienceTok = (v: unknown): string => hwCleanStr(v).toLowerCase();
 export function resolveAssignmentAudienceMode(
   hw: Partial<HomeworkAssignment> | null | undefined
 ): HomeworkAudienceMode {
   if (!hw) return 'open';
-  const modeTok = normAudienceTok(hw.audienceMode).replace(/[\s-]+/g, '_');
-  if (['open', 'public', 'all', 'open_mode'].includes(modeTok)) return 'open';
-  if (['group', 'groups', 'group_only', 'private', 'assigned'].includes(modeTok)) return 'group';
-  const gid = hwCleanStr(hw.groupId);
-  if (gid && normAudienceTok(gid) !== 'all') {
+  if (hw.audienceMode === 'open') return 'open';
+  if (hw.audienceMode === 'group') return 'group';
+  const gid = (hw.groupId || '').trim();
+  if (gid && gid !== 'all') {
     return 'group';
   }
   return 'open';
@@ -543,69 +393,48 @@ export function resolveAssignmentAudienceMode(
  */
 export function getAuthorizedGroupStudentsForAssignment(
   hw: Partial<HomeworkAssignment> | null | undefined,
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[]
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[]
 ): AssignedStudentSnapshot[] {
   const mode = resolveAssignmentAudienceMode(hw);
   if (mode !== 'group') {
     return [];
   }
 
-  const targetGroupId = hwCleanStr(hw?.groupId);
+  const targetGroupId = (hw?.groupId || '').trim();
   const byId = new Map<string, AssignedStudentSnapshot>();
-  // Real-scenario 2026-12-22: a student archived AFTER the assignment
-  // was created stays in its assignedStudents snapshot (no gone marker
-  // on the entry) and remained authorized on every surface that knows
-  // the roster. Archived = does not exist: when a roster is supplied,
-  // its gone students lose authorization (same rule the follow-up
-  // roster already applied). No roster (student player) = snapshot
-  // stays authoritative, unchanged.
-  const goneRosterIds = new Set(
-    (Array.isArray(rosterStudents) ? rosterStudents : [])
-      .filter((st) => st && hwGone(st))
-      .map((st) => hwCleanStr(st.id))
-      .filter(Boolean)
-  );
 
   if (Array.isArray(hw?.assignedStudents)) {
     for (const raw of hw.assignedStudents) {
       if (!raw) continue;
-      const cleanId = hwCleanStr(raw.id);
-      const cleanName = hwCleanStr(raw.name);
+      const cleanId = (raw.id || '').trim();
+      const cleanName = (raw.name || '').trim();
       if (!cleanId || !cleanName) continue;
-      // R23 R10: a snapshot entry carrying a legacy gone marker
-      // (deleted/archived) is not authorized either.
-      // R23 R28: deleted:'true' still authorised the snapshot entry.
-      if (hwGone(raw)) continue;
-      if (goneRosterIds.has(cleanId)) continue;
-      const rawGroupId = hwCleanStr(raw.groupId);
-      if (rawGroupId && targetGroupId && rawGroupId !== targetGroupId) {
+      if (raw.groupId && targetGroupId && raw.groupId.trim() !== targetGroupId) {
         continue;
       }
       if (!byId.has(cleanId)) {
         byId.set(cleanId, {
           id: cleanId,
           name: cleanName,
-          ...(hwCleanStr(raw.code) ? { code: hwCleanStr(raw.code) } : {}),
-          ...(rawGroupId || targetGroupId ? { groupId: rawGroupId || targetGroupId } : {})
+          ...(raw.code ? { code: raw.code } : {}),
+          ...(raw.groupId || targetGroupId ? { groupId: (raw.groupId || targetGroupId).trim() } : {})
         });
       }
     }
   }
 
-  if (Array.isArray(rosterStudents) && targetGroupId && normAudienceTok(targetGroupId) !== 'all') {
+  if (Array.isArray(rosterStudents) && targetGroupId && targetGroupId !== 'all') {
     for (const st of rosterStudents) {
-      // R23 R28: deleted:'false' (truthy) dropped a live roster student.
-      if (!st || hwGone(st)) continue;
-      if (hwCleanStr(st.groupId) !== targetGroupId) continue;
-      const cleanId = hwCleanStr(st.id);
-      const cleanName = hwCleanStr(st.name);
+      if (!st || st.deleted || st.status === 'archived') continue;
+      if ((st.groupId || '').trim() !== targetGroupId) continue;
+      const cleanId = (st.id || '').trim();
+      const cleanName = (st.name || '').trim();
       if (!cleanId || !cleanName) continue;
       const existing = byId.get(cleanId);
       byId.set(cleanId, {
         id: cleanId,
         name: cleanName,
-        ...(hwCleanStr(st.code) || existing?.code
-          ? { code: hwCleanStr(st.code) || existing?.code } : {}),
+        ...(st.code || existing?.code ? { code: st.code || existing?.code } : {}),
         groupId: targetGroupId
       });
     }
@@ -621,7 +450,6 @@ export interface HomeworkRosterStudent {
   groupId?: string;
   deleted?: boolean;
   status?: string;
-  archived?: boolean;
   joinedDate?: string;
   groupHistory?: Array<{ groupId: string; joinedDate?: string; leftDate?: string }>;
 }
@@ -643,10 +471,10 @@ export function getHomeworkFollowUpRoster(
   rosterStudents?: HomeworkRosterStudent[]
 ): AssignedStudentSnapshot[] {
   if (resolveAssignmentAudienceMode(hw) !== 'group') return [];
-  const targetGroupId = hwCleanStr(hw?.groupId);
+  const targetGroupId = (hw?.groupId || '').trim();
   const roster = Array.isArray(rosterStudents) ? rosterStudents : [];
   const goneIds = new Set(
-    roster.filter((st) => st && hwGone(st)).map((st) => hwCleanStr(st.id))
+    roster.filter((st) => st && (st.deleted || st.status === 'archived')).map((st) => (st.id || '').trim())
   );
 
   const snapshot = getAuthorizedGroupStudentsForAssignment(
@@ -654,33 +482,31 @@ export function getHomeworkFollowUpRoster(
   ).filter((st) => !goneIds.has(st.id));
   if (snapshot.length > 0) return snapshot;
 
-  if (!targetGroupId || normAudienceTok(targetGroupId) === 'all') return [];
-  const createdYmd = hwYmd(hw?.createdAt);
+  if (!targetGroupId || targetGroupId === 'all') return [];
+  const createdYmd = String(hw?.createdAt || '').slice(0, 10);
   const byId = new Map<string, AssignedStudentSnapshot>();
   for (const st of roster) {
-    if (!st || hwGone(st)) continue;
-    const cleanId = hwCleanStr(st.id);
-    const cleanName = hwCleanStr(st.name);
+    if (!st || st.deleted || st.status === 'archived') continue;
+    const cleanId = (st.id || '').trim();
+    const cleanName = (st.name || '').trim();
     if (!cleanId || !cleanName) continue;
-    const isCurrent = hwCleanStr(st.groupId) === targetGroupId;
-    // R23 R28: an epoch joinedDate sliced as '17645…' compared as
-    // before every creation date; a padded history groupId missed.
-    const joinedYmd = hwYmd(st.joinedDate);
+    const isCurrent = (st.groupId || '').trim() === targetGroupId;
+    const joinedYmd = String(st.joinedDate || '').slice(0, 10);
     const wasMemberAtCreation = isCurrent
       ? !createdYmd || !joinedYmd || joinedYmd <= createdYmd
-      : (Array.isArray(st.groupHistory) ? st.groupHistory : []).some(
+      : (st.groupHistory || []).some(
           (h) =>
             h &&
-            hwCleanStr(h.groupId) === targetGroupId &&
+            h.groupId === targetGroupId &&
             (!createdYmd ||
-              ((!hwYmd(h.joinedDate) || hwYmd(h.joinedDate) <= createdYmd) &&
-                (!hwYmd(h.leftDate) || hwYmd(h.leftDate) >= createdYmd)))
+              ((!h.joinedDate || String(h.joinedDate).slice(0, 10) <= createdYmd) &&
+                (!h.leftDate || String(h.leftDate).slice(0, 10) >= createdYmd)))
         );
     if (!wasMemberAtCreation) continue;
     byId.set(cleanId, {
       id: cleanId,
       name: cleanName,
-      ...(hwCleanStr(st.code) ? { code: hwCleanStr(st.code) } : {}),
+      ...(st.code ? { code: st.code } : {}),
       groupId: targetGroupId
     });
   }
@@ -693,9 +519,8 @@ export function getHomeworkFollowUpRoster(
  * deduplicated student roster strictly for that group.
  */
 export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAssignment {
-  if (!hw || typeof hw !== 'object') return hw;
   const mode = resolveAssignmentAudienceMode(hw);
-  const cleanOriginalShortId = hwCleanStr(hw.originalShortId) || hwCleanStr(hw.shortId);
+  const cleanOriginalShortId = (hw.originalShortId || hw.shortId || '').trim();
   const normalizedOriginalShortId =
     cleanOriginalShortId && isValidHomeworkShortId(cleanOriginalShortId)
       ? { originalShortId: cleanOriginalShortId }
@@ -707,11 +532,8 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
 
   // S7-40: duplicate question types in old data generated duplicate
   // question ids and could hang the player; keep first occurrence only.
-  // R23 R28: variant type tokens survived as separate stages.
   const dedupedQuestionTypes = Array.isArray(hw.questionTypes)
-    ? Array.from(new Set(hw.questionTypes
-        .map((t) => hwCleanStr(t).toLowerCase().replace(/[\s-]+/g, '_'))
-        .filter(Boolean))) as HomeworkQuestionType[]
+    ? Array.from(new Set(hw.questionTypes))
     : hw.questionTypes;
   const hwWithDedupedTypes = dedupedQuestionTypes ? { ...hw, questionTypes: dedupedQuestionTypes } : hw;
   const autoCloseAtMs = getHomeworkAutoCloseAtMs(hw);
@@ -721,51 +543,19 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
   // (isServerAssignmentOpen in expressApp / firebaseAdmin). Without this,
   // reopening an auto-closed assignment re-closed on the next read, because
   // this normalizer re-derived closed from the (unchanged) due date.
-  // Review23 R21: same future-stamp poison as homeworkDeadline — a
-  // manualReopenedAt ahead of now has not happened and must not
-  // block the auto-close override.
-  const reopenedAtMs = hwNumber((hw as any).manualReopenedAt);
   const manuallyReopenedAfterAutoClose =
     autoCloseAtMs !== null &&
-    Number.isFinite(reopenedAtMs) &&
-    reopenedAtMs >= autoCloseAtMs &&
-    reopenedAtMs <= Date.now();
-  // R23 R35: variant tombstones/closures survived normalization raw,
-  // so every downstream === reader saw a live assignment. Canonicalise
-  // once here (deleted wins over closed; negated flags stay live).
-  const hwDeletedCanon = hwDeletedOnly(hw);
-  const hwClosedCanon = !hwDeletedCanon && (
-    hwFlagOrNull(hw.isActive) === false ||
-    ['closed', 'inactive', 'مغلق', 'geschlossen'].includes(hwKey(hw.status)));
-  // Archived keeps its marker; only deactivated.
-  const hwArchivedCanon = !hwDeletedCanon && !hwClosedCanon && (
-    hwFlag((hw as any).archived) || hwFlag((hw as any).isArchived) ||
-    hwStamp((hw as any).archivedAt) ||
-    ['archived', 'is_archived', 'مؤرشف', 'archiviert'].includes(hwKey(hw.status)));
-  const tombstoneOverrides = hwDeletedCanon
-    ? { deleted: true, isActive: false, status: 'deleted' as const }
-    : hwClosedCanon
-      ? { isActive: false, status: 'closed' as const }
-      : hwArchivedCanon
-        ? { isActive: false }
-        : hwFlagOrNull(hw.isActive) === true
-          ? { isActive: true }
-          : {};
-  // Merge-back 2026-12-22: autoClose spreads AFTER tombstone (checkpoint:
-  // expired closes even if isActive:true), so it must never fire on a
-  // tombstone — variant-deleted + expired would flip status to 'closed'.
+    typeof (hw as any).manualReopenedAt === 'number' &&
+    (hw as any).manualReopenedAt >= autoCloseAtMs;
   const autoCloseOverrides =
-    autoClosed && !manuallyReopenedAfterAutoClose && !hwDeletedCanon &&
-    !hwFlag((hw as any).deleted) &&
-    hwCleanStr(hw.status).toLowerCase() !== 'deleted'
+    autoClosed && !manuallyReopenedAfterAutoClose && !(hw as any).deleted && hw.status !== 'deleted'
       ? { isActive: false, status: 'closed' as const }
       : {};
 
   if (mode === 'open') {
     const copy: HomeworkAssignment = {
       ...hwWithDedupedTypes,
-      ...tombstoneOverrides,
-      ...autoCloseOverrides, // checkpoint: expired closes even if isActive:true
+      ...autoCloseOverrides,
       ...(normalizedSnapshot ? { setSnapshot: normalizedSnapshot } : {}),
       ...normalizedOriginalShortId,
       audienceMode: 'open',
@@ -782,20 +572,19 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
     return copy;
   }
 
-  const cleanGroupId = hwCleanStr(hw.groupId);
-  const cleanGroupName = hwCleanStr(hw.groupName);
+  const cleanGroupId = (hw.groupId || '').trim();
+  const cleanGroupName = (hw.groupName || '').trim();
   const cleanRoster = getAuthorizedGroupStudentsForAssignment(hw);
 
   const grouped: HomeworkAssignment = {
     // Review20 fix3 (army19 #3): deduped questionTypes in the group
     // branch too — legacy duplicates generated duplicate question ids.
     ...hwWithDedupedTypes,
-    ...tombstoneOverrides,
-    ...autoCloseOverrides, // checkpoint: expired closes even if isActive:true
+    ...autoCloseOverrides,
     ...(normalizedSnapshot ? { setSnapshot: normalizedSnapshot } : {}),
     ...normalizedOriginalShortId,
     audienceMode: 'group',
-    groupId: cleanGroupId && normAudienceTok(cleanGroupId) !== 'all' ? cleanGroupId : undefined,
+    groupId: cleanGroupId && cleanGroupId !== 'all' ? cleanGroupId : undefined,
     groupName: cleanGroupName || undefined,
     assignedStudents: cleanRoster
   };
@@ -824,13 +613,14 @@ export function resolveFallbackAttemptLimits(serverInfo: {
   maxAttempts?: unknown;
   allowReplay?: unknown;
 }): FallbackAttemptLimits {
-  // R23 R28: a string maxAttempts fell back to the strictest 1, and
-  // allowReplay:'false' (truthy string) granted replay.
-  const rawMax = hwNumber((serverInfo as any)?.maxAttempts);
+  const rawMax = (serverInfo as any)?.maxAttempts;
   const maxAttempts =
-    Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 1;
-  const allowReplay = hwFlagOrNull((serverInfo as any)?.allowReplay)
-    ?? (maxAttempts !== 1);
+    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0
+      ? Math.floor(rawMax)
+      : 1;
+  const rawReplay = (serverInfo as any)?.allowReplay;
+  const allowReplay =
+    typeof rawReplay === 'boolean' ? rawReplay : maxAttempts !== 1;
   return {
     maxAttempts,
     // A single-attempt assignment never replays, even if the server's
@@ -847,31 +637,14 @@ export function resolveFallbackAttemptLimits(serverInfo: {
  * link. Returns null when only a deleted record matches ("no longer
  * available"). Pure, so the rule is unit-testable.
  */
-export function resolveUrlFallbackSet<T extends { id?: string; deleted?: boolean; status?: string }>(
+export function resolveUrlFallbackSet<T extends { id?: string; deleted?: boolean }>(
   setId: string,
   defaultSets: readonly T[],
   storedSets: readonly T[]
 ): T | null {
-  const wantedId = typeof setId === 'string' ? setId.trim() : '';
-  if (!wantedId) return null;
-  // Review23 R22: deleted:'true' / status:' Deleted ' / padded ids
-  // resurrected a trashed set from an old homework link. Archived
-  // (not deleted) stays readable for old assignments (R10).
-  const isDeleted = (st: T): boolean => {
-    const raw = st as Record<string, unknown>;
-    // R23 R35: deleted:'نعم' / status:'gelöscht' resurrected the set.
-    return hwFlag(raw.deleted) || hwFlag(raw.isDeleted) ||
-      hwStamp(raw.deletedAt) ||
-      ['deleted', 'is_deleted', 'محذوف', 'gelöscht'].includes(hwKey(raw.status));
-  };
+  if (!setId) return null;
   const live = (list: readonly T[]) =>
-    (Array.isArray(list) ? list : []).find(
-      (st) =>
-        st &&
-        typeof st.id === 'string' &&
-        st.id.trim() === wantedId &&
-        !isDeleted(st)
-    ) || null;
+    list.find((st) => st && st.id === setId && st.deleted !== true) || null;
   return live(defaultSets) || live(storedSets);
 }
 
@@ -898,8 +671,8 @@ export function getOrCreateOpenParticipantId(
   assignmentId: string,
   participantName: string
 ): string {
-  const safeHw = sanitizeDocId(hwCleanStr(assignmentId) || 'hw').slice(0, 40);
-  const nameHash = simpleStringHash(hwCleanStr(participantName) || 'participant');
+  const safeHw = sanitizeDocId(assignmentId || 'hw').slice(0, 40);
+  const nameHash = simpleStringHash((participantName || 'participant').trim().toLowerCase());
   const storageKey = `${OPEN_PARTICIPANT_PREFIX}${safeHw}_${nameHash}`;
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -907,27 +680,12 @@ export function getOrCreateOpenParticipantId(
       if (existing && existing.trim()) {
         return rememberStudentIdentity(storageKey, existing.trim());
       }
-      // Team31: a quota-failed setItem leaves storage empty, so the
-      // in-memory id from the first call must win — regenerating here
-      // changed the guest identity on every call (attempts split).
-      // Integrator: only when storage actually blocked the write; an
-      // ungated cache made cleared storage (a new device) reuse the
-      // old identity and collide on the same submission id.
-      if (storageBlockedIdentityKeys.has(storageKey)) {
-        const cached = inMemoryStudentIdentityCache.get(storageKey);
-        if (cached) return cached;
-      }
       const generated = `pid_${safeHw.slice(0, 16)}_${nameHash}_${Date.now().toString(36)}_${Math.random()
         .toString(36)
         .slice(2, 7)}`;
-      try {
-        window.localStorage.setItem(storageKey, generated);
-      } catch {
-        storageBlockedIdentityKeys.add(storageKey);
-      }
+      window.localStorage.setItem(storageKey, generated);
       return rememberStudentIdentity(storageKey, generated);
     } catch {
-      storageBlockedIdentityKeys.add(storageKey);
       const cached = inMemoryStudentIdentityCache.get(storageKey);
       if (cached) return cached;
     }
@@ -958,7 +716,7 @@ export function validateHomeworkSubmissionIdentity(
   hw: Partial<HomeworkAssignment> | null | undefined,
   submission: Partial<HomeworkSubmission> | null | undefined
 ): SubmissionIdentityValidationResult {
-  if (!hw || !hwCleanStr(hw.id)) {
+  if (!hw || !hw.id) {
     return {
       valid: false,
       audienceMode: 'open',
@@ -976,8 +734,8 @@ export function validateHomeworkSubmissionIdentity(
   const mode = resolveAssignmentAudienceMode(hw);
 
   if (mode === 'group') {
-    const targetGroupId = hwCleanStr(hw.groupId);
-    if (!targetGroupId || targetGroupId.toLowerCase() === 'all') {
+    const targetGroupId = (hw.groupId || '').trim();
+    if (!targetGroupId || targetGroupId === 'all') {
       return {
         valid: false,
         audienceMode: 'group',
@@ -994,7 +752,7 @@ export function validateHomeworkSubmissionIdentity(
       };
     }
 
-    const submittedStudentId = hwCleanStr(submission.studentId);
+    const submittedStudentId = (submission.studentId || '').trim();
     if (!submittedStudentId) {
       return {
         valid: false,
@@ -1003,7 +761,7 @@ export function validateHomeworkSubmissionIdentity(
       };
     }
 
-    if (hwCleanStr(submission.groupId) && hwCleanStr(submission.groupId) !== targetGroupId) {
+    if (submission.groupId && submission.groupId.trim() !== targetGroupId) {
       return {
         valid: false,
         audienceMode: 'group',
@@ -1020,9 +778,8 @@ export function validateHomeworkSubmissionIdentity(
       };
     }
 
-    const submittedName = hwCleanStr(submission.studentName);
-    // R23 R28: an NFD/spacing twin of the roster name was rejected.
-    if (!submittedName || hwNameKey(submittedName) !== hwNameKey(matchedStudent.name)) {
+    const submittedName = (submission.studentName || '').trim();
+    if (!submittedName || submittedName.toLowerCase() !== matchedStudent.name.trim().toLowerCase()) {
       return {
         valid: false,
         audienceMode: 'group',
@@ -1041,7 +798,7 @@ export function validateHomeworkSubmissionIdentity(
   }
 
   // Open mode ('open')
-  const cleanName = hwCleanStr(submission.studentName);
+  const cleanName = (submission.studentName || '').trim();
   if (!cleanName) {
     return {
       valid: false,
@@ -1051,8 +808,8 @@ export function validateHomeworkSubmissionIdentity(
   }
 
   const participantId =
-    hwCleanStr(submission.participantId) ||
-    getOrCreateOpenParticipantId(hwCleanStr(hw.id), cleanName);
+    (submission.participantId || '').trim() ||
+    getOrCreateOpenParticipantId(hw.id, cleanName);
 
   return {
     valid: true,
@@ -1073,8 +830,8 @@ export function getOrCreateStudentDeviceToken(
   assignmentId: string,
   studentToken: string
 ): string {
-  const safeHw = sanitizeDocId(hwCleanStr(assignmentId) || 'hw').slice(0, 32);
-  const safeSt = sanitizeDocId(hwCleanStr(studentToken) || 'st').slice(0, 32);
+  const safeHw = sanitizeDocId(assignmentId || 'hw').slice(0, 32);
+  const safeSt = sanitizeDocId(studentToken || 'st').slice(0, 32);
   const storageKey = `${STUDENT_DEVICE_TOKEN_PREFIX}${safeHw}_${safeSt}`;
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -1082,26 +839,12 @@ export function getOrCreateStudentDeviceToken(
       if (existing && existing.trim()) {
         return rememberStudentIdentity(storageKey, existing.trim());
       }
-      // Integrator: cache wins only after a blocked write (see
-      // getOrCreateOpenParticipantId) — cleared storage is a new
-      // device and must mint a distinct token.
-      if (storageBlockedIdentityKeys.has(storageKey)) {
-        const cached = inMemoryStudentIdentityCache.get(storageKey);
-        if (cached) return cached;
-      }
       const generated = `dt${Date.now().toString(36).slice(-4)}${Math.random()
         .toString(36)
         .slice(2, 7)}`;
-      try {
-        window.localStorage.setItem(storageKey, generated);
-      } catch {
-        // Keep the random token in memory; falling through to the
-        // deterministic hash below would collide across devices.
-        storageBlockedIdentityKeys.add(storageKey);
-      }
+      window.localStorage.setItem(storageKey, generated);
       return rememberStudentIdentity(storageKey, generated);
     } catch {
-      storageBlockedIdentityKeys.add(storageKey);
       const cached = inMemoryStudentIdentityCache.get(storageKey);
       if (cached) return cached;
     }
@@ -1117,7 +860,7 @@ export function getOrCreateStudentDeviceToken(
  * an earlier comment claimed they did, which was false.
  */
 export function getOrCreateStudentAttemptSecret(submissionId: string): string {
-  const safeSubId = sanitizeDocId(hwCleanStr(submissionId) || 'sub').slice(0, 80);
+  const safeSubId = sanitizeDocId(submissionId || 'sub').slice(0, 80);
   const storageKey = `${STUDENT_ATTEMPT_SECRET_PREFIX}${safeSubId}`;
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -1168,23 +911,18 @@ export function buildDeterministicSubmissionId(
   attemptNumber: number,
   participantId?: string
 ): string {
-  const safeHw = sanitizeDocId(hwCleanStr(assignmentId)).slice(0, 36);
-  const cleanStudentId = hwCleanStr(studentId);
-  const cleanParticipantId = hwCleanStr(participantId);
+  const safeHw = sanitizeDocId(assignmentId).slice(0, 36);
   const rawKey =
-    cleanStudentId
-      ? `sid_${cleanStudentId}`
-      : cleanParticipantId
-      ? `pid_${cleanParticipantId}`
-      : hwNameKey(studentName) || 'student';
+    studentId && studentId.trim()
+      ? `sid_${studentId.trim()}`
+      : participantId && participantId.trim()
+      ? `pid_${participantId.trim()}`
+      : (studentName || 'student').trim().toLowerCase();
   const safeAscii = rawKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
   const hashPart = simpleStringHash(rawKey);
   const studentToken = safeAscii ? `${safeAscii}_${hashPart}` : `st_${hashPart}`;
   const devToken = getOrCreateStudentDeviceToken(safeHw, studentToken);
-  // R23 R28: attempt 1.5 minted '_a1_5'; an Arabic-digit attempt fell
-  // back to attempt 1 and overwrote it.
-  const attNum = hwNumber(attemptNumber);
-  const att = Number.isFinite(attNum) ? Math.max(1, Math.floor(attNum)) : 1;
+  const att = Math.max(1, Number(attemptNumber) || 1);
   return sanitizeDocId(`sub_${safeHw}_${studentToken}_${devToken}_a${att}`);
 }
 
@@ -1193,44 +931,53 @@ export function buildDeterministicSubmissionId(
  * two open participants with the exact same name are never merged together.
  */
 export function getSubmissionIdentityKey(s: Partial<HomeworkSubmission>): string {
-  const studentId = hwCleanStr(s?.studentId);
-  if (studentId) return `sid::${studentId}`;
-  const participantId = hwCleanStr(s?.participantId);
-  if (participantId) return `pid::${participantId}`;
-  const id = hwCleanStr(s?.id);
-  if (id) {
-    const match = id.match(/^(sub_.+)_a\d+$/);
+  if (s.studentId && s.studentId.trim()) {
+    return `sid::${s.studentId.trim()}`;
+  }
+  if (s.participantId && s.participantId.trim()) {
+    return `pid::${s.participantId.trim()}`;
+  }
+  if (s.id) {
+    const match = s.id.match(/^(sub_.+)_a\d+$/);
     if (match) {
       return `legacy_token::${match[1]}`;
     }
-    return `legacy_id::${id}`;
+    return `legacy_id::${s.id}`;
   }
-  return `legacy_name::${hwNameKey(s?.studentName)}`;
+  return `legacy_name::${(s.studentName || '').trim().toLowerCase()}`;
 }
 
 /**
  * Chooses the more complete/newer submission record when merging duplicates.
  */
 function pickBetterSubmission(a: HomeworkSubmission, b: HomeworkSubmission): HomeworkSubmission {
-  // R23 R28: ' Completed ' read as not-completed and lost to a newer
-  // in-progress twin; cloudSynced:'false' read as synced.
-  const isCompleted = (x: HomeworkSubmission) =>
-    isHomeworkSubmissionCompleted(x);
-  const aCompleted = isCompleted(a);
-  const bCompleted = isCompleted(b);
-  const withSync = (winner: HomeworkSubmission) => ({
-    ...winner,
-    cloudSynced: hwFlag(winner.cloudSynced) // S7-32: only the winner's own sync state
-  });
-  if (aCompleted !== bCompleted) return withSync(aCompleted ? a : b);
+  const aCompleted = a.status === 'completed' || (!a.status && Boolean(a.completedAt));
+  const bCompleted = b.status === 'completed' || (!b.status && Boolean(b.completedAt));
+  if (aCompleted !== bCompleted) {
+    const winner = aCompleted ? a : b;
+    return {
+      ...winner,
+      cloudSynced: Boolean(winner.cloudSynced) // S7-32: only the winner's own sync state
+    };
+  }
 
   const aRespCount = Array.isArray(a.responses) ? a.responses.length : 0;
   const bRespCount = Array.isArray(b.responses) ? b.responses.length : 0;
-  if (aRespCount !== bRespCount) return withSync(aRespCount > bRespCount ? a : b);
+  if (aRespCount !== bRespCount) {
+    const winner = aRespCount > bRespCount ? a : b;
+    return {
+      ...winner,
+      cloudSynced: Boolean(winner.cloudSynced)
+    };
+  }
 
-  const aTime = hwTimeMs(a.updatedAt || a.completedAt || a.startedAt);
-  const bTime = hwTimeMs(b.updatedAt || b.completedAt || b.startedAt);
-  return withSync(bTime >= aTime ? b : a);
+  const aTime = new Date(a.updatedAt || a.completedAt || a.startedAt || 0).getTime();
+  const bTime = new Date(b.updatedAt || b.completedAt || b.startedAt || 0).getTime();
+  const winner = bTime >= aTime ? b : a;
+  return {
+    ...winner,
+    cloudSynced: Boolean(winner.cloudSynced) // S7-32: only the winner's own sync state
+  };
 }
 
 /**
@@ -1239,35 +986,32 @@ function pickBetterSubmission(a: HomeworkSubmission, b: HomeworkSubmission): Hom
  */
 export function deduplicateSubmissions(submissions: HomeworkSubmission[]): HomeworkSubmission[] {
   const byId = new Map<string, HomeworkSubmission>();
-  for (const s of Array.isArray(submissions) ? submissions : []) {
-    if (!s || !hwCleanStr(s.id) || !hwCleanStr(s.assignmentId)) continue;
-    const existing = byId.get(hwCleanStr(s.id));
-    byId.set(hwCleanStr(s.id), existing ? pickBetterSubmission(existing, s) : s);
+  for (const s of submissions) {
+    if (!s || !s.id || !s.assignmentId) continue;
+    const existing = byId.get(s.id);
+    byId.set(s.id, existing ? pickBetterSubmission(existing, s) : s);
   }
 
   const byAttemptKey = new Map<string, HomeworkSubmission>();
   for (const s of byId.values()) {
     const identityKey = getSubmissionIdentityKey(s);
-    const attRaw = hwNumber(s.attemptNumber);
-    const attNum = Number.isFinite(attRaw) ? Math.floor(attRaw) : 0;
+    const attNum = Number(s.attemptNumber) || 0;
     if (
-      (hwCleanStr(s.studentId) || hwCleanStr(s.participantId) ||
-        identityKey.startsWith('legacy_token::')) &&
+      (s.studentId?.trim() || s.participantId?.trim() || identityKey.startsWith('legacy_token::')) &&
       attNum > 0
     ) {
-      // R23 R28: a padded assignmentId split one attempt into two.
-      const attemptKey = `${hwCleanStr(s.assignmentId)}::${identityKey}::${attNum}`;
+      const attemptKey = `${s.assignmentId}::${identityKey}::${attNum}`;
       const existing = byAttemptKey.get(attemptKey);
       byAttemptKey.set(attemptKey, existing ? pickBetterSubmission(existing, s) : s);
     } else {
-      byAttemptKey.set(`id::${hwCleanStr(s.id)}`, s);
+      byAttemptKey.set(`id::${s.id}`, s);
     }
   }
 
   return Array.from(byAttemptKey.values()).sort(
     (a, b) =>
-      hwTimeMs(b.updatedAt || b.completedAt || b.startedAt) -
-      hwTimeMs(a.updatedAt || a.completedAt || a.startedAt)
+      new Date(b.updatedAt || b.completedAt || b.startedAt || 0).getTime() -
+      new Date(a.updatedAt || a.completedAt || a.startedAt || 0).getTime()
   );
 }
 
@@ -1785,7 +1529,7 @@ export function getLocalAssignments(explicitUid?: string | null): HomeworkAssign
 
     return combined
       .filter((hw) => {
-        if (!hw || !hw.id || hwFlag((hw as any).deleted)) return false;
+        if (!hw || !hw.id || (hw as any).deleted) return false;
         if (deletedSet.has(hw.id) || deletedSet.has(sanitizeDocId(hw.id))) return false;
         const recOwner = hw.ownerUid?.trim() || '';
         // Strict cross-account guard: never return a record belonging to another UID
@@ -1835,19 +1579,13 @@ function noteLocalTruncation(kind: string, dropped: number): void {
 export function capLocalRecordsKeepingPending<T extends { cloudSynced?: boolean }>(
   records: T[], cap: number, kind: string
 ): T[] {
-  const list = (Array.isArray(records) ? records : []).filter(Boolean);
-  const capNum = hwNumber(cap);
-  if (!Number.isFinite(capNum) || list.length <= capNum) return list;
-  const safeCap = Math.max(0, Math.floor(capNum));
-  // R23 R28: a pending cloudSynced:'false' record counted as synced
-  // and was dropped by the cap before it ever reached the cloud.
-  const isPending = (r: T) => hwFlagOrNull((r as any).cloudSynced) === false;
-  const pending = list.filter(isPending);
-  const synced = list.filter((r) => !isPending(r));
-  const keptSynced = synced.slice(0, Math.max(0, safeCap - pending.length));
+  if (records.length <= cap) return records;
+  const pending = records.filter((r) => r.cloudSynced === false);
+  const synced = records.filter((r) => r.cloudSynced !== false);
+  const keptSynced = synced.slice(0, Math.max(0, cap - pending.length));
   const kept = new Set<any>([...pending, ...keptSynced]);
-  const result = list.filter((r) => kept.has(r));
-  noteLocalTruncation(kind, list.length - result.length);
+  const result = records.filter((r) => kept.has(r));
+  noteLocalTruncation(kind, records.length - result.length);
   return result;
 }
 
@@ -1884,13 +1622,10 @@ export interface HomeworkLocalSaveDiagnosis {
 }
 
 export function formatHomeworkStorageSize(bytes: number): string {
-  const n = hwNumber(bytes);
-  if (!Number.isFinite(n) || n <= 0) return '0 بايت';
-  const whole = Math.round(n);
-  if (whole < 1024) return `${whole} بايت`;
-  const bytes2 = whole;
-  if (bytes2 < 1024 * 1024) return `${Math.round(bytes2 / 1024)} ك.ب`;
-  return `${(bytes2 / (1024 * 1024)).toFixed(1)} م.ب`;
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 بايت';
+  if (bytes < 1024) return `${bytes} بايت`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -1971,7 +1706,7 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
     const deletedSet = getDeletedAssignmentIds(scopeUid);
     normalized = list
       .filter((hw) => {
-        if (!hw || !hw.id || hwFlag((hw as any).deleted)) return false;
+        if (!hw || !hw.id || (hw as any).deleted) return false;
         if (deletedSet.has(hw.id) || deletedSet.has(sanitizeDocId(hw.id))) return false;
         const recOwner = hw.ownerUid?.trim() || '';
         if (isAuthenticatedScope && recOwner !== scopeUid) {
@@ -2025,7 +1760,7 @@ function writeLocalAssignmentsList(list: HomeworkAssignment[], explicitUid?: str
         return { ok: false, reason, droppedCount, bytesAttempted };
       }
       // S7-38: quota shrink drops synced tail first, pending last.
-      const pendingOnly = attempt.filter((a) => hwFlagOrNull(a.cloudSynced) === false);
+      const pendingOnly = attempt.filter((a) => a.cloudSynced === false);
       attempt = pendingOnly.length > 0 && pendingOnly.length < attempt.length
         ? pendingOnly
         : attempt.slice(0, Math.max(1, Math.floor(attempt.length / 2)));
@@ -2046,18 +1781,27 @@ export function preserveLocalHomeworkRecordsOnSyncSave<T extends { id: string }>
   localRecords: T[],
   incomingRecords: T[]
 ): T[] {
-  // R23 R28: a padded incoming id (' x ') did not match the local
-  // 'x', so both copies survived the sync save as duplicates.
-  const keyOf = (r: T) => sanitizeDocId(hwCleanStr(r?.id));
-  const incomingByKey = new Map<string, T>();
-  for (const record of Array.isArray(incomingRecords) ? incomingRecords : []) {
-    if (!record || !hwCleanStr(record.id)) continue;
-    incomingByKey.set(keyOf(record), record);
+  const incoming = (incomingRecords || []).filter((r) => r && r.id);
+  const incomingIds = new Set<string>();
+  const tombstonedIds = new Set<string>();
+  for (const record of incoming) {
+    incomingIds.add(record.id);
+    incomingIds.add(sanitizeDocId(record.id));
+    if ((record as any).deleted || (record as any).status === 'deleted') {
+      tombstonedIds.add(record.id);
+      tombstonedIds.add(sanitizeDocId(record.id));
+    }
   }
-  const preservedLocal = (Array.isArray(localRecords) ? localRecords : []).filter(
-    (r) => r && hwCleanStr(r.id) && !incomingByKey.has(keyOf(r))
+  const preservedLocal = (localRecords || []).filter(
+    (r) =>
+      r &&
+      r.id &&
+      !incomingIds.has(r.id) &&
+      !incomingIds.has(sanitizeDocId(r.id)) &&
+      !tombstonedIds.has(r.id) &&
+      !tombstonedIds.has(sanitizeDocId(r.id))
   );
-  return [...preservedLocal, ...incomingByKey.values()];
+  return [...preservedLocal, ...incoming];
 }
 
 export interface HomeworkCloudTransportOverride {
@@ -2386,7 +2130,7 @@ export function saveLocalAssignment(
     return failSave('لا يمكن حفظ واجب تابع لحساب آخر.');
   }
 
-  if (hwDeletedOnly(hw)) {
+  if ((hw as any).deleted) {
     if (hw.shortId) markShortIdRevokedLocally(hw.shortId);
     deleteLocalAssignment(hw.id, false);
     return true;
@@ -2413,9 +2157,9 @@ export function saveLocalAssignment(
     resolvedShortId ||
     undefined;
 
-  if (hwClosedLike(hw) && resolvedShortId) {
+  if ((hw.isActive === false || hw.status === 'closed') && resolvedShortId) {
     markShortIdRevokedLocally(resolvedShortId);
-  } else if (hwFlagOrNull(hw.isActive) === true && !hwClosedLike(hw) && resolvedShortId) {
+  } else if (hw.isActive === true && hw.status !== 'closed' && resolvedShortId) {
     clearShortIdRevokedLocally(resolvedShortId);
   }
 
@@ -2429,11 +2173,11 @@ export function saveLocalAssignment(
   });
   const resolvedCloudSynced = syncCloud
     ? false
-    : (hwFlagOrNull(hw.cloudSynced) ?? hwFlagOrNull(existing?.cloudSynced) ?? true);
+    : (hw.cloudSynced ?? existing?.cloudSynced ?? true);
   const resolvedCreatePending =
     (hw as any).cloudCreatePending !== undefined
-      ? hwFlag((hw as any).cloudCreatePending)
-      : resolvedCloudSynced === false && hwFlag((existing as any)?.cloudCreatePending);
+      ? Boolean((hw as any).cloudCreatePending)
+      : resolvedCloudSynced === false && Boolean((existing as any)?.cloudCreatePending);
 
   const initialRecord: HomeworkAssignment = {
     ...normalizedHw,
@@ -2445,7 +2189,7 @@ export function saveLocalAssignment(
   const metadataChanged =
     !existing ||
     existing.cloudSynced !== initialRecord.cloudSynced ||
-    hwFlag((existing as any).cloudCreatePending) !== hwFlag((initialRecord as any).cloudCreatePending);
+    Boolean((existing as any).cloudCreatePending) !== Boolean((initialRecord as any).cloudCreatePending);
 
   // 2026-12-11: the write result used to be discarded and the read-back
   // check below threw a GUESSED "(مساحة التخزين ممتلئة؟)" for every
@@ -2626,9 +2370,7 @@ export async function setHomeworkAssignmentActiveStatus(
   const existing = getLocalAssignments(scopeUid).find(
     (a) => a.id === assignmentId || sanitizeDocId(a.id) === safeId
   );
-  if (!existing || hwDeletedOnly(existing)) {
-    // Team31: a deleted assignment must never be resurrected by a
-    // stale close/reopen toggle flipping status back to 'active'.
+  if (!existing) {
     return { assignment: null, cloudSynced: false };
   }
 
@@ -2673,10 +2415,7 @@ export async function updateHomeworkAssignmentMetadata(
   const existing = getLocalAssignments(scopeUid).find(
     (a) => a.id === assignmentId || sanitizeDocId(a.id) === safeId
   );
-  if (!existing || hwDeletedOnly(existing)) {
-    // R23 R10: same tombstone guard as setHomeworkAssignmentActiveStatus
-    // — editing a deleted assignment must not clear its short-link
-    // revocation or flip it back to active via a deadline extension.
+  if (!existing) {
     return { assignment: null, cloudSynced: false };
   }
 
@@ -2710,8 +2449,8 @@ export async function updateHomeworkAssignmentMetadata(
   // closed) and the new close moment is in the future or gone.
   if (
     updates.deadline !== undefined &&
-    hwClosedLike(existing) &&
-    !hwDeletedOnly(existing) &&
+    (existing.isActive === false || existing.status === 'closed') &&
+    existing.status !== 'deleted' &&
     isHomeworkAutoClosedAfterDueDate(existing)
   ) {
     const nextCloseAtMs = getHomeworkAutoCloseAtMs(updated);
@@ -2864,7 +2603,8 @@ export async function restoreOriginalHomeworkShortLink(
   }
 
   if (
-    hwDeletedOnly(existing) ||
+    (existing as any).deleted === true ||
+    existing.status === 'deleted' ||
     isAssignmentDeletedLocally(existing.id, activeUid)
   ) {
     return {
@@ -2922,8 +2662,8 @@ export async function restoreOriginalHomeworkShortLink(
     shortId: targetShortId,
     originalShortId: storedOriginalShortId || targetShortId,
     ownerUid: activeUid,
-    isActive: !hwClosedLike(existing),
-    status: hwClosedLike(existing) ? 'closed' : 'active',
+    isActive: existing.isActive !== false && existing.status !== 'closed',
+    status: existing.isActive === false || existing.status === 'closed' ? 'closed' : 'active',
     updatedAt: Date.now(),
     cloudSynced: true,
     cloudCreatePending: false
@@ -3135,7 +2875,8 @@ export async function regenerateHomeworkShortLink(
   }
 
   if (
-    hwDeletedOnly(existing) ||
+    (existing as any).deleted === true ||
+    existing.status === 'deleted' ||
     isAssignmentDeletedLocally(existing.id, activeUid)
   ) {
     return {
@@ -3191,8 +2932,8 @@ export async function regenerateHomeworkShortLink(
         shortId: candidateShortId,
         originalShortId: preservedOriginalShortId || candidateShortId,
         ownerUid: activeUid,
-        isActive: !hwClosedLike(existing),
-        status: hwClosedLike(existing) ? 'closed' : 'active',
+        isActive: existing.isActive !== false && existing.status !== 'closed',
+        status: existing.isActive === false || existing.status === 'closed' ? 'closed' : 'active',
         updatedAt: Date.now(),
         cloudSynced: true,
         cloudCreatePending: false
@@ -3328,14 +3069,6 @@ export interface ParsedManualHomeworkLink {
   rawUrl?: string;
 }
 
-// R23 R32: a link pasted with fullwidth Latin/digits (ａｂｃ１２３),
-// ZWSP twins or Arabic-Indic digits read as invalid, and Arabic
-// trailing punctuation (؟ ،) glued to the id broke the route match.
-const normalizeHomeworkLinkText = (v: string): string => v
-  .normalize('NFKC')
-  .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
-  .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
-
 /**
  * Parses a manually pasted homework link or code from WhatsApp/clipboard:
  * - Short link: `https://.../Herr-Abdul-rahman/{SHORT_ID}` or `/?shortId={SHORT_ID}` or raw `{SHORT_ID}`
@@ -3343,14 +3076,14 @@ const normalizeHomeworkLinkText = (v: string): string => v
  * Safely strips surrounding WhatsApp text or trailing punctuation.
  */
 export function parseManualHomeworkLinkInput(rawInput?: string | null): ParsedManualHomeworkLink {
-  const input = normalizeHomeworkLinkText(String(rawInput || '')).trim();
+  const input = String(rawInput || '').trim();
   if (!input) return { kind: 'invalid' };
 
   // Extract URL token if user pasted a full WhatsApp message containing the link
   const urlMatch = input.match(/https?:\/\/[^\s<>"'`]+/i);
   const candidateToken = (urlMatch ? urlMatch[0] : input)
     .replace(/^[("'<\s]+/, '')
-    .replace(/[.,;:!?)'"؟،؛\s]+$/, '')
+    .replace(/[.,;:!?)'"\s]+$/, '')
     .trim();
 
   if (!candidateToken) return { kind: 'invalid' };
@@ -3807,8 +3540,8 @@ export function deleteLocalAssignment(
   const activeUid = getCurrentHomeworkOwnerUid();
   const scopeUid = getActiveHomeworkScopeUid();
   const safeId = sanitizeDocId(assignmentId);
-  const isManual = hwFlag(syncCloud) || hwFlag(options?.isManualDelete);
-  const shouldRevokeShortId = isManual || hwFlag(options?.markShortIdRevoked);
+  const isManual = syncCloud === true || options?.isManualDelete === true;
+  const shouldRevokeShortId = isManual || options?.markShortIdRevoked === true;
 
   const existing = getLocalAssignments(scopeUid).find(
     (a) => a.id === assignmentId || sanitizeDocId(a.id) === safeId
@@ -3967,7 +3700,7 @@ export function applyCloudAssignmentsSnapshot(
     if (authUid && hw.ownerUid && hw.ownerUid !== authUid) {
       return;
     }
-    if (hwDeletedOnly(hw)) {
+    if ((hw as any).deleted) {
       const existedLocally = getLocalAssignments(scopeUid).some(
         (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
       );
@@ -3986,7 +3719,8 @@ export function applyCloudAssignmentsSnapshot(
     const cleanShortId = hw.shortId?.trim();
     const shouldRestoreShortId = Boolean(
       cleanShortId &&
-        !hwClosedLike(hw) &&
+        hw.isActive !== false &&
+        hw.status !== 'closed' &&
         isShortIdRevokedLocally(cleanShortId)
     );
 
@@ -4023,7 +3757,7 @@ export function applyCloudAssignmentsSnapshot(
     const localExisting = getLocalAssignments(scopeUid).find(
       (a) => a.id === hw.id || sanitizeDocId(a.id) === sanitizeDocId(hw.id)
     );
-    if (localExisting && hwFlagOrNull(localExisting.cloudSynced) === false) {
+    if (localExisting && localExisting.cloudSynced === false) {
       const localUpdated = Number((localExisting as any).updatedAt) || Date.parse(String((localExisting as any).updatedAt || '')) || 0;
       const cloudUpdated = Number((hw as any).updatedAt) || Date.parse(String((hw as any).updatedAt || '')) || 0;
       if (!(cloudUpdated > localUpdated)) return;
@@ -4270,7 +4004,7 @@ function areSubmissionsSemanticallyEqualLocal(
   if (Number(a.goldEarned || 0) !== Number(b.goldEarned || 0)) return false;
   if (Number(a.maxStreak || 0) !== Number(b.maxStreak || 0)) return false;
   if (Number((a as any).xpEarned || 0) !== Number((b as any).xpEarned || 0)) return false;
-  if (hwFlag(a.completedStudyPhase) !== hwFlag(b.completedStudyPhase)) return false;
+  if (Boolean(a.completedStudyPhase) !== Boolean(b.completedStudyPhase)) return false;
   if (a.completedAt && b.completedAt && String(a.completedAt) !== String(b.completedAt)) return false;
   if (a.startedAt && b.startedAt && String(a.startedAt) !== String(b.startedAt)) return false;
   if (
@@ -4291,7 +4025,7 @@ function areSubmissionsSemanticallyEqualLocal(
           w: r?.germanWord || '',
           s: String(r?.studentAnswer ?? ''),
           c: String(r?.correctAnswer ?? ''),
-          ok: hwFlag(r?.isCorrect)
+          ok: Boolean(r?.isCorrect)
         }))
       : [];
   return stableLocalJson(normResp(a.responses)) === stableLocalJson(normResp(b.responses));
@@ -4339,10 +4073,10 @@ export function saveLocalSubmission(sub: HomeworkSubmission, syncCloud = true): 
       return false;
     }
     const existingIsCompleted =
-      isHomeworkSubmissionCompleted(existing);
+      existing.status === 'completed' || (!existing.status && Boolean(existing.completedAt));
     if (existingIsCompleted) {
       const incomingIsCompleted =
-        isHomeworkSubmissionCompleted(sub);
+        sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
       if (!incomingIsCompleted || !areSubmissionsSemanticallyEqualLocal(existing, sub)) {
         return false;
       }
@@ -4387,11 +4121,11 @@ export function saveLocalSubmission(sub: HomeworkSubmission, syncCloud = true): 
   const mergedRecord: HomeworkSubmission = existing
     ? pickBetterSubmission(existing, {
         ...validatedSub,
-        cloudSynced: syncCloud ? false : (hwFlagOrNull(validatedSub.cloudSynced) ?? hwFlagOrNull(existing.cloudSynced) ?? true)
+        cloudSynced: syncCloud ? false : (validatedSub.cloudSynced ?? existing.cloudSynced ?? true)
       })
     : {
         ...validatedSub,
-        cloudSynced: syncCloud ? false : (hwFlagOrNull(validatedSub.cloudSynced) ?? true)
+        cloudSynced: syncCloud ? false : (validatedSub.cloudSynced ?? true)
       };
 
   if (syncCloud) {
@@ -4484,10 +4218,10 @@ export async function saveSubmissionWithConfirmation(
       throw new Error('غير مصرح بتعديل هذه المحاولة من جلسة مختلفة.');
     }
     const existingIsCompleted =
-      isHomeworkSubmissionCompleted(existing);
+      existing.status === 'completed' || (!existing.status && Boolean(existing.completedAt));
     if (existingIsCompleted) {
       const incomingIsCompleted =
-        isHomeworkSubmissionCompleted(sub);
+        sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
       if (!incomingIsCompleted || !areSubmissionsSemanticallyEqualLocal(existing, sub)) {
         const conflictErr: any = new Error('تم إنهاء هذه المحاولة مسبقاً ولا يمكن تعديلها أو الكتابة فوقها.');
         conflictErr.status = 409;
@@ -4717,7 +4451,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
         // newly-created ones.
         const pendingAssignments = getLocalAssignments(scopeAtStart).filter(
           (assignment) =>
-            hwFlagOrNull(assignment.cloudSynced) === false &&
+            assignment.cloudSynced === false &&
             assignment.ownerUid === authUidAtStart
         );
         for (const assignment of pendingAssignments) {
@@ -4755,7 +4489,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
           if (sub.ownerUid && sub.ownerUid !== authUidAtStart) {
             continue;
           }
-          if (hwFlagOrNull(sub.cloudSynced) === false) {
+          if (sub.cloudSynced === false) {
             const retryKey = `sub::${sub.id}`;
             if (shouldSkipDueToBackoff(retryKey)) continue;
 
@@ -4792,7 +4526,7 @@ export async function flushPendingHomeworkCloudWrites(): Promise<{
         }
       } else {
         const studentPendingSubs = getLocalSubmissions(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-          (s) => hwFlagOrNull(s.cloudSynced) === false
+          (s) => s.cloudSynced === false
         );
         for (const sub of studentPendingSubs) {
           if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
@@ -4863,10 +4597,10 @@ export function getPendingHomeworkSyncCount(explicitUid?: string | null): number
   const pendingDeletes = getPendingHomeworkDeletes(scopeUid).length;
   if (scopeUid === UNAUTHENTICATED_HOMEWORK_SCOPE) {
     const pendingHw = getLocalAssignments(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-      (a) => hwFlagOrNull(a.cloudSynced) === false
+      (a) => a.cloudSynced === false
     ).length;
     const pendingStudentSubs = getLocalSubmissions(UNAUTHENTICATED_HOMEWORK_SCOPE).filter(
-      (s) => hwFlagOrNull(s.cloudSynced) === false
+      (s) => s.cloudSynced === false
     ).length;
     return pendingDeletes + pendingHw + pendingStudentSubs;
   }
@@ -4874,17 +4608,17 @@ export function getPendingHomeworkSyncCount(explicitUid?: string | null): number
   const activeIds = new Set(
     activeAssignments.flatMap((a) => [a.id, sanitizeDocId(a.id)])
   );
-  const pendingHw = activeAssignments.filter((a) => hwFlagOrNull(a.cloudSynced) === false).length; // S7-30 edits count too
+  const pendingHw = activeAssignments.filter((a) => a.cloudSynced === false).length; // S7-30 edits count too
   const pendingSubs = getLocalSubmissions(scopeUid).filter(
     (s) =>
-      hwFlagOrNull(s.cloudSynced) === false &&
+      s.cloudSynced === false &&
       (activeIds.has(s.assignmentId) || activeIds.has(sanitizeDocId(s.assignmentId)))
   ).length;
   return pendingDeletes + pendingHw + pendingSubs;
 }
 
 export function getHomeworkSummaryStats(
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[]
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[]
 ): {
   assignmentsCount: number;
   submissionsCount: number;
@@ -4937,10 +4671,10 @@ export function getHomeworkSummaryStats(
       };
 
       const completedSubs = validGroupSubs.filter(
-        (s) => isHomeworkSubmissionCompleted(s)
+        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
       );
       const inProgressSubs = validGroupSubs.filter(
-        (s) => isHomeworkSubmissionInProgress(s)
+        (s) => s.status === 'in_progress' && !s.completedAt
       );
 
       const uniqueCompletedStudents = new Set(completedSubs.map(resolveSubStudentId));
@@ -4952,10 +4686,10 @@ export function getHomeworkSummaryStats(
       totalInProgress += uniqueInProgressStudents.size;
     } else {
       const completedSubs = allHwSubs.filter(
-        (s) => isHomeworkSubmissionCompleted(s)
+        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
       );
       const inProgressSubs = allHwSubs.filter(
-        (s) => isHomeworkSubmissionInProgress(s)
+        (s) => s.status === 'in_progress' && !s.completedAt
       );
 
       const uniqueCompletedParticipants = new Set(
@@ -5017,34 +4751,6 @@ const VALID_HOMEWORK_QUESTION_TYPES = new Set<HomeworkQuestionType>([
  * scaling `verb_conjugation` by 6 slots per verb, `verb_sentence` by 1 per verb,
  * and `grammar_exercise` by selected grammar exercise count.
  */
-// R23 R28: variant stage tokens and string/Arabic-digit counts were
-// ignored by every count helper below (stage fell back to its ceiling
-// or double-counted).
-const hwCanonicalQType = (v: unknown): HomeworkQuestionType =>
-  hwCleanStr(v).toLowerCase().replace(/[\s-]+/g, '_') as HomeworkQuestionType;
-const hwCountOrNull = (v: unknown): number | null => {
-  const n = hwNumber(v);
-  return Number.isFinite(n) && n >= 1 ? Math.round(n) : null;
-};
-const hwNonNegInt = (v: unknown, fallback = 0): number => {
-  const n = hwNumber(v);
-  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
-};
-const hwCanonicalCounts = (
-  counts?: Partial<Record<HomeworkQuestionType, number>> | null,
-): Partial<Record<HomeworkQuestionType, number>> => {
-  const out: Partial<Record<HomeworkQuestionType, number>> = {};
-  if (!counts || typeof counts !== 'object') return out;
-  for (const [k, v] of Object.entries(counts)) {
-    const qt = hwCanonicalQType(k);
-    const n = hwCountOrNull(v);
-    if (VALID_HOMEWORK_QUESTION_TYPES.has(qt) && n !== null && out[qt] === undefined) {
-      out[qt] = n;
-    }
-  }
-  return out;
-};
-
 export function resolveStageQuestionCount(
   qType: HomeworkQuestionType,
   maxWordsCount: number,
@@ -5052,24 +4758,30 @@ export function resolveStageQuestionCount(
   maxVerbCount?: number,
   maxGrammarCount?: number
 ): number {
-  const canonical = hwCanonicalQType(qType);
-  const safeWords = hwNonNegInt(maxWordsCount);
-  const safeVerbs = Number.isFinite(hwNumber(maxVerbCount))
-    ? hwNonNegInt(maxVerbCount) : safeWords;
-  const safeGrammar = hwNonNegInt(maxGrammarCount);
+  const safeWords = Math.max(0, Math.floor(Number(maxWordsCount) || 0));
+  const safeVerbs =
+    typeof maxVerbCount === 'number' && Number.isFinite(maxVerbCount)
+      ? Math.max(0, Math.floor(maxVerbCount))
+      : safeWords;
+  const safeGrammar =
+    typeof maxGrammarCount === 'number' && Number.isFinite(maxGrammarCount)
+      ? Math.max(0, Math.floor(maxGrammarCount))
+      : 0;
   const effectiveWordsOrVerbs = safeWords > 0 ? safeWords : safeVerbs;
   const stageMax =
-    canonical === 'verb_conjugation'
+    qType === 'verb_conjugation'
       ? safeVerbs * 6
-      : canonical === 'verb_sentence'
+      : qType === 'verb_sentence'
       ? safeVerbs
-      : canonical === 'grammar_exercise'
+      : qType === 'grammar_exercise'
       ? safeGrammar
       : effectiveWordsOrVerbs;
 
   if (stageMax <= 0) return 0;
-  const raw = hwCanonicalCounts(questionTypeCounts)[canonical];
-  if (raw !== undefined) return Math.min(stageMax, raw);
+  const raw = questionTypeCounts?.[qType];
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+    return Math.min(stageMax, Math.max(1, Math.round(raw)));
+  }
   return stageMax;
 }
 
@@ -5086,25 +4798,27 @@ export function calculateTotalHomeworkQuestions(
   verbCount?: number,
   grammarCount?: number
 ): number {
-  const safeWords = hwNonNegInt(wordsCount);
-  const safeVerbs = Number.isFinite(hwNumber(verbCount))
-    ? hwNonNegInt(verbCount) : safeWords;
-  const safeGrammar = hwNonNegInt(grammarCount);
+  const safeWords = Math.max(0, Math.floor(Number(wordsCount) || 0));
+  const safeVerbs =
+    typeof verbCount === 'number' && Number.isFinite(verbCount)
+      ? Math.max(0, Math.floor(verbCount))
+      : safeWords;
+  const safeGrammar =
+    typeof grammarCount === 'number' && Number.isFinite(grammarCount)
+      ? Math.max(0, Math.floor(grammarCount))
+      : 0;
   if (safeWords <= 0 && safeVerbs <= 0 && safeGrammar <= 0) return 0;
-  const canonicalTypes = Array.isArray(questionTypes)
-    ? Array.from(new Set(questionTypes.map(hwCanonicalQType).filter(Boolean)))
-    : [];
-  const activeTypes = canonicalTypes.length > 0
-    ? canonicalTypes // S7-40 duplicate types (incl. variant spellings)
-    : DEFAULT_HOMEWORK_QUESTION_TYPES;
-  const canonicalCounts = hwCanonicalCounts(questionTypeCounts);
+  const activeTypes =
+    Array.isArray(questionTypes) && questionTypes.length > 0
+      ? Array.from(new Set(questionTypes)) // S7-40 duplicate types
+      : DEFAULT_HOMEWORK_QUESTION_TYPES;
 
   // Clamp any custom counts by stage ceiling before passing to shared engine
   const effectiveWordCap = safeWords > 0 ? safeWords : safeVerbs;
   const clampedCounts: Partial<Record<HomeworkQuestionType, number>> = {};
   for (const qt of activeTypes) {
-    const raw = canonicalCounts[qt];
-    if (raw !== undefined) {
+    const raw = questionTypeCounts?.[qt];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
       const cap =
         qt === 'verb_conjugation'
           ? Math.max(1, safeVerbs * 6)
@@ -5113,7 +4827,7 @@ export function calculateTotalHomeworkQuestions(
           : qt === 'grammar_exercise'
           ? Math.max(1, safeGrammar)
           : Math.max(1, effectiveWordCap);
-      clampedCounts[qt] = Math.min(cap, raw);
+      clampedCounts[qt] = Math.min(cap, Math.round(raw));
     }
   }
 
@@ -5135,21 +4849,21 @@ export function encodeQuestionTypeCountsParam(
   maxWordsCount?: number
 ): string {
   if (!questionTypeCounts || typeof questionTypeCounts !== 'object') return '';
-  const canonicalCounts = hwCanonicalCounts(questionTypeCounts);
-  const activeTypes = Array.from(new Set(
-    (Array.isArray(questionTypes) && questionTypes.length > 0
+  const activeTypes =
+    Array.isArray(questionTypes) && questionTypes.length > 0
       ? questionTypes
-      : Object.keys(questionTypeCounts)).map(hwCanonicalQType)));
-  const maxNum = hwNumber(maxWordsCount);
-  const safeMax = Number.isFinite(maxNum) && maxNum > 0
-    ? Math.floor(maxNum) : undefined;
+      : (Object.keys(questionTypeCounts) as HomeworkQuestionType[]);
+  const safeMax =
+    typeof maxWordsCount === 'number' && Number.isFinite(maxWordsCount) && maxWordsCount > 0
+      ? Math.floor(maxWordsCount)
+      : undefined;
 
   const pairs: string[] = [];
   for (const qt of activeTypes) {
     if (!VALID_HOMEWORK_QUESTION_TYPES.has(qt)) continue;
-    const raw = canonicalCounts[qt];
-    if (raw !== undefined) {
-      const clamped = safeMax ? Math.min(safeMax, raw) : raw;
+    const raw = questionTypeCounts[qt];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+      const clamped = safeMax ? Math.min(safeMax, Math.max(1, Math.round(raw))) : Math.max(1, Math.round(raw));
       pairs.push(`${qt}:${clamped}`);
     }
   }
@@ -5170,8 +4884,8 @@ export function parseQuestionTypeCountsParam(
     .filter(Boolean);
   for (const entry of entries) {
     const [rawType, rawCount] = entry.split(':');
-    const qt = hwCanonicalQType(rawType); // R23 R20 casing/padding, R28 hyphens
-    const parsedCount = hwNumber(rawCount);
+    const qt = (rawType || '').trim() as HomeworkQuestionType;
+    const parsedCount = Number((rawCount || '').trim());
     if (VALID_HOMEWORK_QUESTION_TYPES.has(qt) && Number.isFinite(parsedCount) && parsedCount >= 1) {
       result[qt] = Math.max(1, Math.round(parsedCount));
     }
@@ -5227,11 +4941,8 @@ export function extractShortIdFromPathname(pathname?: string): string {
     }
   }
 
-  for (const rawCandidate of candidates) {
-    const rawPath = normalizeHomeworkLinkText(rawCandidate);
-    // R23 R28: '/Herr-Abdul-rahman/AbC123/extra' still resolved as
-    // the short link; only an optional trailing slash/query may follow.
-    const match = rawPath.match(/(?:^|\/)Herr-Abdul-rahman\/([^/?#]+)\/?(?:[?#].*)?$/i);
+  for (const rawPath of candidates) {
+    const match = rawPath.match(/(?:^|\/)Herr-Abdul-rahman\/([^/?#]+)\/?/i);
     if (match && match[1]) {
       try {
         return decodeURIComponent(match[1]).trim();
@@ -5243,7 +4954,7 @@ export function extractShortIdFromPathname(pathname?: string): string {
 
   if (pathname === undefined && typeof window !== 'undefined' && window.location.search) {
     try {
-      const qShort = normalizeHomeworkLinkText(new URLSearchParams(window.location.search).get('shortId') || '').trim();
+      const qShort = new URLSearchParams(window.location.search).get('shortId')?.trim() || '';
       if (qShort) return qShort;
     } catch {
       // Ignore URLSearchParams errors
@@ -5303,10 +5014,11 @@ export function buildShortHomeworkShareUrl(
   hwOrShortId: HomeworkAssignment | { shortId?: string } | string,
   overrideDomain?: string
 ): string {
-  const baseDomain = (hwCleanStr(overrideDomain) || getVercelPublicDomain()).replace(/\/+$/, '');
-  const rawShortId = typeof hwOrShortId === 'string' || typeof hwOrShortId === 'number'
-    ? hwCleanStr(hwOrShortId)
-    : hwCleanStr((hwOrShortId as any)?.shortId);
+  const baseDomain = (overrideDomain || getVercelPublicDomain()).replace(/\/+$/, '');
+  const rawShortId =
+    typeof hwOrShortId === 'string'
+      ? hwOrShortId.trim()
+      : (hwOrShortId?.shortId || '').trim();
   if (!isValidHomeworkShortId(rawShortId)) {
     throw new Error('Cannot build short homework URL without a valid shortId.');
   }
@@ -5363,7 +5075,7 @@ export function buildLegacyHomeworkShareUrl(hw: HomeworkAssignment, overrideDoma
   if (hw.blooketMode) params.set('bm', hw.blooketMode);
   if (hw.contentSource) params.set('cs', hw.contentSource);
   if (hw.verbSubjectPoolMode) params.set('vsp', hw.verbSubjectPoolMode);
-  if (hwFlagOrNull(hw.includeGrammarStudy) === false) params.set('igs', '0');
+  if (hw.includeGrammarStudy === false) params.set('igs', '0');
   if (hw.title) params.set('t', hw.title);
   if (hw.selectedItemIds && hw.selectedItemIds.length > 0) {
     params.set('ids', hw.selectedItemIds.join(','));
@@ -5409,15 +5121,11 @@ export function buildLegacyHomeworkShareUrl(hw: HomeworkAssignment, overrideDoma
  * student names/ids, group roster, or vocabulary ever goes into the URL.
  */
 export function buildMinimalHomeworkShareUrl(hw: HomeworkAssignment, overrideDomain?: string): string {
-  const baseDomain = (hwCleanStr(overrideDomain) || getVercelPublicDomain()).replace(/\/+$/, '');
+  const baseDomain = (overrideDomain || getVercelPublicDomain()).replace(/\/+$/, '');
   const params = new URLSearchParams();
-  // R23 R28: a numeric token crashed .trim(); a padded/slashed id
-  // broke the path segment.
-  const token = hwCleanStr((hw as any)?.shareToken);
-  if (token) params.set('token', token);
+  if (hw.shareToken?.trim()) params.set('token', hw.shareToken.trim());
   const query = params.toString();
-  const id = encodeURIComponent(hwCleanStr((hw as any)?.id));
-  return `${baseDomain}/homework/${id}${query ? `?${query}` : ''}`;
+  return `${baseDomain}/homework/${hw.id}${query ? `?${query}` : ''}`;
 }
 
 /**
@@ -5490,7 +5198,12 @@ export async function resolveHomeworkShortLink(
           };
         }
         if (
-          hwGone(overrideDoc)
+          overrideDoc.deleted === true ||
+          overrideDoc.isActive === false ||
+          overrideDoc.revoked === true ||
+          overrideDoc.status === 'revoked' ||
+          overrideDoc.status === 'deleted' ||
+          overrideDoc.status === 'closed'
         ) {
           markShortIdRevokedLocally(cleanShortId);
           return {
@@ -5602,7 +5315,7 @@ export async function resolveHomeworkShortLink(
   );
   if (localMatch) {
     if (
-      hwFlag((localMatch as any).deleted) ||
+      (localMatch as any).deleted === true ||
       isAssignmentDeletedLocally(localMatch.id, localMatch.ownerUid) ||
       !isHomeworkAssignmentOpenForStudents(localMatch)
     ) {
@@ -5676,7 +5389,12 @@ export async function resolveHomeworkShortLink(
           };
         }
         if (
-          hwGone(cloudShortDoc)
+          cloudShortDoc.deleted === true ||
+          cloudShortDoc.isActive === false ||
+          cloudShortDoc.revoked === true ||
+          cloudShortDoc.status === 'revoked' ||
+          cloudShortDoc.status === 'deleted' ||
+          cloudShortDoc.status === 'closed'
         ) {
           markShortIdRevokedLocally(cleanShortId);
           return {
@@ -5899,7 +5617,7 @@ const lastCompletedHomeworkSyncMsByKey = new Map<string, number>();
 
 function buildEnrichedTeacherAssignmentsList(
   scopeUid: string,
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[]
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[]
 ): any[] {
   const mergedAssignments = getLocalAssignments(scopeUid);
   const activeAssignmentIds = new Set(
@@ -5945,9 +5663,9 @@ function buildEnrichedTeacherAssignmentsList(
       };
 
       const completedSubs = validGroupSubs.filter(
-        (s) => isHomeworkSubmissionCompleted(s)
+        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
       );
-      const inProgressSubs = validGroupSubs.filter((s) => isHomeworkSubmissionInProgress(s));
+      const inProgressSubs = validGroupSubs.filter((s) => s.status === 'in_progress');
 
       const uniqueCompletedStudents = new Set(completedSubs.map(resolveSubStudentId));
       const uniqueInProgressStudents = new Set(
@@ -5968,23 +5686,23 @@ function buildEnrichedTeacherAssignmentsList(
       return {
         ...hw,
         audienceMode: 'group' as HomeworkAudienceMode,
-        status: hw.status || (!hwClosedLike(hw) ? 'active' : 'closed'),
+        status: hw.status || (hw.isActive !== false ? 'active' : 'closed'),
         submissionCount: validGroupSubs.length,
         completedStudentsCount: uniqueCompletedStudents.size,
         inProgressStudentsCount: uniqueInProgressStudents.size,
         assignedStudentsCount: groupRoster.length,
         avgAccuracy: avgScore,
         avgScore,
-        cloudSynced: hwFlagOrNull(hw.cloudSynced) !== false,
+        cloudSynced: hw.cloudSynced !== false,
         recentSubmissions: validGroupSubs
       };
     }
 
     // Open mode ('open')
     const completedSubs = allHwSubs.filter(
-      (s) => isHomeworkSubmissionCompleted(s)
+      (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
     );
-    const inProgressSubs = allHwSubs.filter((s) => isHomeworkSubmissionInProgress(s));
+    const inProgressSubs = allHwSubs.filter((s) => s.status === 'in_progress');
 
     const uniqueParticipants = new Set(allHwSubs.map((s) => getSubmissionIdentityKey(s)));
     const uniqueCompletedParticipants = new Set(completedSubs.map((s) => getSubmissionIdentityKey(s)));
@@ -6008,14 +5726,14 @@ function buildEnrichedTeacherAssignmentsList(
     return {
       ...hw,
       audienceMode: 'open' as HomeworkAudienceMode,
-      status: hw.status || (!hwClosedLike(hw) ? 'active' : 'closed'),
+      status: hw.status || (hw.isActive !== false ? 'active' : 'closed'),
       submissionCount: allHwSubs.length,
       completedStudentsCount: uniqueCompletedParticipants.size,
       inProgressStudentsCount: uniqueInProgressParticipants.size,
       assignedStudentsCount: uniqueParticipants.size,
       avgAccuracy: avgScore,
       avgScore,
-      cloudSynced: hwFlagOrNull(hw.cloudSynced) !== false,
+      cloudSynced: hw.cloudSynced !== false,
       recentSubmissions: allHwSubs
     };
   });
@@ -6106,7 +5824,7 @@ async function runTeacherAssignmentsCloudSyncCore(
       const isMissingFromCloud =
         !cloudAssignmentIds.has(localHw.id) && !cloudAssignmentIds.has(sanitizeDocId(localHw.id));
       if (isMissingFromCloud) {
-        if (hwFlag(localHw.cloudSynced) && !hwFlag((localHw as any).cloudCreatePending)) {
+        if (localHw.cloudSynced === true && !(localHw as any).cloudCreatePending) {
           if (!isListAuthoritative) {
             continue;
           }
@@ -6117,12 +5835,12 @@ async function runTeacherAssignmentsCloudSyncCore(
             if (testCloudTransport?.fetchAssignment) {
               try {
                 const singleDoc = await testCloudTransport.fetchAssignment(localHw.id);
-                if (singleDoc && !hwFlag((singleDoc as any).deleted)) {
+                if (singleDoc && !(singleDoc as any).deleted) {
                   applyCloudAssignmentsSnapshot([singleDoc], scopeAtStart, authUidAtStart);
                   continue;
                 }
                 verifiedMissing = true;
-                verifiedRevoked = hwFlag((singleDoc as any)?.deleted);
+                verifiedRevoked = Boolean((singleDoc as any)?.deleted);
               } catch {
                 continue;
               }
@@ -6139,7 +5857,7 @@ async function runTeacherAssignmentsCloudSyncCore(
             if (presence === 'exists_active' || presence === 'uncertain') {
               if (presence === 'exists_active') {
                 clearAssignmentDeletedLocally(localHw.id, scopeAtStart);
-                if (localHw.shortId && !hwClosedLike(localHw)) {
+                if (localHw.shortId && localHw.isActive !== false && localHw.status !== 'closed') {
                   clearShortIdRevokedLocally(localHw.shortId);
                 }
               }
@@ -6157,7 +5875,7 @@ async function runTeacherAssignmentsCloudSyncCore(
             assignmentsChangedDuringSync = true;
             continue;
           }
-        } else if (hwFlag((localHw as any).cloudCreatePending) || hwFlagOrNull(localHw.cloudSynced) === false) {
+        } else if ((localHw as any).cloudCreatePending === true || localHw.cloudSynced === false) {
           const { cloudCreatePending: _pending, ...cleanForCloud } = localHw as any;
           const ok = await activeSaveAssignmentToCloud(cleanForCloud as HomeworkAssignment).catch(() => false);
           if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
@@ -6168,7 +5886,7 @@ async function runTeacherAssignmentsCloudSyncCore(
             saveLocalAssignment({ ...localHw, ownerUid: authUidAtStart, cloudSynced: true, cloudCreatePending: false } as HomeworkAssignment, false);
           }
         }
-      } else if (hwFlagOrNull(localHw.cloudSynced) === false || hwFlag((localHw as any).cloudCreatePending)) {
+      } else if (localHw.cloudSynced === false || (localHw as any).cloudCreatePending === true) {
         // S7-30: present in cloud but locally edited offline — push the
         // edit; never just mark it synced (the edit would be lost).
         const { cloudCreatePending: _pendingEdit, ...cleanEditForCloud } = localHw as any;
@@ -6228,7 +5946,7 @@ async function runTeacherAssignmentsCloudSyncCore(
         if (localSub.ownerUid && localSub.ownerUid !== authUidAtStart) {
           continue;
         }
-        if (!cloudSubmissionIds.has(localSub.id) || hwFlagOrNull(localSub.cloudSynced) === false) {
+        if (!cloudSubmissionIds.has(localSub.id) || localSub.cloudSynced === false) {
           const ok = await activeSaveSubmissionToCloud({ ...localSub, ownerUid: authUidAtStart }).catch(() => false);
           if (getActiveHomeworkScopeUid() !== scopeAtStart || getCurrentHomeworkOwnerUid() !== authUidAtStart) {
             return false;
@@ -6254,7 +5972,7 @@ async function runTeacherAssignmentsCloudSyncCore(
 }
 
 export async function syncAndFetchTeacherAssignments(
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[],
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[],
   options?: { force?: boolean; assignmentsOnly?: boolean; localOnly?: boolean }
 ): Promise<any[]> {
   const scopeAtStart = getActiveHomeworkScopeUid();
@@ -6325,7 +6043,7 @@ export async function syncAndFetchTeacherAssignments(
 
 export function getLocalAssignmentDetails(
   id: string,
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[],
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[],
   fallbackHw?: HomeworkAssignment | null
 ): any | null {
   const activeUid = getCurrentHomeworkOwnerUid();
@@ -6346,7 +6064,7 @@ export function getLocalAssignmentDetails(
 
 export async function fetchAssignmentDetailsWithSync(
   id: string,
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[],
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[],
   fallbackHw?: HomeworkAssignment | null,
   options?: { limit?: number; cursor?: string; refreshAssignment?: boolean }
 ): Promise<any | null> {
@@ -6483,7 +6201,7 @@ export async function fetchAssignmentDetailsWithSync(
 
 function computeAssignmentDetailsObject(
   rawHw: HomeworkAssignment,
-  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string; archived?: boolean }[]
+  rosterStudents?: { id: string; name: string; code?: string; groupId?: string; deleted?: boolean; status?: string }[]
 ): any {
   const id = rawHw.id;
   const safeId = sanitizeDocId(id);
@@ -6542,9 +6260,9 @@ function computeAssignmentDetailsObject(
         );
 
       const completedAttempts = studentSubs.filter(
-        (s) => isHomeworkSubmissionCompleted(s)
+        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
       );
-      const inProgressAttempts = studentSubs.filter((s) => isHomeworkSubmissionInProgress(s));
+      const inProgressAttempts = studentSubs.filter((s) => s.status === 'in_progress');
 
       let status: 'not_started' | 'in_progress' | 'completed' = 'not_started';
       if (inProgressAttempts.length > 0 && completedAttempts.length === 0) {
@@ -6577,7 +6295,7 @@ function computeAssignmentDetailsObject(
       const lastActivity = latestAttempt
         ? latestAttempt.updatedAt || latestAttempt.completedAt || latestAttempt.startedAt
         : null;
-      const allSynced = studentSubs.every((s) => hwFlagOrNull(s.cloudSynced) !== false);
+      const allSynced = studentSubs.every((s) => s.cloudSynced !== false);
 
       studentStatusSummary.push({
         studentId: st.id,
@@ -6637,9 +6355,9 @@ function computeAssignmentDetailsObject(
       );
 
       const completedAttempts = sortedSubs.filter(
-        (s) => isHomeworkSubmissionCompleted(s)
+        (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
       );
-      const inProgressAttempts = sortedSubs.filter((s) => isHomeworkSubmissionInProgress(s));
+      const inProgressAttempts = sortedSubs.filter((s) => s.status === 'in_progress');
 
       const status: 'not_started' | 'in_progress' | 'completed' =
         completedAttempts.length > 0 ? 'completed' : 'in_progress';
@@ -6672,7 +6390,7 @@ function computeAssignmentDetailsObject(
       const lastActivity = latestAttempt
         ? latestAttempt.updatedAt || latestAttempt.completedAt || latestAttempt.startedAt
         : null;
-      const allSynced = sortedSubs.every((s) => hwFlagOrNull(s.cloudSynced) !== false);
+      const allSynced = sortedSubs.every((s) => s.cloudSynced !== false);
 
       studentStatusSummary.push({
         studentId: participantIdentifier,
@@ -6776,14 +6494,14 @@ function computeAssignmentDetailsObject(
     .sort((a, b) => a.accuracyPercent - b.accuracyPercent);
 
   const totalAssigned = studentStatusSummary.length;
-  const completedCount = studentStatusSummary.filter((s) => isHomeworkSubmissionCompleted(s)).length;
-  const inProgressCount = studentStatusSummary.filter((s) => isHomeworkSubmissionInProgress(s)).length;
+  const completedCount = studentStatusSummary.filter((s) => s.status === 'completed').length;
+  const inProgressCount = studentStatusSummary.filter((s) => s.status === 'in_progress').length;
   const notStartedCount = studentStatusSummary.filter((s) => s.status === 'not_started').length;
   const completionPercentage =
     totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 0;
 
   const completedSubsList = validSubsForStats.filter(
-    (s) => isHomeworkSubmissionCompleted(s)
+    (s) => s.status === 'completed' || (!s.status && Boolean(s.completedAt))
   );
   const scoringPool = completedSubsList.length > 0 ? completedSubsList : validSubsForStats;
   const averageScorePercentage =

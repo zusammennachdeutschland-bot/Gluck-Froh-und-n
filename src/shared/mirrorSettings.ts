@@ -110,24 +110,7 @@ export async function loadMirrorProvider(
       const cached = getCachedMirrorProviderLocally();
       return { provider: cached ?? DEFAULT_MIRROR_PROVIDER };
     }
-    const parsed = parseMirrorSettings(data);
-    // Review23 round12: a present-but-malformed doc (unknown/missing
-    // provider) silently reset the teacher to the default, ignoring
-    // the P2P-synced cached choice the missing-doc path honours.
-    // Only a VALID provider in the doc is authoritative; the
-    // runner-owned player id still rides along either way.
-    const rawProvider = (data as Record<string, unknown>)?.provider;
-    // Round19: the core normalizes case/whitespace variants (' Both '
-    // -> 'both', round16) but this raw exact check treated them as
-    // malformed, so the stale local cache overrode the authoritative
-    // doc. Normalize the same way before judging validity.
-    const normalizedRaw = typeof rawProvider === 'string'
-      ? rawProvider.trim().toLowerCase() : '';
-    if (!isMirrorProvider(normalizedRaw)) {
-      const cached = getCachedMirrorProviderLocally();
-      if (cached) return { ...parsed, provider: cached };
-    }
-    return parsed;
+    return parseMirrorSettings(data);
   } catch {
     const cached = getCachedMirrorProviderLocally();
     return { provider: cached ?? DEFAULT_MIRROR_PROVIDER };
@@ -160,20 +143,16 @@ export async function saveMirrorProvider(
       writeDoc = (payload: MirrorProviderSavePayload) => setDoc(ref, payload, { merge: true });
     }
   }
-  const payload = buildMirrorProviderSavePayload(provider, ownerUid ?? null, updatedAt);
-  await writeDoc(payload);
+  await writeDoc(buildMirrorProviderSavePayload(provider, ownerUid ?? null, updatedAt));
   // S4: keep a local copy and tell AppContext, so the choice travels in
   // the P2P settings record to the paired device (which caches it the
   // same way on receipt). Only runs after the Firestore write succeeds
   // — a failed save must not advertise a choice that never landed.
-  // Round19: cache/event carry the provider actually WRITTEN (the
-  // payload normalizes ' Both ' -> 'both' and junk -> default); the
-  // raw value skipped the cache and advertised a choice never landed.
-  cacheMirrorProviderLocally(payload.provider);
+  cacheMirrorProviderLocally(provider);
   try {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(
-        new CustomEvent(MIRROR_PROVIDER_CHANGED_EVENT, { detail: { provider: payload.provider } })
+        new CustomEvent(MIRROR_PROVIDER_CHANGED_EVENT, { detail: { provider } })
       );
     }
   } catch {

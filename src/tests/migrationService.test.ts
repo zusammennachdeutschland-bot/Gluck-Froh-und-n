@@ -148,7 +148,7 @@ async function runTests() {
   const migrationSrc = readFileSync(join(here, '../services/migrationService.ts'), 'utf8');
   const appSrc = readFileSync(join(here, '../App.tsx'), 'utf8');
   assert.ok(migrationSrc.includes('Promise.all(dynamicSentKeys.map'), 'sent markers migrate in parallel');
-  assert.ok(appSrc.includes("void import('./services/migrationService')") && appSrc.includes('.then((m) => m.migrateFromLocalStorageToIndexedDB())'), 'boot does not await migration');
+  assert.ok(appSrc.includes('void migrateFromLocalStorageToIndexedDB()'), 'boot does not await migration');
   assert.ok(!appSrc.includes('await migrateFromLocalStorageToIndexedDB()'), 'skeleton not held by migration');
   console.log('✓ boot skeleton not held by storage migration');
 

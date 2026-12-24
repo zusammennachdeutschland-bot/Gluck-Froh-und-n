@@ -68,6 +68,6 @@ for (const f of ['vite.config.ts', 'vercel.json']) {
 const view = read('src/components/AiAssistantView.tsx');
 assert.ok(view.includes('ذاكرة بودي الذكية'), 'panel section');
 assert.ok(view.includes('downloadSemanticModel') && view.includes('removeSemanticModel'), 'download/remove wired');
-assert.ok(view.includes('semanticMemoryTexts(memoryRef.current,q)'), 'send path uses semantic recall');
+assert.ok(view.includes('semanticMemoryTexts(memory,q)'), 'send path uses semantic recall');
 
 console.log('boodySemanticMemory20261220: ok');

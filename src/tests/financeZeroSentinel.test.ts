@@ -292,26 +292,24 @@ const alerts = read('src/components/PaymentAlertsCard.tsx');
 const portal = read('src/pages/ParentPortalPage.tsx');
 const lessonUtils = read('src/utils/lessonUtils.ts');
 
-// Integrator finisher: guards are money21-sanitised now (missing/boolean/<=0
-// all block); same zero-amount blocking, stronger input handling.
 check('P2-3: Finance WhatsApp notice blocks a 0 amount (not just undefined/null)', () => {
   assert.ok(
-    finance.includes('if (money21(lesson.amountDue) <= 0)'),
+    finance.includes('lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0'),
     'handleSingleLessonWhatsApp must block amountDue <= 0'
   );
 });
 
 check('P2-3: Finance mark-paid paths block a 0 amount', () => {
   assert.ok(
-    finance.includes('if (money21(lesson.amountDue) <= 0)'),
+    finance.includes('if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0)'),
     'handleMarkSingleLessonPaid must block amountDue <= 0'
   );
   assert.ok(
-    finance.includes('if (money21(item.amountDue) <= 0)'),
+    finance.includes('if ((item.amountDue ?? 0) <= 0)'),
     'handleMarkPaid (cycle) must block amountDue <= 0'
   );
   assert.ok(
-    reports.includes('if (!(money21(lesson.amountDue) > 0))'),
+    reports.includes('if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0)'),
     'ReportsView handleMarkAsPaid must block amountDue <= 0'
   );
 });
@@ -340,7 +338,7 @@ check('P2-3: report-modal toggle never writes paid-at-0', () => {
     'per-student toggle must refuse a 0 fee'
   );
   assert.ok(
-    modal.includes("const stMarkPaid = markPaid && normTok22(studentAttendance[st.id]) !== 'absent' && fee > 0;"),
+    modal.includes("const stMarkPaid = markPaid && studentAttendance[st.id] !== 'absent' && fee > 0;"),
     'mark-all must skip fee-less students'
   );
   assert.ok(
@@ -351,7 +349,7 @@ check('P2-3: report-modal toggle never writes paid-at-0', () => {
 
 check('P2-3: offline default is fee-gated in the resolver, the pre-fill and the display', () => {
   assert.ok(
-    modal.includes("entryStatus || (isOfflineLesson && fee22 > 0 ? 'paid' : 'pending')"),
+    modal.includes('entry?.status || (isOfflineLesson && fee > 0 ? \'paid\' : \'pending\')'),
     'resolveAbsentSafeStudentPayment must only default paid when fee > 0'
   );
   assert.ok(

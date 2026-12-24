@@ -61,7 +61,7 @@ function validateCoverage(entry: BoodyFeatureCoverage | BoodyFileCoverage, where
 
 // --- Tabs: app tabs == Boody navigate tabs == registry tabs. ---
 const appTabs = unionAfter('src/context/AppContext.tsx', 'activeTab:');
-const aiSrc = read('src/utils/aiAssistantCore.ts');
+const aiSrc = read('src/utils/aiAssistant.ts');
 const boodyTabs = quoted(aiSrc.match(/const TABS = \[([^\]]+)\]/)?.[1] ?? '');
 assert.ok(boodyTabs.length > 0, 'Boody TABS list parsed from aiAssistant.ts');
 // 'assistant' is Boody himself; 'finance' is the legacy alias of payments.

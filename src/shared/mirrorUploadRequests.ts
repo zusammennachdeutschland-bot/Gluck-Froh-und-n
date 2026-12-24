@@ -25,21 +25,7 @@
  * importing this module never pulls in Firebase.
  */
 
-import { isStandardizedMirrorTitle } from './recordingMirrorCore.js';
-import { normalizeRecordingStartDatetime } from './recordingStartTime.js';
-
 export const MIRROR_UPLOAD_REQUESTS_COLLECTION = 'mirror_upload_requests';
-
-// Round32: numeric/Arabic-digit string shapes; boolean never a number.
-const numShape = (v: unknown): number | undefined => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
-  if (typeof v !== 'string' || !v.trim()) return undefined;
-  const t = v.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
-    const c = d.charCodeAt(0);
-    return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
-  });
-  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : undefined;
-};
 
 export interface YoutubeUploadRequestPayload {
   ownerUid: string;
@@ -81,20 +67,16 @@ export function buildYoutubeUploadRequestPayload(input: {
   requestedAt: unknown;
 }): YoutubeUploadRequestPayload {
   return {
-    // Review23 round7: untrimmed ids/uid in the payload disagreed
-    // with the doc id / auth uid the rules compare against, and a
-    // 1e308 durationSeconds passed the finite check into Firestore.
-    ownerUid: String(input.ownerUid || '').trim(),
-    grainRecordingId: String(input.grainRecordingId || '').trim(),
+    ownerUid: input.ownerUid,
+    grainRecordingId: input.grainRecordingId,
     provider: 'youtube',
     status: 'pending',
-    title: String(input.title || '').trim().slice(0, 300),
-    // Round31: raw string rode verbatim into the queue doc (epoch/Arabic
-    // starts unparseable by runners; junk/secret-shaped text stored).
-    startDatetime: normalizeRecordingStartDatetime(input.startDatetime),
-    // Round32: numeric/Arabic-digit string duration read 0 (runner
-    // ended/budget math lost); boolean never invents 1.
-    durationSeconds: Math.min(24 * 60 * 60, Math.max(0, Math.round(numShape(input.durationSeconds) ?? 0))),
+    title: String(input.title || '').slice(0, 300),
+    startDatetime: String(input.startDatetime || '').slice(0, 64),
+    durationSeconds:
+      typeof input.durationSeconds === 'number' && Number.isFinite(input.durationSeconds)
+        ? Math.max(0, Math.round(input.durationSeconds))
+        : 0,
     requestedAt: input.requestedAt,
     updatedAt: input.requestedAt
   };
@@ -102,12 +84,9 @@ export function buildYoutubeUploadRequestPayload(input: {
 
 /** True when a queue doc is a live (not yet consumed) YouTube request. */
 export function isPendingYoutubeUploadRequest(data: unknown): boolean {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;
-  // R23R17: a legacy/hand-edited doc ('YouTube' / ' Pending ') read
-  // as "no request", so the button re-queued an already-pending upload.
-  const token = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
-  return token(d.provider) === 'youtube' && token(d.status) === 'pending';
+  return d.provider === 'youtube' && d.status === 'pending';
 }
 
 /**
@@ -121,16 +100,6 @@ export async function requestYoutubeUpload(
 ): Promise<void> {
   const grainRecordingId = String(input.grainRecordingId || '').trim();
   if (!grainRecordingId) throw new Error('Missing Grain recording id');
-  // Team27: a slash/dot id is not a valid Firestore doc id — the
-  // write targeted a nested path and failed (or worse, queued under
-  // a different doc than the runner reads).
-  // Round7: firestore.rules isValidId only allows [A-Za-z0-9_-]{1,128}
-  // — an id with spaces/unicode/>128 chars was written here and then
-  // silently denied by the rules, so the upload never queued. Fail
-  // loudly at the same boundary instead.
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(grainRecordingId)) {
-    throw new Error('Invalid Grain recording id');
-  }
   let ownerUid = overrides.ownerUid;
   let requestedAt = overrides.requestedAt;
   let writeDoc = overrides.writeDoc;
@@ -148,17 +117,6 @@ export async function requestYoutubeUpload(
   if (!cleanUid) {
     throw new Error('Not signed in — cannot request a YouTube upload');
   }
-  // Team E1 2026-12-21: enforce the standardized-title gate at the
-  // queue boundary itself, not only in the library button — any
-  // other caller (Boody action, future UI) writing a nonstandard
-  // title promises an upload the runner terminally ignores and
-  // leaves a pending doc to expire. Checked after the uid guard so
-  // the signed-out error stays the first failure.
-  if (!isStandardizedMirrorTitle(input.title)) {
-    throw new Error(
-      'Nonstandard recording title — only standardized "{Weekday} - {HH:mm} - {Group}" titles enter the YouTube upload queue'
-    );
-  }
   await writeDoc(
     grainRecordingId,
     buildYoutubeUploadRequestPayload({ ...input, grainRecordingId, ownerUid: cleanUid, requestedAt })
@@ -175,15 +133,7 @@ export async function loadPendingYoutubeUploadRequestIds(
   grainRecordingIds: string[],
   overrides: LoadPendingYoutubeUploadRequestsOverrides = {}
 ): Promise<Set<string>> {
-  const ids = [
-    ...new Set(
-      // R23R17: never-throws contract — a bare string id crashed on
-      // .map instead of reading as "no ids".
-      (Array.isArray(grainRecordingIds) ? grainRecordingIds : [])
-        .map((id) => (typeof id === 'string' ? id.trim() : ''))
-        .filter((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))
-    )
-  ];
+  const ids = [...new Set((grainRecordingIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
   const pending = new Set<string>();
   if (ids.length === 0) return pending;
   let readDoc = overrides.readDoc;

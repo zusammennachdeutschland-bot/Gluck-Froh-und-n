@@ -19,22 +19,6 @@ import {
   type VerbTopicTag
 } from './verbLibrary/index.js';
 
-// Applies [pattern, replacement] pairs in order — the loop form of a long
-// .replace() chain (giant chains overflow tsc's stack; see TSC-FIX D).
-const applyReplacements = (
-  value: string,
-  replacements: ReadonlyArray<readonly [RegExp, string | ((substring: string, ...args: any[]) => string)]>,
-): string => {
-  let result = value;
-  for (const [pattern, replacement] of replacements) {
-    result = typeof replacement === 'string'
-      ? result.replace(pattern, replacement)
-      : result.replace(pattern, replacement);
-  }
-  return result;
-};
-
-
 export {
   ALL_VERBS,
   VERBS_BY_ID,
@@ -203,471 +187,24 @@ export const CORE_SIX_SLOT_PROMPTS: readonly VerbSubjectPrompt[] = [
 ];
 
 export function getVerbById(verbId: string): VerbEntry | undefined {
-  if (typeof verbId !== 'string' || !verbId) return undefined; // R23 R7: junk synced id threw
-  // R23 R40: fullwidth id ('ｖｅｒｂ_…') found nothing.
-  return VERBS_BY_ID.get(verbId.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim());
+  if (!verbId) return undefined;
+  return VERBS_BY_ID.get(verbId.trim());
 }
 
 export function getVerbByInfinitive(infinitive: string): VerbEntry | undefined {
-  if (typeof infinitive !== 'string' || !infinitive) return undefined;
-  // R23 R24: NFD mögen found nothing. R40: fullwidth 'ｇｅｈｅｎ' too.
-  // R23 R42: dictionary/AI spellings 'zu hören', 'hören.',
-  // '(sich) freuen' / 'freuen (sich)' found nothing.
-  // R23 R43: German-quoted („hören“) and dictionary comma form
-  // ('freuen, sich') found nothing.
-  let cleaned = infinitive.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/\s+/g, ' ')
-    .replace(/^[„“”«»"']+|[„“”«»"']+$/g, '')
-    .replace(/[.!?]+$/, '').replace(/^zu hause (?=(?:bleiben|essen)$)/, '').replace(/^zu\s+/, ''); // R61/R65: zu Hause bleiben/essen
-  if (cleaned.startsWith('(sich) ')) cleaned = `sich ${cleaned.slice(7).trim()}`;
-  else if (cleaned.endsWith(' (sich)')) cleaned = `sich ${cleaned.slice(0, -7).trim()}`;
-  else if (cleaned.endsWith(', sich')) cleaned = `sich ${cleaned.slice(0, -6).trim()}`;
-  // R23 R44: 'freuen sich' (no comma) and 'sich-freuen' found nothing.
-  else if (cleaned.endsWith(' sich')) cleaned = `sich ${cleaned.slice(0, -5).trim()}`;
-  else if (cleaned.startsWith('sich-')) cleaned = `sich ${cleaned.slice(5).trim()}`;
-  // R23 R45: governed-preposition spellings ('warten auf' /
-  // 'sich freuen über' / 'sich freuen (über)') found nothing — the
-  // preposition is not part of the infinitive.
-  // R23 R46: case annotation ('warten auf + Akk.'/'(auf + Akk.)'),
-  // placeholder ('warten auf jemanden'/'… über etwas'), bare 'um'
-  // ('bitten um'/'sich kümmern um') and comma ('sich freuen, über')
-  // found nothing; 'freuen sich über' left sich stranded at the end.
-  cleaned = applyReplacements(cleaned, [
-    // R49: placeholder-first ('jmdm. helfen'), prep-first
-    // ('auf jmdn. warten'), 'sich mit jmdm. treffen' and
-    // 'Angst haben vor jmdm.' found nothing.
-    [/\s*\((?:ist|hat|war)(?:\s+\S+)?\)$/, ''],
-    // R50: 'aufstehen (ist)'/'gehen (ist gegangen)'
-    [/^sich\s+zu\s+/, 'sich '],
-    // R51: 'sich zu freuen'
-    [/^sich\s+(?:etwas|etw\.?)\s+/, 'sich '],
-    // R54: 'sich etwas merken'
-    [/^sich\s+(?:die|das|den)\s+(?:hände|gesicht|haare|zähne|kopf|hals|schuhe|jacke|hose|kleidung|nägel|finger|füße|augen|ohren)\s+(?=\S+$)/, 'sich '],
-    // R55: 'sich die Hände waschen'; R56: Schuhe/Jacke/Nägel
-    [/^(?:die|das|den)\s+(?:hände|gesicht|haare|zähne|schuhe|jacke|nägel)\s+(?=\S+$)/, ''],
-    // R56: 'die Zähne putzen'
-    [/^(?:sich\s+zeit|platz|abschied)\s+(?=nehmen$)/, ''],
-    // R56: 'Platz/sich Zeit nehmen'
-    [/^(?:einen ausflug|eine reise|das bett|den tisch|sport|hausaufgaben|einkäufe|eine pause|sich sorgen|sich gedanken|sich fertig|sich bereit|fotos|musik|lärm|fehler|urlaub|pause|sich auf den weg)\s+(?=machen$)/, ''],
-    // R57: Sport/Hausaufgaben machen
-    [/^(?:rad|auto|mit dem bus|mit dem zug|mit dem fahrrad|in den urlaub|nach berlin)\s+(?=fahren$)/, ''],
-    // R57: Rad fahren
-    [/^(?:zu fuß|fuß|spazieren|einkaufen|schwimmen|in die schule|nach hause|ins bett|zur schule|zum arzt|ins kino|zu bett|bett)\s+(?=gehen$)/, ''],
-    // R57: spazieren gehen
-    [/^(?:nach hause|zu hause)\s+(?=kommen$)/, ''],
-    // R61: nach Hause kommen
-    [/^(?:ein foto)\s+(?=machen$)/, ''],
-    // R61: ein Foto machen
-    [/^(?:sport)\s+(?=treiben$)/, ''],
-    // R61: Sport treiben
-    [/^(?:zu hause)\s+(?=bleiben$)/, ''],
-    // R61: zu Hause bleiben
-    [/^(?:im bett)\s+(?=liegen$)/, ''],
-    // R61: im Bett liegen
-    [/^(?:am tisch)\s+(?=sitzen$)/, ''],
-    // R61: am Tisch sitzen
-    [/^(?:im park)\s+(?=laufen$)/, ''],
-    // R62: im park laufen
-    [/^(?:am wochenende)\s+(?=arbeiten$)/, ''],
-    // R62: am wochenende arbeiten
-    [/^(?:mit freunden)\s+(?=spielen$)/, ''],
-    // R62: mit freunden spielen
-    [/^(?:im garten)\s+(?=arbeiten$)/, ''],
-    // R62: im garten arbeiten
-    [/^(?:in der küche)\s+(?=kochen$)/, ''],
-    // R62: in der küche kochen
-    [/^(?:auf dem sofa)\s+(?=sitzen$)/, ''],
-    // R62: auf dem sofa sitzen
-    [/^(?:im meer)\s+(?=schwimmen$)/, ''],
-    // R63: im meer schwimmen
-    [/^(?:im bett)\s+(?=schlafen$)/, ''],
-    // R63: im bett schlafen
-    [/^(?:in der schule)\s+(?=lernen$)/, ''],
-    // R63: in der schule lernen
-    [/^(?:im supermarkt)\s+(?=einkaufen$)/, ''],
-    // R63: im supermarkt einkaufen
-    [/^(?:am strand)\s+(?=spielen$)/, ''],
-    // R63: am strand spielen
-    [/^(?:in der stadt)\s+(?=wohnen$)/, ''],
-    // R63: in der stadt wohnen
-    [/^(?:auf dem markt)\s+(?=kaufen$)/, ''],
-    // R64: auf dem markt kaufen
-    [/^(?:im büro)\s+(?=arbeiten$)/, ''],
-    // R64: im büro arbeiten
-    [/^(?:an der tafel)\s+(?=schreiben$)/, ''],
-    // R64: an der tafel schreiben
-    [/^(?:im kino)\s+(?=sehen$)/, ''],
-    // R64: im kino sehen
-    [/^(?:im café)\s+(?=trinken$)/, ''],
-    // R64: im café trinken
-    [/^(?:in der bibliothek)\s+(?=lesen$)/, ''],
-    // R64: in der bibliothek lesen
-    [/^(?:im garten)\s+(?=spielen$)/, ''],
-    // R65: im garten spielen
-    [/^(?:auf dem stuhl)\s+(?=sitzen$)/, ''],
-    // R65: auf dem stuhl sitzen
-    [/^(?:im auto)\s+(?=fahren$)/, ''],
-    // R65: im auto fahren
-    [/^(?:im klassenzimmer)\s+(?=lernen$)/, ''],
-    // R66: im klassenzimmer lernen
-    [/^(?:am fenster)\s+(?=stehen$)/, ''],
-    // R66: am fenster stehen
-    [/^(?:auf dem spielplatz)\s+(?=spielen$)/, ''],
-    // R66: auf dem spielplatz spielen
-    [/^(?:in der mensa)\s+(?=essen$)/, ''],
-    // R66: in der mensa essen
-    [/^(?:im schwimmbad)\s+(?=schwimmen$)/, ''],
-    // R66: im schwimmbad schwimmen
-    [/^(?:am computer)\s+(?=arbeiten$)/, ''],
-    // R66: am computer arbeiten
-    [/^(?:am handy)\s+(?=spielen$)/, ''],
-    // R67: am handy spielen
-    [/^(?:im zug)\s+(?=fahren$)/, ''],
-    // R67: im zug fahren
-    [/^(?:an der tür)\s+(?=stehen$)/, ''],
-    // R67: an der tür stehen
-    [/^(?:im krankenhaus)\s+(?=arbeiten$)/, ''],
-    // R67: im krankenhaus arbeiten
-    [/^(?:auf dem balkon)\s+(?=sitzen$)/, ''],
-    // R67: auf dem balkon sitzen
-    [/^(?:in der küche)\s+(?=essen$)/, ''],
-    // R67: in der küche essen
-    [/^(?:am see)\s+(?=schwimmen$)/, ''],
-    // R67: am see schwimmen
-    [/^(?:in der schule)\s+(?=arbeiten$)/, ''],
-    // R68: in der schule arbeiten
-    [/^(?:im restaurant)\s+(?=essen$)/, ''],
-    // R68: im restaurant essen
-    [/^(?:auf dem land)\s+(?=wohnen$)/, ''],
-    // R68: auf dem land wohnen
-    [/^(?:am meer)\s+(?=sitzen$)/, ''],
-    // R68: am meer sitzen
-    [/^(?:im wald)\s+(?=laufen$)/, ''],
-    // R68: im wald laufen
-    [/^(?:an der ampel)\s+(?=stehen$)/, ''],
-    // R68: an der ampel stehen
-    [/^(?:am bahnhof)\s+(?=warten$)/, ''],
-    // R68: am bahnhof warten
-    [/^(?:im see)\s+(?=schwimmen$)/, ''],
-    // R69: im see schwimmen
-    [/^(?:auf der party)\s+(?=tanzen$)/, ''],
-    // R69: auf der party tanzen
-    [/^(?:im chor)\s+(?=singen$)/, ''],
-    // R69: im chor singen
-    [/^(?:im bett)\s+(?=lesen$)/, ''],
-    // R69: im bett lesen
-    [/^(?:am schreibtisch)\s+(?=schreiben$)/, ''],
-    // R69: am schreibtisch schreiben
-    [/^(?:mit dem lehrer)\s+(?=sprechen$)/, ''],
-    // R70: mit dem lehrer sprechen
-    [/^(?:im supermarkt)\s+(?=kaufen$)/, ''],
-    // R70: im supermarkt kaufen
-    [/^(?:in der nacht)\s+(?=schlafen$)/, ''],
-    // R70: in der nacht schlafen
-    [/^(?:den lehrer)\s+(?=fragen$)/, ''],
-    // R70: den lehrer fragen
-    [/^(?:den schlüssel)\s+(?=suchen$)/, ''],
-    // R70: den schlüssel suchen
-    [/^(?:mit der lehrerin)\s+(?=sprechen$)/, ''],
-    // R71: mit der lehrerin sprechen
-    [/^(?:im geschäft)\s+(?=kaufen$)/, ''],
-    // R71: im geschäft kaufen
-    [/^(?:die lehrerin)\s+(?=fragen$)/, ''],
-    // R71: die lehrerin fragen
-    [/^(?:die tasche)\s+(?=suchen$)/, ''],
-    // R71: die tasche suchen
-    [/^(?:mit den freunden)\s+(?=spielen$)/, ''],
-    // R71: mit den freunden spielen
-    [/^(?:das buch)\s+(?=lesen$)/, ''],
-    // R72: das buch lesen
-    [/^(?:die hausaufgaben)\s+(?=machen$)/, ''],
-    // R72: die hausaufgaben machen
-    [/^(?:das essen)\s+(?=kochen$)/, ''],
-    // R72: das essen kochen
-    [/^(?:das fenster)\s+(?=öffnen$)/, ''],
-    // R72: das fenster öffnen
-    [/^(?:die tür)\s+(?=schließen$)/, ''],
-    // R72: die tür schließen
-    [/^(?:den text|einen text)\s+(?=schreiben$)/, ''],
-    // R73: den text schreiben
-    [/^(?:das lied|ein lied)\s+(?=hören$)/, ''],
-    // R73: das lied hören
-    [/^(?:den film)\s+(?=sehen$)/, ''],
-    // R73: den film sehen
-    [/^(?:den brief|einen brief)\s+(?=lesen$)/, ''],
-    // R74: den brief lesen
-    [/^(?:die musik)\s+(?=hören$)/, ''],
-    // R74: die musik hören
-    [/^(?:den apfel|einen apfel)\s+(?=essen$)/, ''],
-    // R74: den apfel essen
-    [/^(?:das wasser)\s+(?=trinken$)/, ''],
-    // R75: das wasser trinken
-    [/^(?:den bus|einen bus)\s+(?=nehmen$)/, ''],
-    // R75: den bus nehmen
-    [/^(?:die zeitung)\s+(?=lesen$)/, ''],
-    // R75: die zeitung lesen
-    [/^(?:eine zeitung)\s+(?=lesen$)/, ''],
-    // R76: eine zeitung lesen
-    [/^(?:einen saft|den saft)\s+(?=trinken$)/, ''],
-    // R76: einen saft trinken
-    [/^(?:den brief)\s+(?=schreiben$)/, ''],
-    // R77: den brief schreiben
-    [/^(?:eine musik)\s+(?=hören$)/, ''],
-    // R77: eine musik hören
-    [/^(?:den text)\s+(?=lesen$)/, ''],
-    // R77: den text lesen
-    [/^(?:ein interessantes buch)\s+(?=lesen$)/, ''],
-    // R78: ein interessantes Buch lesen
-    [/^(?:den neuen film)\s+(?=sehen$)/, ''],
-    // R78: den neuen Film sehen
-    [/^(?:ein schönes lied)\s+(?=hören$)/, ''],
-    // R78: ein schönes Lied hören
-    [/^(?:einen kuchen)\s+(?=backen$)/, ''],
-    // R79: einen Kuchen backen
-    [/^(?:einen leckeren kuchen)\s+(?=backen$)/, ''],
-    // R79: einen leckeren Kuchen backen
-    [/^(?:die schwierigen hausaufgaben)\s+(?=machen$)/, ''],
-    // R79: die schwierigen Hausaufgaben machen
-    [/^(?:ein spannendes buch)\s+(?=lesen$)/, ''],
-    // R79: ein spannendes Buch lesen
-    [/^(?:einen salat|einen frischen salat)\s+(?=machen$)/, ''],
-    // R80: einen (frischen) Salat machen
-    [/^(?:die e-mail|die lange e-mail)\s+(?=schreiben$)/, ''],
-    // R80: die (lange) E-Mail schreiben
-    [/^(?:einen langen text)\s+(?=lesen$)/, ''],
-    // R80: einen langen Text lesen
-    [/^(?:einen tee|einen heißen tee)\s+(?=kochen$)/, ''],
-    // R81: einen (heißen) Tee kochen
-    [/^(?:das große fenster)\s+(?=öffnen$)/, ''],
-    // R81: das große Fenster öffnen
-    [/^(?:eine lange geschichte)\s+(?=lesen$)/, ''],
-    // R81: eine lange Geschichte lesen
-    [/^(?:einen brief|einen langen brief)\s+(?=öffnen$)/, ''],
-    // R82: einen (langen) Brief öffnen
-    [/^(?:die große tür)\s+(?=schließen$)/, ''],
-    // R82: die große Tür schließen
-    [/^(?:einen langen brief)\s+(?=lesen$)/, ''],
-    // R82: einen langen Brief lesen
-    [/^(?:einen apfel|einen roten apfel)\s+(?=schneiden$)/, ''],
-    // R83: einen (roten) Apfel schneiden
-    [/^(?:die suppe|die heiße suppe)\s+(?=kochen$)/, ''],
-    // R83: die (heiße) Suppe kochen
-    [/^(?:die lange geschichte)\s+(?=lesen$)/, ''],
-    // R83: die lange Geschichte lesen
-    [/^(?:einen kuchen|einen leckeren kuchen)\s+(?=schneiden$)/, ''],
-    // R84: einen (leckeren) Kuchen schneiden
-    [/^(?:die kartoffeln|die frischen kartoffeln)\s+(?=kochen$)/, ''],
-    // R84: die (frischen) Kartoffeln kochen
-    [/^(?:die kurze geschichte)\s+(?=lesen$)/, ''],
-    // R84: die kurze Geschichte lesen
-    [/^(?:einen salat|einen frischen salat)\s+(?=schneiden$)/, ''],
-    // R85: einen (frischen) Salat schneiden
-    [/^(?:die eier|die frischen eier)\s+(?=kochen$)/, ''],
-    // R85: die (frischen) Eier kochen
-    [/^(?:das spannende buch)\s+(?=lesen$)/, ''],
-    // R85: das spannende Buch lesen
-    [/^(?:einen fisch|einen frischen fisch)\s+(?=kochen$)/, ''],
-    // R86: einen (frischen) Fisch kochen
-    [/^(?:die zwiebeln|die frischen zwiebeln)\s+(?=schneiden$)/, ''],
-    // R86: die (frischen) Zwiebeln schneiden
-    [/^(?:den langen brief)\s+(?=lesen$)/, ''],
-    // R86: den langen Brief lesen
-    [/^(?:die tomaten|die frischen tomaten)\s+(?=schneiden$)/, ''],
-    // R87: die (frischen) Tomaten schneiden
-    [/^(?:einen reis|einen frischen reis)\s+(?=kochen$)/, ''],
-    // R87: einen (frischen) Reis kochen
-    [/^(?:den spannenden roman)\s+(?=lesen$)/, ''],
-    // R87: den spannenden Roman lesen
-    [/^(?:die paprika|die frische paprika)\s+(?=schneiden$)/, ''],
-    // R88: die (frische) Paprika schneiden
-    [/^(?:einen pudding|einen leckeren pudding)\s+(?=kochen$)/, ''],
-    // R88: einen (leckeren) Pudding kochen
-    [/^(?:den dicken roman)\s+(?=lesen$)/, ''],
-    // R88: den dicken Roman lesen
-    [/^(?:die möhren|die frischen möhren)\s+(?=schneiden$)/, ''],
-    // R89: die (frischen) Möhren schneiden
-    [/^(?:einen brei|einen leckeren brei)\s+(?=kochen$)/, ''],
-    // R89: einen (leckeren) Brei kochen
-    [/^(?:den alten roman)\s+(?=lesen$)/, ''],
-    // R89: den alten Roman lesen
-    [/^(?:die zucchini|die frische zucchini)\s+(?=schneiden$)/, ''],
-    // R90: die (frische) Zucchini schneiden
-    [/^(?:einen eintopf|einen leckeren eintopf)\s+(?=kochen$)/, ''],
-    // R90: einen (leckeren) Eintopf kochen
-    [/^(?:den neuen roman)\s+(?=lesen$)/, ''],
-    // R90: den neuen Roman lesen
-    // R92: die (frische) Kartoffel schneiden/einen (leckeren)
-    // Gemüseeintopf kochen/den dicken Krimi lesen found nothing;
-    // general: article + (adjective) + noun before these infinitives.
-    [/^(?:der|die|das|den|dem|einen|eine|einem|einer|ein)(?:\s+\S+){1,4}\s+(?=(?:schneiden|kochen|lesen|essen|trinken|schreiben|kaufen|spielen|hören|sehen|singen|malen|backen|öffnen|tragen|putzen|waschen|machen|werfen|fahren|besuchen|anziehen|nehmen|geben|lösen|finden|verkaufen|gewinnen|ausziehen|streicheln|aufräumen|füttern|anschauen|erledigen|reparieren|mieten|bestellen|packen|reservieren|buchen|bezahlen|erzählen|benutzen|lernen|üben|wiederholen|studieren|buchstabieren|korrigieren|erklären|übersetzen|markieren|notieren|unterstreichen|beantworten|vorlesen|abschreiben|aussprechen|zusammenfassen|beschreiben|besprechen|diskutieren|prüfen|ergänzen|präsentieren|vergleichen|analysieren|interpretieren|definieren|formulieren|kommentieren|zitieren|argumentieren|reflektieren|strukturieren|thematisieren|charakterisieren|dokumentieren|moderieren|illustrieren|recherchieren|skizzieren|protokollieren|nummerieren|organisieren|fotografieren|sortieren|digitalisieren|drucken|speichern|löschen|kopieren|teilen|scannen|kontrollieren|verbessern|aktualisieren|vorbereiten|verstehen|vergessen|behalten|merken|testen|wiedergeben|anwenden|nachholen|auffrischen|einprägen|vertiefen|erlernen|begreifen|beherrschen|bearbeiten|ausfüllen|ankreuzen|anmalen|ausmalen|zeichnen|rechnen|zählen|messen|sprechen|fragen|antworten|bringen|holen|suchen|sagen|zeigen|schließen|beginnen|verlieren|halten|bekommen|brauchen|kennen|denken|glauben|hoffen|leben|wohnen|arbeiten|gehen|kommen|laufen|springen|schwimmen|wandern|klettern|tanzen|reisen|segeln|rudern|joggen|skaten|turnen|boxen|ringen|fechten|paddeln|surfen|golfen|tauchen|angeln|reiten|radfahren|skifahren|eislaufen|snowboarden|inlineskaten|schlittschuhlaufen|skateboarden|rollerbladen|eishockeyspielen|windsurfen|kitesurfen|wakeboarden|schnorcheln|bouldern|bowlen|longboarden|mountainbiken|rodeln|rollschuhlaufen|kicken|dribbeln|walken|sprinten|basketballspielen|volleyballspielen|handballspielen|tennisspielen|fußballspielen|tischtennisspielen|badmintonspielen|golfspielen|hockeyspielen|baseballspielen|softballspielen|rugbyspielen|cricketspielen|squashspielen|bowlingspielen|dartspielen|beachvolleyballspielen|minigolfspielen|tischfußballspielen)$)/, ''],
-    // R94: two-adjective object phrases; R95: +essen/trinken/schreiben; R96: +kaufen/spielen/hören; R97: +sehen; R98: +singen/malen/backen // R100: +waschen/machen/werfen // R105: +ausziehen/streicheln/aufräumen; R106: +füttern/anschauen/erledigen; R107: +reparieren/mieten/bestellen; R108: +packen/reservieren/buchen; R109: +bezahlen/erzählen/benutzen; R110: +lernen/üben/wiederholen; R111: +studieren/buchstabieren/korrigieren; R112: +erklären/übersetzen/markieren; R113: +notieren/unterstreichen/beantworten; R114: +vorlesen/abschreiben/aussprechen; R115: +zusammenfassen/beschreiben/besprechen; R116: +diskutieren/prüfen/ergänzen; R117: +präsentieren/vergleichen/analysieren; R118: +interpretieren/definieren/formulieren; R119: +kommentieren/zitieren/argumentieren; R120: +reflektieren/strukturieren/thematisieren
-    [/^(?:die aubergine|die frische aubergine)\s+(?=schneiden$)/, ''],
-    // R91: die (frische) Aubergine schneiden
-    [/^(?:eine linsensuppe|eine leckere linsensuppe)\s+(?=kochen$)/, ''],
-    // R91: eine (leckere) Linsensuppe kochen
-    [/^(?:den kurzen roman)\s+(?=lesen$)/, ''],
-    // R91: den kurzen Roman lesen
-    [/^(?:musik)\s+(?=hören$)/, ''],
-    // R60: Musik hören
-    [/^(?:ein buch|einen text)\s+(?=lesen$)/, ''],
-    // R60: ein Buch lesen
-    [/^(?:deutsch|englisch)\s+(?=lernen$)/, ''],
-    // R60: Deutsch lernen
-    [/^(?:deutsch|englisch)\s+(?=sprechen$)/, ''],
-    // R66: Deutsch sprechen
-    [/^(?:einen film)\s+(?=sehen$)/, ''],
-    // R60: einen Film sehen
-    [/^(?:einen brief|eine e-mail)\s+(?=schreiben$)/, ''],
-    // R60: einen Brief schreiben
-    [/^(?:ein lied)\s+(?=singen$)/, ''],
-    // R60: ein Lied singen
-    [/^(?:tennis|fußball|klavier|gitarre)\s+(?=spielen$)/, ''],
-    // R58: Fußball spielen
-    [/^(?:wasser|kaffee|tee)\s+(?=trinken$)/, ''],
-    // R58: Kaffee trinken
-    [/^(?:suppe|frühstück|zu mittag|mittag)\s+(?=essen$)/, ''],
-    // R58: Frühstück essen
-    [/^(?:einen termin)\s+(?=haben$)/, ''],
-    // R58: einen Termin haben
-    [/^((?:sich\s+)?\S+):\s+.+$/, '$1'],
-    // R55: 'gehen: ging, gegangen'
-    [/^(auf|an|ab|aus|ein|mit|vor|nach|weg|hin|her|los|fest|teil|fern)[/-]/, '$1'],
-    // R51: 'auf/stehen'; R52: 'auf-stehen'
-    [/^sich\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?)\s+/, 'sich '],
-    [/^(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?)\s+/, ''],
-    [/^(?:(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?)\s+){1,2}/, ''],
-    // R53: 'jemandem etwas geben' double placeholder-first
-    [/^(?:angst|hunger|durst|recht|lust|zeit)\s+(?=haben$)/, ''],
-    [/\s*\+\s*(?:akk\.?|akkusativ|dat\.?|dativ|gen\.?|genitiv)$/, ''],
-    [/,\s+(?=(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch)$)/, ' '],
-    [/\s+\((?:auf|an|aus|von|für|über|mit|zu|bei|nach|vor|um|in|gegen|ohne|durch)(?:\s*\+[^)]*)?\)$/, ''],
-    // R23 R47: abbreviated placeholders ('auf etw.'/'auf jmd.'/
-    // 'auf jem.'/'jemanden/etwas') and bare case ('auf Akk.'/
-    // '(Akk.)') found nothing.
-    [/\s*[\[(]\+?\s*(?:akk\.?|dat\.?|gen\.?|akkusativ|dativ|genitiv)[\])]$/, ''],
-    // R51: '(+Akk.)'; R52: '[+Akk.]'
-    [/\s*[\[(](?:trennbar(?:es verb)?|untrennbar|sep\.?|separable|reflexiv(?:es verb)?|regelmäßig|unregelmäßig)[\])]$/, ''],
-    // R52: '(trennbar)'; R53: '[trennbar]'/'(trennbares Verb)'
-    [/\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:jemanden|jemandem|jemand|etwas|etw\.?|jdn\.?|jdm\.?|jmd\.?|jmdm\.?|jmdn\.?|jem\.?|akk\.?|dat\.?|gen\.?)(?:\s*\/\s*(?:jemanden|jemandem|etwas|etw\.?))?$/, ''],
-    // R48: dative/accusative abbreviations jmdm./jmdn., bare
-    // placeholder ('helfen jmdm.') and double placeholder
-    // ('gratulieren jmdm. zu etw.'/'bitten jmdn. um etw.') found nothing.
-    [/\s+(?:jemanden|jemandem|jmdm\.?|jmdn\.?|jdn\.?|jdm\.?)(?:\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch|zu)\s+(?:etwas|etw\.?|jemanden|jemandem|jmdm\.?|jmdn\.?))?$/, ''],
-    [/\s+(?:auf|an|aus|von|für|über|mit|bei|nach|vor|um|in|gegen|ohne|durch)$/, ''],
-    [/^(?:angst|hunger|durst|recht|lust|zeit)\s+(?=haben$)/, ''],
-    // R49
-    // R53: spaced separable ('auf stehen'/'an rufen', exactly two
-    // tokens) and principal-part lists ('gehen, ging, gegangen' /
-    // 'gehen – ging – gegangen' / 'aufstehen, stand auf,
-    // aufgestanden') found nothing.
-    [/^(auf|an|ab|aus|ein|mit|vor|nach|weg|hin|her|los|fest|teil|fern)\s+(?=\S+$)/, '$1'],
-    [/^((?:sich\s+)?\S+)(?:\s*,\s*[^,]+){2,}$/, '$1'],
-    // R54: principal parts with / | separators and two-word middle
-    // part ('gehen / ging / gegangen' / 'aufstehen — stand auf —
-    // aufgestanden' / 'lesen | las | gelesen') found nothing.
-    [/^((?:sich\s+)?\S+)(?:\s*[–—]\s*[^–—]+){2,}$/, '$1'],
-    [/^((?:sich\s+)?\S+)(?:\s*[/|]\s*[^/|]+){2,}$/, '$1'],
-  ]);
-  if (!cleaned.startsWith('sich ') && cleaned.endsWith(' sich')) {
-    cleaned = `sich ${cleaned.slice(0, -5).trim()}`;
-  }
+  if (!infinitive) return undefined;
+  const cleaned = infinitive.trim().toLowerCase().replace(/\s+/g, ' ');
   const exact = VERBS_BY_INFINITIVE.get(cleaned);
   if (exact) return exact;
-  // R52: principal-part paren ('gehen (ging)' / 'lesen (liest)')
-  // found nothing — the head is the infinitive when it is a verb.
-  if (cleaned.includes(' (')) {
-    const head = cleaned.replace(/\s*\([^)]*\)$/, '').trim();
-    const hit = VERBS_BY_INFINITIVE.get(head)
-      ?? VERBS_BY_INFINITIVE.get(`sich ${head}`);
-    if (hit) return hit;
-  }
   if (cleaned.startsWith('sich ')) {
-    const bare = VERBS_BY_INFINITIVE.get(cleaned.slice(5).trim());
-    if (bare) return bare;
-    // R23 R44: 'sich anzumelden' returned here before the separable
-    // zu-infix search below ever ran — fall through with the bare form.
-    cleaned = cleaned.slice(5).trim();
+    return VERBS_BY_INFINITIVE.get(cleaned.slice(5).trim());
   }
-  const sich = VERBS_BY_INFINITIVE.get(`sich ${cleaned}`);
-  if (sich) return sich;
-  // R23 R43: separable zu-infinitive ('aufzustehen'/'einzukaufen'/
-  // 'fernzusehen') found nothing — drop an infix 'zu' only when the
-  // result is a real verb (zuzuhören -> zuhören keeps its own zu).
-  for (let i = cleaned.indexOf('zu', 1); i > 0; i = cleaned.indexOf('zu', i + 1)) {
-    const candidate = cleaned.slice(0, i) + cleaned.slice(i + 2);
-    const hit = VERBS_BY_INFINITIVE.get(candidate)
-      ?? VERBS_BY_INFINITIVE.get(`sich ${candidate}`);
-    if (hit) return hit;
-  }
-  // R23 R41: umlaut transliteration ('hoeren') matched searchVerbs
-  // but found nothing here. Fold ae/oe/ue back ONLY on a miss, and
-  // never ß->ss (ß is not folded).
-  const umlauted = cleaned
-    .replace(/ae/g, 'ä').replace(/oe/g, 'ö').replace(/ue/g, 'ü');
-  if (umlauted !== cleaned) {
-    return VERBS_BY_INFINITIVE.get(umlauted)
-      ?? VERBS_BY_INFINITIVE.get(`sich ${umlauted}`);
-  }
-  return undefined;
+  return VERBS_BY_INFINITIVE.get(`sich ${cleaned}`);
 }
 
 export function getBuiltinVerbGroups(): readonly VerbGroupDefinition[] {
   return BUILTIN_VERB_GROUPS;
 }
-
-// Review23 R22: the kids' program caps at A2 — B1+ verbs must not
-// reach play/homework through ANY selection path (direct ids from a
-// URL/old assignment, a builtin B1 group, a set built from verbs),
-// not only through verb-group sync hydration (R21).
-// R23 R33: level spellings 'B 1' / 'Ｂ１' / 'B١' / 'Level B1'
-// slipped the cap regex and B1 verbs reached play/homework.
-const canonicalVerbLevel = (level: unknown): string | null => {
-  if (typeof level !== 'string') return null;
-  const folded = level.normalize('NFKC')
-    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-    .toUpperCase().replace(/[\s_-]+/g, '');
-  const m = folded.match(/([ABC][12])/);
-  return m ? m[1] : null;
-};
-const isAboveA2Verb = (verb?: { level?: unknown } | null): boolean => {
-  const level = canonicalVerbLevel(verb?.level);
-  return level !== null && level[0] !== 'A';
-};
-const verbScalar = (v: unknown): string =>
-  typeof v === 'string' ? v.trim() : '';
-const verbKey = (v: unknown): string => typeof v === 'string'
-  ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-      .trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
-// R23 R38b: option flags read raw Boolean() — compact:'لا' dropped
-// conjugation, includeEntriesSnapshot:'false' attached the snapshot.
-const verbFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(verbKey(v));
-const isDeletedFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف']
-    .includes(verbKey(v));
-// R23 R32: archived/status tombstones on a verb group resurfaced it.
-// R23 R35: Arabic/German spellings ('نعم', 'gelöscht') did too.
-const isTombstonedVerbGroup = (g: any): boolean => {
-  if (!g || typeof g !== 'object') return true;
-  if (isDeletedFlag(g.deleted) || isDeletedFlag(g.isDeleted)
-    || isDeletedFlag(g.archived) || isDeletedFlag(g.isArchived)) return true;
-  const stamp = (v: unknown) => (typeof v === 'number' && v > 0)
-    || (typeof v === 'string' && v.trim() !== ''
-      && !['false', 'no', 'off', '0', 'null', 'undefined', 'لا']
-        .includes(verbKey(v)));
-  if (stamp(g.deletedAt) || stamp(g.archivedAt)) return true;
-  return ['deleted', 'is_deleted', 'archived', 'is_archived',
-    'محذوف', 'مؤرشف', 'gelöscht', 'archiviert'].includes(verbKey(g.status));
-};
-const cleanVerbIds = (v: unknown): string[] => {
-  const seen = new Set<string>(); const out: string[] = [];
-  for (const raw of Array.isArray(v) ? v : []) {
-    const id = typeof raw === 'string' ? raw.trim() : '';
-    if (id && !seen.has(id)) { seen.add(id); out.push(id); }
-  }
-  return out;
-};
 
 export function mergeBuiltinAndCustomVerbGroups(
   customGroups: readonly VerbGroupDefinition[] = []
@@ -676,29 +213,20 @@ export function mergeBuiltinAndCustomVerbGroups(
   customAndOverriddenGroups: VerbGroupDefinition[];
   allGroups: VerbGroupDefinition[];
 } {
-  // R23 R32: padded duplicate custom groups listed twice, a custom
-  // override of a builtin listed BESIDE the builtin (same id twice,
-  // while getVerbsForGroups already lets custom win), duplicate/
-  // padded verbIds kept, and verbIds:null crashed the merge.
-  // Dedupe by trimmed id, last wins (like getVerbsForGroups' map).
-  const customById = new Map<string, VerbGroupDefinition>();
-  for (const g of Array.isArray(customGroups) ? customGroups : []) {
-    if (isTombstonedVerbGroup(g)) continue;
-    const id = typeof g.id === 'string' ? g.id.trim() : '';
-    if (!id) continue;
-    customById.set(id, { ...g, id, verbIds: cleanVerbIds(g.verbIds) });
-  }
-  const activeCustom = [...customById.values()];
+  const activeCustom = customGroups.filter((g) => !g.deleted);
   const builtinGroups = BUILTIN_VERB_GROUPS.map((g) => ({
     ...g,
-    verbIds: cleanVerbIds(g.verbIds)
+    verbIds: [...g.verbIds]
   }));
   return {
     builtinGroups,
-    customAndOverriddenGroups: activeCustom,
+    customAndOverriddenGroups: activeCustom.map((g) => ({
+      ...g,
+      verbIds: [...g.verbIds]
+    })),
     allGroups: [
-      ...builtinGroups.filter((g) => !customById.has(g.id)),
-      ...activeCustom
+      ...builtinGroups,
+      ...activeCustom.map((g) => ({ ...g, verbIds: [...g.verbIds] }))
     ]
   };
 }
@@ -718,22 +246,20 @@ export function getVerbsForGroups(
 ): VerbEntry[] {
   if (!groupIds || groupIds.length === 0) return [];
   const customById = new Map<string, VerbGroupDefinition>();
-  for (const cg of Array.isArray(customGroups) ? customGroups : []) {
-    if (!isTombstonedVerbGroup(cg)) customById.set(String(cg.id || '').normalize('NFKC').trim(), cg); // R40 fullwidth
+  for (const cg of customGroups) {
+    if (!cg.deleted) customById.set(cg.id, cg);
   }
 
   const seenVerbIds = new Set<string>();
   const collected: VerbEntry[] = [];
 
-  for (const rawGid of groupIds) {
-    const gid = typeof rawGid === 'string' ? rawGid.normalize('NFKC').trim() : rawGid; // R40: fullwidth group id selected nothing
+  for (const gid of groupIds) {
     const group = customById.get(gid) || BUILTIN_VERB_GROUPS_BY_ID.get(gid);
     if (!group) continue;
-    for (const rawVid of Array.isArray(group.verbIds) ? group.verbIds : []) {
-      const vid = typeof rawVid === 'string' ? rawVid.normalize('NFKC').trim() : rawVid;
+    for (const vid of group.verbIds) {
       if (seenVerbIds.has(vid)) continue;
       const entry = VERBS_BY_ID.get(vid);
-      if (entry && !isAboveA2Verb(entry)) {
+      if (entry) {
         seenVerbIds.add(vid);
         collected.push(entry);
       }
@@ -753,14 +279,13 @@ export function resolveVerbsFromSelection(options: {
   const result: VerbEntry[] = [];
 
   const pushUnique = (v?: VerbEntry) => {
-    if (!v || isAboveA2Verb(v) || seen.has(v.id)) return;
+    if (!v || seen.has(v.id)) return;
     seen.add(v.id);
     result.push(v);
   };
 
   if (options.verbIds && options.verbIds.length > 0) {
-    for (const rawVid of options.verbIds) {
-      const vid = typeof rawVid === 'string' ? rawVid.normalize('NFKC').trim() : rawVid;
+    for (const vid of options.verbIds) {
       pushUnique(VERBS_BY_ID.get(vid) || options.fallbackVerbs?.find((fv) => fv.id === vid));
     }
   }
@@ -777,105 +302,42 @@ export function resolveVerbsFromSelection(options: {
   return result;
 }
 
-// R23 R14: verb search was raw substring — 'koennen'/'konnen' found
-// nothing for können, 'mussen' nothing for müssen, and Arabic
-// variants (ة/ه, diacritics) missed. Fold both sides the same way
-// set search already does (digraph + plain-vowel forms both match).
-function foldVerbSearchText(text: unknown): string {
-  // R23 R40: fullwidth query and tatweel Arabic ('يذهـب') matched nothing.
-  return String(text ?? '')
-    .normalize('NFKC')
-    .replace(/ـ/g, '')
-    .trim()
-    .toLowerCase()
-    .replace(/ß/g, 'ss')
-    .replace(/ä/g, 'ae')
-    .replace(/ö/g, 'oe')
-    .replace(/ü/g, 'ue')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/[\u064B-\u065F\u0670]/g, '')
-    .replace(/\s+/g, ' ');
-}
-
 export function searchVerbs(query: string, sourceList: readonly VerbEntry[] = ALL_VERBS): VerbEntry[] {
-  const list = Array.isArray(sourceList) ? sourceList : [];
-  const q = foldVerbSearchText(typeof query === 'string' ? query : '');
-  if (!q) return [...list];
-  // Plain-vowel query ('konnen') must also match the digraph fold
-  // ('koennen'): compare against a vowel-collapsed form too.
-  const collapseDigraphs = (t: string) =>
-    t.replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u');
-  const qCollapsed = collapseDigraphs(q);
-  const matches = (field: unknown) => {
-    if (typeof field !== 'string' || !field) return false;
-    const folded = foldVerbSearchText(field);
-    return folded.includes(q) || collapseDigraphs(folded).includes(qCollapsed);
-  };
-  const found = list.filter(
+  const q = query.trim().toLowerCase();
+  if (!q) return [...sourceList];
+  return sourceList.filter(
     (v) =>
-      v &&
-      (matches(v.infinitive) ||
-        matches(v.arabic) ||
-        matches(v.english) ||
-        matches(v.preposition) ||
-        matches(v.exampleGerman))
+      v.infinitive.toLowerCase().includes(q) ||
+      v.arabic.toLowerCase().includes(q) ||
+      (v.english && v.english.toLowerCase().includes(q)) ||
+      (v.preposition && v.preposition.toLowerCase().includes(q)) ||
+      v.exampleGerman.toLowerCase().includes(q)
   );
-  // R49: dictionary placeholder query ('sprechen mit jmdm.' /
-  // 'jmdm. helfen') searched empty — include the resolved verb
-  // (ß still never folded: getVerbByInfinitive does not fold it).
-  const resolved = getVerbByInfinitive(typeof query === 'string' ? query : '');
-  if (resolved && list.some((v) => v && v.id === resolved.id)
-    && !found.some((v) => v.id === resolved.id)) {
-    return [resolved, ...found];
-  }
-  return found;
 }
 
 export function filterVerbs(options: VerbFilterOptions): VerbEntry[] {
-  const opts = options && typeof options === 'object' ? options : {};
   let pool: VerbEntry[] =
-    Array.isArray(opts.groupIds) && opts.groupIds.length > 0
-      ? getVerbsForGroups(opts.groupIds, opts.customGroups || [])
+    options.groupIds && options.groupIds.length > 0
+      ? getVerbsForGroups(options.groupIds, options.customGroups || [])
       : [...ALL_VERBS];
-  // R23 R27: the A2 cap lived only in callers — filterVerbs({}) (or a
-  // persisted 'B1' level filter) returned B1 verbs to the picker.
-  // Cap here, like every other selection path, and canonicalise the
-  // filter tokens (persisted/synced ' a2 ' / ' modalverb ' matched
-  // nothing against the exact sets).
-  pool = pool.filter((v) => !isAboveA2Verb(v));
-  const tokenSet = (values: unknown): Set<string> => new Set(
-    (Array.isArray(values) ? values : [])
-      .map((v) => String(v ?? '').normalize('NFKC')
-        .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s-]+/g, '_'))
-      .filter(Boolean),
-  );
-  const token = (v: unknown): string =>
-    String(v ?? '').normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-      .trim().toLowerCase().replace(/[\s-]+/g, '_');
 
-  if (Array.isArray(opts.levels) && opts.levels.length > 0) {
-    const levelSet = new Set(
-      opts.levels.map((l) => canonicalVerbLevel(l) || '').filter(Boolean),
-    );
-    pool = pool.filter((v) => levelSet.has(String(v.level).toUpperCase()));
+  if (options.levels && options.levels.length > 0) {
+    const levelSet = new Set(options.levels);
+    pool = pool.filter((v) => levelSet.has(v.level));
   }
 
-  if (Array.isArray(opts.classifications) && opts.classifications.length > 0) {
-    const classSet = tokenSet(opts.classifications);
-    pool = pool.filter((v) => (v.classifications || []).some((c) => classSet.has(token(c))));
+  if (options.classifications && options.classifications.length > 0) {
+    const classSet = new Set(options.classifications);
+    pool = pool.filter((v) => v.classifications.some((c) => classSet.has(c)));
   }
 
-  if (Array.isArray(opts.topics) && opts.topics.length > 0) {
-    const topicSet = tokenSet(opts.topics);
-    pool = pool.filter((v) => (v.topics || []).some((t) => topicSet.has(token(t))));
+  if (options.topics && options.topics.length > 0) {
+    const topicSet = new Set(options.topics);
+    pool = pool.filter((v) => v.topics.some((t) => topicSet.has(t)));
   }
 
-  if (typeof opts.searchQuery === 'string' && opts.searchQuery.trim()) {
-    pool = searchVerbs(opts.searchQuery, pool);
+  if (options.searchQuery && options.searchQuery.trim()) {
+    pool = searchVerbs(options.searchQuery, pool);
   }
 
   return pool;
@@ -917,10 +379,6 @@ export function buildSafeVerbConjugationOptions(
   targetSlot: VerbPronounSlot,
   maxOptions = 4
 ): { options: string[]; correctAnswer: string } {
-  // R23 R7: NaN maxOptions sliced distractors to [] — a one-option
-  // question that gives the answer away. Default 4, clamp 2..10.
-  const safeMaxOptions = Number.isFinite(maxOptions)
-    ? Math.max(2, Math.min(10, Math.floor(maxOptions))) : 4;
   const correctAnswer = verb.praesens[targetSlot];
   const uniqueOtherForms = new Set<string>();
 
@@ -935,7 +393,7 @@ export function buildSafeVerbConjugationOptions(
   const distractors = shuffleArray(Array.from(uniqueOtherForms));
 
   // If verb has fewer than (maxOptions - 1) distinct forms (very rare, e.g. modal with extra regularized misses), pad carefully
-  if (distractors.length < safeMaxOptions - 1) {
+  if (distractors.length < maxOptions - 1) {
     for (const s of slots) {
       const candidate = buildFallbackConjugationDistractor(verb, s);
       if (
@@ -944,11 +402,11 @@ export function buildSafeVerbConjugationOptions(
       ) {
         distractors.push(candidate);
       }
-      if (distractors.length >= safeMaxOptions - 1) break;
+      if (distractors.length >= maxOptions - 1) break;
     }
   }
 
-  const chosenDistractors = distractors.slice(0, safeMaxOptions - 1);
+  const chosenDistractors = distractors.slice(0, Math.max(1, maxOptions - 1));
   const options = shuffleArray([correctAnswer, ...chosenDistractors]);
   return { options, correctAnswer };
 }
@@ -1033,9 +491,7 @@ function matchCaseLike(sample: string, target: string): string {
  */
 export function buildVerbSentenceGapExercise(
   verb: VerbEntry,
-  // R22: the default pool was ALL_VERBS — B1 forms as distractors for
-  // any caller that forgot to filter (server re-grade did).
-  distractorVerbPool: readonly VerbEntry[] = ALL_VERBS.filter((v) => !isAboveA2Verb(v))
+  distractorVerbPool: readonly VerbEntry[] = ALL_VERBS
 ): VerbSentenceGapExercise {
   const sentence = verb.exampleGerman.trim();
   const slotForms = (Object.values(verb.praesens) as string[])
@@ -1136,24 +592,19 @@ export function buildVerbSentenceGapExercise(
       )
     );
     const distractors = rawOptions.filter((o) => o.toLowerCase() !== answer.toLowerCase()).slice(0, 3);
-    // R22: this filler looped forever when the pool only offered
-    // duplicates of an existing distractor (or the answer) — the
-    // homework player froze building the question. Scan the pool
-    // once, deterministically, and accept fewer options.
-    for (const cand of Array.isArray(distractorVerbPool) ? distractorVerbPool : []) {
-      if (distractors.length >= 3) break;
-      if (!cand || cand.id === verb.id || isAboveA2Verb(cand) || !cand.praesens) continue;
-      const cCore = extractFiniteCore(cand.praesens.er_sie_es, cand);
-      const opt =
-        verb.isSeparable && verb.separablePrefix && answer.includes('...')
-          ? `${cCore} ... ${verb.separablePrefix}`
-          : cCore;
-      if (
-        opt.trim() &&
-        opt.toLowerCase() !== answer.toLowerCase() &&
-        !distractors.some((d) => d.toLowerCase() === opt.toLowerCase())
-      ) {
-        distractors.push(opt);
+    while (distractors.length < 3) {
+      const cand = distractorVerbPool[Math.floor(Math.random() * distractorVerbPool.length)];
+      if (cand && cand.id !== verb.id) {
+        const cCore = extractFiniteCore(cand.praesens.er_sie_es, cand);
+        const opt =
+          verb.isSeparable && verb.separablePrefix && answer.includes('...')
+            ? `${cCore} ... ${verb.separablePrefix}`
+            : cCore;
+        if (opt.toLowerCase() !== answer.toLowerCase() && !distractors.includes(opt)) {
+          distractors.push(opt);
+        }
+      } else {
+        break;
       }
     }
     return {
@@ -1244,11 +695,7 @@ export function buildVerbSentenceGapExercise(
   }
 
   if (distractorSet.size < 3) {
-    for (const altVerb of shuffleArray(
-      (Array.isArray(distractorVerbPool) ? distractorVerbPool : []).filter(
-        (v) => v && !isAboveA2Verb(v) && v.praesens
-      )
-    ).slice(0, 12)) {
+    for (const altVerb of shuffleArray(distractorVerbPool).slice(0, 12)) {
       if (altVerb.id === verb.id) continue;
       const core = matchCaseLike(matchedCore, extractFiniteCore(altVerb.praesens.er_sie_es, altVerb));
       if (verb.isSeparable && verb.separablePrefix) {
@@ -1282,44 +729,32 @@ export function verbEntryToLernstudioItem(
   verb: VerbEntry,
   options?: { includeVerbEntry?: boolean; compact?: boolean }
 ): LernstudioItem {
-  // R23 R33: junk topics/classifications (string from sync) shredded
-  // into chars / a one-letter category; an above-A2 verb converted
-  // to an item with no level marker anywhere, so no downstream cap
-  // could see it — keep its entry attached.
-  const topics = Array.isArray(verb.topics)
-    ? verb.topics.filter((t) => typeof t === 'string' && t.trim()) : [];
-  const category = topics[0] || 'Alltag';
-  const keepEntry = verbFlag(options?.includeVerbEntry) || isAboveA2Verb(verb);
-  if (verbFlag(options?.compact)) {
+  if (options?.compact) {
     return {
       id: verb.id,
       verbId: verb.id,
       german: verb.infinitive,
       arabic: verb.arabic,
       wordType: 'verb',
-      category,
-      ...(keepEntry ? { verbEntry: verb } : {}),
+      category: verb.topics[0] || 'Alltag'
     };
   }
-  const praesens = verb.praesens && typeof verb.praesens === 'object'
-    ? verb.praesens : ({} as VerbEntry['praesens']);
   return {
     id: verb.id,
     german: verb.infinitive,
     arabic: verb.arabic,
     english: verb.english,
     wordType: 'verb',
-    conjugation: { ...praesens },
+    conjugation: { ...verb.praesens },
     exampleSentenceGerman: verb.exampleGerman,
     exampleSentenceArabic: verb.exampleArabic,
-    category,
+    category: verb.topics[0] || 'Alltag',
     verbId: verb.id,
-    ...(keepEntry ? { verbEntry: verb } : {}),
-    classifications: Array.isArray(verb.classifications)
-      ? verb.classifications.filter((c) => typeof c === 'string') : [],
-    ...(verbScalar(verb.separablePrefix) ? { separablePrefix: verbScalar(verb.separablePrefix) } : {}),
-    ...(verbScalar(verb.preposition) ? { preposition: verbScalar(verb.preposition) } : {}),
-    ...(verbScalar(verb.prepositionCase) ? { prepositionCase: verbScalar(verb.prepositionCase) } : {})
+    ...(options?.includeVerbEntry ? { verbEntry: verb } : {}),
+    classifications: [...verb.classifications],
+    ...(verb.separablePrefix ? { separablePrefix: verb.separablePrefix } : {}),
+    ...(verb.preposition ? { preposition: verb.preposition } : {}),
+    ...(verb.prepositionCase ? { prepositionCase: verb.prepositionCase } : {})
   };
 }
 
@@ -1338,35 +773,23 @@ export function buildLernstudioSetFromVerbs(options: {
   includeEntriesSnapshot?: boolean;
   compactItems?: boolean;
 }): LernstudioSet {
-  // R22: a set built from B1 verbs (legacy selection / Boody) was a
-  // playable B1 set. Drop above-A2 verbs and clamp the level.
-  const playableVerbs = (Array.isArray(options.verbs) ? options.verbs : []).filter(
-    (v) => v && !isAboveA2Verb(v)
-  );
-  const useCompact = options.compactItems === undefined
-    ? playableVerbs.length > 220 : verbFlag(options.compactItems);
-  const verbItems = playableVerbs.map((v) =>
+  const useCompact = options.compactItems ?? options.verbs.length > 220;
+  const verbItems = options.verbs.map((v) =>
     verbEntryToLernstudioItem(v, {
       compact: useCompact,
-      includeVerbEntry: verbFlag(options.includeEntriesSnapshot)
+      includeVerbEntry: Boolean(options.includeEntriesSnapshot)
     })
   );
   const combinedItems = options.extraVocabItems
     ? [...options.extraVocabItems, ...verbItems]
     : verbItems;
 
-  // R23 R38b: level:'Ａ１'/'a١'/'Level A1' promoted an A1 set to A2.
   const inferredLevel: LernstudioLevel =
-    canonicalVerbLevel(options.level || playableVerbs[0]?.level) === 'A1'
-      ? 'A1' : 'A2';
+    options.level ||
+    (options.verbs[0]?.level as LernstudioLevel) ||
+    'A1';
 
-  // R23 R38b: setKind:'verb-group'/'أفعال' kept raw — every
-  // downstream ==='verb_group' check missed the verb set.
-  const kindKey = verbKey(options.setKind);
-  const setKind = ['verb_group', 'verbs', 'verb', 'أفعال', 'افعال'].includes(kindKey)
-    ? 'verb_group'
-    : ['mixed', 'مختلط'].includes(kindKey) ? 'mixed'
-    : (options.extraVocabItems?.length ? 'mixed' : 'verb_group');
+  const setKind = options.setKind || (options.extraVocabItems?.length ? 'mixed' : 'verb_group');
 
   return {
     id: options.id,
@@ -1374,13 +797,13 @@ export function buildLernstudioSetFromVerbs(options: {
     ...(options.titleAr ? { titleTranslations: { ar: options.titleAr, de: options.title } } : {}),
     level: inferredLevel,
     topic: options.topic || 'Verben',
-    difficulty: inferredLevel === 'A2' ? 'medium' : 'easy',
+    difficulty: inferredLevel === 'B1' ? 'hard' : inferredLevel === 'A2' ? 'medium' : 'easy',
     hasArticles: Boolean(options.extraVocabItems?.some((i) => Boolean(i.article))),
     sentenceBuilderSupported: false,
     items: combinedItems,
     setKind,
-    verbIds: playableVerbs.map((v) => v.id),
-    ...(verbFlag(options.includeEntriesSnapshot) ? { verbEntriesSnapshot: [...playableVerbs] } : {}),
+    verbIds: options.verbs.map((v) => v.id),
+    ...(options.includeEntriesSnapshot ? { verbEntriesSnapshot: [...options.verbs] } : {}),
     ...(options.basedOnBuiltinGroupId ? { basedOnBuiltinGroupId: options.basedOnBuiltinGroupId } : {}),
     ...(options.createdByTeacherName ? { createdByTeacherName: options.createdByTeacherName } : {}),
     ...(options.createdByUid ? { createdByUid: options.createdByUid } : {}),
@@ -1391,19 +814,9 @@ export function buildLernstudioSetFromVerbs(options: {
 
 export function isItemVerb(item?: Partial<LernstudioItem> | null): boolean {
   if (!item) return false;
-  // R23 R32: padded/cased/Arabic wordType (' Verb ' / 'فعل' from
-  // sync/AI) read as a noun everywhere isItemVerb gates games,
-  // while sibling code (R24/R27, dictation) already normalised it.
-  // A blank verbId / string conjugation made nouns read as verbs.
-  const wordType = typeof item.wordType === 'string'
-    // R23 R39: fullwidth 'ｖｅｒｂ' read as a noun and gained an article.
-    ? item.wordType.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-        .trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
-  if (['verb', 'verbs', 'verben', 'verb_group', 'فعل', 'أفعال'].includes(wordType)) return true;
-  if ((typeof item.verbId === 'string' && item.verbId.trim()) || item.verbEntry) return true;
-  if (item.conjugation && typeof item.conjugation === 'object'
-    && !Array.isArray(item.conjugation)
-    && Object.values(item.conjugation).some((v) => typeof v === 'string' && v.trim())) {
+  if (item.wordType === 'verb') return true;
+  if (item.verbId || item.verbEntry) return true;
+  if (item.conjugation && Object.values(item.conjugation).some((v) => String(v || '').trim())) {
     return true;
   }
   return false;
@@ -1420,40 +833,22 @@ export function resolveVerbFromLernstudioItem(item?: Partial<LernstudioItem> | n
     const byInf = getVerbByInfinitive(item.german);
     if (byInf) return byInf;
   }
-  if (item.conjugation && typeof item.conjugation === 'object'
-    && typeof item.german === 'string' && item.german.trim()) {
-    // Synthesize a temporary VerbEntry from custom-edited conjugation table.
-    // R23 R33: junk fields persisted verbatim ('[object Object]'
-    // arabic, numeric forms, 'false' separable prefix) and a stored
-    // B1 level was relabelled A1, slipping the A2 cap.
-    const german = item.german.normalize('NFC').trim();
-    const slot = (v: unknown): string => verbScalar(v);
-    const conj = item.conjugation as unknown as Record<string, unknown>;
-    const prefix = verbScalar(item.separablePrefix);
-    const separablePrefix = prefix
-      && !['false', 'no', 'off', '0', 'لا'].includes(prefix.toLowerCase())
-      ? prefix : '';
-    const classifications = Array.isArray(item.classifications)
-      ? item.classifications.filter((c) => typeof c === 'string' && c.trim())
-      : [];
+  if (item.conjugation && item.german) {
+    // Synthesize a temporary VerbEntry from custom-edited conjugation table
     return {
-      id: verbScalar(item.id) || `custom_${german.toLowerCase().replace(/\s+/g, '_')}`,
-      infinitive: german,
-      arabic: verbScalar(item.arabic),
-      english: verbScalar(item.english) || undefined,
-      level: (canonicalVerbLevel((item as any).level) || 'A1') as VerbEntry['level'],
-      praesens: {
-        ich: slot(conj.ich), du: slot(conj.du),
-        er_sie_es: slot(conj.er_sie_es), wir: slot(conj.wir),
-        ihr: slot(conj.ihr), sie_Sie: slot(conj.sie_Sie),
-      },
-      classifications: classifications.length > 0 ? classifications : ['regelmäßig'],
-      isSeparable: Boolean(separablePrefix),
-      ...(separablePrefix ? { separablePrefix } : {}),
-      isReflexive: german.toLowerCase().startsWith('sich '),
-      ...(verbScalar(item.preposition) ? { preposition: verbScalar(item.preposition) } : {}),
-      exampleGerman: verbScalar(item.exampleSentenceGerman),
-      exampleArabic: verbScalar(item.exampleSentenceArabic),
+      id: item.id || `custom_${item.german.toLowerCase().replace(/\s+/g, '_')}`,
+      infinitive: item.german,
+      arabic: item.arabic || '',
+      english: item.english,
+      level: 'A1',
+      praesens: { ...item.conjugation },
+      classifications: item.classifications && item.classifications.length > 0 ? item.classifications : ['regelmäßig'],
+      isSeparable: Boolean(item.separablePrefix),
+      ...(item.separablePrefix ? { separablePrefix: item.separablePrefix } : {}),
+      isReflexive: item.german.toLowerCase().startsWith('sich '),
+      ...(item.preposition ? { preposition: item.preposition } : {}),
+      exampleGerman: item.exampleSentenceGerman || '',
+      exampleArabic: item.exampleSentenceArabic || '',
       topics: ['Alltag'],
       meta: {
         version: 'custom',
@@ -1478,32 +873,26 @@ export function calculateUnifiedHomeworkQuestionCount(options: {
   grammarExercisesCount?: number;
   contentSource?: HomeworkContentSource;
 }): number {
-  const { questionTypes, questionTypeCounts = {}, grammarExercisesCount = 0 } = options;
-  if (!Array.isArray(questionTypes) || questionTypes.length === 0) return 0;
-  // R23 R7: NaN/Infinity counts made the displayed total NaN/Infinity.
-  const safeCount = (n: unknown) =>
-    typeof n === 'number' && Number.isFinite(n) ? Math.min(100000, Math.max(0, Math.floor(n))) : 0;
-  const vocabItemsCount = safeCount(options.vocabItemsCount);
-  const verbCount = safeCount(options.verbCount);
-  const grammarCount = safeCount(grammarExercisesCount);
+  const { questionTypes, questionTypeCounts = {}, vocabItemsCount, verbCount, grammarExercisesCount = 0 } = options;
+  if (!questionTypes || questionTypes.length === 0) return 0;
 
   const effectiveWordStageCount =
-    vocabItemsCount > 0 ? vocabItemsCount : verbCount;
+    vocabItemsCount > 0 ? Math.max(0, vocabItemsCount) : Math.max(0, verbCount);
 
   let total = 0;
   for (const qt of questionTypes) {
     const custom = questionTypeCounts[qt];
     if (typeof custom === 'number' && Number.isFinite(custom) && custom > 0) {
-      total += safeCount(custom);
+      total += Math.floor(custom);
       continue;
     }
 
     if (qt === 'verb_conjugation') {
-      total += verbCount * 6;
+      total += Math.max(0, verbCount) * 6;
     } else if (qt === 'verb_sentence') {
-      total += verbCount;
+      total += Math.max(0, verbCount);
     } else if (qt === 'grammar_exercise') {
-      total += grammarCount;
+      total += Math.max(0, grammarExercisesCount);
     } else {
       total += effectiveWordStageCount;
     }
@@ -1521,31 +910,18 @@ export function buildTeacherStudySpeechText(
   explicitVerb?: VerbEntry | null
 ): string {
   if (!item) return '';
-  // R23 R30: a STALE explicit verb (previous card) spoke its whole
-  // conjugation for a different item; it only counts when it matches
-  // this item by id or infinitive. Numeric conjugation fields crashed.
-  const fold = (v: unknown) => typeof v === 'string'
-    ? v.trim().normalize('NFC').toLowerCase()
-        .replace(/^(der|die|das|sich)\s+/, '') : '';
-  const explicitMatches = Boolean(explicitVerb) && (
-    (item.verbId && explicitVerb!.id === item.verbId)
-    || !fold(item.german)
-    || fold(explicitVerb!.infinitive) === fold(item.german));
-  const verb = (explicitMatches ? explicitVerb : null)
-    || resolveVerbFromLernstudioItem(item);
+  const verb = explicitVerb || resolveVerbFromLernstudioItem(item);
   const conj = verb?.praesens || item.conjugation;
-  const infinitive = (typeof verb?.infinitive === 'string' ? verb.infinitive
-    : typeof item.german === 'string' ? item.german : '').trim();
-  const field = (v: unknown) => typeof v === 'string' ? v.trim() : '';
+  const infinitive = (verb?.infinitive || item.german || '').trim();
 
   if (conj && infinitive) {
     const parts: string[] = [infinitive];
-    const ich = field(conj.ich);
-    const du = field(conj.du);
-    const er = field(conj.er_sie_es);
-    const wir = field(conj.wir);
-    const ihr = field(conj.ihr);
-    const sie = field(conj.sie_Sie);
+    const ich = conj.ich?.trim();
+    const du = conj.du?.trim();
+    const er = conj.er_sie_es?.trim();
+    const wir = conj.wir?.trim();
+    const ihr = conj.ihr?.trim();
+    const sie = conj.sie_Sie?.trim();
 
     if (ich) parts.push(`ich ${ich}`);
     if (du) parts.push(`du ${du}`);
@@ -1559,6 +935,6 @@ export function buildTeacherStudySpeechText(
     }
   }
 
-  return (typeof item.german === 'string' ? item.german : '').trim();
+  return (item.german || '').trim();
 }
 

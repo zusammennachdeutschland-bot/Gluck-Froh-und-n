@@ -96,9 +96,7 @@ const svc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/grainServi
 assert.ok(
   svc.includes('export const GRAIN_INCREMENTAL_MAX_PAGES = 20;') &&
     svc.includes('export const GRAIN_FULL_IMPORT_MAX_PAGES = 500;') &&
-    // Integrator: the clamp moved into resolveGrainSyncMaxPages and
-    // reads the requested count; bounds are unchanged (20 / 500).
-    svc.includes('Math.min(GRAIN_INCREMENTAL_MAX_PAGES, Math.max(1, requested || GRAIN_INCREMENTAL_MAX_PAGES))') &&
+    svc.includes('Math.min(GRAIN_INCREMENTAL_MAX_PAGES, Math.max(1, maxPages || GRAIN_INCREMENTAL_MAX_PAGES))') &&
     svc.includes('const maxPages = resolveGrainSyncMaxPages(options.forceFull, options.maxPages);'),
   'sync pages to cursor exhaustion bounded at 20 (500 only for full import)'
 );

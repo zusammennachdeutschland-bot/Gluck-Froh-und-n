@@ -1,33 +1,14 @@
 // Web Audio API Synthesizer & Voice Feedback for Glück Lernstudio (100% Offline)
 
 let audioCtx: AudioContext | null = null;
-// R23 R36: synced/stored mute spellings (' TRUE ', 'نعم', '١', 1)
-// read as unmuted; a string 'true' setter unmuted the game.
-const muteFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  (typeof v === 'string' &&
-    ['true', 'yes', 'on', '1', '١', 'نعم'].includes(
-      v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
 let soundMuted = false;
 
 if (typeof window !== 'undefined') {
   try {
-    soundMuted = muteFlag(localStorage.getItem('gluck_sound_muted'));
+    soundMuted = localStorage.getItem('gluck_sound_muted') === 'true';
   } catch {
     soundMuted = false;
   }
-}
-
-// R23 R38: a synced game config enableAudio:'false'/'لا'/'off' read
-// truthy (?? true / !== false) in every game — sound the teacher
-// turned off played anyway. Default ON only when unset/unknown.
-export function isGameAudioEnabled(v: unknown): boolean {
-  if (v === undefined || v === null) return true;
-  if (v === false || v === 0) return false;
-  if (typeof v === 'string' &&
-    ['false', 'no', 'off', '0', '٠', 'لا', 'لأ'].includes(
-      v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase())) return false;
-  return true;
 }
 
 export function isSoundMuted(): boolean {
@@ -35,12 +16,10 @@ export function isSoundMuted(): boolean {
 }
 
 export function setSoundMuted(muted: boolean): void {
-  // R23 R19: a junk-typed 'false'/0 from synced settings muted the
-  // game and made isSoundMuted() return a non-boolean.
-  soundMuted = muteFlag(muted);
+  soundMuted = muted;
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem('gluck_sound_muted', soundMuted ? 'true' : 'false');
+      localStorage.setItem('gluck_sound_muted', muted ? 'true' : 'false');
     } catch {}
   }
 }

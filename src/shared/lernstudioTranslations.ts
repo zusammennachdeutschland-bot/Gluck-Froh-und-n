@@ -1248,25 +1248,8 @@ export interface WheelSegment {
   value: number;
 }
 
-// R23 R14: locale variants ('de-DE', 'en-US') fell through to Arabic
-// in every helper below — normalize to the primary subtag once.
-function normalizeAppLang(lang?: string | null): AppLanguage {
-  // R23 R34: 'Deutsch'/'English'/'العربية'/fullwidth 'ｄｅ' fell
-  // through to Arabic in every helper.
-  const rawLang = (typeof lang === 'string' ? lang : '')
-    .normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-    .trim().toLowerCase();
-  if (['deutsch', 'german', 'الألمانية', 'الماني', 'ألماني'].includes(rawLang)) return 'de';
-  if (['english', 'الإنجليزية', 'انجليزي', 'إنجليزي'].includes(rawLang)) return 'en';
-  if (['arabic', 'العربية', 'عربي', 'العربيه'].includes(rawLang)) return 'ar';
-  const primary = rawLang.split(/[-_]/)[0];
-  return primary === 'de' || primary === 'en' || primary === 'ar'
-    ? (primary as AppLanguage)
-    : 'ar';
-}
-
 export function getWheelSegments(lang?: string): WheelSegment[] {
-  const safeLang = normalizeAppLang(lang);
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
   if (safeLang === 'de') {
     return [
       { id: '1', label: '100 Pkt', color: '#3B82F6', textColor: '#FFFFFF', type: 'points', value: 100 },
@@ -1316,45 +1299,34 @@ export function getWheelMaxPointsPerTurn(lang?: string): number {
 }
 
 export function getLocalizedTeamName(teamKey: string, lang?: string, fallback?: string): string {
-  const safeLang = normalizeAppLang(lang);
-  const key = (typeof teamKey === 'string' ? teamKey : '').trim().toLowerCase();
-  // R23 R14: substring traps — a custom team named 'Redwood' /
-  // 'Blueberry' / 'Botanical' was renamed to the colour/bot team.
-  // Colour words match as whole tokens (camelCase split included).
-  const tokens = new Set(
-    key
-      .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .split(/[^a-z\u0600-\u06FF]+/i)
-      .filter(Boolean)
-      .map((t) => t.toLowerCase())
-  );
-  const has = (...words: string[]) => words.some((w) => tokens.has(w));
-  // R23 R34: German colour names + hamza-less Arabic missed.
-  if (has('red', 'rot', 'أحمر', 'احمر') || key === 'team_2' || key === 'team_red' || key === 'teamred') {
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
+  const key = teamKey.toLowerCase();
+  if (key.includes('red') || key.includes('أحمر') || key === 'team_2' || key === 'team_red') {
     return safeLang === 'ar' ? 'الفريق الأحمر 🦁' : safeLang === 'de' ? 'Team Rot 🦁' : 'Team Red 🦁';
   }
-  if (has('blue', 'blau', 'أزرق', 'ازرق') || key === 'team_1' || key === 'team_blue' || key === 'teamblue') {
+  if (key.includes('blue') || key.includes('أزرق') || key === 'team_1' || key === 'team_blue') {
     return safeLang === 'ar' ? 'الفريق الأزرق 🦅' : safeLang === 'de' ? 'Team Blau 🦅' : 'Team Blue 🦅';
   }
-  if (has('green', 'grün', 'gruen', 'أخضر', 'اخضر') || key === 'team_3' || key === 'team_green' || key === 'teamgreen') {
+  if (key.includes('green') || key.includes('أخضر') || key === 'team_3' || key === 'team_green') {
     return safeLang === 'ar' ? 'الفريق الأخضر 🐊' : safeLang === 'de' ? 'Team Grün 🐊' : 'Team Green 🐊';
   }
-  if (has('yellow', 'gelb', 'أصفر', 'اصفر') || key === 'team_4' || key === 'team_yellow' || key === 'teamyellow') {
+  if (key.includes('yellow') || key.includes('أصفر') || key === 'team_4' || key === 'team_yellow') {
     return safeLang === 'ar' ? 'الفريق الأصفر ⚡' : safeLang === 'de' ? 'Team Gelb ⚡' : 'Team Yellow ⚡';
   }
-  if (has('bot', 'روبوت') || key === 'vs_bot') {
+  if (key.includes('bot') || key.includes('روبوت') || key === 'vs_bot') {
     return safeLang === 'ar' ? 'الروبوت الذكي 🤖' : safeLang === 'de' ? 'Smarter Bot 🤖' : 'Smart Bot 🤖';
   }
   return fallback || (safeLang === 'ar' ? 'الفريق' : safeLang === 'de' ? 'Team' : 'Team');
 }
 
 export function getLernstudioTranslations(lang?: string): LernstudioTranslations {
-  return translations[normalizeAppLang(lang)] || translations.ar;
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
+  return translations[safeLang] || translations.ar;
 }
 
 export function getLocalizedGrade(grade?: string, lang?: string): string {
-  if (typeof grade !== 'string' || !grade) return ''; // R23 R24: junk synced grade crashed
-  const safeLang = normalizeAppLang(lang);
+  if (!grade) return '';
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
   if (safeLang === 'ar') return grade;
 
   const categoryMap: Record<string, { en: string; de: string }> = {
@@ -1378,14 +1350,11 @@ export function getLocalizedGrade(grade?: string, lang?: string): string {
 
 export function getLocalizedSetTitle(set?: Partial<LernstudioSet> | null, lang?: string): string {
   if (!set) return '';
-  const safeLang = normalizeAppLang(lang);
-  // R23 R16: a whitespace-only translation blanked the set title.
-  const translatedTitle = set.titleTranslations?.[safeLang];
-  if (typeof translatedTitle === 'string' && translatedTitle.trim()) {
-    return translatedTitle;
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
+  if (set.titleTranslations && set.titleTranslations[safeLang]) {
+    return set.titleTranslations[safeLang]!;
   }
-  let title = (typeof set.title === 'string' && set.title.trim() ? set.title
-    : typeof set.topic === 'string' ? set.topic : '') || ''; // R23 R24: junk topic crashed .replace
+  let title = set.title || set.topic || '';
   if (safeLang === 'en') {
     title = title.replace(/\(نسخة\)/g, '(Copy)');
   } else if (safeLang === 'ar') {
@@ -1396,16 +1365,13 @@ export function getLocalizedSetTitle(set?: Partial<LernstudioSet> | null, lang?:
 
 export function getLocalizedSetTopic(set?: Partial<LernstudioSet> | null, lang?: string): string {
   if (!set) return '';
-  const safeLang = normalizeAppLang(lang);
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
   
-  const translatedTopic = set.topicTranslations?.[safeLang];
-  if (typeof translatedTopic === 'string' && translatedTopic.trim()) {
-    return translatedTopic;
+  if (set.topicTranslations && set.topicTranslations[safeLang]) {
+    return set.topicTranslations[safeLang]!;
   }
-
-  // R23 R16: padded/NFD topics missed the dictionary entirely.
-  const rawTopic = (typeof set.topic === 'string' && set.topic.trim() ? set.topic
-    : typeof set.title === 'string' ? set.title : '').normalize('NFC').trim(); // R23 R24: junk topic crashed
+  
+  const rawTopic = set.topic || set.title || '';
   if (safeLang === 'ar') return rawTopic;
 
   const topicDictionary: Record<string, { en: string; de: string }> = {
@@ -1443,28 +1409,29 @@ export function getLocalizedSetTopic(set?: Partial<LernstudioSet> | null, lang?:
 }
 
 export function getItemTranslation(item?: Partial<LernstudioItem> | null, lang?: string): string {
-  if (!item || typeof item !== 'object') return '';
-  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  const safeLang = normalizeAppLang(lang);
+  if (!item) return '';
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
   if (safeLang === 'en') {
-    return text(item.english) || text(item.arabic) || text(item.german);
+    return item.english && item.english.trim() ? item.english.trim() : (item.arabic || item.german || '');
   }
   // For German learning, return Arabic or English meaning so quiz questions do not display identical German prompt and choices
-  return text(item.arabic) || text(item.english) || text(item.german);
+  if (item.arabic && item.arabic.trim()) {
+    return item.arabic.trim();
+  }
+  if (item.english && item.english.trim()) {
+    return item.english.trim();
+  }
+  return item.german || '';
 }
 
 export function getLocalizedSetDescription(set?: Partial<LernstudioSet> | null, lang?: string): string {
-  if (!set) return '';
-  const safeLang = normalizeAppLang(lang);
-
-  // R23 R16: an existing translation was unreachable when the raw
-  // description was empty; a blank translation blanked the text.
-  const translatedDesc = set.descriptionTranslations?.[safeLang];
-  if (typeof translatedDesc === 'string' && translatedDesc.trim()) {
-    return translatedDesc;
+  if (!set || !set.description) return '';
+  const safeLang = (lang || 'ar').toLowerCase() as AppLanguage;
+  
+  if (set.descriptionTranslations && set.descriptionTranslations[safeLang]) {
+    return set.descriptionTranslations[safeLang]!;
   }
-  if (!set.description) return '';
-
+  
   const rawDesc = set.description;
   if (safeLang === 'ar') return rawDesc;
 
@@ -1504,49 +1471,25 @@ export const PROGRAM_GRADES: ProgramGrade[] = [
 ];
 
 export function matchesGradeFilter(set: Partial<LernstudioSet>, gradeFilterId: string): boolean {
-  // R23 R16: padded/cased filter ids fell to the unknown branch,
-  // which returned true — every set matched every chip.
-  gradeFilterId = typeof gradeFilterId === 'string' ? gradeFilterId.trim().toLowerCase() : '';
   if (!gradeFilterId || gradeFilterId === 'all') return true;
-  if (!set || typeof set !== 'object') return false;
-  const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
   if (gradeFilterId === 'preschool') {
-    const text = `${str(set.grade)} ${str(set.title)}`.toLowerCase();
-    // R23 R14: 'KG1' / 'KG Farben' sets never matched the preschool
-    // chip (PROGRAM_GRADES lists 'kg' as a keyword; this branch
-    // forgot it). KG as a token/grade prefix only, not inside a word.
-    return (
-      text.includes('روضة') ||
-      text.includes('preschool') ||
-      text.includes('vorschule') ||
-      /(?:^|[^a-z])kg\s*[12]?(?:[^a-z]|$)/.test(text)
-    );
+    const text = `${set.grade || ''} ${set.title || ''}`.toLowerCase();
+    return text.includes('روضة') || text.includes('preschool') || text.includes('vorschule');
   }
-  // R23 R14: grade 'A10' matched level A1 by substring, and a
-  // lowercase stored level 'a1' matched nothing. Level token must be
-  // bounded (A1.2 still counts, A10 does not), case-insensitive.
-  const levelMatches = (level: string) => {
-    // R23 R38: fullwidth/Arabic-digit stored level matched no chip.
-    const foldedLevel = str(set.level).normalize('NFKC')
-      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-      .replace(/[\u200b-\u200f\ufeff\s_-]+/g, '').trim().toUpperCase();
-    if (foldedLevel === level) return true;
-    const re = new RegExp(`(?:^|[^a-z0-9])${level.toLowerCase()}(?![0-9])`);
-    return re.test(str(set.grade).normalize('NFKC').toLowerCase());
-  };
-  if (gradeFilterId === 'level_a1') return levelMatches('A1');
-  if (gradeFilterId === 'level_a2') return levelMatches('A2');
+  if (gradeFilterId === 'level_a1') {
+    return set.level === 'A1' || (set.grade || '').toLowerCase().includes('a1');
+  }
+  if (gradeFilterId === 'level_a2') {
+    return set.level === 'A2' || (set.grade || '').toLowerCase().includes('a2');
+  }
 
   const targetGrade = PROGRAM_GRADES.find((g) => g.id === gradeFilterId);
-  if (!targetGrade) return false;
+  if (!targetGrade) return true;
 
-  // R23 R16: Arabic-Indic digits ('جريد ١') never parsed as a grade.
-  const foldDigits = (v: string) =>
-    v.replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
-  const setGrade = foldDigits(str(set.grade).toLowerCase());
-  const setTitle = foldDigits(str(set.title).toLowerCase());
-  const setTopic = foldDigits(str(set.topic).toLowerCase());
+  const setGrade = (set.grade || '').toLowerCase();
+  const setTitle = (set.title || '').toLowerCase();
+  const setTopic = (set.topic || '').toLowerCase();
   const fullText = `${setGrade} ${setTitle} ${setTopic}`;
 
   // X-P1-11: never match a grade by a bare digit substring. A '1' inside
@@ -1587,9 +1530,8 @@ export function filterLernstudioSetsByQuery<T extends Partial<LernstudioSet>>(
   sets: readonly T[],
   query: string
 ): T[] {
-  if (!Array.isArray(sets)) return [];
-  const q = normalizeSearchText(typeof query === 'string' ? query : '');
-  if (!q) return sets.filter((s) => s && typeof s === 'object');
+  const q = normalizeSearchText(query);
+  if (!q) return [...sets];
 
   return sets.filter((set) => {
     if (!set) return false;
@@ -1607,13 +1549,8 @@ export function filterLernstudioSetsByQuery<T extends Partial<LernstudioSet>>(
       Array.isArray(set.items) &&
       set.items.some(
         (it) =>
-          it &&
-          // R23 R16: picker search missed english/plural the library
-          // search finds ('dog' / 'Hunde' found nothing here).
-          (normalizeSearchText(typeof it.german === 'string' ? it.german : '').includes(q) ||
-            normalizeSearchText(typeof it.arabic === 'string' ? it.arabic : '').includes(q) ||
-            normalizeSearchText(typeof it.english === 'string' ? it.english : '').includes(q) ||
-            normalizeSearchText(typeof it.plural === 'string' ? it.plural : '').includes(q))
+          normalizeSearchText(it.german || '').includes(q) ||
+          normalizeSearchText(it.arabic || '').includes(q)
       )
     ) {
       return true;
@@ -1629,59 +1566,14 @@ export function filterLernstudioSetsByQuery<T extends Partial<LernstudioSet>>(
  * excludes them) nor the grammar list (which needs grammar content), so the
  * 'أفعال' (verb_group) filter chip always matched nothing.
  */
-/**
- * R23 R10: ONE live-set predicate. Legacy copies may carry
- * archived:true or status:'archived'/'deleted' instead of the
- * canonical isArchived/deleted booleans — every picker/library
- * filter must agree or a dead set resurfaces in one list.
- */
-export function isLiveLernstudioSet(
-  set: Partial<LernstudioSet> | null | undefined
-): boolean {
-  if (!set) return false;
-  const legacy = set as {
-    archived?: unknown; status?: string;
-    archivedAt?: unknown; deletedAt?: unknown; isDeleted?: unknown;
-  };
-  // R23 R16: padded/cased status (' Deleted ') and string archived
-  // flags from sync resurfaced dead sets in every picker.
-  // R23 R31: 'yes'/'on'/'1' flags, archivedAt/deletedAt stamps and
-  // status:'is_archived' still resurfaced — archived sets became
-  // assignable homework again. False-ish stamps stay live.
-  const flag = (v: unknown) => v === true || v === 1
-    || (typeof v === 'string'
-      && ['true', 'yes', 'on', '1'].includes(v.trim().toLowerCase()));
-  const stamp = (v: unknown) => (typeof v === 'number' && v > 0)
-    || (typeof v === 'string' && v.trim() !== ''
-      && !['false', 'no', 'off', '0', 'null', 'undefined']
-        .includes(v.trim().toLowerCase()));
-  const status = typeof legacy.status === 'string'
-    ? legacy.status.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
-  return (
-    !flag(set.isArchived) &&
-    !flag(set.deleted) &&
-    !flag(legacy.archived) &&
-    !flag(legacy.isDeleted) &&
-    !stamp(legacy.archivedAt) &&
-    !stamp(legacy.deletedAt) &&
-    status !== 'archived' &&
-    status !== 'is_archived' &&
-    status !== 'deleted' &&
-    status !== 'is_deleted'
-  );
-}
-
 export function buildSelectableHomeworkSets(
   sets: readonly LernstudioSet[],
   contentSource: HomeworkContentSource
 ): LernstudioSet[] {
   // Archived sets are never assignable as new homework, whatever the
   // source (they stay readable for old assignments elsewhere).
-  // R23 R9: deleted sets slipped through the same gate.
-  const live = (Array.isArray(sets) ? sets : []).filter(isLiveLernstudioSet);
-  // R23 R24: padded/cased source fell into the vocab branch.
-  const source = typeof contentSource === 'string' ? contentSource.trim().toLowerCase() : '';
-  if (source === 'grammar') {
+  const live = sets.filter((s) => s && !s.isArchived);
+  if (contentSource === 'grammar') {
     return live.filter((s) => isGrammarSet(s) || hasGrammarContent(s));
   }
   // Vocab + mixed (the verb-library source shares this list, its dropdown is
@@ -1696,21 +1588,7 @@ export function buildSelectableHomeworkSets(
 export type HomeworkSetKindFilter = 'all' | LernstudioSetKind;
 
 export function resolveHomeworkSetKind(set: LernstudioSet): LernstudioSetKind {
-  // R23 R14: a junk stored setKind ('junk-kind' from sync/AI) was
-  // returned verbatim, so the set matched no kind chip and vanished
-  // from every filtered picker list. Only known kinds are trusted.
-  // R23 R24: padded/cased stored kind was distrusted and re-inferred
-  // (verb_group -> vocab, explicit vocab+grammar content -> mixed).
-  const storedKind = typeof set?.setKind === 'string'
-    ? set.setKind.trim().toLowerCase() : '';
-  if (
-    storedKind === 'vocab' ||
-    storedKind === 'grammar' ||
-    storedKind === 'mixed' ||
-    storedKind === 'verb_group'
-  ) {
-    return storedKind as LernstudioSetKind;
-  }
+  if (set.setKind) return set.setKind;
   if (isVerbGroupSet(set)) return 'verb_group';
   if (isGrammarSet(set)) return 'grammar';
   if (hasGrammarContent(set)) return 'mixed';
@@ -1723,24 +1601,13 @@ export function filterAndSortHomeworkSets(
   kindFilter: HomeworkSetKindFilter
 ): LernstudioSet[] {
   const byQuery = filterLernstudioSetsByQuery(source, query);
-  // R23 R24: padded/cased chip id matched no set at all.
-  const kind = typeof kindFilter === 'string' ? kindFilter.trim().toLowerCase() : 'all';
-  // R23 R32: this picker list trusted its input to be pre-filtered —
-  // an archived/deleted set handed straight in became assignable
-  // homework again. Archived sets are never assignable (standing rule).
-  const live = byQuery.filter(isLiveLernstudioSet);
   const byKind =
-    kind === 'all'
-      ? live
-      : live.filter((s) => resolveHomeworkSetKind(s) === kind);
+    kindFilter === 'all'
+      ? byQuery
+      : byQuery.filter((s) => resolveHomeworkSetKind(s) === kindFilter);
   return [...byKind].sort((a, b) => {
-    // R23 R14: a far-future createdAt (year 2999, corrupt sync)
-    // pinned that set first in the picker forever. Beyond a day of
-    // clock skew sorts as oldest, like certificates (R6).
-    const stamp = (v: unknown) => {
-      const t = typeof v === 'string' ? Date.parse(v) : NaN;
-      return Number.isFinite(t) && t <= Date.now() + 24 * 60 * 60 * 1000 ? t : 0;
-    };
-    return stamp(b?.createdAt) - stamp(a?.createdAt);
+    const aTime = a?.createdAt ? Date.parse(a.createdAt) : NaN;
+    const bTime = b?.createdAt ? Date.parse(b.createdAt) : NaN;
+    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
   });
 }

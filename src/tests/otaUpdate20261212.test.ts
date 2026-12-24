@@ -14,7 +14,7 @@ assert.equal(shouldApplyOta({}, 'bundled', null), false);
 // when isNative flipped, crashing Settings -> About on device.
 import { readFileSync } from 'node:fs';
 const card = readFileSync(new URL('../components/AppUpdateCard.tsx', import.meta.url), 'utf8');
-const earlyReturn = card.indexOf('if (isNative === null) return null;');
+const earlyReturn = card.indexOf('if (!isNative) return null;');
 assert.ok(earlyReturn > 0, 'early return present');
 const after = card.slice(earlyReturn);
 assert.ok(!/\buse(State|Effect|Memo|Ref|Callback)\s*\(/.test(after), 'no hooks after early return in AppUpdateCard');
@@ -57,7 +57,7 @@ const banner = readFileSync(new URL('../components/OtaApprovalBanner.tsx', impor
 assert.ok(!banner.includes('applyPendingOta'), 'dashboard banner never applies the update');
 assert.ok(banner.includes('requestOpenUpdater'), 'dashboard banner only opens About');
 const appSrc = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
-assert.ok(appSrc.includes("{activeTab === 'home' && <React.Suspense fallback={null}><OtaApprovalBanner /></React.Suspense>}"), 'OTA notification on dashboard only');
+assert.ok(appSrc.includes("{activeTab === 'home' && <OtaApprovalBanner />}"), 'OTA notification on dashboard only');
 // APK-needed fixes 2026-12-13: 30s ready timeout synced into the
 // Android asset config, readiness confirmed by the first import in
 // main.tsx, apply button reads the persisted ready bundle, and a

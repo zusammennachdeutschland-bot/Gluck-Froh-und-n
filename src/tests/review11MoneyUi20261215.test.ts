@@ -189,22 +189,16 @@ check('P2-18: banner prorates partially-overlapping pending records', () => {
     summarizeDueCyclesForBanner([cyc('a', 800, ['l1'], 's1'), cyc('b', 800, ['l1'], 's2')]),
     { count: 2, total: 1600 }
   );
-  // Money unity 2026-12-22: the card now totals the shared due
-  // shares (cycles + standalone records), not due cycles only.
-  assert.ok(read('src/components/PaymentAlertsCard.tsx').includes('summarizeStudentDueForBanner'));
+  assert.ok(read('src/components/PaymentAlertsCard.tsx').includes('summarizeDueCyclesForBanner'));
 });
 
 // ---------------------------------------------------------------- P3-37
 check('P3-37: Vodafone Cash DMY date is not misparsed as YMD', () => {
   const sms = (date: string) =>
     `تم استلام مبلغ 300 جنيه من رقم 01000000001 المسجل بإسم أحمد محمد على رقم محفظتك 01000000002. رصيدك الحالي: 1500.50 جنيه. تاريخ العملية: 14:42 ${date}. رقم العملية: 012345678901`;
-  // Integrator: Team15 added a proximity window vs receive time
-  // (-90d/+2d) so a far-off message date cannot become paidDate;
-  // pass a realistic receive time instead of epoch 0.
-  const receivedAt = new Date(2026, 10, 5, 15, 0).getTime();
-  const dmy = parseVodafoneCashSms('VF-Cash', sms('05-11-2026'), receivedAt);
+  const dmy = parseVodafoneCashSms('VF-Cash', sms('05-11-2026'), 0);
   assert.equal(dmy.ok && dmy.transfer.transferDateIso, '2026-11-05T14:42:00');
-  const ymd = parseVodafoneCashSms('VF-Cash', sms('26-11-05'), receivedAt);
+  const ymd = parseVodafoneCashSms('VF-Cash', sms('26-11-05'), 0);
   assert.equal(ymd.ok && ymd.transfer.transferDateIso, '2026-11-05T14:42:00');
 });
 

@@ -182,11 +182,8 @@ check('28: calendar UID evidence only for the slot-owning lesson', () => {
 check('29/55/58: resolve sheet resets per entry, filters targets, sheets scroll', () => {
   const src = read('src/components/GrainRecordingActionSheets.tsx');
   assert.ok(src.includes('if (entryId !== lastEntryId)'), 'render-phase reset on entry change');
-  // Stale pin updated: type/date are normalized first
-  // (normalizeModeToken / normalizeDateToISO) so variant spellings
-  // and DD/MM/YYYY cannot slip an offline/future lesson in — stronger.
-  assert.ok(src.includes("normalizeModeToken(l.type) !== 'offline'"), 'offline lessons are not targets');
-  assert.ok(src.includes("<= entry.dateYmd"), 'future lessons are not targets');
+  assert.ok(src.includes("l.type !== 'offline'"), 'offline lessons are not targets');
+  assert.ok(src.includes('<= entry.dateYmd'), 'future lessons are not targets');
   assert.ok(src.includes('confirmOverwrite'), 'overwrite needs a second tap');
   assert.equal((src.match(/max-h-\[88dvh\] overflow-y-auto/g) || []).length >= 3, true, 'all sheets capped + scrollable');
 });

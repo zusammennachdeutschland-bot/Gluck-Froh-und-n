@@ -141,7 +141,7 @@ async function main() {
   await check('P2-28 dead-but-open P2P connection is evicted', () => {
     const peer = src('src/services/sync/peerNetwork.ts');
     assert.ok(peer.includes('isConnectionUsable(existingConn)'), 'reuse checks ICE/connection state');
-    assert.ok(peer.includes("state44 === 'disconnected' || state44 === 'closed'"), 'ICE disconnect evicts from reuse map');
+    assert.ok(peer.includes("state === 'disconnected' || state === 'closed'"), 'ICE disconnect evicts from reuse map');
     const timeoutBlock = peer.slice(peer.indexOf('const timeout = setTimeout'));
     assert.ok(timeoutBlock.slice(0, 600).includes('evictConnection(targetId, connection)'),
       'request timeout evicts the dead connection');

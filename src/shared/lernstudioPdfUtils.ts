@@ -1,5 +1,4 @@
-import { loadJsPdf } from '../utils/loadJsPdf';
-import type { jsPDF } from 'jspdf';
+import jsPDF from 'jspdf';
 import { renderWithHtml2Canvas } from '../utils/html2canvasColorSanitize';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -20,13 +19,6 @@ import {
   paginateBlocks,
   renderPaginatedWorksheetHtml
 } from './lernstudioWorksheetBuilder';
-
-// R23 R37: Boolean('false') labelled the student PDF TeacherKey /
-// نموذج المعلم in Downloaded Files (worksheet body was fixed in R35).
-const pdfFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  (typeof v === 'string' && ['true', 'yes', 'on', '1', '١', 'نعم']
-    .includes(v.normalize('NFKC').trim().toLowerCase()));
 
 export interface WorksheetOptions {
   schoolName?: string;
@@ -136,11 +128,6 @@ export function validateRenderedPages(
       canvasHeight: canvas?.height
     });
 
-    // R23 R15: NaN dimensions compared false everywhere — a broken
-    // render validated clean and shipped as a blank/clipped PDF.
-    if (!Number.isFinite(scrollH) || !Number.isFinite(clientH) || clientH <= 0) {
-      issues.push(`Page ${pageNum} has invalid dimensions (scrollHeight=${scrollH}px, clientHeight=${clientH}px).`);
-    }
     // 6px tolerance accommodates fractional subpixel layout variations on mobile WebViews
     if (scrollH > clientH + 6) {
       issues.push(`Page ${pageNum} overflows vertically (scrollHeight=${scrollH}px > clientHeight=${clientH}px).`);
@@ -166,10 +153,6 @@ export function validateRenderedPages(
     });
 
     if (canvas) {
-      if (!Number.isFinite(canvas.width) || !Number.isFinite(canvas.height)
-        || canvas.width <= 0 || canvas.height <= 0) {
-        issues.push(`Page ${pageNum} canvas has invalid dimensions (${canvas.width}x${canvas.height}).`);
-      }
       const actualRatio = canvas.width / Math.max(1, canvas.height);
       const ratioDiff = Math.abs(actualRatio - targetRatio) / targetRatio;
       if (ratioDiff > 0.005) {
@@ -299,7 +282,6 @@ async function renderFallbackSlicedWorksheet(
     }
 
     const totalPages = Math.max(1, sliceRangesCss.length);
-    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageDataUrls: string[] = [];
 
@@ -510,7 +492,6 @@ export async function renderWorksheetWithDiagnostics(
       };
     }
 
-    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
@@ -561,7 +542,7 @@ export async function downloadOrSaveLernstudioWorksheet(
   preRendered?: WorksheetRenderResult
 ): Promise<WorksheetRenderResult> {
   const result = preRendered || (await renderWorksheetWithDiagnostics(set, options));
-  const isTeacher = pdfFlag(options.includeAnswerKey);
+  const isTeacher = Boolean(options.includeAnswerKey);
   const cleanTitle = (set.title || set.topic || 'Worksheet')
     .replace(/\s*\((Copy|Kopie|نسخة)\)/gi, '')
     .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_');
@@ -629,7 +610,7 @@ export async function printLernstudioWorksheetDirectly(
 
   // Desktop / Web browser iframe print
   const fullHtml = buildWorksheetHtml(set, options);
-  const isTeacher = pdfFlag(options.includeAnswerKey);
+  const isTeacher = Boolean(options.includeAnswerKey);
   const cleanTitle = (set.title || set.topic || 'Worksheet')
     .replace(/\s*\((Copy|Kopie|نسخة)\)/gi, '')
     .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_');

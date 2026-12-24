@@ -251,11 +251,7 @@ check('wiring H10: cycle income is reconciled to ONE transaction at the record t
 });
 
 check('wiring M26/R1-20: new record status is derived from its amounts', () => {
-  // Pin updated: status now via derivePaymentRecordStatus (same
-  // paid/partial/pending derivation, plus 0/0/0 stays pending) on the
-  // capped amount — excess is still advance, never inflates paid.
-  assert.ok(appContext.includes('const cappedPaid = excessCash > 0 ? Math.min(data.amountPaid, netDueForExcess) : data.amountPaid;'), 'new-record paid capped at net due (P1-5)');
-  assert.ok(appContext.includes('const newStatus: PaymentStatus = derivePaymentRecordStatus(cappedPaid, data.amountDue, newDiscount);'), 'derived new-record status (P1-5: capped at net due, excess is advance)');
+  assert.ok(appContext.includes("const newStatus: PaymentStatus = newRemaining === 0 ? 'paid' : (cappedPaid > 0 ? 'partial' : 'pending')"), 'derived new-record status (P1-5: capped at net due, excess is advance)');
 });
 
 check('wiring R1-12: paidDate is preserved on re-save', () => {
@@ -280,9 +276,7 @@ check('wiring H12: cascade wipe narrowed, payments trashed, restore re-links', (
   assert.ok(mergeSrc.includes('mergedPayments'), 'trash merge covers payments');
   assert.ok(appContext.includes("type === 'payment'"), 'restoreItem payment branch');
   assert.ok(appContext.includes('(target.unlinkedStudentIds || [])'), 'group restore re-links unlinked students');
-  // Pin updated: modal now trims ids and also counts group members'
-  // payments (same narrowed wipe, stronger matching).
-  assert.ok(read('src/components/CascadeDeleteGroupModal.tsx').includes("(trim35(p.groupId) === gid35 && !trim35(p.studentId))"), 'modal count matches narrowed wipe');
+  assert.ok(read('src/components/CascadeDeleteGroupModal.tsx').includes("(p.groupId === groupId && !p.studentId)"), 'modal count matches narrowed wipe');
 });
 
 check('wiring H13: stale-lesson purge is auto-generated-only, name purge needs no resolvable student, orphan payments persist', () => {
@@ -292,13 +286,7 @@ check('wiring H13: stale-lesson purge is auto-generated-only, name purge needs n
 });
 
 check('wiring H14: duplicate-name guard scoped to the target group', () => {
-  // Integrator: DiscoveryA moved the guard into the shared
-  // findDuplicateNameInGroup helper (still group-scoped, plus
-  // Arabic-respelling + archived-student handling).
-  assert.ok(appContext.includes('findDuplicateNameInGroup(students, studentData.name, assignedGroupId)'), 'addStudent scoped guard');
-  // Pin updated: scope via studentBelongsToGroup (trimmed ids,
-  // primary + extra membership) — still target-group only, stronger.
-  assert.ok(read('src/utils/studentGroupGuards.ts').includes('studentBelongsToGroup(s as any, groupId)'), 'helper scopes to the target group');
+  assert.ok(appContext.includes("(s.groupId || '') === assignedGroupId"), 'addStudent scoped guard');
 });
 
 check('wiring M20: student deletion cancels future 1:1 lessons and soft-deletes open records', () => {
@@ -331,8 +319,7 @@ check('wiring M25: markCyclePaymentNotYet updates the existing record in place',
 
 check('wiring R1-6: one lesson collects the per-lesson share, never the bundle price', () => {
   const modal = read('src/components/LessonControlModal.tsx');
-  // Integrator finisher: money22-sanitised per-lesson share (missing/boolean = 0).
-  assert.ok(modal.includes('return Math.max(0, money22(stPricing.pricePerSession));'), 'collection fee is the per-lesson share');
+  assert.ok(modal.includes('return stPricing.pricePerSession || 0;'), 'collection fee is the per-lesson share');
   assert.ok(!modal.includes('stPricing.pricePerSession * cycleTotalSessions'), 'bundle-price multiplication gone');
 });
 
@@ -346,8 +333,7 @@ check('wiring M28: manual transactions can be edited/deleted, system ones cannot
 
 check('wiring L19: no invented 30,000 goal', () => {
   const dash = read('src/components/finance/FinanceDashboard.tsx');
-  // Integrator finisher: money21-sanitised goal (missing/boolean = 0, never 30000).
-  assert.ok(dash.includes('const currentGoal = money21(profile.monthlyIncomeGoal);'), 'goal defaults to 0');
+  assert.ok(dash.includes('const currentGoal = profile.monthlyIncomeGoal || 0;'), 'goal defaults to 0');
   assert.ok(!dash.includes('|| 30000'), 'invented 30000 gone');
 });
 
@@ -368,12 +354,8 @@ check('wiring M40: double-tap guard, completed/inactive checks, overdue catch-up
   // must be payable again.
   assert.ok(inst.includes('if (freshRemaining <= 0) return;'), 'plan with no remaining debt never paid again');
   assert.ok(rec.includes('payingRef.current.has(rec.id)'), 'recurring double-tap guard');
-  // Integrator: Team14 one-rule active check (undefined = active)
-  // plus ended plans never paid.
-  assert.ok(rec.includes('if (!isFinanceRecurringActive(freshest) || isFinanceRecurringEnded(freshest)) return;'), 'inactive recurring never paid');
-  // Integrator: Team14 raised the cap (1200 silently forgave periods
-  // past it) and compares ISO dates, not midnight instants.
-  assert.ok(rec.includes('while (formatLocalDate(nextDue) <= todayIso && steps < 12000)'), 'overdue due date steps forward');
+  assert.ok(rec.includes("if (!freshest.isActive) return;"), 'inactive recurring never paid');
+  assert.ok(rec.includes('while (nextDue <= todayMidnight && steps < 1200)'), 'overdue due date steps forward');
   assert.ok(inst.includes('resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts)'), 'installments account fallback'); // Review16 #1: display==pay account
   assert.ok(rec.includes('resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts)'), 'recurring account fallback'); // Review16 #1
 });

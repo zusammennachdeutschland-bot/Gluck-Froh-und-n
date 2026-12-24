@@ -57,12 +57,8 @@ check('S8-57 snapshot computedBalance equals computeAccountBalance for credit', 
 // --- S8-58/64/60 component wiring pins --------------------------------
 check('S8-58 in-progress cycles use live filters + due-cycle matching', () => {
   const src = read('src/components/finance/FinanceStudentPayments.tsx');
-  // Review23 round10: legacy archived:true excluded too.
-  // Integrator finisher: deduped boolish21/isArchived21 live filter (deleted +
-  // status-archived + legacy archived flag all excluded, duplicates dropped).
-  // Pin updated: isGone21 covers deleted/archived/tombstone variants — stronger.
-  assert.ok(src.includes('const activeStudents = dedupeById21(students.filter(st => st && !isGone21(st) && !isArchived21(st)));'));
-  assert.ok(src.includes('const activeLessons = dedupeById21(lessons.filter(l => l && !isGone21(l)));'));
+  assert.ok(src.includes("const activeStudents = students.filter(st => !st.deleted && st.status !== 'archived')"));
+  assert.ok(src.includes('const activeLessons = lessons.filter(l => !l.deleted)'));
   assert.ok(src.includes('activeStudents.forEach(st => {'));
   assert.ok(!src.includes('const matchesStudent = l.studentId === st.id || l.studentName === st.name;'));
 });
@@ -75,8 +71,7 @@ check('S8-64 unpaid single list is groupless only, no first-roster lookup', () =
   assert.ok(src.includes('selectUnpaidSingleLessons({ lessons, payments, groups, students, searchTerm, selectedGroupId })'));
   assert.ok(!src.includes("students.find(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived')?.id"));
   const helper = read('src/utils/moneyUi20261215.ts');
-  // Pin updated: isGoneRecord/trimId cover tombstone + padded groupId — stronger.
-  assert.ok(helper.includes('if (!l || isGoneRecord(l) || trimId(l.groupId)) return false;'));
+  assert.ok(helper.includes('if (!l || l.deleted || l.groupId) return false;'));
   // Behavioural: a group lesson never enters the single list; a
   // groupless unpaid single does.
   const single: any = {
@@ -241,9 +236,9 @@ check('S8-133 isRecurringDue: active + nextDueDate, every frequency', () => {
 // --- S8-134: negative amounts + sign display --------------------------
 check('S8-134 modals reject non-positive amounts; dashboard one sign rule', () => {
   const rec = read('src/components/finance/modals/AddFinanceRecurringModal.tsx');
-  assert.ok(rec.includes('!Number.isFinite(parsedAmount) || !(parsedAmount > 0)')); // Team14: + finite
+  assert.ok(rec.includes('if (!name.trim() || !(parsedAmount > 0)'));
   const inst = read('src/components/finance/modals/AddFinanceInstallmentModal.tsx');
-  assert.ok(inst.includes('!Number.isFinite(orig)') && inst.includes('!(orig > 0)')); // Team14: + finite
+  assert.ok(inst.includes('if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;'));
   const dash = read('src/components/finance/FinanceDashboard.tsx');
   assert.ok(dash.includes('getSignedTransactionAmount(tx, viewingTxsAccountId, account?.type)'));
   // investment_return is positive, negative adjustment keeps its sign.

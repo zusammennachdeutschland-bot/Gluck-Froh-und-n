@@ -274,7 +274,7 @@ check('OGN-7: explanation blur-save + attendance tap-save go through the nudge g
 // auto_absent_exempt_from_grades, auto_completed_lesson_dates_17,
 // auto_assigned_group, auto_not_completed_13).
 check('SUM-5: the ten dead auto_* translation keys are gone from translations.ts', () => {
-  const i18nSrc = src('../i18n/translationTypes.ts') + src('../i18n/translationsAr.ts') + src('../i18n/translationsEn.ts') + src('../i18n/translationsDe.ts'); // Bundle E split
+  const i18nSrc = src('../i18n/translations.ts');
   for (const key of [
     'auto_start_session',
     'auto_pause',
@@ -420,7 +420,7 @@ check('SUM-3: onBackToReport still returns to the report form in edit mode', () 
 
 // --- 10. Dead card translation keys removed -------------------------------
 check('SUM-4: the six card-only translation keys are gone from translations.ts', () => {
-  const i18nSrc = src('../i18n/translationTypes.ts') + src('../i18n/translationsAr.ts') + src('../i18n/translationsEn.ts') + src('../i18n/translationsDe.ts'); // Bundle E split
+  const i18nSrc = src('../i18n/translations.ts');
   for (const key of [
     'auto_quick_review',
     'auto_report_saved',
@@ -492,19 +492,12 @@ check('LRC-2: Zoom-link field never shown for offline lessons', () => {
   // lessonUtils.ts — the modal calls it, the helper keeps the rule.
   assert.ok(
     modalSrc.includes('isEffectivelyOnlineLesson(selectedLesson, targetGroup)') &&
-      src('../utils/lessonUtils.ts').includes("normToken(lesson.type) === 'online' && !(isUntargetedGroupLesson && normToken(targetGroup?.type) === 'offline')"),
+      src('../utils/lessonUtils.ts').includes("lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline')"),
     'isEffectivelyOnline still requires an online lesson type'
   );
-  // Round30: the bail-out compares the NORMALIZED token (trim/case/
-  // separator/synonym spellings like ' Offline '/'in_person'), which is
-  // strictly stronger than the old exact compare this pin named.
   assert.ok(
-    panelSrc.includes("if (normalizeModeToken(selectedLesson.type) === 'offline') return null;"),
+    panelSrc.includes("if (selectedLesson.type === 'offline') return null;"),
     'panel bails out for offline lessons'
-  );
-  assert.ok(
-    panelSrc.includes("if (normalizeModeToken(selectedLesson.status) === 'cancelled') return null;"),
-    'panel bails out for cancelled lessons'
   );
   // The modal itself asks for no Zoom link: the canonical online link is
   // shown as an "open link" button (Zoom Manager / group profile) and as a
@@ -545,7 +538,7 @@ check('LRC-2b: v2 — 28px grade pills, one session-number edit', () => {
 
 // --- 13. Lesson-report cleanup: removed translation keys are gone ---------
 check('LRC-3: the nine timer/header translation keys are gone', () => {
-  const i18nSrc = src('../i18n/translationTypes.ts') + src('../i18n/translationsAr.ts') + src('../i18n/translationsEn.ts') + src('../i18n/translationsDe.ts'); // Bundle E split
+  const i18nSrc = src('../i18n/translations.ts');
   for (const key of [
     'auto_live_lesson_timer',
     'auto_completed_9',

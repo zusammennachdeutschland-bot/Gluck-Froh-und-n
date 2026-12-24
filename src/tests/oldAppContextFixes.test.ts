@@ -231,8 +231,7 @@ check('M42: RecentlyDeletedModal has a sets tab with restore / permanent delete'
   assert.ok(recentlyDeletedModal.includes("restoreItem('set', item.id)"), 'modal must restore sets');
   // S8-162: permanent delete now goes through the confirm wrapper.
   assert.ok(recentlyDeletedModal.includes("confirmPermanentDelete('set', item.id"), 'modal must permanently delete sets (after confirm)');
-  // Integrator: count reads the validated trashSets bucket.
-  assert.ok(recentlyDeletedModal.includes('({trashSets.length})'), 'modal count must include sets');
+  assert.ok(recentlyDeletedModal.includes('(recentlyDeleted.sets || []).length'), 'modal count must include sets');
 });
 
 check('M42: mergeRecentlyDeleted merges sets and honours set tombstones', () => {

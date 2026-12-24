@@ -46,9 +46,7 @@ check('P2-1: finishWheelMatch reports nothing with 0 answered questions', () => 
   // finished and BEFORE any accuracy/onGameComplete computation.
   const finishAt = wheelSrc.indexOf('const finishWheelMatch');
   const guardAt = wheelSrc.indexOf('if (totalRef.current === 0) return;', finishAt);
-  // Integrator: Team33 routed accuracy through computeWholeDeckAccuracy
-  // (whole-deck denominator); the guard-before-accuracy order is unchanged.
-  const accuracyAt = wheelSrc.indexOf('const accuracy = computeWholeDeckAccuracy(', finishAt);
+  const accuracyAt = wheelSrc.indexOf('const accuracy = totalRef.current', finishAt);
   const reportAt = wheelSrc.indexOf('onGameComplete({', finishAt);
   assert.ok(finishAt >= 0 && guardAt > finishAt, 'finishWheelMatch must guard on 0 answered questions');
   assert.ok(accuracyAt > guardAt, 'guard must run before the accuracy computation');
@@ -93,18 +91,10 @@ const modalSrc = read('src/components/ArabicParentReportModal.tsx');
 
 check('P2-2: certificate share result is never discarded', () => {
   assert.ok(modalSrc.includes("from '@capacitor/toast'"), 'Modal must import the native Toast');
-  // Hang hunt (2026-12-24): shareCertificate is dynamic-imported at the
-  // tap sites (static import dragged the jspdf/html2canvas chain into
-  // first-open parse) — the boolean capture must survive that form.
-  const captures = modalSrc.split("const shared = await (await import('../utils/certificateExportUtils')).shareCertificate(").length - 1;
+  const captures = modalSrc.split('const shared = await shareCertificate(').length - 1;
   assert.ok(captures >= 2, 'Both share paths (Award button + onCertificateSaved) must capture shareCertificate’s boolean');
   const notifies = modalSrc.split('notifyCertShareResult(shared)').length - 1;
   assert.ok(notifies >= 2, 'Both share paths must report the result through notifyCertShareResult');
-  // shareCertificate itself never throws (returns false), but the
-  // dynamic import can reject on chunk-load failure; both paths must
-  // catch that and toast it as a failed share, never fail silently.
-  const importFailures = modalSrc.split('notifyCertShareResult(false)').length - 1;
-  assert.ok(importFailures >= 2, 'Both share paths must catch a dynamic-import rejection and report it as a failed share');
 });
 
 check('P2-2: failed share toasts, successful share reminds about the report text', () => {

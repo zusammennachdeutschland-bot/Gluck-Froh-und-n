@@ -38,11 +38,7 @@ async function run() {
   assert.ok(helperStart >= 0, '10: best-effort history helper exists');
   const helperEnd = sbc.indexOf('export const SmartBackupCenter', helperStart);
   const helper = sbc.slice(helperStart, helperEnd);
-  // The only throws are the internal silent-drop signals, each inside
-  // a try whose catch falls through to the shrink/evict ladder and
-  // finally returns false — nothing propagates to the restore caller.
-  assert.ok(!/\bthrow\b/.test(helper.replaceAll("throw new Error('restore history silently dropped')", '')),
-    '10: history helper never throws out (no rollback of a successful restore)');
+  assert.ok(!/\bthrow\b/.test(helper), '10: history helper never throws (no rollback of a successful restore)');
   assert.ok(helper.includes('firestore_clients_'), '10: evicts dead Firestore keys and retries (OTA ready-record pattern)');
   assert.ok(helper.includes('logs.slice(0, 1)'), '10: shrinks the log newest-first until it fits');
   assert.ok(helper.includes('return false'), '10: reports failure as a value, not an exception');

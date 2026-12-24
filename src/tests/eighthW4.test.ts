@@ -201,9 +201,7 @@ const ok = (cond: boolean, msg: string) => { assert.ok(cond, msg); passed++; };
   const alm = read('src/components/AddLessonModal.tsx');
   ok(alm.includes('getLessonsForDate') && alm.includes('lessonsOn(dateStr)'), 'S8-69 projected conflict check');
   const rem = read('src/hooks/useLessonReminders.ts');
-  // Integrator: the 15-minute default now comes from a clamped
-  // finite check (corrupt values cannot silence/fire-early reminders).
-  ok(rem.includes('getLessonsForDate') && rem.includes('Math.min(720, Math.max(1, Math.round(rawMinutesBefore))) : 15') && rem.includes('l.deleted'), 'S8-71 projected + deleted + clamped 15 default');
+  ok(rem.includes('getLessonsForDate') && rem.includes('?? 15') && rem.includes('l.deleted'), 'S8-71 projected + deleted + ?? 15');
 }
 
 // S8-70 start-now materializes projected slot near its time

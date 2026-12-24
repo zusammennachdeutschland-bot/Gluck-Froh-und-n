@@ -193,12 +193,11 @@ check("P2: Abdo's whole-vs-existing choice is in the billing UI and reaches the 
 });
 
 // ------------------------------------------------------------------ P3
-// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 check('P3: account change moves only the account, never re-runs payment math', () => {
   const modal = read('src/components/LessonControlModal.tsx');
   assert.ok(modal.includes('accountChangeOnly: Boolean(existingPaymentRecord)'),
     'modal flags the account change');
-  assert.ok(modal.includes("normTok22(p.paymentType) !== 'advance_payment'"),
+  assert.ok(modal.includes("p.paymentType !== 'advance_payment'"),
     'advance/exemption records are not re-billed on account change');
   const app = read('src/context/AppContext.tsx');
   const start = app.indexOf('if (data.accountChangeOnly && matchedExistingRecord)');
@@ -353,11 +352,9 @@ check('P7: cancelled individual lessons are not payable in Finance or Reports', 
   assert.deepEqual(due.filter((d) => d.studentId === 's1'), [], 'all-cancelled record is not due');
 
   const reports = read('src/components/ReportsView.tsx');
-  assert.ok(reports.includes("if (normTok21(lesson.status) === 'cancelled') {"),
+  assert.ok(reports.includes("if (lesson.status === 'cancelled') {"),
     'Reports handler refuses cancelled lessons before any write');
-  // Integrator: the button also hides for exempted and future-dated
-  // lessons now; cancelled stays excluded.
-  assert.ok(reports.includes("normTok21(l.paymentStatus) !== 'paid' && normTok21(l.paymentStatus) !== 'exempted' && normTok21(l.status) !== 'cancelled'"),
+  assert.ok(reports.includes("l.paymentStatus !== 'paid' && l.status !== 'cancelled'"),
     'Pay button hidden for cancelled lessons');
   const app = read('src/context/AppContext.tsx');
   assert.ok(app.includes("if (status === 'paid' && targetLesson.status === 'cancelled') return;"),

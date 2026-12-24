@@ -67,7 +67,7 @@ async function runUnlockSyncTests(): Promise<void> {
         status: 'pending',
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-        createdBy: 'muse',
+        createdBy: 'mcp',
         ownerUid: 'teacher1'
       };
       const res = await executeTeacherCommand(cmd, ctx);

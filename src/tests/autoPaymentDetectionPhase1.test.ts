@@ -338,13 +338,12 @@ check('guard: detection service never records a payment and never touches Firest
   assert.ok(!parser.includes('localStorage') && !parser.includes('firestore'), 'parser is pure: no storage, no network');
 });
 
-// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 check('guard: the card records a payment ONLY from the confirm tap', () => {
   const card = read('src/components/finance/AutoPaymentDetectionCard.tsx');
   // Exactly one call site of the manual payment path, inside handleConfirm.
   assert.equal(card.split('markCyclePaymentPaid({').length - 1, 1);
   assert.ok(card.includes('const handleConfirm = async (transfer: DetectedTransfer)'));
-  assert.ok(card.includes('if (money21(transfer.amount) <= 0 || money21(cycle.amountDue) <= 0) return;'));
+  assert.ok(card.includes('if (transfer.amount <= 0 || cycle.amountDue <= 0) return;'));
   assert.ok(card.includes('learnSenderMapping(activeStore, transfer, student.id)'));
   // The learn step sits AFTER the successful recording, not before it.
   assert.ok(

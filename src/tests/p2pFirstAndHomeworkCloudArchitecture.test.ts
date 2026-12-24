@@ -35,8 +35,7 @@ import {
 import { getInMemoryAdminFirestore } from '../server/firebaseAdmin';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import { mergeEntities, mergeTeacherSettings } from '../services/sync/mergeEngine';
-import { buildOutboundDelta, calculatePendingOutbox, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
-await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
+import { buildOutboundDelta, calculatePendingOutbox } from '../services/sync/deltaBuilder';
 import { trackLocalMutation, trackLocalDeletion } from '../services/sync/mutationTracker';
 import { SyncDataSource } from '../services/sync/syncOrchestrator';
 

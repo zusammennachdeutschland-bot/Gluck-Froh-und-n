@@ -214,14 +214,7 @@ export const GREETING_AND_POLITE_TERMS_LIST: string[] = [
 ];
 
 export function isGermanNumberWord(raw: string): boolean {
-  if (typeof raw !== 'string') return false;
   const clean = raw
-    // R23 R34: fullwidth fünf / Arabic-digit ٢١ / ZWSP twin missed.
-    .normalize('NFKC')
-    .replace(/[\u200b-\u200f\ufeff]/g, '')
-    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-    .normalize('NFC') // R23 R24: NFD fünf classified as a non-number
-    .trim()
     .toLowerCase()
     .replace(/^(der|die|das)\s+/i, '')
     .replace(/[^a-zäöüß0-9]/gi, '')
@@ -229,31 +222,16 @@ export function isGermanNumberWord(raw: string): boolean {
   if (!clean) return false;
   if (/^\d+$/.test(clean)) return true;
   if (GERMAN_NUMBER_WORDS_SET.has(clean)) return true;
-  // R23 R9: bare suffix matching classified 'Jahrhundert'/'Jahrtausend'
-  // (century/millennium nouns) as number words. Compounds only count
-  // with a numeric stem: einundzwanzig, zweihundert, dreitausend …
-  if (/^(ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und(zwanzig|dreißig|dreissig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig)$/.test(clean)) {
-    return true;
-  }
-  if (/^(ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)(hundert|tausend)$/.test(clean)) {
-    return true;
-  }
-  // R23 R24: einhunderteins / zweihundertfünfzig style compounds.
-  if (/^(ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)?(hundert|tausend)(eins|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreißig|dreissig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|(ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und(zwanzig|dreißig|dreissig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig))$/.test(clean)) {
+  if (/(zwanzig|dreißig|dreissig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|zehn)$/.test(clean)) {
     return true;
   }
   return false;
 }
 
 export function isGreetingOrPoliteTerm(raw: string): boolean {
-  if (typeof raw !== 'string') return false;
   const clean = raw
-    // R23 R34: fullwidth hallo / ZWSP / Arabic ؟ missed the list.
-    .normalize('NFKC')
-    .replace(/[\u200b-\u200f\ufeff]/g, '')
-    .normalize('NFC') // R23 R24: NFD tschüss missed the greeting list
     .toLowerCase()
-    .replace(/[.?!,;:"'«»„“”‚‘’()؟،؛]/g, '')
+    .replace(/[.?!,;:"']/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return false;

@@ -386,13 +386,9 @@ check('P2-18 core: standalone overlap prorates to fresh-lesson share', () => {
     ).totalAmountDueFromStudents,
     1200
   );
-  // Finance totalAmountDue sums the same prorated shares as the
-  // overview (computeStudentDueShares prorates P2-18 overlap and adds
-  // standalone shares; sumListedDueShares dedupes listed rows) — the
-  // money-unity replacement for summarizeDueCyclesForBanner here.
-  const fsp = read('src/components/finance/FinanceStudentPayments.tsx');
-  assert.ok(fsp.includes('computeStudentDueShares(dueCycles, payments, students)'));
-  assert.ok(fsp.includes('() => sumListedDueShares(filteredDueCycles)'));
+  // Finance totalAmountDue uses the prorating summarizer.
+  assert.ok(read('src/components/finance/FinanceStudentPayments.tsx')
+    .includes('summarizeDueCyclesForBanner(filteredDueCycles).total'));
 });
 
 // P3-45 assessed: missing attendance entry bills as attended (core

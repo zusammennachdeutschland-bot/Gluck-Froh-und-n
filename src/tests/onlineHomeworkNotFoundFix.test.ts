@@ -6,8 +6,7 @@ import {
   preserveLocalHomeworkRecordsOnSyncSave,
   saveLocalAssignment
 } from '../shared/homeworkStorageSync';
-import { resolveLinkedOnlineHomeworkForLesson, preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
-await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
+import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { shouldShowRecordingLinksSection } from '../components/LessonControlModal';
 
 // P2 (2026-12-08) regression suite: explicitly linked Online-Hausaufgabe

@@ -2,10 +2,8 @@ import assert from 'node:assert/strict';
 import {
   buildOutboundDelta,
   calculatePendingOutbox,
-  isRecordSendableToPeer,
-  preloadSyncDeltaModules
+  isRecordSendableToPeer
 } from '../services/sync/deltaBuilder.js';
-await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 
 // N9-S9: a record with no originRevision and no timestamp can never sync,
 // yet shows as permanently "pending" in the outbox (the outbox used its own

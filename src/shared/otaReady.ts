@@ -28,29 +28,9 @@ export const OTA_READY_SETTLE_MS = 1000;
  * while hidden. */
 export const OTA_READY_PAINT_WAIT_MAX_MS = 2500;
 
-/** ErrorBoundary fallback headings (src/components/ErrorBoundary.tsx),
- * in every app language (Review21 localised the boundary; an
- * Arabic-only marker let an en/de crash screen confirm itself ready
- * and cancel rollback). If that is what painted, NOT ready. */
-export const OTA_ERROR_FALLBACK_MARKERS = [
-  'حدث خطأ غير متوقع',
-  'Something went wrong',
-  'Ein Fehler ist aufgetreten',
-  'Ein Fehler beim Laden der Daten',
-] as const;
-export function isOtaErrorFallbackText(text: string | null | undefined): boolean {
-  // Round19: substring-anywhere matching meant real content merely
-  // CONTAINING the phrase (a lesson/note titled "Something went
-  // wrong") terminally refused confirmation and rolled back a good
-  // bundle. The fallback heading is the first text painted in #root,
-  // so anchor at the start (after whitespace). Non-strings never throw.
-  if (typeof text !== 'string') return false;
-  // R40: ZW/fullwidth heading confirmed a crashed bundle ready.
-  const trimmed = text.normalize('NFKC')
-    .replace(/[\u200b-\u200f\ufeff\u0640\u064b-\u0652]/g, '').trimStart().toLowerCase(); // R45 case/tatweel
-  return OTA_ERROR_FALLBACK_MARKERS.some((m) => trimmed.startsWith(
-    m.replace(/[\u0640\u064b-\u0652]/g, '').toLowerCase()));
-}
+/** ErrorBoundary fallback heading (src/components/ErrorBoundary.tsx).
+ * If that is what painted, the bundle is NOT ready. */
+const ERROR_FALLBACK_MARKER = 'حدث خطأ غير متوقع';
 
 let confirmPromise: Promise<boolean> | null = null;
 
@@ -63,32 +43,11 @@ export function isOtaRootReady(root: {
   textContent: string | null;
   querySelector?: (sel: string) => unknown;
 } | null | undefined): boolean {
-  // Round14: throwing childElementCount/textContent getters escaped
-  // the fail-closed querySelector guard and crashed the confirm
-  // loop into its fail-open catch — unreadable DOM is not ready.
-  let text: string;
-  try {
-    const childCount45 = typeof root?.childElementCount === 'string'
-      ? Number((root.childElementCount as unknown as string).normalize('NFKC')
-          .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-            (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim())
-      : root?.childElementCount;
-    if (!root || !Number.isFinite(childCount45) || (childCount45 as number) <= 0) return false; // R45
-    text = String(root.textContent || '').trim();
-  } catch { return false; }
-  if (isOtaErrorFallbackText(text)) return false;
-  // Team23: ANY loading screen still up means not ready — the shell
-  // (header/nav text) around a Suspense skeleton used to satisfy the
-  // text check, so a bundle whose lazy chunk was missing from the
-  // OTA zip confirmed itself and rollback never fired. The confirm
-  // loop polls up to 20s, so a healthy chunk still lands in time.
-  let hasLoading = false;
-  // Round13: a throwing querySelector read as "no loading screen"
-  // and shell text confirmed a possibly-stuck bundle ready,
-  // cancelling rollback. Unknown loading state fails closed; the
-  // confirm loop keeps polling, so a transient DOM hiccup recovers.
-  try { hasLoading = !!root.querySelector?.('[data-loading-screen]'); } catch { return false; }
-  if (hasLoading) return false;
+  if (!root || root.childElementCount === 0) return false;
+  const text = (root.textContent || '').trim();
+  let onlyLoading = false;
+  try { onlyLoading = !!root.querySelector?.('[data-loading-screen]') && !text; } catch { onlyLoading = false; }
+  if (onlyLoading) return false;
   if (text) return true;
   try { return !!root.querySelector?.('button, a, input, select, textarea, [role="button"]'); } catch { return false; }
 }
@@ -132,7 +91,7 @@ export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
       try {
         const root = typeof document !== 'undefined' ? document.getElementById('root') : null;
         const text = root?.textContent || '';
-        if (isOtaErrorFallbackText(text)) {
+        if (text.includes(ERROR_FALLBACK_MARKER)) {
           confirmPromise = null;
           return false;
         }
@@ -141,16 +100,7 @@ export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
           confirmPromise = null;
           return false;
         }
-      } catch {
-        // Round14: DOM unreadable used to fall through and CONFIRM,
-        // cancelling rollback for a possibly-crashed bundle. Keep
-        // polling to the deadline instead; a transient hiccup
-        // recovers, a broken bundle rolls back.
-        if (Date.now() >= deadline) {
-          confirmPromise = null;
-          return false;
-        }
-      }
+      } catch { break; /* DOM unreadable: fall through and confirm */ }
       await new Promise<void>((resolve) => setTimeout(resolve, 500));
     }
     try {

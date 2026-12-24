@@ -231,7 +231,7 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(doc.title, 'Freitag - 22:00 - Judy Mahmoud — 2026-12-04 — الجزء الأول');
   assert.equal(doc.part, 1);
   assert.equal(doc.playlistTitle, 'Judy Mahmoud');
-  assert.equal(doc.startDatetime, '2026-12-04T20:00:00.000Z'); // Round31 canonical ISO, same instant
+  assert.equal(doc.startDatetime, '2026-12-04T22:00:00+02:00');
   assert.equal(doc.durationSeconds, 2400);
   assert.equal(doc.mediaType, 'video');
   assert.equal(doc.status, 'complete');

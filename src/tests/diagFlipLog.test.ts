@@ -133,26 +133,22 @@ assert.ok(lines[0].includes(' ok'), 'unchanged op logs ok, no DROPS');
 console.log('D4. Storage-op drop detection: downgrade + report-lost + ok... ok');
 
 // D5. Merge decisions: incoming-newer downgrade is flagged; existing-newer is not.
-// Hang hunt 2026-12-24: aggregated — a downgrade gets its detail line
-// PLUS one summary line; a non-downgrade interesting merge gets only
-// the summary (no per-lesson detail line).
 diagFlipClear();
 const ex = lesson({ id: 'l_m', status: 'completed', updatedAt: 1000, report: { attendanceStatus: 'present' } });
 const incNewer = lesson({ id: 'l_m', status: 'scheduled', updatedAt: 2000 });
 const mergedDowngraded = lesson({ id: 'l_m', status: 'scheduled', updatedAt: 2000 });
 diagFlipMergeDecisions([ex], [incNewer], [mergedDowngraded], 'react_sync');
 lines = diagFlipGetLines();
-assert.equal(lines.length, 2, 'downgrade detail line + summary line');
+assert.equal(lines.length, 1);
 assert.ok(lines[0].includes('MERGE react_sync') && lines[0].includes('branch=incoming-newer'));
 assert.ok(lines[0].includes('ex=completed@1000') && lines[0].includes('inc=scheduled@2000'));
 assert.ok(lines[0].includes('DOWNGRADE->scheduled'), 'incoming-newer downgrade is flagged');
-assert.ok(lines[1].includes('MERGE react_sync summary interesting=1 downgrades=1'), 'summary counts the downgrade');
 diagFlipClear();
 const incOlder = lesson({ id: 'l_m', status: 'scheduled', updatedAt: 500 });
 diagFlipMergeDecisions([ex], [incOlder], [ex], 'react_sync');
 lines = diagFlipGetLines();
-assert.equal(lines.length, 1, 'existing-newer: summary only, no detail line');
-assert.ok(lines[0].includes('MERGE react_sync summary interesting=1 downgrades=0') && !lines[0].includes('DOWNGRADE'));
+assert.equal(lines.length, 1);
+assert.ok(lines[0].includes('branch=existing-newer') && !lines[0].includes('DOWNGRADE'));
 diagFlipClear();
 diagFlipMergeDecisions(
   [lesson({ id: 'l_s', status: 'scheduled', updatedAt: 1000 })],

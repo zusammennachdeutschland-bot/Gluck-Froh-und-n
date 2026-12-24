@@ -133,21 +133,14 @@ export async function getAndroidApkSigningInfo(): Promise<AndroidApkSigningInfo 
   return { packageName: 'com.glueck.teacher' };
 }
 
-// Review23 round20: a junk/whitespace client id (bad env value or a
-// corrupt caller argument) silently replaced the pinned web client id
-// and broke native sign-in with an opaque developer error. Only a
-// well-formed Google OAuth client id may override the pinned one.
-const GOOGLE_CLIENT_ID_RE = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;
-
-export function resolveGoogleClientId(candidate: unknown): string {
-  const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
-  return GOOGLE_CLIENT_ID_RE.test(trimmed) ? trimmed : GOOGLE_WEB_CLIENT_ID;
-}
-
 export function getResolvedGoogleWebClientId(): string {
   try {
     const envClientId = (import.meta as any)?.env?.VITE_GOOGLE_CLIENT_ID;
-    if (typeof envClientId === 'string' && GOOGLE_CLIENT_ID_RE.test(envClientId.trim())) {
+    if (
+      typeof envClientId === 'string' &&
+      envClientId.trim().length > 0 &&
+      !envClientId.includes('REPLACE_WITH_')
+    ) {
       return envClientId.trim();
     }
   } catch {
@@ -156,53 +149,29 @@ export function getResolvedGoogleWebClientId(): string {
   return GOOGLE_WEB_CLIENT_ID;
 }
 
-const DEFAULT_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
-const CALENDAR_SCOPE_RE = /^https:\/\/www\.googleapis\.com\/auth\/calendar(\.[a-z]+)?$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function cleanEmail(value: unknown): string | undefined {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
-  return EMAIL_RE.test(trimmed) ? trimmed : undefined;
-}
-
-function cleanScope(value: unknown): string {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
-  return CALENDAR_SCOPE_RE.test(trimmed) ? trimmed : DEFAULT_CALENDAR_SCOPE;
-}
-
-function cleanToken(value: unknown): string | undefined {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
-  // OAuth tokens never contain whitespace/control characters.
-  return trimmed && !/[\s\u0000-\u001f\u007f]/.test(trimmed) ? trimmed : undefined;
-}
-
 export function isAndroidNativePlatform(): boolean {
   if (testAdapter?.isAndroidNative) {
     return testAdapter.isAndroidNative();
   }
   if (typeof window === 'undefined') return false;
-  // Review23 round20: isNativePlatform() is also true on iOS, and the
-  // capacitor:/file: protocols are the iOS scheme / Electron desktop —
-  // all three routed Google sign-in, Grain and Zoom into the Android
-  // native path where the plugin does not exist. Only Capacitor's own
-  // platform name proves Android (same check contactsSyncService and
-  // autoPaymentDetectionService already use).
-  try {
-    const cap = (window as any).Capacitor;
-    return typeof cap?.getPlatform === 'function' && cap.getPlatform() === 'android';
-  } catch {
-    return false;
+  const cap = (window as any).Capacitor;
+  if (cap) {
+    if (typeof cap.getPlatform === 'function' && cap.getPlatform() === 'android') {
+      return true;
+    }
+    if (typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
+      return true;
+    }
   }
+  const protocol = window.location?.protocol;
+  return protocol === 'capacitor:' || protocol === 'file:';
 }
 
 export async function invokeNativeGoogleCredentialSignIn(
   options?: GoogleCredentialSignInOptions
 ): Promise<GoogleCredentialSignInResult> {
   const resolvedOptions: GoogleCredentialSignInOptions = {
-    serverClientId:
-      options?.serverClientId !== undefined
-        ? resolveGoogleClientId(options.serverClientId)
-        : getResolvedGoogleWebClientId()
+    serverClientId: options?.serverClientId || getResolvedGoogleWebClientId()
   };
   try {
     const res = testAdapter?.signIn
@@ -250,17 +219,8 @@ export async function invokeNativeGoogleCredentialSignOut(): Promise<GoogleCrede
 export async function invokeNativeGoogleCalendarAuthorize(
   options?: GoogleCalendarAuthorizeOptions
 ): Promise<GoogleCalendarAuthorizeResult> {
-  // Review23 round20: whitespace/junk email, scope or stale token went
-  // to the native plugin unchecked (a padded email silently authorizes
-  // the wrong/no account hint; a junk scope fails opaquely natively).
-  const cleanOptions: GoogleCalendarAuthorizeOptions = {
-    ...options,
-    accountEmail: cleanEmail(options?.accountEmail),
-    scope: cleanScope(options?.scope),
-    staleAccessToken: cleanToken(options?.staleAccessToken)
-  };
   if (testAdapter?.authorizeCalendar) {
-    return testAdapter.authorizeCalendar(cleanOptions);
+    return testAdapter.authorizeCalendar(options);
   }
   if (typeof NativeGoogleCredentialAuth.authorizeCalendar !== 'function') {
     throw Object.assign(
@@ -268,7 +228,7 @@ export async function invokeNativeGoogleCalendarAuthorize(
       { code: 'PLUGIN_UNAVAILABLE' }
     );
   }
-  return NativeGoogleCredentialAuth.authorizeCalendar(cleanOptions);
+  return NativeGoogleCredentialAuth.authorizeCalendar(options);
 }
 
 export async function invokeNativeCancelCalendarAuthorization(): Promise<{
@@ -289,14 +249,13 @@ export async function invokeNativeCancelCalendarAuthorization(): Promise<{
 }
 
 export async function invokeNativeClearCalendarToken(accessToken: string): Promise<{ cleared: boolean }> {
-  const clean = cleanToken(accessToken);
-  if (!clean) return { cleared: false };
+  if (!accessToken) return { cleared: false };
   try {
     if (testAdapter?.clearCalendarToken) {
-      return await testAdapter.clearCalendarToken({ accessToken: clean });
+      return await testAdapter.clearCalendarToken({ accessToken });
     }
     if (typeof NativeGoogleCredentialAuth.clearCalendarToken === 'function') {
-      return await NativeGoogleCredentialAuth.clearCalendarToken({ accessToken: clean });
+      return await NativeGoogleCredentialAuth.clearCalendarToken({ accessToken });
     }
   } catch {
     // Non-fatal cleanup error
@@ -306,17 +265,15 @@ export async function invokeNativeClearCalendarToken(accessToken: string): Promi
 
 export async function invokeNativeRevokeCalendarAccess(
   accountEmail: string,
-  scope = DEFAULT_CALENDAR_SCOPE
+  scope = 'https://www.googleapis.com/auth/calendar.events'
 ): Promise<{ revoked: boolean }> {
-  const clean = cleanEmail(accountEmail);
-  if (!clean) return { revoked: false };
-  const cleanScopeValue = cleanScope(scope);
+  if (!accountEmail) return { revoked: false };
   try {
     if (testAdapter?.revokeCalendarAccess) {
-      return await testAdapter.revokeCalendarAccess({ accountEmail: clean, scope: cleanScopeValue });
+      return await testAdapter.revokeCalendarAccess({ accountEmail, scope });
     }
     if (typeof NativeGoogleCredentialAuth.revokeCalendarAccess === 'function') {
-      return await NativeGoogleCredentialAuth.revokeCalendarAccess({ accountEmail: clean, scope: cleanScopeValue });
+      return await NativeGoogleCredentialAuth.revokeCalendarAccess({ accountEmail, scope });
     }
   } catch {
     // Non-fatal cleanup error
