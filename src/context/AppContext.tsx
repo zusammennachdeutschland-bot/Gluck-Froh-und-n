@@ -41,23 +41,14 @@ import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStuden
 import { appendLessonDeletionAudit, classifyLessonDeletionAudit, LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel } from '../utils/lessonDeletionAudit';
 import { findMissingStandingLessons, takeUntoastedHealedLessons } from '../utils/missingStandingLessons';
 import { diagFlipLog, diagFlipMergeDecisions, diagFlipRefAssign, diagFlipScanDuplicates, diagFlipShortId, diagFlipStorageOp } from '../utils/diagFlipLog';
-import { translations, TranslationKey } from '../i18n/translations';
+import { arTranslations } from '../i18n/translationsAr';
+import type { TranslationKey } from '../i18n/translationTypes';
 import { interpolateTranslation, cleanLegacyPlaceholderNote, TranslationParams } from '../utils/translationParams';
 import { syncTodayLessonsToWidget } from '../services/widgetService';
 import { runSyncMigration } from '../services/sync/syncMigration';
 import { trackLocalMutation, trackLocalDeletion, getActiveRecords, detectLocalOriginPlatform } from '../services/sync/mutationTracker';
 import { hydrateVerbGroupSet } from '../shared/verbGroupSync';
 import { normalizeLernstudioSet, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
-import {
-  mergeEntities,
-  mergeRecentlyDeleted,
-  mergePurgedTombstones,
-  mergeDismissedDashboardLessons,
-  enforcePurgedTombstonesOnWorkspace,
-  isExplicitlyRestoredAfterPurge,
-  stampFieldTimestamps,
-  parseTimestampMs
-} from '../services/sync/mergeEngine';
 import { SyncDataSource, runSyncMergeExclusive } from '../services/sync/syncOrchestrator';
 import { calculatePendingOutbox } from '../services/sync/deltaBuilder';
 import { startLocalServer, regeneratePairingPin } from '../services/sync/localServer';
@@ -71,35 +62,11 @@ import { createRevisionCounterCoalescer } from '../services/sync/revisionCounter
 import { syncHistoryService } from '../services/sync/syncHistoryService';
 import { syncEventQueue } from '../services/sync/syncEventQueue';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
-import { clearFirestoreLocalCacheForWipe, getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
-import {
-  revokePortalAccessForArchivedStudent,
-  revokePortalAccessForArchivedStudents
-} from '../shared/parentPortalService';
 import {
   collectLessonGrainRecordingIds,
   hasAnyRecordingMirror
 } from '../shared/recordingMirrors';
-import {
-  isAssignmentDeletedLocally,
-  markAssignmentDeletedLocally,
-  markShortIdRevokedLocally,
-  getDeletedAssignmentIds,
-  getManualDeletedAssignmentIds,
-  getRevokedShortIdsLocally,
-  getLocalAssignments,
-  getLocalSubmissions,
-  writeLocalAssignmentsForScope,
-  writeLocalSubmissionsForScope,
-  preserveLocalHomeworkRecordsOnSyncSave,
-  getAssignmentsStorageKey,
-  getSubmissionsStorageKey,
-  getCurrentHomeworkOwnerUid,
-  getCurrentHomeworkOwnerEmail,
-  canAccountClaimLegacyHomework,
-  sanitizeDocId
-} from '../shared/homeworkStorageSync';
 import { getAllAIBackgroundsIncludingDeleted } from '../utils/aiBackgroundUtils';
 import { readMergedPickerNames, writeSyncedPickerNames } from '../utils/pickerNamesUtils';
 import { SyncStateMetadata, PairedPeer, DevicePresenceState, SyncConnectionState } from '../types';
@@ -117,7 +84,12 @@ import {
 import { alarmAudioService } from '../services/alarmAudioService';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
-import { validateAndSanitizeBackupPayload, hasBackupSection, MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid, checkBackupPayloadSize, sweepPurgedIdsFromReplace, isLernstudioSetPristine, capInlineAvatars } from '../utils/backupEngine';
+// Bundle team C (2026-12-23): backupEngine (~700 KB of sanitizers and
+// synonym tables) is only needed by the three async backup paths
+// below (performBackup / importBackupFile / exportBackupFile), so it
+// loads as its own chunk on first backup use instead of being parsed
+// in the entry chunk on every cold start.
+const loadBackupEngine = () => import('../utils/backupEngine');
 import { collectDispatchedSentState, restoreDispatchedSentState, pruneStaleDispatchedSentState } from '../utils/whatsappQueueUtils';
 import {
   collectBackupLocalState, restoreBackupLocalState,
@@ -127,17 +99,488 @@ import { replaceRestoreCollection } from '../utils/restorePointUtils';
 import { clearAllWidgetData, syncAllWidgetsToNative } from '../services/widgetService';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, getDownloadedFilesRegistry, toDownloadedFileSyncMeta, mergeDownloadedFilesMetadata, saveDownloadedFilesRegistry } from '../services/downloadedFilesService';
 import { collectIntegrationSyncState, applyIntegrationSyncState, INTEGRATION_SYNC_CHANGED_EVENT } from '../services/integrationSyncState';
-import { loadRemovedGrainLibraryIds, addRemovedGrainLibraryIds, loadGrainRemovedLibraryState, applyGrainRemovedLibraryState, GRAIN_LIBRARY_CHANGED_EVENT, loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
 import { getCachedMirrorProviderLocally, cacheMirrorProviderLocally, MIRROR_PROVIDER_CHANGED_EVENT } from '../shared/mirrorSettings';
 import type { MirrorProvider } from '../shared/mirrorSettings';
-import { loadLernstudioGameResults, mergeLernstudioGameResults, sanitizeLernstudioGameResult, LERNSTUDIO_GAME_RESULTS_STORAGE_KEY } from '../shared/lernstudioGameResults';
 import { DEFAULT_AUTO_BACKUP_PREFS, type AutoBackupPrefs } from '../types';
 import { clampBottomNavTabCount, BOTTOM_NAV_TAB_COUNT_DEFAULT, BOTTOM_NAV_TAB_COUNT_KEY } from '../utils/bottomNavTabs';
-import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, autoSyncPendingZoomSessions, mergeAutoSyncRowsPreservingNewerLocal, ZoomPersistenceVerificationResult } from '../services/zoomService';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
-import { syncSessionsToGoogleCalendar, verifyOrSilentlyReauthorizeGoogleCalendar, getGoogleCalendarConnectionState } from '../services/calendarSyncService';
 import { hasArabicText, toEnglishGroupName, englishizeGroupNames, normalizeSearchText } from '../utils/nameUtils';
+
+// ---------------------------------------------------------------------------
+// Bundle team E (2026-12-23): AppContext static-import cuts.
+// zoomService, grainService (and grainSummaryComposer behind it),
+// lernstudioGameResults, mergeEngine, homeworkStorageSync,
+// calendarSyncService, firebaseCloudSync and parentPortalService are
+// no longer statically imported here, so Vite emits them as lazy
+// chunks instead of parsing them in the entry chunk on every cold
+// start. Each module loads on demand (async paths await its loader;
+// the provider also preloads the sync-critical ones on idle after
+// first paint). Sync call sites keep their exact names/signatures via
+// the wrappers below: once loaded they delegate verbatim; before the
+// chunk arrives (or if it fails) they fail closed — no write, no
+// merge, no claim — and trigger the load. backupEngine is NOT done
+// here: bundle team C already converted it (verified in
+// .bundle-c-20261223), so E leaves that hunk to C to avoid a duplicate.
+// ---------------------------------------------------------------------------
+type ZoomServiceModule = typeof import('../services/zoomService');
+type GrainServiceModule = typeof import('../services/grainService');
+type LernstudioGameResultsModule = typeof import('../shared/lernstudioGameResults');
+type MergeEngineModule = typeof import('../services/sync/mergeEngine');
+type HomeworkStorageSyncModule = typeof import('../shared/homeworkStorageSync');
+type CalendarSyncServiceModule = typeof import('../services/calendarSyncService');
+type FirebaseCloudSyncModule = typeof import('../shared/firebaseCloudSync');
+type ParentPortalServiceModule = typeof import('../shared/parentPortalService');
+type ZoomPersistenceVerificationResult = import('../services/zoomService').ZoomPersistenceVerificationResult;
+
+const makeLazyModule = <M,>(load: () => Promise<M>) => {
+  let loaded: M | null = null;
+  let promise: Promise<M> | null = null;
+  const loadModule = (): Promise<M> => {
+    if (!promise) {
+      promise = load()
+        .then((m) => { loaded = m; return m; })
+        .catch((err) => { promise = null; throw err; });
+    }
+    return promise;
+  };
+  return {
+    load: loadModule,
+    peek: (): M | null => loaded,
+    // Fire-and-forget warm-up for sync call sites; failures stay
+    // fail-closed in the wrappers and the next call retries.
+    warm: (): void => { void loadModule().catch(() => undefined); },
+  };
+};
+
+const zoomServiceLazy = makeLazyModule<ZoomServiceModule>(() => import('../services/zoomService'));
+const grainServiceLazy = makeLazyModule<GrainServiceModule>(() => import('../services/grainService'));
+const lernstudioGameResultsLazy = makeLazyModule<LernstudioGameResultsModule>(() => import('../shared/lernstudioGameResults'));
+const mergeEngineLazy = makeLazyModule<MergeEngineModule>(() => import('../services/sync/mergeEngine'));
+const homeworkStorageSyncLazy = makeLazyModule<HomeworkStorageSyncModule>(() => import('../shared/homeworkStorageSync'));
+const calendarSyncServiceLazy = makeLazyModule<CalendarSyncServiceModule>(() => import('../services/calendarSyncService'));
+const firebaseCloudSyncLazy = makeLazyModule<FirebaseCloudSyncModule>(() => import('../shared/firebaseCloudSync'));
+const parentPortalServiceLazy = makeLazyModule<ParentPortalServiceModule>(() => import('../shared/parentPortalService'));
+
+// --- zoomService wrappers ---
+const loadZoomUiMeta = (): ReturnType<ZoomServiceModule['loadZoomUiMeta']> => {
+  const m = zoomServiceLazy.peek();
+  if (m) return m.loadZoomUiMeta();
+  zoomServiceLazy.warm();
+  return {
+    defaultTimezone: DEFAULT_ZOOM_TIMEZONE,
+    connected: false,
+    hasCredentials: false,
+    maskedAccountId: null,
+    maskedClientId: null,
+    planType: 'unknown',
+    isBasicPlan: false,
+    maxMeetingMinutes: null,
+    hostEmail: null,
+    lastTestedAt: null,
+    lastMigrationAt: null,
+    lastError: null,
+  };
+};
+const sanitizeZoomRecordForStorage = <T,>(item: T): T => {
+  const m = zoomServiceLazy.peek();
+  if (m) return m.sanitizeZoomRecordForStorage(item);
+  zoomServiceLazy.warm();
+  // Fail closed for persistence: zoom persist effects below await the
+  // chunk before writing, so an unsanitized record is never stored.
+  return item;
+};
+const persistZoomWorkspaceDurably = (
+  snapshot: Parameters<ZoomServiceModule['persistZoomWorkspaceDurably']>[0]
+): Promise<ZoomPersistenceVerificationResult> =>
+  zoomServiceLazy.load()
+    .then((m) => m.persistZoomWorkspaceDurably(snapshot))
+    .catch((err) => ({
+      ok: false,
+      verified: false,
+      error: err instanceof Error ? err.message : 'zoomService chunk failed to load',
+    }));
+const autoSyncPendingZoomSessions = (
+  params: Parameters<ZoomServiceModule['autoSyncPendingZoomSessions']>[0]
+): ReturnType<ZoomServiceModule['autoSyncPendingZoomSessions']> =>
+  zoomServiceLazy.load().then((m) => m.autoSyncPendingZoomSessions(params));
+const mergeAutoSyncRowsPreservingNewerLocal = <T extends { id: string; updatedAt?: number }>(
+  resultRows: T[],
+  currentRows: T[],
+  startRowIds: ReadonlySet<string>
+): { rows: T[]; preservedIds: string[] } => {
+  const m = zoomServiceLazy.peek();
+  if (m) return m.mergeAutoSyncRowsPreservingNewerLocal(resultRows, currentRows, startRowIds);
+  zoomServiceLazy.warm();
+  // Fail closed: keep current local rows untouched rather than
+  // wholesale-replacing them with the pre-edit snapshot.
+  return { rows: currentRows, preservedIds: [] };
+};
+
+// --- grainService wrappers (grainSummaryComposer rides behind it) ---
+const GRAIN_LIBRARY_CHANGED_EVENT = 'gluck-grain-library-changed';
+const loadRemovedGrainLibraryIds = (): string[] => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.loadRemovedGrainLibraryIds();
+  grainServiceLazy.warm();
+  return [];
+};
+const addRemovedGrainLibraryIds = (ids: Iterable<string>): boolean => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.addRemovedGrainLibraryIds(ids);
+  const list = Array.from(ids);
+  void grainServiceLazy.load().then((mod) => mod.addRemovedGrainLibraryIds(list)).catch(() => undefined);
+  return false;
+};
+const loadGrainRemovedLibraryState = (): ReturnType<GrainServiceModule['loadGrainRemovedLibraryState']> => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.loadGrainRemovedLibraryState();
+  grainServiceLazy.warm();
+  return {};
+};
+const applyGrainRemovedLibraryState = (
+  incoming: Parameters<GrainServiceModule['applyGrainRemovedLibraryState']>[0]
+): boolean => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.applyGrainRemovedLibraryState(incoming);
+  void grainServiceLazy.load().then((mod) => mod.applyGrainRemovedLibraryState(incoming)).catch(() => undefined);
+  return false;
+};
+const loadGrainGroupLearningRecords = (
+  activeGroups?: Parameters<GrainServiceModule['loadGrainGroupLearningRecords']>[0]
+): ReturnType<GrainServiceModule['loadGrainGroupLearningRecords']> => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.loadGrainGroupLearningRecords(activeGroups);
+  grainServiceLazy.warm();
+  return [];
+};
+const saveGrainGroupLearningRecords = (
+  records: Parameters<GrainServiceModule['saveGrainGroupLearningRecords']>[0],
+  activeGroups?: Parameters<GrainServiceModule['saveGrainGroupLearningRecords']>[1]
+): ReturnType<GrainServiceModule['saveGrainGroupLearningRecords']> => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.saveGrainGroupLearningRecords(records, activeGroups);
+  void grainServiceLazy.load()
+    .then((mod) => mod.saveGrainGroupLearningRecords(records, activeGroups))
+    .catch(() => undefined);
+  return records;
+};
+const sanitizeGrainGroupLearningRecord = (
+  raw: any,
+  activeGroups?: Parameters<GrainServiceModule['sanitizeGrainGroupLearningRecord']>[1]
+): ReturnType<GrainServiceModule['sanitizeGrainGroupLearningRecord']> => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.sanitizeGrainGroupLearningRecord(raw, activeGroups);
+  grainServiceLazy.warm();
+  return null;
+};
+const loadGrainIntegrationMeta = (): ReturnType<GrainServiceModule['loadGrainIntegrationMeta']> => {
+  const m = grainServiceLazy.peek();
+  if (m) return m.loadGrainIntegrationMeta();
+  grainServiceLazy.warm();
+  // Fail closed: triggerBackgroundGrainFetch awaits the chunk first;
+  // any other early read sees "not connected" and does nothing.
+  return { connected: false, enabled: false } as ReturnType<GrainServiceModule['loadGrainIntegrationMeta']>;
+};
+const syncGrainRecordingsIncrementally = (
+  options: Parameters<GrainServiceModule['syncGrainRecordingsIncrementally']>[0]
+): ReturnType<GrainServiceModule['syncGrainRecordingsIncrementally']> =>
+  grainServiceLazy.load().then((m) => m.syncGrainRecordingsIncrementally(options));
+
+// --- lernstudioGameResults wrappers ---
+const LERNSTUDIO_GAME_RESULTS_STORAGE_KEY = 'dl_lernstudio_game_results';
+const loadLernstudioGameResults = (): ReturnType<LernstudioGameResultsModule['loadLernstudioGameResults']> =>
+  lernstudioGameResultsLazy.load().then((m) => m.loadLernstudioGameResults());
+const mergeLernstudioGameResults = (
+  local: Parameters<LernstudioGameResultsModule['mergeLernstudioGameResults']>[0],
+  incoming: Parameters<LernstudioGameResultsModule['mergeLernstudioGameResults']>[1]
+): ReturnType<LernstudioGameResultsModule['mergeLernstudioGameResults']> => {
+  const m = lernstudioGameResultsLazy.peek();
+  if (m) return m.mergeLernstudioGameResults(local, incoming);
+  lernstudioGameResultsLazy.warm();
+  // Fail closed: keep local results; the sync apply path awaits the
+  // chunk first, so this only guards an early sync save.
+  return Array.isArray(local) ? local : [];
+};
+const sanitizeLernstudioGameResult = (
+  raw: Parameters<LernstudioGameResultsModule['sanitizeLernstudioGameResult']>[0]
+): ReturnType<LernstudioGameResultsModule['sanitizeLernstudioGameResult']> => {
+  const m = lernstudioGameResultsLazy.peek();
+  if (m) return m.sanitizeLernstudioGameResult(raw);
+  lernstudioGameResultsLazy.warm();
+  // Boot state keeps the raw saved rows until the mount effect
+  // reloads them sanitized via loadLernstudioGameResults.
+  return raw as ReturnType<LernstudioGameResultsModule['sanitizeLernstudioGameResult']>;
+};
+
+// --- mergeEngine wrappers ---
+const mergeEntities: MergeEngineModule['mergeEntities'] = ((
+  localArray: any[],
+  incomingArray: any[],
+  entityTypeNameOrOptions?: any
+) => {
+  const m = mergeEngineLazy.peek();
+  if (m) return (m.mergeEntities as any)(localArray, incomingArray, entityTypeNameOrOptions);
+  mergeEngineLazy.warm();
+  // Fail closed: async restore/sync paths await the chunk first; an
+  // early call keeps local data exactly as it is.
+  return {
+    merged: localArray,
+    changed: false,
+    createdCount: 0,
+    updatedCount: 0,
+    deletedCount: 0,
+    conflicts: [],
+    diff: { created: 0, updated: 0, deleted: 0, conflicts: 0 },
+  };
+}) as MergeEngineModule['mergeEntities'];
+const mergeRecentlyDeleted = (
+  localRec: Parameters<MergeEngineModule['mergeRecentlyDeleted']>[0],
+  incomingRec: Parameters<MergeEngineModule['mergeRecentlyDeleted']>[1]
+): ReturnType<MergeEngineModule['mergeRecentlyDeleted']> => {
+  const m = mergeEngineLazy.peek();
+  if (m) return m.mergeRecentlyDeleted(localRec, incomingRec);
+  mergeEngineLazy.warm();
+  return (localRec || incomingRec || {
+    students: [], groups: [], lessons: [], sets: [], payments: [], purgedRecords: [],
+  }) as ReturnType<MergeEngineModule['mergeRecentlyDeleted']>;
+};
+const mergePurgedTombstones = (
+  localPurged: Parameters<MergeEngineModule['mergePurgedTombstones']>[0],
+  incomingPurged: Parameters<MergeEngineModule['mergePurgedTombstones']>[1]
+): ReturnType<MergeEngineModule['mergePurgedTombstones']> => {
+  const m = mergeEngineLazy.peek();
+  if (m) return m.mergePurgedTombstones(localPurged, incomingPurged);
+  mergeEngineLazy.warm();
+  return Array.isArray(localPurged) ? localPurged : [];
+};
+const mergeDismissedDashboardLessons = (
+  localDismissed: Parameters<MergeEngineModule['mergeDismissedDashboardLessons']>[0],
+  incomingDismissed: Parameters<MergeEngineModule['mergeDismissedDashboardLessons']>[1],
+  isDelta?: boolean
+): string[] => {
+  const m = mergeEngineLazy.peek();
+  if (m) return m.mergeDismissedDashboardLessons(localDismissed, incomingDismissed, isDelta);
+  mergeEngineLazy.warm();
+  return Array.isArray(localDismissed) ? localDismissed : [];
+};
+const enforcePurgedTombstonesOnWorkspace = <T extends Record<string, any>>(
+  workspace: T,
+  extraPurgedRecords?: Parameters<MergeEngineModule['enforcePurgedTombstonesOnWorkspace']>[1]
+): T => {
+  const m = mergeEngineLazy.peek();
+  if (m) return (m.enforcePurgedTombstonesOnWorkspace as any)(workspace, extraPurgedRecords);
+  mergeEngineLazy.warm();
+  return workspace;
+};
+const isExplicitlyRestoredAfterPurge = (item: any, purgedTimeMs: number): boolean => {
+  const m = mergeEngineLazy.peek();
+  if (m) return m.isExplicitlyRestoredAfterPurge(item, purgedTimeMs);
+  mergeEngineLazy.warm();
+  return false;
+};
+const stampFieldTimestamps = <T extends Record<string, any>>(
+  prevItem: T | undefined | null,
+  nextItem: T,
+  timestampMs?: number
+): T => {
+  const m = mergeEngineLazy.peek();
+  if (m) return m.stampFieldTimestamps(prevItem, nextItem, timestampMs);
+  mergeEngineLazy.warm();
+  // Fail closed: the record itself (with updatedAt) still saves; only
+  // per-field stamps wait for the chunk (preloaded on idle).
+  return nextItem;
+};
+const parseTimestampMs = (val: any): number => {
+  const m = mergeEngineLazy.peek();
+  if (m) return m.parseTimestampMs(val);
+  mergeEngineLazy.warm();
+  return 0;
+};
+
+// --- homeworkStorageSync wrappers ---
+const isAssignmentDeletedLocally = (assignmentId?: string | null, explicitUid?: string | null): boolean => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.isAssignmentDeletedLocally(assignmentId, explicitUid);
+  homeworkStorageSyncLazy.warm();
+  // Fail closed in restore filtering: treat as deleted until known.
+  return true;
+};
+const markAssignmentDeletedLocally = (assignmentId: string, explicitUid?: string | null): void => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) { m.markAssignmentDeletedLocally(assignmentId, explicitUid); return; }
+  void homeworkStorageSyncLazy.load()
+    .then((mod) => mod.markAssignmentDeletedLocally(assignmentId, explicitUid))
+    .catch(() => undefined);
+};
+const markShortIdRevokedLocally = (shortId?: string | null): void => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) { m.markShortIdRevokedLocally(shortId); return; }
+  void homeworkStorageSyncLazy.load()
+    .then((mod) => mod.markShortIdRevokedLocally(shortId))
+    .catch(() => undefined);
+};
+const getDeletedAssignmentIds = (explicitUid?: string | null): Set<string> => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getDeletedAssignmentIds(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return new Set<string>();
+};
+const getManualDeletedAssignmentIds = (explicitUid?: string | null): Set<string> => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getManualDeletedAssignmentIds(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return new Set<string>();
+};
+const getRevokedShortIdsLocally = (): Set<string> => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getRevokedShortIdsLocally();
+  homeworkStorageSyncLazy.warm();
+  return new Set<string>();
+};
+const getLocalAssignments = (
+  explicitUid?: string | null
+): ReturnType<HomeworkStorageSyncModule['getLocalAssignments']> => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getLocalAssignments(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return [];
+};
+const getLocalSubmissions = (
+  explicitUid?: string | null
+): ReturnType<HomeworkStorageSyncModule['getLocalSubmissions']> => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getLocalSubmissions(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return [];
+};
+const writeLocalAssignmentsForScope = (
+  list: Parameters<HomeworkStorageSyncModule['writeLocalAssignmentsForScope']>[0],
+  explicitUid?: string | null
+): void => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) { m.writeLocalAssignmentsForScope(list, explicitUid); return; }
+  void homeworkStorageSyncLazy.load()
+    .then((mod) => mod.writeLocalAssignmentsForScope(list, explicitUid))
+    .catch(() => undefined);
+};
+const writeLocalSubmissionsForScope = (
+  list: Parameters<HomeworkStorageSyncModule['writeLocalSubmissionsForScope']>[0],
+  explicitUid?: string | null
+): void => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) { m.writeLocalSubmissionsForScope(list, explicitUid); return; }
+  void homeworkStorageSyncLazy.load()
+    .then((mod) => mod.writeLocalSubmissionsForScope(list, explicitUid))
+    .catch(() => undefined);
+};
+const preserveLocalHomeworkRecordsOnSyncSave = <T extends { id: string }>(
+  localRecords: T[],
+  incomingRecords: T[]
+): T[] => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.preserveLocalHomeworkRecordsOnSyncSave(localRecords, incomingRecords);
+  homeworkStorageSyncLazy.warm();
+  // Fail closed: keep every local record rather than dropping any.
+  const incomingIds = new Set((incomingRecords || []).map((r) => r && r.id));
+  return [...(incomingRecords || []), ...(localRecords || []).filter((r) => r && !incomingIds.has(r.id))];
+};
+const getAssignmentsStorageKey = (explicitUid?: string | null): string => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getAssignmentsStorageKey(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return '';
+};
+const getSubmissionsStorageKey = (explicitUid?: string | null): string => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getSubmissionsStorageKey(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return '';
+};
+const getCurrentHomeworkOwnerUid = (): string | null => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getCurrentHomeworkOwnerUid();
+  homeworkStorageSyncLazy.warm();
+  return null;
+};
+const getCurrentHomeworkOwnerEmail = (): string | null => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getCurrentHomeworkOwnerEmail();
+  homeworkStorageSyncLazy.warm();
+  return null;
+};
+const canAccountClaimLegacyHomework = (
+  hw: Parameters<HomeworkStorageSyncModule['canAccountClaimLegacyHomework']>[0],
+  options: Parameters<HomeworkStorageSyncModule['canAccountClaimLegacyHomework']>[1]
+): ReturnType<HomeworkStorageSyncModule['canAccountClaimLegacyHomework']> => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.canAccountClaimLegacyHomework(hw, options);
+  homeworkStorageSyncLazy.warm();
+  return { provableForTarget: false, belongsToDifferentAccount: false };
+};
+const sanitizeDocId = (rawId: string): string => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.sanitizeDocId(rawId);
+  homeworkStorageSyncLazy.warm();
+  return '';
+};
+
+// --- calendarSyncService wrappers ---
+const getGoogleCalendarConnectionState = (): ReturnType<CalendarSyncServiceModule['getGoogleCalendarConnectionState']> => {
+  const m = calendarSyncServiceLazy.peek();
+  if (m) return m.getGoogleCalendarConnectionState();
+  calendarSyncServiceLazy.warm();
+  return { status: 'disconnected', accountEmail: null } as ReturnType<CalendarSyncServiceModule['getGoogleCalendarConnectionState']>;
+};
+const verifyOrSilentlyReauthorizeGoogleCalendar = (
+  options?: Parameters<CalendarSyncServiceModule['verifyOrSilentlyReauthorizeGoogleCalendar']>[0]
+): ReturnType<CalendarSyncServiceModule['verifyOrSilentlyReauthorizeGoogleCalendar']> =>
+  calendarSyncServiceLazy.load().then((m) => m.verifyOrSilentlyReauthorizeGoogleCalendar(options));
+const syncSessionsToGoogleCalendar = (
+  params: Parameters<CalendarSyncServiceModule['syncSessionsToGoogleCalendar']>[0]
+): ReturnType<CalendarSyncServiceModule['syncSessionsToGoogleCalendar']> =>
+  calendarSyncServiceLazy.load().then((m) => m.syncSessionsToGoogleCalendar(params));
+
+// --- firebaseCloudSync wrappers ---
+const clearFirestoreLocalCacheForWipe = (): Promise<void> =>
+  firebaseCloudSyncLazy.load().then((m) => m.clearFirestoreLocalCacheForWipe());
+const getActiveCloudUser = (): ReturnType<FirebaseCloudSyncModule['getActiveCloudUser']> => {
+  const m = firebaseCloudSyncLazy.peek();
+  if (m) return m.getActiveCloudUser();
+  firebaseCloudSyncLazy.warm();
+  return null;
+};
+const subscribeTeacherAuth = (
+  cb: Parameters<FirebaseCloudSyncModule['subscribeTeacherAuth']>[0]
+): (() => void) => {
+  const m = firebaseCloudSyncLazy.peek();
+  if (m) return m.subscribeTeacherAuth(cb);
+  let unsub: (() => void) | null = null;
+  let cancelled = false;
+  void firebaseCloudSyncLazy.load()
+    .then((mod) => {
+      if (cancelled) return;
+      unsub = mod.subscribeTeacherAuth(cb);
+    })
+    .catch(() => undefined);
+  return () => { cancelled = true; if (unsub) unsub(); };
+};
+
+// --- parentPortalService wrappers ---
+const revokePortalAccessForArchivedStudent = (
+  studentId: string,
+  ownerUid?: string
+): Promise<boolean> =>
+  parentPortalServiceLazy.load()
+    .then((m) => m.revokePortalAccessForArchivedStudent(studentId, ownerUid))
+    .catch(() => false);
+const revokePortalAccessForArchivedStudents = (
+  studentIds: string[],
+  ownerUid?: string
+): Promise<string[]> =>
+  parentPortalServiceLazy.load()
+    .then((m) => m.revokePortalAccessForArchivedStudents(studentIds, ownerUid))
+    .catch(() => []);
 
 // Review23 Round11: legacy archived:true with status 'active'/unset
 // is archived = does not exist, exactly like status:'archived'.
@@ -1326,6 +1769,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // boot effects that legitimately need to run once after settling.
   const isInitializedRef = React.useRef(false);
   const [bootSettled, setBootSettled] = useState(false);
+  // Bundle team E: flips once the idle-preloaded lazy chunks land,
+  // so memos that read them synchronously (teacherSettingsRecord)
+  // recompute with the real values.
+  const [lazyModulesReady, setLazyModulesReady] = useState(false);
   // R20-sync1: keys whose stored value was present-but-corrupt at boot.
   // The sanitizer quarantined them, but boot persistence effects then
   // wrote the sanitized empty/default state over the raw bytes after
@@ -1543,6 +1990,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           });
         };
 
+        // Bundle E: firebase/homework chunks load on demand here;
+        // a load failure is caught by initSync's outer handler and
+        // sync simply does not report ready (fail closed).
+        await Promise.all([firebaseCloudSyncLazy.load(), homeworkStorageSyncLazy.load()]);
         syncRoomForUser(getActiveCloudUser());
         const unsubAuth = subscribeTeacherAuth((u) => {
           syncRoomForUser(u);
@@ -1872,17 +2323,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return INITIAL_TEACHER_PROFILE.language || 'ar';
   });
 
+  // Bundle team E: en/de translation packs are lazy chunks; ar is the
+  // only pack in the entry. t() falls back de -> en -> ar exactly as
+  // before once the packs land; until then ar shows (never blank).
+  const [loadedTranslationPacks, setLoadedTranslationPacks] = useState<{
+    en?: Record<TranslationKey, string>;
+    de?: Record<TranslationKey, string>;
+  }>({});
+  const loadTranslationPacks = useCallback(async (): Promise<boolean> => {
+    try {
+      const [enMod, deMod] = await Promise.all([
+        import('../i18n/translationsEn'),
+        import('../i18n/translationsDe'),
+      ]);
+      setLoadedTranslationPacks({ en: enMod.enTranslations, de: deMod.deTranslations });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+  useEffect(() => {
+    if (language !== 'ar' && (!loadedTranslationPacks.en || !loadedTranslationPacks.de)) {
+      void loadTranslationPacks();
+    }
+  }, [language, loadedTranslationPacks.en, loadedTranslationPacks.de, loadTranslationPacks]);
+
   const setLanguage = useCallback((lang: AppLanguage) => {
-    setLanguageState(lang);
-    storage.setItem('dl_language', lang);
-    setProfile(prev => {
-      const updated = { ...prev, language: lang };
-      storage.setItem('dl_profile', updated);
-      return updated;
-    });
-    bumpSettingsTimestamp();
-    bumpSyncRevision();
-  }, [bumpSettingsTimestamp, bumpSyncRevision]);
+    const applyLanguage = () => {
+      setLanguageState(lang);
+      storage.setItem('dl_language', lang);
+      setProfile(prev => {
+        const updated = { ...prev, language: lang };
+        storage.setItem('dl_profile', updated);
+        return updated;
+      });
+      bumpSettingsTimestamp();
+      bumpSyncRevision();
+    };
+    if (lang === 'ar' || (loadedTranslationPacks.en && loadedTranslationPacks.de)) {
+      applyLanguage();
+      return;
+    }
+    // Fail closed: switch only after the en/de packs actually load;
+    // on failure the current language stays exactly as it was.
+    void loadTranslationPacks().then((ok) => { if (ok) applyLanguage(); });
+  }, [bumpSettingsTimestamp, bumpSyncRevision, loadedTranslationPacks.en, loadedTranslationPacks.de, loadTranslationPacks]);
 
   useEffect(() => {
     document.documentElement.setAttribute('dir', language === 'ar' ? 'rtl' : 'ltr');
@@ -1897,10 +2382,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [language]);
 
   const t = useCallback((key: TranslationKey, params?: TranslationParams): string => {
-    const val = translations[language]?.[key] || translations['de']?.[key] || translations['en']?.[key] || translations['ar']?.[key];
+    const packs: Partial<Record<AppLanguage, Record<TranslationKey, string>>> = {
+      ar: arTranslations,
+      en: loadedTranslationPacks.en,
+      de: loadedTranslationPacks.de,
+    };
+    const val = packs[language]?.[key] || packs['de']?.[key] || packs['en']?.[key] || packs['ar']?.[key];
     if (val !== undefined && val !== null && val !== '') return interpolateTranslation(val, params);
     return '';
-  }, [language]);
+  }, [language, loadedTranslationPacks]);
 
   const _t = useCallback((ar: string, en: string, de?: string): string => {
     return language === 'ar' ? ar : language === 'de' ? (de || en) : en;
@@ -2481,6 +2971,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // Safe atomic full-storage manipulation methods to prevent synchronization race conditions or phantom resurrection
   // DIAG-FLIP (temporary): optional debugLabel only names the caller in the
   // log; the queue and the write are untouched.
+  // Home long-task fix 2026-12-23: element-identity no-op detection.
+  // refreshCalendarAndDashboard and friends map over the whole
+  // collection returning the same records; the new array identity
+  // alone churned every memo, re-persisted and re-dispatched.
+  const isIdentityNoOp = (next: unknown[], prev: unknown[]): boolean =>
+    next === prev || (next.length === prev.length && next.every((item, i) => item === prev[i]));
+
   const updateFullLessonsStorage = useCallback(async (updater: (allLessons: Lesson[]) => Lesson[], debugLabel?: string, opts?: { fromBoot?: boolean }): Promise<Lesson[]> => {
     return new Promise<Lesson[]>((resolve, reject) => {
       const nextOp = lessonSyncQueue.then(async () => {
@@ -2494,7 +2991,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ? fullLessonsRef.current
           : (wasCorrupt ? lessons : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons));
         const rawUpdated = updater(full || []);
-        
+        if (isIdentityNoOp(rawUpdated, full || [])) { resolve(full || []); return; }
+
         // L-D2 (2026-12-08, lesson flip-back): same-id repeats keep the
         // AUTHORITATIVE copy (pickAuthoritativeLesson: completed > report >
         // paid), not the last occurrence — a stale scheduled copy appended
@@ -2534,7 +3032,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ? fullPaymentsRef.current
             : (wasCorrupt ? payments : ((await storage.getItem<PaymentRecord[]>('dl_payments')) || payments));
           const rawUpdated = updater(full || []);
-          
+          if (isIdentityNoOp(rawUpdated, full || [])) { resolve(full || []); return; }
+
           // Deduplicate by payment.id strictly
           const seen = new Set<string>();
           const dedupedById: PaymentRecord[] = [];
@@ -2618,6 +3117,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           if (wasCorrupt && opts?.fromBoot) { resolve(fullStudentsRef.current || []); return; }
           if (wasCorrupt) await releaseCorruptGuard('dl_students');
           const updated = updater(fullStudentsRef.current || []);
+          if (isIdentityNoOp(updated, fullStudentsRef.current || [])) { resolve(fullStudentsRef.current || []); return; }
           fullStudentsRef.current = updated;
           setStudents(updated);
           await persistDurably('dl_students', updated);
@@ -3094,8 +3594,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     groupWeeklySessionsRef.current = groupWeeklySessions;
     if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_group_weekly_sessions_v1', groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)))
+    // Bundle E: never persist unsanitized zoom records — await the
+    // chunk, then write only if this snapshot is still current.
+    const snapshot = groupWeeklySessions;
+    void zoomServiceLazy.load()
+      .then((m) => {
+        if (groupWeeklySessionsRef.current !== snapshot) return undefined;
+        return storage.setItem('glueck_group_weekly_sessions_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
+      })
       .catch((err) => recordStoragePersistenceFailure('glueck_group_weekly_sessions_v1', err, 'AppContext:autoSave'));
   }, [groupWeeklySessions, bootSettled]);
 
@@ -3107,8 +3613,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     zoomMeetingRecordsRef.current = zoomMeetingRecords;
     if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_zoom_meeting_records_v1', zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)))
+    const snapshot = zoomMeetingRecords;
+    void zoomServiceLazy.load()
+      .then((m) => {
+        if (zoomMeetingRecordsRef.current !== snapshot) return undefined;
+        return storage.setItem('glueck_zoom_meeting_records_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
+      })
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_records_v1', err, 'AppContext:autoSave'));
   }, [zoomMeetingRecords, bootSettled]);
 
@@ -3120,8 +3630,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     zoomMeetingHistoryRef.current = zoomMeetingHistory;
     if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_zoom_meeting_history_v1', zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)))
+    const snapshot = zoomMeetingHistory;
+    void zoomServiceLazy.load()
+      .then((m) => {
+        if (zoomMeetingHistoryRef.current !== snapshot) return undefined;
+        return storage.setItem('glueck_zoom_meeting_history_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
+      })
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_history_v1', err, 'AppContext:autoSave'));
   }, [zoomMeetingHistory, bootSettled]);
 
@@ -3129,12 +3643,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const raw = initialData['glueck_grain_recording_matches_v1'];
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as GrainRecordingMatch)) : [];
   });
+  const grainRecordingMatchesRef = useRef<GrainRecordingMatch[]>(grainRecordingMatches);
   useEffect(() => {
+    grainRecordingMatchesRef.current = grainRecordingMatches;
     if (!isInitializedRef.current) return;
-    storage
-      .setItem('glueck_grain_recording_matches_v1', grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)))
+    const snapshot = grainRecordingMatches;
+    void zoomServiceLazy.load()
+      .then((m) => {
+        if (grainRecordingMatchesRef.current !== snapshot) return undefined;
+        return storage.setItem('glueck_grain_recording_matches_v1', snapshot.map((x) => m.sanitizeZoomRecordForStorage(x)));
+      })
       .catch((err) => recordStoragePersistenceFailure('glueck_grain_recording_matches_v1', err, 'AppContext:autoSave'));
   }, [grainRecordingMatches, bootSettled]);
+
+  // Bundle team E: idle-preload the sync-critical lazy chunks after
+  // first paint (staggered, one per idle slot) so sync call sites
+  // delegate exactly; calendar/parentPortal stay on-demand only.
+  // After zoom/merge land, re-sanitize/re-normalize boot state that
+  // was read raw before the chunks arrived.
+  useEffect(() => {
+    let cancelled = false;
+    const loaders = [
+      () => mergeEngineLazy.load(),
+      () => zoomServiceLazy.load(),
+      () => homeworkStorageSyncLazy.load(),
+      () => firebaseCloudSyncLazy.load(),
+      () => grainServiceLazy.load(),
+      () => lernstudioGameResultsLazy.load(),
+    ];
+    const runNext = (index: number) => {
+      if (cancelled || index >= loaders.length) {
+        if (!cancelled) setLazyModulesReady(true);
+        return;
+      }
+      const schedule = (cb: () => void) => {
+        const ric = (window as any).requestIdleCallback as
+          | ((cb: () => void, opts?: { timeout: number }) => number)
+          | undefined;
+        if (typeof ric === 'function') ric(cb, { timeout: 2000 });
+        else setTimeout(cb, 300);
+      };
+      schedule(() => {
+        void loaders[index]()
+          .catch(() => undefined)
+          .then(() => {
+            if (cancelled) return;
+            if (index === 0) {
+              const m = mergeEngineLazy.peek();
+              if (m) {
+                setRecentlyDeleted((prev) => m.mergeRecentlyDeleted(prev, {
+                  students: [], groups: [], lessons: [], sets: [], payments: [], purgedRecords: [],
+                }));
+              }
+            }
+            if (index === 1) {
+              const m = zoomServiceLazy.peek();
+              if (m) {
+                const clean = <T,>(rows: T[]): T[] => rows.map((x) => m.sanitizeZoomRecordForStorage(x));
+                const sessions = clean(groupWeeklySessionsRef.current);
+                if (JSON.stringify(sessions) !== JSON.stringify(groupWeeklySessionsRef.current)) {
+                  groupWeeklySessionsRef.current = sessions;
+                  setGroupWeeklySessions(sessions);
+                }
+                const records = clean(zoomMeetingRecordsRef.current);
+                if (JSON.stringify(records) !== JSON.stringify(zoomMeetingRecordsRef.current)) {
+                  zoomMeetingRecordsRef.current = records;
+                  setZoomMeetingRecords(records);
+                }
+                const history = clean(zoomMeetingHistoryRef.current);
+                if (JSON.stringify(history) !== JSON.stringify(zoomMeetingHistoryRef.current)) {
+                  zoomMeetingHistoryRef.current = history;
+                  setZoomMeetingHistory(history);
+                }
+                const matches = clean(grainRecordingMatchesRef.current);
+                if (JSON.stringify(matches) !== JSON.stringify(grainRecordingMatchesRef.current)) {
+                  grainRecordingMatchesRef.current = matches;
+                  setGrainRecordingMatches(matches);
+                }
+              }
+            }
+            runNext(index + 1);
+          });
+      });
+    };
+    runNext(0);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const applyZoomWorkspaceSnapshot = useCallback(async (snapshot: {
     sessions?: GroupWeeklySession[];
@@ -3142,6 +3737,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     history?: ZoomMeetingHistory[];
     matches?: GrainRecordingMatch[];
   }): Promise<ZoomPersistenceVerificationResult> => {
+    try {
+      await zoomServiceLazy.load();
+    } catch (err) {
+      return {
+        ok: false,
+        verified: false,
+        error: err instanceof Error ? err.message : 'zoomService chunk failed to load',
+      };
+    }
     const cleanedSessions = snapshot.sessions
       ? snapshot.sessions.map((x) => sanitizeZoomRecordForStorage(x))
       : undefined;
@@ -3305,6 +3909,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       return;
     }
+    try {
+      await zoomServiceLazy.load();
+    } catch {
+      return;
+    }
     if (!loadZoomUiMeta().connected) return;
     const groupsToSync = (targetGroups && targetGroups.length > 0 ? targetGroups : groups)
       .filter((g) => g && !g.deleted && g.type === 'online' && !isArchivedRecord(g) && !isMeetGroup(g));
@@ -3415,6 +4024,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       && (!targetGroupIds || targetGroupIds.includes(s.groupId))
     );
     if (pending.length === 0 && pendingDeleted.length === 0) return;
+    try {
+      await Promise.all([calendarSyncServiceLazy.load(), zoomServiceLazy.load()]);
+    } catch {
+      return;
+    }
     // Never auto-sync a calendar the teacher never connected.
     const conn = getGoogleCalendarConnectionState();
     if (conn.status === 'disconnected' && !conn.accountEmail) return;
@@ -4116,68 +4730,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // Enforce persisted purge tombstones across active collections on startup
   const hasEnforcedStartupTombstonesRef = useRef(false);
   useEffect(() => {
-    if (hasEnforcedStartupTombstonesRef.current) return;
-    hasEnforcedStartupTombstonesRef.current = true;
-    const initialPurged = recentlyDeletedRef.current?.purgedRecords || [];
-    if (initialPurged.length === 0) return;
+    // Bundle E: mergeEngine chunk on demand; tombstone enforcement
+    // runs verbatim once it lands (fail closed: nothing touched).
+    void mergeEngineLazy.load().then(() => {
+      if (hasEnforcedStartupTombstonesRef.current) return;
+      hasEnforcedStartupTombstonesRef.current = true;
+      const initialPurged = recentlyDeletedRef.current?.purgedRecords || [];
+      if (initialPurged.length === 0) return;
 
-    const snap: any = {
-      groups,
-      students,
-      lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons,
-      schoolNotes,
-      notifications,
-      groupWeeklySessions,
-      zoomMeetingRecords,
-      zoomMeetingHistory,
-      grainRecordingMatches,
-      recentlyDeleted: recentlyDeletedRef.current
-    };
-    enforcePurgedTombstonesOnWorkspace(snap, initialPurged);
+      const snap: any = {
+        groups,
+        students,
+        lessons: (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons,
+        schoolNotes,
+        notifications,
+        groupWeeklySessions,
+        zoomMeetingRecords,
+        zoomMeetingHistory,
+        grainRecordingMatches,
+        recentlyDeleted: recentlyDeletedRef.current
+      };
+      enforcePurgedTombstonesOnWorkspace(snap, initialPurged);
 
-    if (snap.groups.length !== groups.length) {
-      setGroups(snap.groups);
-      storage.setItem('dl_groups', snap.groups);
-    }
-    if (snap.students.length !== students.length) {
-      setStudents(snap.students);
-      storage.setItem('dl_students', snap.students);
-    }
-    const baseLessonsLen = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current.length : lessons.length;
-    if (snap.lessons.length !== baseLessonsLen) {
-      fullLessonsRef.current = snap.lessons;
-      // DIAG-FLIP (temporary): startup tombstone ref assignment.
-      diagFlipRefAssign('tombstone', snap.lessons);
-      storage.setItem('dl_lessons', snap.lessons);
-      setLessons(filterActiveLessons(snap.lessons));
-    }
-    if (snap.schoolNotes.length !== schoolNotes.length) {
-      setSchoolNotes(snap.schoolNotes);
-      storage.setItem('dl_school_notes', snap.schoolNotes);
-    }
-    if (snap.notifications.length !== notifications.length) {
-      setNotifications(snap.notifications);
-      storage.setItem('dl_notifications', snap.notifications);
-    }
-    if (snap.groupWeeklySessions.length !== groupWeeklySessions.length) {
-      groupWeeklySessionsRef.current = snap.groupWeeklySessions;
-      setGroupWeeklySessions(snap.groupWeeklySessions);
-      storage.setItem('glueck_group_weekly_sessions_v1', snap.groupWeeklySessions);
-    }
-    if (snap.zoomMeetingRecords.length !== zoomMeetingRecords.length) {
-      zoomMeetingRecordsRef.current = snap.zoomMeetingRecords;
-      setZoomMeetingRecords(snap.zoomMeetingRecords);
-      storage.setItem('glueck_zoom_meeting_records_v1', snap.zoomMeetingRecords);
-    }
-    if (snap.zoomMeetingHistory.length !== zoomMeetingHistory.length) {
-      zoomMeetingHistoryRef.current = snap.zoomMeetingHistory;
-      setZoomMeetingHistory(snap.zoomMeetingHistory);
-      storage.setItem('glueck_zoom_meeting_history_v1', snap.zoomMeetingHistory);
-    }
-    if (snap.grainRecordingMatches.length !== grainRecordingMatches.length) {
-      setGrainRecordingMatches(snap.grainRecordingMatches);
-      storage.setItem('glueck_grain_recording_matches_v1', snap.grainRecordingMatches);
-    }
+      if (snap.groups.length !== groups.length) {
+        setGroups(snap.groups);
+        storage.setItem('dl_groups', snap.groups);
+      }
+      if (snap.students.length !== students.length) {
+        setStudents(snap.students);
+        storage.setItem('dl_students', snap.students);
+      }
+      const baseLessonsLen = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current.length : lessons.length;
+      if (snap.lessons.length !== baseLessonsLen) {
+        fullLessonsRef.current = snap.lessons;
+        // DIAG-FLIP (temporary): startup tombstone ref assignment.
+        diagFlipRefAssign('tombstone', snap.lessons);
+        storage.setItem('dl_lessons', snap.lessons);
+        setLessons(filterActiveLessons(snap.lessons));
+      }
+      if (snap.schoolNotes.length !== schoolNotes.length) {
+        setSchoolNotes(snap.schoolNotes);
+        storage.setItem('dl_school_notes', snap.schoolNotes);
+      }
+      if (snap.notifications.length !== notifications.length) {
+        setNotifications(snap.notifications);
+        storage.setItem('dl_notifications', snap.notifications);
+      }
+      if (snap.groupWeeklySessions.length !== groupWeeklySessions.length) {
+        groupWeeklySessionsRef.current = snap.groupWeeklySessions;
+        setGroupWeeklySessions(snap.groupWeeklySessions);
+        storage.setItem('glueck_group_weekly_sessions_v1', snap.groupWeeklySessions);
+      }
+      if (snap.zoomMeetingRecords.length !== zoomMeetingRecords.length) {
+        zoomMeetingRecordsRef.current = snap.zoomMeetingRecords;
+        setZoomMeetingRecords(snap.zoomMeetingRecords);
+        storage.setItem('glueck_zoom_meeting_records_v1', snap.zoomMeetingRecords);
+      }
+      if (snap.zoomMeetingHistory.length !== zoomMeetingHistory.length) {
+        zoomMeetingHistoryRef.current = snap.zoomMeetingHistory;
+        setZoomMeetingHistory(snap.zoomMeetingHistory);
+        storage.setItem('glueck_zoom_meeting_history_v1', snap.zoomMeetingHistory);
+      }
+      if (snap.grainRecordingMatches.length !== grainRecordingMatches.length) {
+        setGrainRecordingMatches(snap.grainRecordingMatches);
+        storage.setItem('glueck_grain_recording_matches_v1', snap.grainRecordingMatches);
+      }
+    }).catch(() => undefined);
   }, []);
 
   // Quick action modals
@@ -5085,7 +5703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setLessons(prev => {
       const filteredAndDeduplicated = filterActiveLessons(prev);
 
-      return filteredAndDeduplicated
+      const nextLessons = filteredAndDeduplicated
         .filter(lesson => {
           // 2026-12-19 (5 standing lessons restored by pull-refresh):
           // a future scheduled lesson ON its live group's standing
@@ -5226,6 +5844,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           }
           return updated;
         });
+      // Identity bailout: a refresh that changed nothing must not
+      // churn lessons identity (every Home memo recomputed).
+      return isIdentityNoOp(nextLessons, prev) ? prev : nextLessons;
     });
 
     // Clean up orphaned payments — persisted in STORAGE (H13, 2026-12-06):
@@ -6732,14 +7353,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return l;
     }));
     // Mark any Grain group learning records for this group as obsolete without reassigning
-    try {
-      const records = loadGrainGroupLearningRecords();
-      if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
-        saveGrainGroupLearningRecords(
-          records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
-        );
-      }
-    } catch {}
+    // Bundle E: grain chunk on demand; the obsolete marking replays
+    // verbatim once it lands (fail closed: nothing marked on error).
+    void grainServiceLazy.load().then((m) => {
+      try {
+        const records = m.loadGrainGroupLearningRecords();
+        if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
+          m.saveGrainGroupLearningRecords(
+            records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
+          );
+        }
+      } catch {}
+    }).catch(() => undefined);
 
     // Review22 P2 (Grain/Calendar): the weekly sessions were
     // soft-deleted above but nothing told Calendar — the recurring
@@ -6947,14 +7572,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.setItem('glueck_group_weekly_sessions_v1', nextSessions);
       autoSyncEngine.notifyMutation('groupWeeklySessions', id);
     }
-    try {
-      const records = loadGrainGroupLearningRecords();
-      if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
-        saveGrainGroupLearningRecords(
-          records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
-        );
-      }
-    } catch {}
+    // Bundle E: grain chunk on demand; the obsolete marking replays
+    // verbatim once it lands (fail closed: nothing marked on error).
+    void grainServiceLazy.load().then((m) => {
+      try {
+        const records = m.loadGrainGroupLearningRecords();
+        if (records.some((r) => r.groupId === id && !r.obsoleteGroup)) {
+          m.saveGrainGroupLearningRecords(
+            records.map((r) => (r.groupId === id ? { ...r, obsoleteGroup: true } : r))
+          );
+        }
+      } catch {}
+    }).catch(() => undefined);
     // Review22 P1: cascade students were soft-deleted with status
     // still 'active' and groupId intact — the portal publisher kept
     // publishing them and their parent links stayed live. Stamp
@@ -9988,6 +10617,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // In-flight guard for background Grain fetches (one at a time).
   const grainFetchInFlightRef = useRef(false);
+  const triggerBackgroundGrainFetchRef = useRef<((options?: { onlyIfRecentUnlinked?: boolean }) => void) | null>(null);
 
   // Background Grain recording fetch (no timer, no polling): pulls new
   // recordings from Grain and auto-matches them to lessons, reusing the same
@@ -9997,6 +10627,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // recordings for the next trigger (or the teacher's manual sync).
   const triggerBackgroundGrainFetch = useCallback((options?: { onlyIfRecentUnlinked?: boolean }): void => {
     if (grainFetchInFlightRef.current) return;
+    if (!grainServiceLazy.peek()) {
+      // Bundle E: load grainService (and grainSummaryComposer behind
+      // it) on demand, then re-run this trigger exactly once.
+      void grainServiceLazy.load()
+        .then(() => triggerBackgroundGrainFetchRef.current?.(options))
+        .catch(() => undefined);
+      return;
+    }
     let meta: ReturnType<typeof loadGrainIntegrationMeta>;
     try {
       meta = loadGrainIntegrationMeta();
@@ -10065,6 +10703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         grainFetchInFlightRef.current = false;
       });
   }, [groups, lessons, students, updateLesson]);
+  triggerBackgroundGrainFetchRef.current = triggerBackgroundGrainFetch;
 
   // OLD-17: moved up from the timer-engine section below — these must be
   // declared BEFORE saveLessonReport / cancelLesson / performBackup /
@@ -13837,6 +14476,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // OLD-17: memoized so the provider value holds its identity across
   // renders that do not touch this function's inputs.
   const performBackup = useCallback(async (): Promise<string> => {
+    const { capInlineAvatars } = await loadBackupEngine();
+    // Bundle E: fail closed — never write a backup with empty
+    // homework/grain/zoom sections because a chunk failed to load.
+    await Promise.all([
+      homeworkStorageSyncLazy.load(),
+      grainServiceLazy.load(),
+      zoomServiceLazy.load(),
+    ]);
     const hwAssignments = getLocalAssignments();
     const hwSubmissions = getLocalSubmissions();
 
@@ -14149,6 +14796,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // R13-20: restore inside the sync merge lock — an inbound sync
     // merging mid-restore mixed states and advanced watermarks clean.
     const runImport = async (): Promise<boolean> => {
+    // Bundle team C: backupEngine chunk loads on first restore; a
+    // load failure keeps the boolean contract (false, nothing touched).
+    let backupEngine: Awaited<ReturnType<typeof loadBackupEngine>>;
+    try {
+      backupEngine = await loadBackupEngine();
+    } catch (err) {
+      console.error('importBackupFile failed to load backup engine:', err);
+      return false;
+    }
+    const {
+      validateAndSanitizeBackupPayload, hasBackupSection,
+      MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid,
+      sweepPurgedIdsFromReplace, isLernstudioSetPristine,
+    } = backupEngine;
+    // Bundle E: restore needs merge/homework/grain/zoom exactly;
+    // a chunk failure keeps the boolean contract (false, untouched).
+    try {
+      await Promise.all([
+        mergeEngineLazy.load(),
+        homeworkStorageSyncLazy.load(),
+        grainServiceLazy.load(),
+        zoomServiceLazy.load(),
+      ]);
+    } catch (err) {
+      console.error('importBackupFile failed to load lazy modules:', err);
+      return false;
+    }
     // N7: auto-snapshot restores pass replaceLessonsAndPayments so a
     // snapshot can actually revert a bad edit (see ImportBackupOptions).
     const replaceLessonsAndPayments = options?.replaceLessonsAndPayments === true;
@@ -15190,6 +15864,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, []);
 
   const exportBackupFile = useCallback(async () => {
+    const { capInlineAvatars, checkBackupPayloadSize } = await loadBackupEngine();
+    // Bundle E: fail closed — no partial export on chunk failure.
+    try {
+      await Promise.all([
+        homeworkStorageSyncLazy.load(),
+        grainServiceLazy.load(),
+        zoomServiceLazy.load(),
+      ]);
+    } catch (err) {
+      console.error('exportBackupFile failed to load lazy modules:', err);
+      return;
+    }
     const allLessonsToExport = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
       ? fullLessonsRef.current
       : ((await storage.getItem<Lesson[]>('dl_lessons')) || lessons);
@@ -15796,7 +16482,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     notifiedLessonAlerts,
     showAbsentNamesInGroupReport,
     autoBackupPrefs,
-    syncState?.localDeviceId
+    syncState?.localDeviceId,
+    lazyModulesReady
   ]);
 
   const localDataRef = React.useRef({ 
@@ -16080,6 +16767,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     },
     getSyncState: () => syncStateRef.current as SyncStateMetadata,
     saveMergedData: async (key: string, data: any[]) => {
+      // Bundle E: inbound sync apply needs merge/homework/grain/
+      // zoom/lernstudio exactly; a chunk failure throws before any
+      // write so the sync round fails closed and retries later.
+      await Promise.all([
+        mergeEngineLazy.load(),
+        homeworkStorageSyncLazy.load(),
+        grainServiceLazy.load(),
+        zoomServiceLazy.load(),
+        lernstudioGameResultsLazy.load(),
+      ]);
       // R20P2-1: inbound sync is an explicit write — quarantine any
       // corrupt raw bytes for the target keys before overwriting.
       const CORRUPT_GUARD_KEYS: Record<string, string[]> = {

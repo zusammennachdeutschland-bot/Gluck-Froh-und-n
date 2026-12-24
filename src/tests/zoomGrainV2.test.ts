@@ -50,7 +50,8 @@ import {
   detectGrainTwoPartRecordingPairs,
   extractStructuredLessonContentForLesson
 } from '../services/grainService';
-import { buildOutboundDelta } from '../services/sync/deltaBuilder';
+import { buildOutboundDelta, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
+await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 import { partitionBackupPayload } from '../services/firebaseWorkspaceSync';
 import { validateAndSanitizeBackupPayload } from '../utils/backupEngine';
 import { Group, GroupWeeklySession, Lesson, Student, ZoomMeetingHistory } from '../types';
