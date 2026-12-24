@@ -8,8 +8,10 @@ import {
 } from '../utils/homeworkFollowUpUtils';
 import {
   evaluateOnlineHomeworkFollowUp,
-  resolveStudentPersonalOnlineHomeworkResult
+  resolveStudentPersonalOnlineHomeworkResult,
+  preloadHomeworkLinkModule
 } from '../utils/lessonHomeworkLinkUtils';
+await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import { buildMissingLetterMask, partitionSaveableGrammarExercises } from '../shared/lernstudioVocabularyAdapter';
 import { buildDynamicQuestionPool, isValidMissingLetterMask } from '../shared/lernstudioQuestionAdapter';
 import { validateAndParseLernstudioJson } from '../shared/lernstudioAiUtils';

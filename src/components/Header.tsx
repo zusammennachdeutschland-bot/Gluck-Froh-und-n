@@ -8,11 +8,13 @@ import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } fr
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
 import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar } from 'lucide-react';
-import { NotificationsModal } from './NotificationsModal';
+// Bundle D (2026-12-23): tap-only modals lazy-load; NotificationsModal
+// was dragging react-virtuoso into the entry chunk via Header.
+const NotificationsModal = React.lazy(() => import('./NotificationsModal').then(m => ({ default: m.NotificationsModal })));
 import { motion, AnimatePresence } from 'motion/react';
 import { SyncHeaderButton } from './sync/SyncHeaderButton';
-import { SyncCenterModal } from './sync/SyncCenterModal';
-import { pairWithPeer } from '../services/sync/syncClient';
+const SyncCenterModal = React.lazy(() => import('./sync/SyncCenterModal').then(m => ({ default: m.SyncCenterModal })));
+// Bundle D: pairWithPeer dynamic-imported in onPair (syncClient leaves entry).
 import { countTrashItems } from '../services/sync/trashCount';
 import { getCairoHour } from '../utils/greetingUtils';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
@@ -139,6 +141,7 @@ export const Header: React.FC = () => {
     // showed "paired" and closed with nothing paired.
     if (!syncState) throw new Error('Sync is not initialized yet. Reopen the app and try pairing again.');
     const localDevice = { deviceId: syncState.localDeviceId, deviceName: syncState.localDeviceName };
+    const { pairWithPeer } = await import('../services/sync/syncClient');
     const res = await pairWithPeer(targetDeviceId, pairingPin, localDevice);
     if (!res.ok || !res.peer) {
       const msg = res.message || res.errorCode || 'Could not pair with peer device.';
@@ -605,9 +608,10 @@ export const Header: React.FC = () => {
       )}
  
       {/* Modals */}
-      {showNotifications && <NotificationsModal onClose={() => setShowNotifications(false)} />}
+      {showNotifications && <React.Suspense fallback={null}><NotificationsModal onClose={() => setShowNotifications(false)} /></React.Suspense>}
       
       {isSyncModalOpen && (
+        <React.Suspense fallback={null}>
         <SyncCenterModal
           isOpen={isSyncModalOpen}
           onClose={() => setIsSyncModalOpen(false)}
@@ -640,6 +644,7 @@ export const Header: React.FC = () => {
           onClearSyncHistory={clearSyncHistory}
           onForceFullSync={forceSyncPeer}
         />
+        </React.Suspense>
       )}
     </>
   );

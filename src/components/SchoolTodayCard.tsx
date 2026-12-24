@@ -2,8 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { getSchoolSettings, calculatePeriodsTimings, parseTimeToMinutes, getMergedDayScheduleItems } from '../utils/schoolUtils';
 import { Clock, ChevronRight, CheckCircle2, Calendar, BookOpen, AlertCircle, MessageSquare, Plus, Edit3 } from 'lucide-react';
-import { SchoolLessonNotesModal } from './SchoolLessonNotesModal';
-import { isHodRecordDeleted } from '../utils/hodRecordUtils'; // R23R35
+// Bundle D (2026-12-23): tap-only notes modal lazy-loads on open.
+const SchoolLessonNotesModal = React.lazy(() => import('./SchoolLessonNotesModal').then(m => ({ default: m.SchoolLessonNotesModal })));
+import { isHodRecordDeleted } from '../utils/hodRecordDeleted'; // R23R35
 
 export const SchoolTodayCard: React.FC = () => {
   const { profile, setActiveTab, schoolNotes, _t, language } = useApp();
@@ -362,6 +363,7 @@ export const SchoolTodayCard: React.FC = () => {
 
       {/* 4. Interactive Notes Modal */}
       {selectedPeriodForNotes && (
+        <React.Suspense fallback={null}>
         <SchoolLessonNotesModal
           isOpen={!!selectedPeriodForNotes}
           onClose={() => setSelectedPeriodForNotes(null)}
@@ -372,6 +374,7 @@ export const SchoolTodayCard: React.FC = () => {
           subjectName={selectedPeriodForNotes.subjectName}
           dateStr={selectedPeriodForNotes.dateStr}
         />
+        </React.Suspense>
       )}
     </>
   );

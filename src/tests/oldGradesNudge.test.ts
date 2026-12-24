@@ -274,7 +274,7 @@ check('OGN-7: explanation blur-save + attendance tap-save go through the nudge g
 // auto_absent_exempt_from_grades, auto_completed_lesson_dates_17,
 // auto_assigned_group, auto_not_completed_13).
 check('SUM-5: the ten dead auto_* translation keys are gone from translations.ts', () => {
-  const i18nSrc = src('../i18n/translations.ts');
+  const i18nSrc = src('../i18n/translationTypes.ts') + src('../i18n/translationsAr.ts') + src('../i18n/translationsEn.ts') + src('../i18n/translationsDe.ts'); // Bundle E split
   for (const key of [
     'auto_start_session',
     'auto_pause',
@@ -420,7 +420,7 @@ check('SUM-3: onBackToReport still returns to the report form in edit mode', () 
 
 // --- 10. Dead card translation keys removed -------------------------------
 check('SUM-4: the six card-only translation keys are gone from translations.ts', () => {
-  const i18nSrc = src('../i18n/translations.ts');
+  const i18nSrc = src('../i18n/translationTypes.ts') + src('../i18n/translationsAr.ts') + src('../i18n/translationsEn.ts') + src('../i18n/translationsDe.ts'); // Bundle E split
   for (const key of [
     'auto_quick_review',
     'auto_report_saved',
@@ -545,7 +545,7 @@ check('LRC-2b: v2 — 28px grade pills, one session-number edit', () => {
 
 // --- 13. Lesson-report cleanup: removed translation keys are gone ---------
 check('LRC-3: the nine timer/header translation keys are gone', () => {
-  const i18nSrc = src('../i18n/translations.ts');
+  const i18nSrc = src('../i18n/translationTypes.ts') + src('../i18n/translationsAr.ts') + src('../i18n/translationsEn.ts') + src('../i18n/translationsDe.ts'); // Bundle E split
   for (const key of [
     'auto_live_lesson_timer',
     'auto_completed_9',

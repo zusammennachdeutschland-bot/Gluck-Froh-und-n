@@ -33,8 +33,10 @@ import {
 } from '../server/firebaseAdmin';
 import {
   buildParentPortalSnapshotForStudent,
-  collectStudentSnapshotMirrorIds
+  collectStudentSnapshotMirrorIds,
+  preloadParentPortalPublisherModules
 } from '../services/parentPortalSnapshotPublisher';
+await preloadParentPortalPublisherModules(); // Bundle E: grain/portal chunks on demand
 import {
   parseRecordingMirrorDoc,
   type RecordingMirror

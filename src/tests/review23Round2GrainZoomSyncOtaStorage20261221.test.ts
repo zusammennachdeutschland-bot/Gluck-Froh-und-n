@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sanitizeIntegrationSyncState } from '../services/integrationSyncState';
 import { parsePairingPayload } from '../services/sync/qrCodeService';
-import { isRecordSendableToPeer } from '../services/sync/deltaBuilder';
+import { isRecordSendableToPeer, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
+await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 import { mergeTeacherSettings } from '../services/sync/mergeEngine';
 import { patchZoomMeetingForLessonReschedule } from '../services/zoomService';
 import {

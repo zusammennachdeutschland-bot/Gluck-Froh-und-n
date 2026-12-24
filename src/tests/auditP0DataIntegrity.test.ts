@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { sanitizeInitialData, getSanitizeCorruptKeys } from '../services/dataSanitizer';
 import { mergeEntities } from '../services/sync/mergeEngine';
-import { buildOutboundDelta } from '../services/sync/deltaBuilder';
+import { buildOutboundDelta, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
+await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 import {
   mergeBackupPayloadIntoWorkspace,
 } from '../utils/backupEngine';

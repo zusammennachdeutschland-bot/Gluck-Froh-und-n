@@ -153,7 +153,8 @@ const lesson = (id: string, date: string, sess: number): any => ({
 // --- Round 2 cross-review ---
 import { allocateAdvancePaymentFifo } from '../utils/paymentUtils';
 import { mergePurgedTombstones } from '../services/sync/mergeEngine';
-import { isRecordSendableToPeer, calculatePendingOutbox } from '../services/sync/deltaBuilder';
+import { isRecordSendableToPeer, calculatePendingOutbox, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
+await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 import { findMissingStandingLessons } from '../utils/missingStandingLessons';
 import { shouldShowLessonPaymentCollection } from '../utils/lessonUtils';
 

@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { extractTelegramInviteLink, unanimousTelegramInviteLink } from '../shared/telegramChannelLink';
 import { isSafePublicImageUrl } from '../shared/shortLinkSanitizer';
 import { extractVerbGroupsFromLernstudioSets, hydrateVerbGroupSet, lernstudioSetToVerbGroup } from '../shared/verbGroupSync';
-import { getActiveRecords } from '../services/sync/mutationTracker';
+import { getActiveRecords, preloadMutationTrackerModules } from '../services/sync/mutationTracker';
+await preloadMutationTrackerModules(); // Bundle E: mergeEngine on demand
 import {
   mergeDownloadedFilesMetadata,
   sanitizeStorageFileName,

@@ -218,6 +218,10 @@ export const BOODY_FEATURE_FILE_COVERAGE: Readonly<Record<string, BoodyFileCover
   // `speak_briefing` executes speakMorningBriefing(manual) from the
   // live snapshot; wake listening is an explicit opt-in toggle in
   // AiAssistantView (never default, quota/privacy warning shown).
+  // Bundle D (2026-12-23): lazy host for the MCP teacher-command
+  // inbox; Boody's app_command parity surface executes the same
+  // teacher commands, confirmation card stays Abdo's tap.
+  'src/components/TeacherCommandHost.tsx': { labelAr: 'مضيف أوامر المعلم (MCP)', actions: ['app_command'], access: 'execute' },
   'src/services/boodyWakeBriefing.ts': {
     labelAr: 'ملخص الصباح المنطوق ومطابقة يا بودي وبوابة الاستماع',
     actions: ['speak_briefing'],

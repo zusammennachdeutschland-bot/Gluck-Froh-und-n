@@ -3,11 +3,24 @@ import { Cloud, CloudOff, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
 import { useDlSyncState } from '../../hooks/useDlSyncState';
-import {
-  getPendingHomeworkSyncCount,
-  isFirestoreReadQuotaExhausted
-} from '../../shared/homeworkStorageSync';
-import { subscribeTeacherAuth } from '../../shared/firebaseCloudSync';
+// Bundle team E: homeworkStorageSync + firebaseCloudSync load on
+// mount (idle header badge), not in the entry chunk. Until they
+// land the badge reads online/0/signed-out, then refreshes exactly.
+type HomeworkStorageSyncModule = typeof import('../../shared/homeworkStorageSync');
+let homeworkModule: HomeworkStorageSyncModule | null = null;
+let homeworkPromise: Promise<HomeworkStorageSyncModule> | null = null;
+const loadHomeworkModule = (): Promise<HomeworkStorageSyncModule> => {
+  if (!homeworkPromise) {
+    homeworkPromise = import('../../shared/homeworkStorageSync')
+      .then((m) => { homeworkModule = m; return m; })
+      .catch((err) => { homeworkPromise = null; throw err; });
+  }
+  return homeworkPromise;
+};
+const getPendingHomeworkSyncCount = (): number =>
+  homeworkModule ? homeworkModule.getPendingHomeworkSyncCount() : 0;
+const isFirestoreReadQuotaExhausted = (): boolean =>
+  homeworkModule ? homeworkModule.isFirestoreReadQuotaExhausted() : false;
 
 export interface SyncHeaderButtonProps {
   status?: 'offline' | 'online' | 'connected' | 'syncing' | 'error';
@@ -34,7 +47,22 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
   // while signed out (it only checked navigator.onLine) and the panel
   // said disconnected. Same auth source as GoogleCloudSyncCard now.
   const [hwSignedIn, setHwSignedIn] = useState<boolean>(false);
-  useEffect(() => subscribeTeacherAuth((u) => setHwSignedIn(!!u)), []);
+  useEffect(() => {
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+    void Promise.all([
+      loadHomeworkModule(),
+      import('../../shared/firebaseCloudSync'),
+    ]).then(([, firebase]) => {
+      if (cancelled) return;
+      unsub = firebase.subscribeTeacherAuth((u) => setHwSignedIn(!!u));
+      setHwCloudOnline(
+        typeof navigator !== 'undefined' ? navigator.onLine && !isFirestoreReadQuotaExhausted() : !isFirestoreReadQuotaExhausted()
+      );
+      setPendingHwCount(getPendingHomeworkSyncCount());
+    }).catch(() => undefined);
+    return () => { cancelled = true; if (unsub) unsub(); };
+  }, []);
 
   useEffect(() => {
     const refreshStatus = () => {

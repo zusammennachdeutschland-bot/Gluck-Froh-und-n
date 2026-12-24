@@ -1,5 +1,24 @@
 import { storage } from '../storageService';
-import { isDeletedSyncRecord } from './mergeEngine'; // Round33
+// Bundle team E: mergeEngine on demand; runSyncMigration awaits it.
+type MergeEngineModule = typeof import('./mergeEngine');
+let mergeEngineModule: MergeEngineModule | null = null;
+let mergeEnginePromise: Promise<MergeEngineModule> | null = null;
+const preloadMergeEngine = (): Promise<MergeEngineModule> => {
+  if (!mergeEnginePromise) {
+    mergeEnginePromise = import('./mergeEngine')
+      .then((m) => { mergeEngineModule = m; return m; })
+      .catch((err) => { mergeEnginePromise = null; throw err; });
+  }
+  return mergeEnginePromise;
+};
+const isDeletedSyncRecord = (item: any): boolean => {
+  if (mergeEngineModule) return mergeEngineModule.isDeletedSyncRecord(item);
+  void preloadMergeEngine().catch(() => undefined);
+  if (!item || typeof item !== 'object') return false;
+  const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
+  return item.deleted === true || item.isDeleted === true || item.deletedFlag === true
+    || status === 'deleted' || status === 'archived';
+};
 import {
   SyncStateMetadata,
   TeacherSettingsRecord,
@@ -415,6 +434,7 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
  * Executes Safe Multi-Version Sync Migration.
  */
 export async function runSyncMigration(): Promise<void> {
+  await preloadMergeEngine().catch(() => undefined);
   try {
     const existingState = await storage.getItem<SyncStateMetadata>('dl_sync_state');
 

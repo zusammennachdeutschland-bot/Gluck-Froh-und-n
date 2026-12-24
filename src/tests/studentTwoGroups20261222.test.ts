@@ -57,7 +57,7 @@ for (const f of ['src/components/LessonControlModal.tsx', 'src/components/Schedu
   assert.match(read(f), /studentBelongsToGroup\(s,/, `${f} lesson roster includes extra members`);
 }
 
-const ai = read('src/utils/aiAssistant.ts');
+const ai = read('src/utils/aiAssistantCore.ts');
 assert.match(ai, /extraGroupIds\?: string\[\]/, 'Boody update_student type carries extras');
 assert.match(ai, /extraGroupIds: z\.array\(zId\)/, 'Boody zod schema carries extras');
 assert.match(read('src/components/AiAssistantView.tsx'), /a\.extraGroupIds!==undefined\?\{extraGroupIds:a\.extraGroupIds\}/,

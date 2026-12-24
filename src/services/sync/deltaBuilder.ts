@@ -8,8 +8,59 @@ import {
   TeacherSettingsRecord
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
-import { sanitizeEntityForGrainPrivacy } from '../grainService';
-import { parseTimestampMs, foldSyncedDigits, isDeletedSyncRecord } from './mergeEngine';
+// Bundle team E (2026-12-23): grainService + mergeEngine load on
+// demand instead of sitting in the entry chunk. Async sync entry
+// points await preloadSyncDeltaModules() first, so the wrappers
+// below delegate exactly; before that they fail closed — the Grain
+// privacy sanitizer throws (a delta is never built unsanitized).
+type GrainServiceModule = typeof import('../grainService');
+type MergeEngineModule = typeof import('./mergeEngine');
+let grainServiceModule: GrainServiceModule | null = null;
+let mergeEngineModule: MergeEngineModule | null = null;
+let syncDeltaModulesPromise: Promise<void> | null = null;
+export const preloadSyncDeltaModules = (): Promise<void> => {
+  if (!syncDeltaModulesPromise) {
+    syncDeltaModulesPromise = Promise.all([
+      import('../grainService').then((m) => { grainServiceModule = m; }),
+      import('./mergeEngine').then((m) => { mergeEngineModule = m; }),
+    ]).then(() => undefined).catch((err) => {
+      syncDeltaModulesPromise = null;
+      throw err;
+    });
+  }
+  return syncDeltaModulesPromise;
+};
+const warmSyncDeltaModules = (): void => {
+  void preloadSyncDeltaModules().catch(() => undefined);
+};
+const sanitizeEntityForGrainPrivacy = <T,>(record: T): T => {
+  if (!grainServiceModule) {
+    warmSyncDeltaModules();
+    throw new Error('grainService chunk not loaded yet; delta build deferred');
+  }
+  return grainServiceModule.sanitizeEntityForGrainPrivacy(record);
+};
+const parseTimestampMs = (val: any): number => {
+  if (mergeEngineModule) return mergeEngineModule.parseTimestampMs(val);
+  warmSyncDeltaModules();
+  return 0;
+};
+const foldSyncedDigits = (value: string): string => {
+  if (mergeEngineModule) return mergeEngineModule.foldSyncedDigits(value);
+  warmSyncDeltaModules();
+  return value.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
+  });
+};
+const isDeletedSyncRecord = (item: any): boolean => {
+  if (mergeEngineModule) return mergeEngineModule.isDeletedSyncRecord(item);
+  warmSyncDeltaModules();
+  if (!item || typeof item !== 'object') return false;
+  const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
+  return item.deleted === true || item.isDeleted === true || item.deletedFlag === true
+    || status === 'deleted' || status === 'archived';
+};
 
 // CROSS A: a huge-but-finite revision (1e308) poisoned watermarks
 // exactly like Infinity did, and a fractional revision (9.7) stayed

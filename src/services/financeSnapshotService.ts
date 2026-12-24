@@ -37,7 +37,7 @@
  * quota-guarded helper the parent-portal publisher uses.
  */
 import { doc, setDoc } from 'firebase/firestore';
-import { db, executeSafeFirestoreWrite } from '../shared/firebaseCloudSync';
+// Bundle team E: firebaseCloudSync loads on publish, not in entry.
 import type { FinanceAccount, FinanceTransaction } from '../types';
 import { getSignedTransactionAmount, parseFinanceTransactionAmount } from './financeService';
 import {
@@ -199,7 +199,8 @@ export function buildFinanceSnapshot(
 }
 
 /** Default Firestore write: setDoc(finance_snapshots/{ownerUid}, snapshot). */
-function defaultWriteSnapshot(snapshot: FinanceSnapshot): Promise<void> {
+async function defaultWriteSnapshot(snapshot: FinanceSnapshot): Promise<void> {
+  const { db } = await import('../shared/firebaseCloudSync');
   return setDoc(doc(db, FINANCE_SNAPSHOTS_COLLECTION, snapshot.ownerUid), snapshot);
 }
 
@@ -217,6 +218,7 @@ export async function publishFinanceSnapshot(
 ): Promise<boolean> {
   if (!snapshot?.ownerUid) return false;
   try {
+    const { executeSafeFirestoreWrite } = await import('../shared/firebaseCloudSync');
     await executeSafeFirestoreWrite(() => writeSnapshot(snapshot));
     return true;
   } catch (err) {

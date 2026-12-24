@@ -387,7 +387,7 @@ async function main() {
     assert.equal(mem.get('dl_groups') ?? null, null);
     // Boot stays non-blocking (slow-boot fix must not regress).
     const app = read('src/App.tsx');
-    assert.match(app, /void migrateFromLocalStorageToIndexedDB\(\)/);
+    assert.match(app, /void import\('\.\/services\/migrationService'\)/);
   });
 
   await check('R15-29 divergence heal goes through the write chain', async () => {

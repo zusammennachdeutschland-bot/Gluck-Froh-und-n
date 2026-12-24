@@ -1,5 +1,31 @@
 import { Capacitor } from '@capacitor/core';
-import { isDeletedSyncRecord } from './mergeEngine'; // Round33
+// Bundle team E: mergeEngine on demand (see deltaBuilder).
+type MergeEngineModule = typeof import('./mergeEngine');
+let mergeEngineModule: MergeEngineModule | null = null;
+let mergeEnginePromise: Promise<MergeEngineModule> | null = null;
+/** Bundle E: async entry points (and tests) await this so the
+ * mergeEngine-backed checks delegate exactly. */
+export const preloadMutationTrackerModules = async (): Promise<void> => {
+  if (!mergeEnginePromise) {
+    mergeEnginePromise = import('./mergeEngine')
+      .then((m) => { mergeEngineModule = m; return m; })
+      .catch((err) => { mergeEnginePromise = null; throw err; });
+  }
+  await mergeEnginePromise;
+};
+const isDeletedSyncRecord = (item: any): boolean => {
+  if (mergeEngineModule) return mergeEngineModule.isDeletedSyncRecord(item);
+  if (!mergeEnginePromise) {
+    mergeEnginePromise = import('./mergeEngine')
+      .then((m) => { mergeEngineModule = m; return m; })
+      .catch((err) => { mergeEnginePromise = null; throw err; });
+    void mergeEnginePromise.catch(() => undefined);
+  }
+  if (!item || typeof item !== 'object') return false;
+  const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
+  return item.deleted === true || item.isDeleted === true || item.deletedFlag === true
+    || status === 'deleted' || status === 'archived';
+};
 import { SyncableRecord } from '../../types';
 import { globalHlc } from './hlcClock';
 

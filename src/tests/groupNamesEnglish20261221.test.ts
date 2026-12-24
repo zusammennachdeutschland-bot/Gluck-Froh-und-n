@@ -182,7 +182,7 @@ check('ingress pins: AppContext/Boody/MCP convert group names', () => {
   const app = readFileSync('src/context/AppContext.tsx', 'utf8');
   assert.ok(app.includes('englishizeGroupNames'), 'AppContext englishizes');
   assert.ok(app.includes('originalArabicName'), 'original Arabic kept for undo');
-  const ai = readFileSync('src/utils/aiAssistant.ts', 'utf8');
+  const ai = readFileSync('src/utils/aiAssistantCore.ts', 'utf8');
   assert.ok(ai.includes('englishize_group_names'), 'Boody bulk op');
   assert.ok(ai.includes('أسماء المجموعات دايمًا بالإنجليزي'), 'Boody prompt rule');
   const parity = readFileSync('src/utils/boodyParity.ts', 'utf8');

@@ -47,7 +47,7 @@ assert.ok(app.includes("? 'space-y-2.5 sm:space-y-3 animate-tab-switch'"), 'entr
 
 // 2) Fixed OTA banner outside the animated space-y wrapper: it must
 // appear after </PullToRefresh>, not before the prayer card.
-const otaIdx = app.indexOf('{activeTab === \'home\' && <OtaApprovalBanner />}');
+const otaIdx = app.indexOf("{activeTab === 'home' && <React.Suspense fallback={null}><OtaApprovalBanner /></React.Suspense>}");
 const pullCloseIdx = app.indexOf('</PullToRefresh>');
 const prayerIdx = app.indexOf('<PrayerHomeCard />');
 assert.ok(otaIdx > pullCloseIdx && pullCloseIdx > 0, 'OtaApprovalBanner mounted outside PullToRefresh/tab wrapper');

@@ -24,6 +24,7 @@ const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'ut
 async function run() {
   const merge = await import('../services/sync/mergeEngine');
   const delta = await import('../services/sync/deltaBuilder');
+  await delta.preloadSyncDeltaModules(); // Bundle E
   const safety = await import('../services/sync/backupSafetyService');
   const backup = await import('../utils/backupEngine');
   const { storage } = await import('../services/storageService');

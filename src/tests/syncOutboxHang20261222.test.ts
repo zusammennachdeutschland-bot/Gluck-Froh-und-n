@@ -19,7 +19,9 @@ import {
   calculatePendingOutbox,
   buildOutboundDelta,
   isPeerRePairingRequired,
+  preloadSyncDeltaModules,
 } from '../services/sync/deltaBuilder';
+await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 import { isAutoSyncEligiblePeer } from '../services/sync/autoSyncEngine';
 import { createRevisionCounterCoalescer } from '../services/sync/revisionCounterCoalescer';
 

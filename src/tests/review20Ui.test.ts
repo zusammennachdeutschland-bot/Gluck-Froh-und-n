@@ -50,10 +50,10 @@ check('#2 one shell: tab view keeps position/key across 768px breakpoint', () =>
   assert.ok(app.includes('data-kept-alive-tab={tab}'));
   assert.equal((app.match(/<ScheduleView \/>/g) || []).length, 1, 'tab views rendered once');
   assert.equal((app.match(/<SettingsView \/>/g) || []).length, 1);
-  assert.ok(app.includes('isDesktopLayout ? <DesktopSidebar /> : <Header />'));
+  assert.ok(app.includes('isDesktopLayout ? <React.Suspense fallback={null}><DesktopSidebar /></React.Suspense> : <Header />'));
 });
 check('#6 OTA banner renders in the unified shell (both layouts)', () => {
-  assert.ok(app.includes("{activeTab === 'home' && <OtaApprovalBanner />}"));
+  assert.ok(app.includes("{activeTab === 'home' && <React.Suspense fallback={null}><OtaApprovalBanner /></React.Suspense>}"));
   // 2026-12-23 home-overlap fix deliberately moved the fixed banner OUT of
   // the animated space-y tab wrapper (async mount shifted the prayer card
   // and `fixed` was relative to the tall tab page during the entrance).

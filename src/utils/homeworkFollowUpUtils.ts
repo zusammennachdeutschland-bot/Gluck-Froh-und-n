@@ -8,7 +8,15 @@ import {
   isOnlineHomeworkValid,
   resolveLinkedOnlineHomeworkForLesson
 } from './lessonHomeworkLinkUtils';
-import { sanitizeDocId } from '../shared/homeworkStorageSync';
+// Bundle team E: sanitizeDocId reproduced verbatim (tiny) so this
+// entry-graph util does not pull homeworkStorageSync into entry.
+const sanitizeDocId = (rawId: string): string => {
+  const raw = typeof rawId === 'string' || typeof rawId === 'number' || typeof rawId === 'bigint'
+    ? String(rawId)
+    : '';
+  const clean = raw.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim();
+  return (clean || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+};
 import { compareLessonsChronologically, normalizeName } from './lessonUtils';
 
 export type HomeworkTrackingMode = 'normal' | 'online';

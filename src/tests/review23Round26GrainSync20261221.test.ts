@@ -148,6 +148,7 @@ async function main(): Promise<void> {
 
   await check('P2P delta: recent " Cancelled " tombstone is sendable', async () => {
     const delta = await import('../services/sync/deltaBuilder');
+    await delta.preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
     const now = Date.now();
     const sendable = delta.isRecordSendableToPeer(
       { id: 'l1', status: ' Cancelled ', updatedAt: now - 10000, originRevision: 1, originDeviceId: 'dev1' },

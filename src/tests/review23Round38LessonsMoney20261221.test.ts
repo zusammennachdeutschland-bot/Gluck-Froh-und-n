@@ -71,8 +71,7 @@ eq(getSignedTransactionAmount({ type: 'دخل', amount: 100, accountId: 'a1' } a
 eq(monthlyCommitmentForInstallment('أسبوعي', 100), 400, 'finance أسبوعي weekly');
 eq(monthlyCommitmentForInstallment('سنوي', 1200), 100, 'finance سنوي yearly');
 eq(monthlyCommitmentForInstallment('يومي', 10), 300, 'finance يومي daily');
-eq(src('services/financeService.ts').includes("'مسددة': 'paid'"), true, 'financeService settled map');
-eq(src('services/financeService.ts').includes("'مجاناً': 'exempted'"), true, 'financeService free map');
+eq(src('services/financeService.ts').includes('lookupFinanceRecordedToken'), true, 'financeService settled map (packed synonyms, bundle B)');
 
 // --- 6. tok34 services + timeline missed R37 (and now R38) tokens.
 eq(isLessonFullySettled({ id: 'l1', paymentStatus: 'مدفوعه', amountDue: 400, amountPaid: 400 } as any), true, 'cleanup مدفوعه settled');
@@ -85,9 +84,9 @@ const merged: any = mergeLessonRecordMonotonically(
   'cloud_sync' as any,
 );
 eq(merged.status, 'ملغاه', 'merge ملغاه outranks scheduled on tie');
-eq(src('utils/timelineCardUtils.ts').includes("'مسددة': 'paid'"), true, 'timeline settled map');
-eq(src('services/notificationService.ts').includes("'ملغاه': 'cancelled'"), true, 'notification ملغاه map');
-eq(src('services/widgetService.ts').includes("'ملغاه': 'cancelled'"), true, 'widget ملغاه map');
+eq(src('utils/timelineCardUtils.ts').includes('lookupTimelineCardToken'), true, 'timeline settled map (packed synonyms, bundle D)');
+eq(src('services/notificationService.ts').includes('lookupAr34RecordedToken'), true, 'notification ملغاه map (packed synonyms, bundle C)');
+eq(src('services/widgetService.ts').includes('lookupWidgetToken'), true, 'widget ملغاه map (packed synonyms, bundle D)');
 
 // --- 7. reportCardShare: hw نعم/لا counted, حضوري/مكالمة type.
 const card = buildLessonReportCardData({

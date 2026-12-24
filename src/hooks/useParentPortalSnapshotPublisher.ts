@@ -44,21 +44,60 @@
  */
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import {
-  auth,
-  isFirestoreWriteQuotaExhaustedToday
-} from '../shared/firebaseCloudSync';
-import {
-  deleteParentPortalSnapshot,
-  getLocalParentPortalToken,
-  hashParentPortalSnapshot,
-  listParentPortalTokens,
-  parentPortalSnapshotExists,
-  publishParentPortalSnapshot,
-  removeLocalParentPortalToken,
-  revokePortalAccessForArchivedStudent,
-  setLocalParentPortalToken
-} from '../shared/parentPortalService';
+// Bundle team E: firebaseCloudSync + parentPortalService load on
+// demand at publish-pass start (exact after load, fail closed
+// before: no uid, quota reads exhausted, tokens read missing).
+type FirebaseCloudSyncModule = typeof import('../shared/firebaseCloudSync');
+type ParentPortalServiceModule = typeof import('../shared/parentPortalService');
+let firebaseModule: FirebaseCloudSyncModule | null = null;
+let parentPortalModule: ParentPortalServiceModule | null = null;
+let publisherHookModulesPromise: Promise<void> | null = null;
+const preloadPublisherHookModules = (): Promise<void> => {
+  if (!publisherHookModulesPromise) {
+    publisherHookModulesPromise = Promise.all([
+      import('../shared/firebaseCloudSync').then((m) => { firebaseModule = m; }),
+      import('../shared/parentPortalService').then((m) => { parentPortalModule = m; }),
+    ]).then(() => undefined).catch((err) => {
+      publisherHookModulesPromise = null;
+      throw err;
+    });
+  }
+  return publisherHookModulesPromise;
+};
+const auth = {
+  get currentUser() { return firebaseModule ? firebaseModule.auth.currentUser : null; },
+};
+const isFirestoreWriteQuotaExhaustedToday = (): boolean =>
+  firebaseModule ? firebaseModule.isFirestoreWriteQuotaExhaustedToday() : true;
+const deleteParentPortalSnapshot: ParentPortalServiceModule['deleteParentPortalSnapshot'] = ((...args: any[]) =>
+  preloadPublisherHookModules().then(() => (parentPortalModule!.deleteParentPortalSnapshot as any)(...args))
+) as ParentPortalServiceModule['deleteParentPortalSnapshot'];
+const getLocalParentPortalToken: ParentPortalServiceModule['getLocalParentPortalToken'] = (studentId) =>
+  parentPortalModule ? parentPortalModule.getLocalParentPortalToken(studentId) : null;
+const hashParentPortalSnapshot: ParentPortalServiceModule['hashParentPortalSnapshot'] = (snapshot) =>
+  parentPortalModule ? parentPortalModule.hashParentPortalSnapshot(snapshot) : '';
+const listParentPortalTokens: ParentPortalServiceModule['listParentPortalTokens'] = ((...args: any[]) =>
+  preloadPublisherHookModules().then(() => (parentPortalModule!.listParentPortalTokens as any)(...args))
+) as ParentPortalServiceModule['listParentPortalTokens'];
+const parentPortalSnapshotExists: ParentPortalServiceModule['parentPortalSnapshotExists'] = ((...args: any[]) =>
+  preloadPublisherHookModules().then(() => (parentPortalModule!.parentPortalSnapshotExists as any)(...args))
+) as ParentPortalServiceModule['parentPortalSnapshotExists'];
+const publishParentPortalSnapshot: ParentPortalServiceModule['publishParentPortalSnapshot'] = ((...args: any[]) =>
+  preloadPublisherHookModules().then(() => (parentPortalModule!.publishParentPortalSnapshot as any)(...args))
+) as ParentPortalServiceModule['publishParentPortalSnapshot'];
+const removeLocalParentPortalToken: ParentPortalServiceModule['removeLocalParentPortalToken'] = (studentId) => {
+  if (parentPortalModule) parentPortalModule.removeLocalParentPortalToken(studentId);
+  else void preloadPublisherHookModules().then(() => parentPortalModule?.removeLocalParentPortalToken(studentId)).catch(() => undefined);
+};
+const revokePortalAccessForArchivedStudent: ParentPortalServiceModule['revokePortalAccessForArchivedStudent'] = ((...args: any[]) =>
+  preloadPublisherHookModules()
+    .then(() => (parentPortalModule!.revokePortalAccessForArchivedStudent as any)(...args))
+    .catch(() => false)
+) as ParentPortalServiceModule['revokePortalAccessForArchivedStudent'];
+const setLocalParentPortalToken: ParentPortalServiceModule['setLocalParentPortalToken'] = (studentId, token) => {
+  if (parentPortalModule) parentPortalModule.setLocalParentPortalToken(studentId, token);
+  else void preloadPublisherHookModules().then(() => parentPortalModule?.setLocalParentPortalToken(studentId, token)).catch(() => undefined);
+};
 import {
   getFamilyStudentIds,
   isPortalStudentGoneRecord,
@@ -68,7 +107,10 @@ import {
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
 import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
-import { buildParentPortalSnapshotForStudent, loadStudentSnapshotMirrors } from '../services/parentPortalSnapshotPublisher';
+// Bundle D (2026-12-23): the snapshot builder (+ recordingLinkUtils)
+// is only needed inside a publish pass, which runs ~5 s after a lesson
+// save/cancel — never at boot. Dynamic-import it there so ~325 KB of
+// source leaves the entry chunk; the pass is already async.
 import {
   resolveMirrorPrimaryProvider,
   type RecordingMirror
@@ -150,6 +192,12 @@ export function useParentPortalSnapshotPublisher(): void {
       }
       passActive = true;
       try {
+        try {
+          await preloadPublisherHookModules();
+        } catch {
+          scheduleRetry(60 * 1000);
+          return;
+        }
         const uid = auth?.currentUser?.uid || '';
         if (!uid) return;
         // Portal auto-update (2026-12-04): a change that lands inside the
@@ -263,11 +311,24 @@ export function useParentPortalSnapshotPublisher(): void {
           if (!at) return;
           if (!earliestRetryAt || at < earliestRetryAt) earliestRetryAt = at;
         };
+        // Home long-task fix 2026-12-23: due cycles ONCE per pass over
+        // the full roster (stable array identity also hits the shared
+        // BottomNav/Finance cache), computed lazily on the first
+        // publishable student so a pass that publishes nobody pays
+        // nothing. The publisher module import is hoisted the same way.
+        let passDueCycles: import('../utils/paymentUtils').DuePaymentCycle[] | undefined;
+        let passDueCyclesTried = false;
+        let publisherMod: typeof import('../services/parentPortalSnapshotPublisher') | undefined;
+        let lastYieldAt = Date.now();
         for (const student of s || []) {
-          // Perf 2026-12-22: building+hashing a snapshot per tokened
-          // student is synchronous CPU; yield between students so a
-          // save/cancel pass never freezes the UI in one long task.
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          // Perf 2026-12-22 + 2026-12-23: building+hashing a snapshot
+          // per tokened student is synchronous CPU; yield in ~8 ms
+          // slices so a save/cancel pass never freezes the UI in one
+          // long task, without a timer round-trip per student.
+          if (Date.now() - lastYieldAt >= 8) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            lastYieldAt = Date.now();
+          }
           // Team30 #13: one student's build/mirror/publish error must
           // not abort the whole pass for every later student.
           try {
@@ -385,6 +446,20 @@ export function useParentPortalSnapshotPublisher(): void {
           // the token/cooldown skips so a skipped student costs no
           // reads, and BEFORE the snapshot build so the hash is computed
           // on the same mirror-resolved URLs the one-shot publish uses.
+          if (!publisherMod) {
+            publisherMod = await import('../services/parentPortalSnapshotPublisher');
+            await publisherMod.preloadParentPortalPublisherModules().catch(() => undefined);
+          }
+          const { buildParentPortalSnapshotForStudent, loadStudentSnapshotMirrors } = publisherMod;
+          if (!passDueCyclesTried) {
+            passDueCyclesTried = true;
+            try {
+              const { calculateDuePaymentCycles } = await import('../utils/paymentUtils');
+              passDueCycles = calculateDuePaymentCycles(s || [], g || [], fullLessons || [], p || []);
+            } catch {
+              passDueCycles = undefined; // builder falls back per-student
+            }
+          }
           const recordingMirrors = await loadStudentSnapshotMirrors(student, fullLessons || []);
           const snapshot = buildParentPortalSnapshotForStudent(
             student,
@@ -398,7 +473,8 @@ export function useParentPortalSnapshotPublisher(): void {
             dailymotionPlayerId,
             // A2 (sixth-pass 2026-12-07): earned certificates ride the
             // snapshot — the builder filters to this student.
-            certs || []
+            certs || [],
+            passDueCycles
           );
           snapshot.ownerUid = uid;
           // Stamp BEFORE hashing: the hash includes portalToken, so a

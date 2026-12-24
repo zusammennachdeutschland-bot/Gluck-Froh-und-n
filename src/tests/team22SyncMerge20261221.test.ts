@@ -21,6 +21,7 @@ async function check(name: string, fn: () => Promise<void> | void) {
 async function run() {
   const M = await import('../services/sync/mergeEngine');
   const D = await import('../services/sync/deltaBuilder');
+  await D.preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
   const Q = await import('../services/sync/syncEventQueue');
   const { storage } = await import('../services/storageService');
   const T = 1_700_000_000_000;

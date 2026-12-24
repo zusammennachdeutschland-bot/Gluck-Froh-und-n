@@ -9,6 +9,8 @@ import {
   isHomeworkFollowUpDismissed,
   markHomeworkFollowUpDismissed
 } from '../utils/homeworkFollowUpUtils';
+import { preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
+await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import {
   getRecordingProviderStatus,
   parseRecordingMirrorDoc

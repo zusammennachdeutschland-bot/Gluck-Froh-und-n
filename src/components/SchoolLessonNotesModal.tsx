@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { normalizeSearchText } from '../utils/nameUtils';
-import { isHodRecordDeleted } from '../utils/hodRecordUtils'; // R23R35
+import { isHodRecordDeleted } from '../utils/hodRecordDeleted'; // R23R35
 import { SchoolNote, SchoolNoteType } from '../types';
 import { 
   X, Plus, Trash2, Pin, Tag, User, BookOpen, Users, 

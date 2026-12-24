@@ -169,7 +169,7 @@ for (const pin of [
   'classifyBoodyConfirm', // team4: confirm words moved to classifier
   'المهمة دي مش موجودة دلوقتي', 'الطالب ده مش موجود دلوقتي — ما فتحتش ملفه',
 ]) assert.ok(view.includes(pin), `view pin: ${pin}`);
-const core4 = readFileSync(new URL('../utils/aiAssistant.ts', import.meta.url), 'utf8');
+const core4 = readFileSync(new URL('../utils/aiAssistantCore.ts', import.meta.url), 'utf8');
 for (const pin of ['نفذ يا بودي', 'ايوا', 'مش عايز أنفذ'])
   assert.ok(core4.includes(pin), `classifier pin: ${pin}`);
 

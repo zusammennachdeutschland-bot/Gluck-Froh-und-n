@@ -112,6 +112,7 @@ async function main(): Promise<void> {
 
   await check('sync benchmark grade: merge/outbox time counts, NaN is degraded', async () => {
     const b = await import('../services/sync/benchmarkSync');
+    await (await import('../services/sync/deltaBuilder')).preloadSyncDeltaModules(); // Bundle E
     assert.equal(b.gradeSyncBenchmark(10, 10, 10), 'OPTIMAL');
     assert.equal(b.gradeSyncBenchmark(10, 100, 10), 'ACCEPTABLE');
     assert.equal(b.gradeSyncBenchmark(10, 500, 10), 'DEGRADED',

@@ -102,7 +102,7 @@ check('Boody next prayer after Fajr is Dhuhr, never sunrise', () => {
     getNextPrayer(afterFajr, { cityId: 'cairo', includeSunrise: false }).name,
     'dhuhr',
   );
-  for (const path of ['src/components/AiAssistantView.tsx', 'src/utils/aiAssistant.ts']) {
+  for (const path of ['src/components/AiAssistantView.tsx', 'src/utils/aiAssistantCore.ts']) {
     assert.match(read(path), /getNextPrayer\(now,\s*\{[^}]*includeSunrise:\s*false/);
   }
 });

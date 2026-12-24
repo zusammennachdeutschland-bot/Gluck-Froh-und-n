@@ -105,7 +105,7 @@ async function main(): Promise<void> {
     'trash chunk loads on first open, not boot');
   assert.ok(app.includes('{activeLessonSession && <FloatingNetworkMonitor />}'),
     'network monitor only during a session');
-  assert.ok(app.includes('void migrateFromLocalStorageToIndexedDB()'),
+  assert.ok(app.includes("void import('./services/migrationService')"),
     'migration still runs (idle), skeleton never held');
   const backup = readFileSync(
     new URL('../hooks/useAutomatedDailyBackup.ts', import.meta.url), 'utf8');

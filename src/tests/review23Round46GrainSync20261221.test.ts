@@ -65,6 +65,7 @@ ok(numericSource.summary, 'composer numeric transcript no crash');
 
 // (2) delta / backup
 const delta: any = await import('../services/sync/deltaBuilder');
+await delta.preloadSyncDeltaModules(); // Bundle E
 eq(delta.isRecordSendableToPeer({ id: 'r', originDeviceId: 'dev', originRevision: 1, updatedAt: now - 100000 },
   { watermarkTable: { peer: { dev: 5 } }, targetPeerId: 'peer', peerLastSynced: String(now) }),
   false, 'delta peerLastSynced string not initial transfer');

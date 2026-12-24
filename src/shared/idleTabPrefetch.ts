@@ -92,7 +92,14 @@ export const MAIN_TAB_LOADERS: Record<string, () => Promise<unknown>> = {
 
 export const PREFETCH_INITIAL_DELAY_MS = 4000;
 export const PREFETCH_STAGGER_MS = 1000;
-export const PREFETCH_IDLE_TIMEOUT_MS = 4000;
+// Home long-task fix 2026-12-23: the 4 s idle timeout FORCED a chunk
+// load into a busy page (the timeout fires precisely when the user
+// is interacting), stacking parse work on his taps. Prefetch is
+// opportunistic: wait for real idle, cap only at 30 s.
+export const PREFETCH_IDLE_TIMEOUT_MS = 30000;
+// After any user interaction, hold prefetch this long — taps/scrolls
+// mean the main thread belongs to the user, not to chunk parsing.
+export const PREFETCH_INTERACTION_QUIET_MS = 2500;
 
 const DOCK_ORDER_KEY = 'dl_mobile_bottom_nav_order';
 
@@ -171,6 +178,10 @@ export interface IdleTabPrefetchDeps {
   waitForVisible?: () => Promise<void>;
   requestIdle?: (cb: () => void) => void;
   sleep?: (ms: number) => Promise<void>;
+  /** Epoch ms of the last user interaction (0 = none). Injectable
+   * for tests; default tracks pointer/key/touch/wheel on window. */
+  lastInteractionAt?: () => number;
+  now?: () => number;
   onLoaded?: (tabId: string) => void;
   onFailed?: (tabId: string, error: unknown) => void;
 }
@@ -264,12 +275,36 @@ export function scheduleIdleTabPrefetch(deps: IdleTabPrefetchDeps = {}): () => v
     document.addEventListener('visibilitychange', onChange);
   }));
   const idle = () => new Promise<void>((resolve) => requestIdle(resolve));
+  const now = deps.now ?? (() => Date.now());
+  // Default interaction tracker (removed when the run finishes).
+  let trackedLastInteractionAt = 0;
+  const onInteraction = () => { trackedLastInteractionAt = now(); };
+  const interactionEvents = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const;
+  const canTrack = !deps.lastInteractionAt && typeof window !== 'undefined'
+    && typeof window.addEventListener === 'function';
+  if (canTrack) {
+    for (const ev of interactionEvents) window.addEventListener(ev, onInteraction, { passive: true });
+  }
+  const lastInteractionAt = deps.lastInteractionAt ?? (() => trackedLastInteractionAt);
+  const waitForInteractionQuiet = async (): Promise<void> => {
+    for (;;) {
+      const quietFor = now() - lastInteractionAt();
+      if (!lastInteractionAt() || quietFor >= PREFETCH_INTERACTION_QUIET_MS) return;
+      await sleep(PREFETCH_INTERACTION_QUIET_MS - quietFor);
+      if (cancelled) return;
+    }
+  };
 
   // Release the singleton when this run ends (done, gated out, or
   // failed) so a later explicit schedule — e.g. after Wi-Fi connects
   // following a cellular gate-out — can retry. While running, repeat
   // calls stay no-ops.
-  const finish = () => { started = false; };
+  const finish = () => {
+    started = false;
+    if (canTrack) {
+      for (const ev of interactionEvents) window.removeEventListener(ev, onInteraction);
+    }
+  };
 
   void (async () => {
     try {
@@ -285,6 +320,8 @@ export function scheduleIdleTabPrefetch(deps: IdleTabPrefetchDeps = {}): () => v
       const load = loaders[tabId];
       if (!load) continue;
       await idle();
+      if (cancelled || !isRouteAllowed()) return;
+      await waitForInteractionQuiet();
       if (cancelled || !isRouteAllowed()) return;
       if (isHidden()) {
         await waitForVisible();

@@ -168,6 +168,7 @@ async function run() {
   // ---- broad-sync #6: pending outbox origin bucket ----
   await check('calculatePendingOutbox agrees with delta builder without originDeviceId', async () => {
     const delta = await import('../services/sync/deltaBuilder');
+    await delta.preloadSyncDeltaModules(); // Bundle E
     const record: any = { id: 'r1', name: 'Rec', originRevision: 5, updatedAt: 1_000_000 };
     const watermarks: any = { peer1: { myphone: 5 } };
     const peers: any = [{ deviceId: 'peer1', deviceName: 'P', lastSyncedTimestamp: 2_000_000 }];

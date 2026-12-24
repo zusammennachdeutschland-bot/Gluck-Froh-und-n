@@ -1,13 +1,40 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
-import {
-  getCurrentHomeworkOwnerUid,
-  getHomeworkLastRefreshTimestamp,
-  getLocalAssignments,
-  getLocalSubmissions,
-  subscribeTeacherAuth,
-  syncAndFetchTeacherAssignments
-} from '../shared/homeworkStorageSync';
+// Bundle team E: homeworkStorageSync loads on demand; the hook
+// starts empty, then reloads/subscribes exactly once it lands.
+type HomeworkStorageSyncModule = typeof import('../shared/homeworkStorageSync');
+let homeworkModule: HomeworkStorageSyncModule | null = null;
+let homeworkPromise: Promise<HomeworkStorageSyncModule> | null = null;
+const loadHomeworkModule = (): Promise<HomeworkStorageSyncModule> => {
+  if (!homeworkPromise) {
+    homeworkPromise = import('../shared/homeworkStorageSync')
+      .then((m) => { homeworkModule = m; return m; })
+      .catch((err) => { homeworkPromise = null; throw err; });
+  }
+  return homeworkPromise;
+};
+export const preloadSyncedHomeworkModule = (): Promise<void> =>
+  loadHomeworkModule().then(() => undefined);
+const getCurrentHomeworkOwnerUid = (): string | null =>
+  homeworkModule ? homeworkModule.getCurrentHomeworkOwnerUid() : null;
+const getHomeworkLastRefreshTimestamp = (kind: string): number =>
+  homeworkModule ? homeworkModule.getHomeworkLastRefreshTimestamp(kind) : 0;
+const getLocalAssignments = (uid?: string | null): HomeworkAssignment[] =>
+  homeworkModule ? homeworkModule.getLocalAssignments(uid) : [];
+const getLocalSubmissions = (uid?: string | null): HomeworkSubmission[] =>
+  homeworkModule ? homeworkModule.getLocalSubmissions(uid) : [];
+const subscribeTeacherAuth: HomeworkStorageSyncModule['subscribeTeacherAuth'] = (cb) => {
+  if (homeworkModule) return homeworkModule.subscribeTeacherAuth(cb);
+  let unsub: (() => void) | null = null;
+  let cancelled = false;
+  void loadHomeworkModule()
+    .then((m) => { if (!cancelled) unsub = m.subscribeTeacherAuth(cb); })
+    .catch(() => undefined);
+  return () => { cancelled = true; if (unsub) unsub(); };
+};
+const syncAndFetchTeacherAssignments: HomeworkStorageSyncModule['syncAndFetchTeacherAssignments'] = ((...args: any[]) =>
+  loadHomeworkModule().then((m) => (m.syncAndFetchTeacherAssignments as any)(...args))
+) as HomeworkStorageSyncModule['syncAndFetchTeacherAssignments'];
 
 export interface SyncedHomeworkDataState {
   assignments: HomeworkAssignment[];
@@ -115,6 +142,20 @@ export function useSyncedHomeworkData(options?: {
       void refresh();
     }
   }, [refresh]);
+
+  // Bundle E: once the homework chunk lands, populate the local
+  // snapshot (initial state was empty) and run the stale pull.
+  useEffect(() => {
+    let cancelled = false;
+    void loadHomeworkModule().then(() => {
+      if (cancelled) return;
+      reloadLocalSnapshot(getCurrentHomeworkOwnerUid());
+      if (isHomeworkCacheStale(getHomeworkLastRefreshTimestamp('assignments'))) {
+        void refresh();
+      }
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [refresh, reloadLocalSnapshot]);
 
   const pollWhileOpen = Boolean(options?.pollWhileOpen);
   const pollInFlightRef = useRef(false);

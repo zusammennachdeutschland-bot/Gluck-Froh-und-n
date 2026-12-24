@@ -8,7 +8,9 @@ import {
 } from 'lucide-react';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { parseHumanNumber } from '../utils/timeUtils'; // R37 due money
-import { ReorderBottomNavModal } from './ReorderBottomNavModal';
+// Bundle D (2026-12-23): long-press-only modal lazy-loads on first
+// open and stays mounted after, so its exit animation is unchanged.
+const ReorderBottomNavModal = React.lazy(() => import('./ReorderBottomNavModal').then(m => ({ default: m.ReorderBottomNavModal })));
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
@@ -90,6 +92,8 @@ export const BottomNav: React.FC = () => {
   // a count baseline hid a genuinely new cycle whenever the count
   // dropped (one paid) and rose again (new cycle due) back to/below it.
   const [seenDueIds, setSeenDueIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [reorderModalMounted, setReorderModalMounted] = useState(false);
+  useEffect(() => { if (isReorderBottomNavOpen) setReorderModalMounted(true); }, [isReorderBottomNavOpen]);
 
   // Cached once (+ live updates) instead of matchMedia on every render.
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(
@@ -613,10 +617,14 @@ export const BottomNav: React.FC = () => {
       </div>
 
       {/* Reorder Bottom Nav Modal */}
-      <ReorderBottomNavModal 
-        isOpen={isReorderBottomNavOpen} 
-        onClose={() => setIsReorderBottomNavOpen(false)} 
-      />
+      {reorderModalMounted && (
+        <React.Suspense fallback={null}>
+          <ReorderBottomNavModal
+            isOpen={isReorderBottomNavOpen}
+            onClose={() => setIsReorderBottomNavOpen(false)}
+          />
+        </React.Suspense>
+      )}
     </>
   );
 };

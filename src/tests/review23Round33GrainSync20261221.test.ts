@@ -313,6 +313,7 @@ for (const rel of owned) {
 
 // --- 7) sync/portal/server variant flags (behavioral) ---
 const mutation: any = await import('../services/sync/mutationTracker');
+await mutation.preloadMutationTrackerModules(); // Bundle E: mergeEngine on demand
 eq(mutation.getActiveRecords([
   { id: '1', deleted: 'false' }, { id: '2', deleted: 'true' },
   { id: '3', isDeleted: 'yes' }, { id: '4', status: ' Deleted ' },

@@ -42,7 +42,7 @@ async function run() {
   );
   const hook = src('../hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(
-    hook.indexOf('snapshot.portalToken = token;') < hook.indexOf('hashParentPortalSnapshot(snapshot)'),
+    hook.indexOf('snapshot.portalToken = token;') < hook.indexOf('const hash = hashParentPortalSnapshot(snapshot)'),
     'publisher hook stamps portalToken BEFORE hashing'
   );
   const svc = src('../shared/parentPortalService.ts');

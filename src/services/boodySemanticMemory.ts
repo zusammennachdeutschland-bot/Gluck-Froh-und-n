@@ -1,5 +1,5 @@
 import { dexieCacheGet, dexieCachePut, dexieCacheDelete } from './dexieCacheDb';
-import { relevantMemory, type MemoryEntry } from '../utils/aiAssistant';
+import { relevantMemory, type MemoryEntry } from '../utils/aiAssistantCore';
 
 /**
  * Boody semantic memory — Abdo 2026-12-20. Transformers.js runs an

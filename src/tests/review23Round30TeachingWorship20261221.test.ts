@@ -46,6 +46,8 @@ import {
   getHomeworkTrackingItemsByMode, getPendingHomeworkFollowUps,
   isHomeworkAssignmentWithinFollowUpWindow, isHomeworkFollowUpDismissed,
 } from '../utils/homeworkFollowUpUtils';
+import { preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
+await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import {
   deterministicRacePid, mergeRacePrevNames, sanitizeRacePrevNames,
   shouldSendRaceBody,

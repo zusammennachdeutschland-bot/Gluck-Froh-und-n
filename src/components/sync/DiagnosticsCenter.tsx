@@ -16,7 +16,7 @@ import {
 import { CopyableBlock } from './CopyableBlock';
 import { connectivityEngine } from '../../services/sync/connectivityEngine';
 import { getLastP2pAttempts } from '../../services/sync/peerNetwork';
-import { runSyncStressBenchmark, BenchmarkMetrics } from '../../services/sync/benchmarkSync';
+import type { BenchmarkMetrics } from '../../services/sync/benchmarkSync';
 import { getStoragePersistenceDiagnostics } from '../../services/storageService';
 import { useApp } from '../../context/AppContext';
 
@@ -54,6 +54,9 @@ export const DiagnosticsCenter: React.FC<DiagnosticsCenterProps> = ({
     setIsRunningTests(true);
     try {
       const connState = await connectivityEngine.checkConnectivity();
+      const { runSyncStressBenchmark } = await import('../../services/sync/benchmarkSync');
+      const { preloadSyncDeltaModules } = await import('../../services/sync/deltaBuilder');
+      await preloadSyncDeltaModules();
       const benchmark = runSyncStressBenchmark();
       const latestDetails = connectivityEngine.getDetails();
       setAttempts(getLastP2pAttempts());

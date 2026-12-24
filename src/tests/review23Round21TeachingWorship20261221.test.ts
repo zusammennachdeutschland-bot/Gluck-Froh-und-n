@@ -15,8 +15,10 @@ import {
   evaluateOnlineHomeworkFollowUp,
   findLatestEligiblePreviousLesson,
   isOnlineHomeworkValid,
-  resolveStudentPersonalOnlineHomeworkResult
+  resolveStudentPersonalOnlineHomeworkResult,
+  preloadHomeworkLinkModule
 } from '../utils/lessonHomeworkLinkUtils';
+await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import { isHomeworkAssignmentOpenForStudents } from '../shared/homeworkStorageSync';
 import {
   createCustomVerbGroup,
