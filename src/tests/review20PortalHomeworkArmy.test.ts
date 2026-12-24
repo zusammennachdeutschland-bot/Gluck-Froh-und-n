@@ -28,6 +28,8 @@ import {
   matchesHomeworkContentFingerprint
 } from '../shared/homeworkGamification';
 import { buildSeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
+import { preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
+await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import {
   clearPendingExitCheckpointIfUnchanged,
   resetExitCheckpointDedupeForTesting,

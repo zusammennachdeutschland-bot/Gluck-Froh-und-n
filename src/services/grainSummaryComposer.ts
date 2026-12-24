@@ -82,7 +82,13 @@ import { isLiveActiveRecord } from '../utils/studentGroupGuards'; // Round33
  * so it is unit-testable without Firebase.
  */
 import type { GrainComposedSummary, Lesson, Student, StudentSessionPerformance } from '../types';
-import { generateAiText } from './aiLogicService';
+// Bundle D (2026-12-23): aiLogicService statically pulled the whole
+// Lernstudio AI stack (worksheet builder, vocabulary adapter, import
+// parser, translations ~570 KB source) into the entry chunk through
+// this one default. Load it on first actual compose instead; an
+// injected opts.generateText (tests) never loads it at all.
+const generateAiTextLazy: typeof import('./aiLogicService').generateAiText =
+  async (...args) => (await import('./aiLogicService')).generateAiText(...args);
 
 export interface LectureTemplateSection {
   title: string;
@@ -612,7 +618,7 @@ export async function composeLectureSummary(
   if (!hasUsableSource(input)) {
     return { summary: null, source: null };
   }
-  const generateText = opts.generateText ?? generateAiText;
+  const generateText = opts.generateText ?? generateAiTextLazy;
   try {
     const raw = await generateText(buildLectureSummaryPrompt(input));
     const parsed = parseLectureSummaryJson(raw);

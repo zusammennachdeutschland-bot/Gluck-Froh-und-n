@@ -75,9 +75,8 @@ import {
   normalizeScheduleRecurrence
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
-import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup, isGrouplessPaidOnZeroLesson } from '../utils/paymentUtils';
+import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup, isGrouplessPaidOnZeroLesson, type DuePaymentCycle } from '../utils/paymentUtils';
 import { formatTime, normalizeDateToISO, parseTime } from '../utils/timeUtils';
-import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
 import type { CertificateRecord, Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
@@ -95,12 +94,55 @@ import {
   type RecordingMirror
 } from '../shared/recordingMirrors';
 import { loadMirrorProvider } from '../shared/mirrorSettings';
-import {
-  getLessonRecordingShareClassification,
-  isGrainRecordingUrl,
-  isParentReadyPublicGrainLink,
-  loadDiscoveredGrainRecordings
-} from './grainService';
+// Bundle team E (2026-12-23): grainService + parentPortalService
+// load on demand. Async publish paths await
+// preloadParentPortalPublisherModules() first (exact); the sync
+// snapshot builder fails closed until then — discovered recordings
+// read as [] and Grain links gate out, the safe direction for parents.
+type GrainServiceModule = typeof import('./grainService');
+type ParentPortalServiceModule = typeof import('../shared/parentPortalService');
+let grainServiceModule: GrainServiceModule | null = null;
+let parentPortalServiceModule: ParentPortalServiceModule | null = null;
+let publisherModulesPromise: Promise<void> | null = null;
+export const preloadParentPortalPublisherModules = (): Promise<void> => {
+  if (!publisherModulesPromise) {
+    publisherModulesPromise = Promise.all([
+      import('./grainService').then((m) => { grainServiceModule = m; }),
+      import('../shared/parentPortalService').then((m) => { parentPortalServiceModule = m; }),
+    ]).then(() => undefined).catch((err) => {
+      publisherModulesPromise = null;
+      throw err;
+    });
+  }
+  return publisherModulesPromise;
+};
+const warmPublisherModules = (): void => {
+  void preloadParentPortalPublisherModules().catch(() => undefined);
+};
+const loadDiscoveredGrainRecordings: GrainServiceModule['loadDiscoveredGrainRecordings'] = (options?: any) => {
+  if (grainServiceModule) return grainServiceModule.loadDiscoveredGrainRecordings(options);
+  warmPublisherModules();
+  return [];
+};
+const isGrainRecordingUrl = (rawUrl?: string | null): boolean => {
+  if (grainServiceModule) return grainServiceModule.isGrainRecordingUrl(rawUrl);
+  warmPublisherModules();
+  return typeof rawUrl === 'string' && /(^|\.)grain\.(com|co)\//i.test(rawUrl);
+};
+const getLessonRecordingShareClassification: GrainServiceModule['getLessonRecordingShareClassification'] = ((...args: any[]) => {
+  if (grainServiceModule) return (grainServiceModule.getLessonRecordingShareClassification as any)(...args);
+  warmPublisherModules();
+  return 'unknown';
+}) as GrainServiceModule['getLessonRecordingShareClassification'];
+const isParentReadyPublicGrainLink: GrainServiceModule['isParentReadyPublicGrainLink'] = ((...args: any[]) => {
+  if (grainServiceModule) return (grainServiceModule.isParentReadyPublicGrainLink as any)(...args);
+  warmPublisherModules();
+  return false;
+}) as GrainServiceModule['isParentReadyPublicGrainLink'];
+const publishParentPortalSnapshot: ParentPortalServiceModule['publishParentPortalSnapshot'] = ((...args: any[]) =>
+  preloadParentPortalPublisherModules()
+    .then(() => (parentPortalServiceModule!.publishParentPortalSnapshot as any)(...args))
+) as ParentPortalServiceModule['publishParentPortalSnapshot'];
 import type {
   ParentPortalAttendanceEntry,
   ParentPortalCertificateEntry,
@@ -1071,7 +1113,14 @@ export function buildParentPortalSnapshotForStudent(
   // student. Omit it and the snapshot carries no certificates field
   // (old behaviour); callers that hold the records (auto-pass hook,
   // one-shot wrapper) pass them through.
-  certificates?: CertificateRecord[]
+  certificates?: CertificateRecord[],
+  // Home long-task fix 2026-12-23: due cycles precomputed ONCE per
+  // publish pass over the full roster. The old per-student call passed
+  // a fresh [student] array, which always missed paymentUtils'
+  // identity cache and rescanned all lessons/payments per student
+  // (~978 ms/pass on desktop). Omit it (one-shot callers) and the
+  // builder computes for this student alone, as before.
+  precomputedDueCycles?: DuePaymentCycle[]
 ): ParentPortalSnapshotDoc {
   const now = new Date();
   const todayStr = toLocalDateStr(now);
@@ -1383,12 +1432,12 @@ export function buildParentPortalSnapshotForStudent(
   try {
     cyclePricing = getStudentCyclePricing(student, group);
     if (cyclePricing.cycleLength > 1 && payments) {
-      const dueCycles = calculateDuePaymentCycles(
+      const dueCycles = (precomputedDueCycles ?? calculateDuePaymentCycles(
         [student],
         groups || [],
         lessons || [],
         payments
-      ).filter((c) => id34(c.studentId) === id34(student.id));
+      )).filter((c) => id34(c.studentId) === id34(student.id));
       // N9-F10 + review 2026-12-15 P3-44: amountDue AND cyclePaid are
       // both CURRENT-group scoped — old-group historical cycles
       // (due_hist_*) priced the old group, not this cycle, while
@@ -2325,6 +2374,7 @@ export async function buildParentPortalSnapshotForStudentWithMirrors(
   // A2: earned certificates — passed straight through to the builder.
   certificates?: CertificateRecord[]
 ): Promise<ParentPortalSnapshotDoc> {
+  await preloadParentPortalPublisherModules().catch(() => undefined);
   const mirrors = await loadStudentSnapshotMirrors(student, lessons || []);
   // Mirror provider (Dailymotion mirror, 2026-12-05): read once here,
   // alongside the mirrors load. loadMirrorProvider never throws (a
