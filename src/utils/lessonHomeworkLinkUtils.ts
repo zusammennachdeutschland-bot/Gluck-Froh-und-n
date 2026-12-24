@@ -1,17 +1,82 @@
 import { Group, Lesson, Student } from '../types';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
-import {
-  buildHomeworkShareUrl,
-  deduplicateSubmissions,
-  getHomeworkFollowUpRoster,
-  getSubmissionIdentityKey,
-  isAssignmentDeletedLocally,
-  isHomeworkAssignmentOpenForStudents,
-  isShortIdRevokedLocally,
-  isValidHomeworkShortId,
-  resolveAssignmentAudienceMode,
-  sanitizeDocId
-} from '../shared/homeworkStorageSync';
+// Bundle team E (2026-12-23): homeworkStorageSync loads on demand;
+// wrappers delegate exactly once it lands and fail closed before
+// (deleted/revoked/closed, no share URL). sanitizeDocId and
+// isValidHomeworkShortId are tiny and reproduced verbatim so id
+// matching stays exact even before the chunk arrives.
+type HomeworkStorageSyncModule = typeof import('../shared/homeworkStorageSync');
+let homeworkModule: HomeworkStorageSyncModule | null = null;
+let homeworkPromise: Promise<HomeworkStorageSyncModule> | null = null;
+const warmHomeworkModule = (): void => {
+  if (!homeworkPromise) {
+    homeworkPromise = import('../shared/homeworkStorageSync')
+      .then((m) => { homeworkModule = m; return m; })
+      .catch((err) => { homeworkPromise = null; throw err; });
+    void homeworkPromise.catch(() => undefined);
+  }
+};
+/** Bundle E: async entry points (and tests) await this so the
+ * wrappers below delegate exactly instead of failing closed. */
+export const preloadHomeworkLinkModule = async (): Promise<void> => {
+  warmHomeworkModule();
+  await homeworkPromise;
+};
+const sanitizeDocId = (rawId: string): string => {
+  if (homeworkModule) return homeworkModule.sanitizeDocId(rawId);
+  warmHomeworkModule();
+  const raw = typeof rawId === 'string' || typeof rawId === 'number' || typeof rawId === 'bigint'
+    ? String(rawId)
+    : '';
+  const clean = raw.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim();
+  return (clean || 'hw_default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+};
+const isValidHomeworkShortId = (shortId: string | null | undefined): boolean => {
+  if (homeworkModule) return homeworkModule.isValidHomeworkShortId(shortId);
+  warmHomeworkModule();
+  return typeof shortId === 'string' && /^[A-Za-z0-9]{6,10}$/.test(shortId.trim());
+};
+const buildHomeworkShareUrl: HomeworkStorageSyncModule['buildHomeworkShareUrl'] = ((...args: any[]) => {
+  if (homeworkModule) return (homeworkModule.buildHomeworkShareUrl as any)(...args);
+  warmHomeworkModule();
+  return '';
+}) as HomeworkStorageSyncModule['buildHomeworkShareUrl'];
+const deduplicateSubmissions: HomeworkStorageSyncModule['deduplicateSubmissions'] = (submissions) => {
+  if (homeworkModule) return homeworkModule.deduplicateSubmissions(submissions);
+  warmHomeworkModule();
+  return Array.isArray(submissions) ? submissions : [];
+};
+const getHomeworkFollowUpRoster: HomeworkStorageSyncModule['getHomeworkFollowUpRoster'] = ((...args: any[]) => {
+  if (homeworkModule) return (homeworkModule.getHomeworkFollowUpRoster as any)(...args);
+  warmHomeworkModule();
+  return [];
+}) as HomeworkStorageSyncModule['getHomeworkFollowUpRoster'];
+const getSubmissionIdentityKey: HomeworkStorageSyncModule['getSubmissionIdentityKey'] = (submission) => {
+  if (homeworkModule) return homeworkModule.getSubmissionIdentityKey(submission);
+  warmHomeworkModule();
+  const studentId = typeof submission?.studentId === 'string' ? submission.studentId.trim() : '';
+  return studentId ? `sid::${studentId}` : `id::${submission?.id || ''}`;
+};
+const isAssignmentDeletedLocally: HomeworkStorageSyncModule['isAssignmentDeletedLocally'] = ((...args: any[]) => {
+  if (homeworkModule) return (homeworkModule.isAssignmentDeletedLocally as any)(...args);
+  warmHomeworkModule();
+  return true;
+}) as HomeworkStorageSyncModule['isAssignmentDeletedLocally'];
+const isHomeworkAssignmentOpenForStudents: HomeworkStorageSyncModule['isHomeworkAssignmentOpenForStudents'] = ((...args: any[]) => {
+  if (homeworkModule) return (homeworkModule.isHomeworkAssignmentOpenForStudents as any)(...args);
+  warmHomeworkModule();
+  return false;
+}) as HomeworkStorageSyncModule['isHomeworkAssignmentOpenForStudents'];
+const isShortIdRevokedLocally: HomeworkStorageSyncModule['isShortIdRevokedLocally'] = ((...args: any[]) => {
+  if (homeworkModule) return (homeworkModule.isShortIdRevokedLocally as any)(...args);
+  warmHomeworkModule();
+  return true;
+}) as HomeworkStorageSyncModule['isShortIdRevokedLocally'];
+const resolveAssignmentAudienceMode: HomeworkStorageSyncModule['resolveAssignmentAudienceMode'] = (hw) => {
+  if (homeworkModule) return homeworkModule.resolveAssignmentAudienceMode(hw);
+  warmHomeworkModule();
+  return 'open';
+};
 import { compareLessonsChronologically, normalizeName } from './lessonUtils';
 
 export type OnlineHomeworkLinkStatus =

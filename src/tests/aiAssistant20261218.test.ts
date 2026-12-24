@@ -754,7 +754,7 @@ assert.ok(pkgSrc.includes('"gsap"'),'gsap dependency declared');
 console.log('boody living gsap ok');
 
 // --- Zod validation gate 2026-12-20 ---
-const aiSrcZod=readFs2(new URL('../utils/aiAssistant.ts',import.meta.url),'utf8');
+const aiSrcZod=readFs2(new URL('../utils/aiAssistantCore.ts',import.meta.url),'utf8');
 assert.ok(aiSrcZod.includes("from 'zod'")&&aiSrcZod.includes('boodyActionSchema')&&aiSrcZod.includes('safeParse'),'zod gate wired');
 assert.ok(pkgSrc.includes('"zod"'),'zod dependency declared');
 assert.equal(act2({type:'record_payment',paymentId:'pJ',amount:'100',label:'x'}).actions?.length,0,'zod string amount rejected');

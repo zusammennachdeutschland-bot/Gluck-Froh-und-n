@@ -16,9 +16,41 @@ import {
   TeacherSettingsRecord
 } from '../../types';
 import { exchangeDeltas, fetchPeerPageImageManifest, fetchPeerPageImageChunk } from './syncClient';
-import { isDeletedSyncRecord } from './mergeEngine'; // Round33
-import { buildOutboundDelta, updateWatermarks, resetWatermarksForPeer, isDangerousWatermarkKey, safeRevision } from './deltaBuilder';
-import { mergeEntities, mergePurgedTombstones, mergeRecentlyDeleted } from './mergeEngine';
+import { buildOutboundDelta, updateWatermarks, resetWatermarksForPeer, isDangerousWatermarkKey, safeRevision, preloadSyncDeltaModules } from './deltaBuilder';
+// Bundle team E: mergeEngine loads on demand; async sync entry
+// points await preloadMergeEngine() before merging (exact), sync
+// helpers fail closed until it lands.
+type MergeEngineModule = typeof import('./mergeEngine');
+let mergeEngineModule: MergeEngineModule | null = null;
+let mergeEnginePromise: Promise<MergeEngineModule> | null = null;
+const preloadMergeEngine = (): Promise<MergeEngineModule> => {
+  if (!mergeEnginePromise) {
+    mergeEnginePromise = import('./mergeEngine')
+      .then((m) => { mergeEngineModule = m; return m; })
+      .catch((err) => { mergeEnginePromise = null; throw err; });
+  }
+  return mergeEnginePromise;
+};
+const isDeletedSyncRecord = (item: any): boolean => {
+  if (mergeEngineModule) return mergeEngineModule.isDeletedSyncRecord(item);
+  void preloadMergeEngine().catch(() => undefined);
+  if (!item || typeof item !== 'object') return false;
+  const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
+  return item.deleted === true || item.isDeleted === true || item.deletedFlag === true
+    || status === 'deleted' || status === 'archived';
+};
+const mergeEntities: MergeEngineModule['mergeEntities'] = ((local: any[], incoming: any[], opts?: any) => {
+  if (!mergeEngineModule) throw new Error('mergeEngine chunk not loaded yet; sync merge deferred');
+  return (mergeEngineModule.mergeEntities as any)(local, incoming, opts);
+}) as MergeEngineModule['mergeEntities'];
+const mergePurgedTombstones: MergeEngineModule['mergePurgedTombstones'] = (local, incoming) => {
+  if (!mergeEngineModule) throw new Error('mergeEngine chunk not loaded yet; sync merge deferred');
+  return mergeEngineModule.mergePurgedTombstones(local, incoming);
+};
+const mergeRecentlyDeleted: MergeEngineModule['mergeRecentlyDeleted'] = (local, incoming) => {
+  if (!mergeEngineModule) throw new Error('mergeEngine chunk not loaded yet; sync merge deferred');
+  return mergeEngineModule.mergeRecentlyDeleted(local, incoming);
+};
 import { syncHistoryService } from './syncHistoryService';
 import { negotiateProtocol, adaptOutboundPayloadForPeer } from './protocolNegotiator';
 import { syncEventQueue, normalizeSyncEventType, parseSyncEventTimestampMs } from './syncEventQueue'; // R38 variant inbound events
@@ -649,6 +681,7 @@ export async function runSyncCycle(
   customExchangeDeltasFn?: (outboundDelta: SyncDeltaPayload) => Promise<SyncDeltaPayload | null>,
   options?: { forceFull?: boolean }
 ): Promise<{ success: boolean; report: SyncCycleReport }> {
+  await Promise.all([preloadMergeEngine(), preloadSyncDeltaModules()]);
   const startTime = Date.now();
   const cycleId = 'sync_' + startTime + '_' + Math.random().toString(36).slice(2, 7);
   const entityDiffs: Record<string, SyncEntityDiff> = {};
@@ -943,8 +976,20 @@ export async function runSyncCycle(
           allConflicts.push(...mergeResult.conflicts);
         }
 
-        localData[key] = mergeResult.merged;
-        await dataSource.saveMergedData(key, mergeResult.merged);
+        // Home long-task fix 2026-12-23: a no-op merge (echo of our
+        // own records) used to saveMergedData anyway — new array
+        // identity churned every memo/effect and re-persisted the
+        // whole collection. Keep local identity, skip the save.
+        if (mergeResult.diff.created === 0 && mergeResult.diff.updated === 0
+          && mergeResult.diff.deleted === 0
+          && !(mergeResult.deferredIds && mergeResult.deferredIds.length > 0)
+          && mergeResult.merged.length === currentLocalRecords.length
+          && mergeResult.merged.every((r: any, i: number) => r === currentLocalRecords[i])) {
+          localData[key] = currentLocalRecords;
+        } else {
+          localData[key] = mergeResult.merged;
+          await dataSource.saveMergedData(key, mergeResult.merged);
+        }
       }
     }
 
@@ -1058,6 +1103,7 @@ async function handleInboundExchangeLocked(
   dataSource: SyncDataSource,
   options?: { authenticatedPeerDeviceId?: string }
 ): Promise<SyncDeltaPayload> {
+  await Promise.all([preloadMergeEngine(), preloadSyncDeltaModules()]);
   const syncState = dataSource.getSyncState();
   let localData = dataSource.getLocalData();
   const peerId = inboundDelta.senderDeviceId;
@@ -1175,8 +1221,17 @@ async function handleInboundExchangeLocked(
         mergeResult.deferredIds.forEach(id => deferredRecordIds.add(id));
       }
 
-      await dataSource.saveMergedData(key, mergeResult.merged);
-      localData[key] = mergeResult.merged;
+      // No-op merge bailout (see runSyncCycle): keep local identity.
+      if (mergeResult.diff.created === 0 && mergeResult.diff.updated === 0
+        && mergeResult.diff.deleted === 0
+        && !(mergeResult.deferredIds && mergeResult.deferredIds.length > 0)
+        && mergeResult.merged.length === currentLocalRecords.length
+        && mergeResult.merged.every((r: any, i: number) => r === currentLocalRecords[i])) {
+        localData[key] = currentLocalRecords;
+      } else {
+        await dataSource.saveMergedData(key, mergeResult.merged);
+        localData[key] = mergeResult.merged;
+      }
     }
   }
 

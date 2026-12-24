@@ -5,8 +5,7 @@ import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { PendingFollowUp, SeparatedHomeworkTrackingLists, markHomeworkFollowUpDismissed } from '../utils/homeworkFollowUpUtils';
 import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, CheckCircle2, Link as LinkIcon, ExternalLink, MessageSquare, AlertCircle, Clock, RefreshCw } from 'lucide-react';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
-import { resolveGroupInviteLink } from '../utils/reportCardShare';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact , resolveGroupInviteLink } from '../utils/phoneUtils';
 import { inAppToast } from '../shared/inAppDialog';
 import { getStudentGender, getStudentRoleLabel } from '../utils/genderUtils'; // R23R24
 import { ReportLanguageToggle } from './ReportLanguageToggle';

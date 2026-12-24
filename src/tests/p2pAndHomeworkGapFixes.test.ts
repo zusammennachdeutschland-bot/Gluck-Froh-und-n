@@ -46,7 +46,8 @@ import {
   mergePurgedTombstones,
   enforcePurgedTombstonesOnWorkspace
 } from '../services/sync/mergeEngine';
-import { buildOutboundDelta } from '../services/sync/deltaBuilder';
+import { buildOutboundDelta, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
+await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
 import { runSyncCycle, SyncDataSource } from '../services/sync/syncOrchestrator';
 import { readMergedPickerNames, writeSyncedPickerNames, PICKER_CANONICAL_KEY, PICKER_LEGACY_KEY } from '../utils/pickerNamesUtils';
 import {

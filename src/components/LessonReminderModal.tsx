@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername , resolveGroupInviteLink } from '../utils/phoneUtils';
 import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
 import { getLocalDateStr, parseLocalDate, parseHumanNumber } from '../utils/timeUtils';
 import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
@@ -15,7 +15,6 @@ import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardi
 import { diagnoseZoomReminderResolution, logZoomReminderPipeline, resolveReminderGroupIdentity, shouldShowZoomSyncWarning } from '../utils/zoomReminderDiagnostics';
 import { inAppToast } from '../shared/inAppDialog';
 import { inAppConfirm } from '../shared/inAppDialog';
-import { resolveGroupInviteLink } from '../utils/reportCardShare';
 
 // Review23 round26: variant deleted/archived/cancelled spellings
 // read canonically; archived/deleted = doesn't exist.

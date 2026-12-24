@@ -10,6 +10,8 @@ import {
 import type { TeacherCommandServiceOverrides } from '../services/teacherCommandExecutors';
 import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandStatus, TeacherCommandType } from '../shared/teacherCommands';
 import { validateTeacherCommand, getCreateLearningSetSummary } from '../shared/teacherCommands';
+import { preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
+await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
 import type { FinanceTransaction } from '../types';
 import type { CertificateRecord } from '../types';

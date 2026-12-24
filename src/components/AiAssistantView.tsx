@@ -11,7 +11,7 @@ import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStanda
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,normalizeBoodySoul,BOODY_MEMORY_MAX_CHARS,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isSameBoodyRequest,classifyBoodyConfirm,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,normalizeEgyptianText,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,addGroupMissingPricing,addGroupPricingPending,ADD_GROUP_PRICING_QUESTION,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,normalizeBoodySoul,BOODY_MEMORY_MAX_CHARS,correctWeekdays,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,isSameBoodyRequest,classifyBoodyConfirm,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,normalizeEgyptianText,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,addGroupMissingPricing,addGroupPricingPending,ADD_GROUP_PRICING_QUESTION,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistantCore';
 import { executeParityAction,isDangerousBoodyAction,boodyDeleteBlocker,boodySplitHeldNavigation } from '../utils/boodyParity';
 import {toEnglishGroupName} from '../utils/nameUtils';
 import {selectGroupArchiveRestoreBatch,normalizeStudentNameForGuard,isDeletedRecord,isArchivedRecord} from '../utils/studentGroupGuards'; // round-34 variant spellings
@@ -35,6 +35,22 @@ import {getWorshipSettings} from '../services/worship/worshipSettings';
 import {getLocalAssignments} from '../shared/homeworkStorageSync';
 import {requestWorshipSection} from '../services/worship/worshipNav';
 import {SEMANTIC_MODELS,semanticState,onSemanticState,downloadSemanticModel,removeSemanticModel,semanticMemoryTexts,type SemanticState} from '../services/boodySemanticMemory';
+// Bundle split 2026-12-23: the local command parser / instant-answer
+// dictionaries (~1.37 MB) load on demand as a hashed lazy chunk when
+// the chat opens or a message is sent — never on app boot. ask() and
+// execute() await it before any local parsing/revalidation, so
+// behaviour is identical once loaded; a failed chunk load fails
+// closed with an honest message instead of degraded parsing.
+type AiLocalModule=typeof import('../utils/aiAssistantLocal');
+let aiLocalMod:AiLocalModule|null=null;
+let aiLocalPromise:Promise<AiLocalModule>|null=null;
+const loadAiLocal=():Promise<AiLocalModule>=>{
+ if(aiLocalMod)return Promise.resolve(aiLocalMod);
+ if(!aiLocalPromise)aiLocalPromise=import('../utils/aiAssistantLocal')
+  .then(m=>{aiLocalMod=m;return m;})
+  .catch(e=>{aiLocalPromise=null;throw e;});
+ return aiLocalPromise;
+};
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';const PEND='gluck_assistant_pending_command';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
 // Phones / portal links / pasted SMS never persist in chat history.
@@ -237,7 +253,7 @@ export const AiAssistantView:React.FC=()=>{
  const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return normalizeBoodySoul(localStorage.getItem(SOUL))}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
- useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
+ useEffect(()=>{reloadTransfers();if(open){setDayTick(t=>t+1);loadAiLocal().catch(()=>{});}},[open]);
  // Live sandbox 2026-12-22: Boody read only stored lesson rows
  // while home/calendar project standing group schedules — today
  // counted 0 and delete found no lesson. Every snapshot build now
@@ -590,6 +606,18 @@ export const AiAssistantView:React.FC=()=>{
   // Chat left open across midnight: today/tomorrow must recompute.
   const snap={...(snapshot.today===localDate(new Date())?snapshot:buildSnap({boodyTasks:bgTasksRef.current})),tasks:bgTasksRef.current};
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
+  // Local parser chunk (bundle split): await before ANY local
+  // parsing so behaviour is identical to the old static import.
+  // Busy during the load stops a double-send interleaving two asks.
+  let aiLocal:AiLocalModule;
+  setBusyBoth(true);
+  try{aiLocal=await loadAiLocal();}
+  catch{setBusyBoth(false);
+   const failed=[...msgsRef.current,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];
+   save([...failed,{role:'assistant',text:'معرفتش أحمّل عقل بودي المحلي دلوقتي — اقفل الشات وافتحه تاني، ولو فضلت كده حدّث البرنامج.'}]);
+   setInput('');return;}
+  setBusyBoth(false);
+  const {parseLocalCommand,localInstantAnswer,localReportDraft,cachedReplyStale,assistantCacheKey}=aiLocal;
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
   const prevQuestion=lastQuestionRef.current;
@@ -793,6 +821,11 @@ export const AiAssistantView:React.FC=()=>{
   const cardAt=pendingAtRef.current; // capture before clearing (clearing zeroes it)
   const batchAt=pendingBatchRef.current;
   setBusyBoth(true);const labels:string[]=[];const notes:string[]=[];
+  // Revalidation below (parseAssistantReply) needs the local parser
+  // registered; load it first and fail closed — card stays waiting.
+  try{await loadAiLocal();}
+  catch{save([...(baseMsgs||msgsRef.current),{role:'assistant',text:'معرفتش أحمّل عقل بودي المحلي للمراجعة — مش هنفذ حاجة من غير مراجعة. اقفل الشات وافتحه تاني.'}]);
+   setBusyBoth(false);return;}
   // Only executing the CARD clears it. Executing a safe subset of a
   // new request must not silently destroy a waiting danger card
   // (round-2: any safe action wiped the unconfirmed card).

@@ -1,5 +1,5 @@
 import { normalizeDateToISO } from './timeUtils';
-import { isHodRecordDeleted } from './hodRecordUtils'; // R23R35
+import { isHodRecordDeleted } from './hodRecordDeleted'; // R23R35
 
 export function mergeHodVisitMigration<T extends { id?: string }>(
   existingVisits: T[],

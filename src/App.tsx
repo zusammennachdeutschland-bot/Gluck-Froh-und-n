@@ -18,13 +18,17 @@ import { PrayerHomeCard } from './components/PrayerHomeCard';
 import { initWorshipSync, isWorshipMasterEnabled, setWorshipMasterEnabled } from './services/worship/worshipSync';
 const ScheduleView = React.lazy(() => import('./components/ScheduleView').then(m => ({ default: m.ScheduleView })));
 const StudentsView = React.lazy(() => import('./components/StudentsView').then(m => ({ default: m.StudentsView })));
-import { DesktopSidebar } from './components/desktop/DesktopSidebar';
-import { DesktopTopBar } from './components/desktop/DesktopTopBar';
-import { DesktopDashboard } from './components/desktop/DesktopDashboard';
+// Bundle D (2026-12-23): desktop chrome only renders at desktop
+// widths — lazy it so phones never parse it (DesktopTopBar alone
+// carried a 32 KB status-token table).
+const DesktopSidebar = React.lazy(() => import('./components/desktop/DesktopSidebar').then(m => ({ default: m.DesktopSidebar })));
+const DesktopTopBar = React.lazy(() => import('./components/desktop/DesktopTopBar').then(m => ({ default: m.DesktopTopBar })));
+const DesktopDashboard = React.lazy(() => import('./components/desktop/DesktopDashboard').then(m => ({ default: m.DesktopDashboard })));
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { useParentPortalSnapshotPublisher } from './hooks/useParentPortalSnapshotPublisher';
-import { useTeacherCommands } from './services/teacherCommandListener';
-import { TeacherCommandConfirmModal } from './components/TeacherCommandConfirmModal';
+// Bundle D: MCP inbox host lazy-loads after first paint (see
+// TeacherCommandHost) instead of sitting in the entry chunk.
+const TeacherCommandHost = React.lazy(() => import('./components/TeacherCommandHost').then(m => ({ default: m.TeacherCommandHost })));
 import type { TeacherCommandContext } from './shared/teacherCommands';
 const ParentPortalManagementPage = React.lazy(() => import('./pages/ParentPortalManagementPage').then(m => ({ default: m.ParentPortalManagementPage })));
 
@@ -71,11 +75,8 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { Toast } from '@capacitor/toast';
-import {
-  handleCalendarOAuthDeepLinkCallback,
-  processPendingWebCalendarRedirectResult,
-  verifyOrSilentlyReauthorizeGoogleCalendar
-} from './services/calendarSyncService';
+// Bundle team E: calendarSyncService loads on demand (OAuth redirect
+// check / deep-link callback / native auth restore), not in entry.
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
 import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay, overlayInHiddenBranch } from './shared/backNavigation';
 import {
@@ -91,8 +92,12 @@ import {
   goToTabWhenPagesClosed as deferTabSwitch,
 } from './shared/deferredTabSwitch';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
-import { OtaApprovalBanner } from './components/OtaApprovalBanner';
-import { checkForAppUpdate } from './shared/appUpdate';
+// Bundle D: the banner was the ONLY static importer of otaUpdate
+// (259 KB source incl. a 142 KB regex line); main.tsx already
+// dynamic-imports otaUpdate for init. Lazy banner = otaUpdate leaves
+// the entry chunk and loads with the same async chunk as init.
+const OtaApprovalBanner = React.lazy(() => import('./components/OtaApprovalBanner').then(m => ({ default: m.OtaApprovalBanner })));
+// Bundle D: checkForAppUpdate dynamic-imported in runCheck below (appUpdate leaves entry).
 import { getRuntimeAppInfo } from './shared/appVersion';
 import {
   fireAppUpdateNotification,
@@ -156,9 +161,12 @@ function MainApp() {
       | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
     let idleId: number | undefined;
     let timer: number | undefined;
+    // Home long-task fix 2026-12-23: 3 s cap forced Boody's chunk
+    // parse into active interaction; wait for real idle (30 s cap
+    // only so the peek/badge eventually appear on a busy page).
     timer = window.setTimeout(() => {
       if (cancelled) return;
-      if (typeof ric === 'function') idleId = ric(mount, { timeout: 3000 });
+      if (typeof ric === 'function') idleId = ric(mount, { timeout: 30000 });
       else timer = window.setTimeout(mount, 500);
     }, 700);
     return () => {
@@ -231,12 +239,6 @@ function MainApp() {
     setLessonSessionNumberAnchor: appContextValue.setLessonSessionNumberAnchor,
     app: appContextValue,
   }), [appContextValue]);
-  const {
-    pending: pendingTeacherCommand,
-    approve: approveTeacherCommand,
-    reject: rejectTeacherCommand,
-    queueCount: teacherCommandQueueCount,
-  } = useTeacherCommands(teacherCommandContext);
 
   // Review20 pass2 P3 + pass4 P2-2/P3-3: a notification/widget tap
   // must not switch the tab UNDER an open drill-in page. Shared
@@ -343,6 +345,7 @@ function MainApp() {
         const currentBuild = Number.parseInt(info.build, 10);
         if (!Number.isFinite(currentBuild)) return;
         if (!shouldRunUpdateCheck()) return;
+        const { checkForAppUpdate } = await import('./shared/appUpdate');
         const result = await checkForAppUpdate(currentBuild);
         if (cancelled) return;
         if (result.status === 'update-available') {
@@ -484,7 +487,8 @@ function MainApp() {
   // and recover gracefully if Android recreated the process while native Google consent was open.
   useEffect(() => {
     let active = true;
-    processPendingWebCalendarRedirectResult()
+    import('./services/calendarSyncService')
+      .then((m) => m.processPendingWebCalendarRedirectResult())
       .then((res) => {
         if (!active || !res.handled) return;
         if (res.shouldOpenIntegrations) {
@@ -500,7 +504,8 @@ function MainApp() {
       if (!active) return;
       openSettingsIntegrations();
       if (evt.status === 'approved') {
-        verifyOrSilentlyReauthorizeGoogleCalendar({ forceSilentCheck: true })
+        import('./services/calendarSyncService')
+          .then((m) => m.verifyOrSilentlyReauthorizeGoogleCalendar({ forceSilentCheck: true }))
           .then((res) => {
             if (!active) return;
             triggerToast(
@@ -540,16 +545,31 @@ function MainApp() {
     console.log('Handling deep link route:', safeUrlForLog);
 
     // Handle Google Calendar OAuth callbacks and Integrations deep links first (single-shot)
-    const calendarCallback = handleCalendarOAuthDeepLinkCallback(url);
-    if (calendarCallback.matched) {
-      if (calendarCallback.shouldOpenIntegrations) {
-        openSettingsIntegrations();
+    // Bundle E: exact route pre-filter (mirrors calendarSyncService)
+    // so only calendar/integrations links load that chunk; every
+    // other deep link keeps its synchronous path below.
+    try {
+      const parsedDeepLink = new URL(url);
+      const scheme = parsedDeepLink.protocol.replace(/:$/, '').toLowerCase();
+      const normalizedRoute = `${parsedDeepLink.host}${parsedDeepLink.pathname}`.replace(/\/+$/, '').toLowerCase();
+      if ((scheme === 'glueck' || scheme === 'ags19')
+        && ['oauth/calendar/callback', 'oauth/google/callback', 'calendar/callback', 'integrations', 'settings/integrations'].includes(normalizedRoute)) {
+        void import('./services/calendarSyncService')
+          .then((m) => {
+            const calendarCallback = m.handleCalendarOAuthDeepLinkCallback(url);
+            if (calendarCallback.matched) {
+              if (calendarCallback.shouldOpenIntegrations) {
+                openSettingsIntegrations();
+              }
+              if (!calendarCallback.alreadyHandled && calendarCallback.message) {
+                triggerToast(calendarCallback.message);
+              }
+            }
+          })
+          .catch(() => undefined);
+        return;
       }
-      if (!calendarCallback.alreadyHandled && calendarCallback.message) {
-        triggerToast(calendarCallback.message);
-      }
-      return;
-    }
+    } catch { /* not a URL — fall through to the handlers below */ }
 
     // 0. Homework links only from real http(s) URLs, never embedded in
     // a foreign scheme's payload.
@@ -1119,10 +1139,10 @@ function MainApp() {
       <div className={isDesktopLayout
         ? 'flex h-[100dvh] w-full bg-background overflow-hidden'
         : 'max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border'}>
-        {isDesktopLayout ? <DesktopSidebar /> : <Header />}
+        {isDesktopLayout ? <React.Suspense fallback={null}><DesktopSidebar /></React.Suspense> : <Header />}
 
         <div className="flex-1 flex flex-col h-full min-w-0 min-h-0 overflow-hidden bg-background">
-          {isDesktopLayout ? <DesktopTopBar /> : null}
+          {isDesktopLayout ? <React.Suspense fallback={null}><DesktopTopBar /></React.Suspense> : null}
 
           <PullToRefresh
             disabled={isDesktopLayout || isControlModalOpen || isAddLessonModalOpen || isAddQuickLessonModalOpen || isStartLessonNowModalOpen || isAddStudentModalOpen || isAddGroupModalOpen || isBackupModalOpen || !!quickTransactionType}
@@ -1211,7 +1231,7 @@ function MainApp() {
               (tablet/landscape) never saw the pending update.
               Fixed — kept outside the animated space-y tab wrapper
               (see home-overlap note above). */}
-          {activeTab === 'home' && <OtaApprovalBanner />}
+          {activeTab === 'home' && <React.Suspense fallback={null}><OtaApprovalBanner /></React.Suspense>}
         </div>
 
         {boodyMounted && <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>}
@@ -1235,13 +1255,7 @@ function MainApp() {
         {isBackupModalOpen && <BackupModal onClose={() => setIsBackupModalOpen(false)} />}
         {isGlobalSearchOpen && <GlobalSearchModal />}
         {isRecentlyDeletedModalOpen && <RecentlyDeletedModal />}
-        <TeacherCommandConfirmModal
-          command={pendingTeacherCommand}
-          onApprove={() => void approveTeacherCommand()}
-          onReject={() => void rejectTeacherCommand()}
-          ctx={teacherCommandContext}
-          queueCount={teacherCommandQueueCount}
-        />
+        <TeacherCommandHost ctx={teacherCommandContext} />
         <SetupWizard />
         {quickTransactionType && (
           <AddFinanceTransactionModal
@@ -1259,7 +1273,7 @@ function MainApp() {
 }
 
 
-import { migrateFromLocalStorageToIndexedDB } from './services/migrationService';
+// Bundle D: migrationService dynamic-imported at idle below.
 import { storage } from './services/storageService';
 import { sanitizeInitialData, clearAllLocalDataAndReset, saveEmergencyBackup, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
 import { mergeHodVisitMigration } from './utils/hodVisitMigration';
@@ -1403,7 +1417,9 @@ export default function App() {
       // hydration and Abdo's first taps. Run it on idle (5 s cap);
       // nothing at boot depends on the copies landing sooner.
       const runMigration = () => {
-        void migrateFromLocalStorageToIndexedDB().catch((migErr) => {
+        void import('./services/migrationService')
+          .then((m) => m.migrateFromLocalStorageToIndexedDB())
+          .catch((migErr) => {
           console.warn('Migration non-fatal notice:', migErr);
         });
       };

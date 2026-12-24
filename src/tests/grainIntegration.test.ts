@@ -61,12 +61,13 @@ import {
   isStrictLoopbackRequest,
   __setGrainServerUpstreamFetchForTesting
 } from '../server/grainServerProxy';
-import { buildOutboundDelta } from '../services/sync/deltaBuilder';
+import { buildOutboundDelta, preloadSyncDeltaModules } from '../services/sync/deltaBuilder';
 import { partitionBackupPayload, mergeDeltaPayloads } from '../services/firebaseWorkspaceSync';
 import { validateAndSanitizeBackupPayload } from '../utils/backupEngine';
 import { Lesson, Group, Student } from '../types';
 
 async function runGrainIntegrationTests() {
+  await preloadSyncDeltaModules(); // Bundle E: grain/merge chunks on demand
   console.log('=== Starting Glück × Grain Integration Verification Suite ===');
 
   // ---------------------------------------------------------------------------
