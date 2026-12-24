@@ -1,4 +1,5 @@
-import jsPDF from 'jspdf';
+import { loadJsPdf } from '../utils/loadJsPdf';
+import type { jsPDF } from 'jspdf';
 import { renderWithHtml2Canvas } from '../utils/html2canvasColorSanitize';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -298,6 +299,7 @@ async function renderFallbackSlicedWorksheet(
     }
 
     const totalPages = Math.max(1, sliceRangesCss.length);
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageDataUrls: string[] = [];
 
@@ -508,6 +510,7 @@ export async function renderWorksheetWithDiagnostics(
       };
     }
 
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',

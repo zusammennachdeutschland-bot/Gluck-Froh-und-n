@@ -245,8 +245,18 @@ const PrayerCountdownText: React.FC<{
     // Resume signals likewise tick ungated; Capacitor
     // appStateChange is the authoritative native foreground signal
     // when the WebView's own visibility state lies.
+    // Hang hunt 2026-12-24 (resume): visibilitychange + pageshow +
+    // focus + appStateChange all fire together on foreground, each
+    // ticking a re-render in the same burst as every other resume
+    // handler. Dedupe ticks <300 ms apart — still ungated (the
+    // frozen-countdown fix above stands; the first signal ticks,
+    // the 1 s interval catches any rollover a deduped tick skipped).
+    let lastTickAt = 0;
     const tick = () => {
-      if (Date.now() >= targetMs && rolledForRef.current !== targetMs) {
+      const nowMs = Date.now();
+      if (nowMs - lastTickAt < 300) return;
+      lastTickAt = nowMs;
+      if (nowMs >= targetMs && rolledForRef.current !== targetMs) {
         rolledForRef.current = targetMs;
         onRolloverRef.current();
       }
@@ -385,7 +395,15 @@ export const PrayerHomeCard: React.FC = () => {
     // reporting hidden while foreground must not leave the prayer
     // name/scene stale; a 30s re-render is cheap and the browser
     // throttles it further in a truly hidden page.
-    const tick = () => setTick((v) => v + 1);
+    // Same resume-burst dedupe as the countdown (2026-12-24): one
+    // card re-render per foreground burst, not one per signal.
+    let lastTickAt = 0;
+    const tick = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastTickAt < 300) return;
+      lastTickAt = nowMs;
+      setTick((v) => v + 1);
+    };
     const id = window.setInterval(tick, 30000);
     document.addEventListener('visibilitychange', tick);
     window.addEventListener('pageshow', tick);

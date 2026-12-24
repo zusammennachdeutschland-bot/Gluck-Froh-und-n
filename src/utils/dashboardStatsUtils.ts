@@ -174,7 +174,7 @@ const getRangeDedupePriority = (lesson: Partial<Lesson>): number => {
  * - Projects recurring group occurrences ONLY for dates >= todayStr (no retroactive projection for past days).
  * - Deduplicates by canonical group+date+time slot (or lesson ID for private/quick lessons), ensuring explicit records win.
  */
-export const getDashboardLessonsForRange = (params: {
+const getDashboardLessonsForRangeRaw = (params: {
   startDateStr: string;
   endDateStr: string;
   todayStr: string;
@@ -407,7 +407,7 @@ export const countUniqueStudentsForLessons = (
  * Single source of truth for Today's Dashboard Lesson Count, Unique Student Count,
  * and Completion Progress shared identically across Header and SmartDailySummaryWidget.
  */
-export const getDashboardTodaySummary = (params: {
+const getDashboardTodaySummaryRaw = (params: {
   todayStr: string;
   lessons: Lesson[];
   groups: Group[];
@@ -454,3 +454,90 @@ export const getDashboardTodaySummary = (params: {
     firstLessonTime: activeLessons[0]?.time || null,
   };
 };
+
+// Hang hunt 2026-12-24 (home render): Header AND SmartDailySummary
+// each computed today's summary, Weekly AND Monthly each rescanned
+// the full lesson history + re-projected their range, and every
+// widget memo keyed on getFullLessonsSnapshot — whose identity
+// changes whenever the lessons state changes, even when the full
+// snapshot array itself is untouched. Share one result per input
+// array identity (the app replaces arrays immutably; lengths are in
+// the key so push/splice mutations cannot read stale), exactly like
+// calculateDuePaymentCycles / getLessonsForDate. A copy is returned
+// for the range list so callers cannot pollute the cache.
+const EMPTY_DASH_INPUT: any[] = [];
+type DashCache = WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, Map<string, any>>>>>;
+const dashRangeCache: DashCache = new WeakMap();
+const dashTodayCache: DashCache = new WeakMap();
+function dashCacheSlot(
+  cache: DashCache,
+  a: object, b: object, c: object, d: object,
+): Map<string, any> {
+  let byB = cache.get(a);
+  if (!byB) { byB = new WeakMap(); cache.set(a, byB); }
+  let byC = byB.get(b);
+  if (!byC) { byC = new WeakMap(); byB.set(b, byC); }
+  let byD = byC.get(c);
+  if (!byD) { byD = new WeakMap(); byC.set(c, byD); }
+  let slot = byD.get(d);
+  if (!slot) { slot = new Map(); byD.set(d, slot); }
+  return slot;
+}
+
+export const getDashboardLessonsForRange = (
+  params: Parameters<typeof getDashboardLessonsForRangeRaw>[0],
+): Lesson[] => {
+  const { lessons, groups, groupWeeklySessions, students } = params;
+  if (!Array.isArray(lessons) || !Array.isArray(groups)) {
+    return getDashboardLessonsForRangeRaw(params);
+  }
+  const sessionsKey = Array.isArray(groupWeeklySessions) ? groupWeeklySessions : EMPTY_DASH_INPUT;
+  const studentsKey = Array.isArray(students) ? students : EMPTY_DASH_INPUT;
+  const key = [params.startDateStr, params.endDateStr, params.todayStr,
+    lessons.length, groups.length, sessionsKey.length, studentsKey.length,
+    Array.isArray(students) ? '1' : '0'].join('\u0000');
+  const slot = dashCacheSlot(dashRangeCache, lessons, groups, sessionsKey, studentsKey);
+  const hit = slot.get(key);
+  if (hit) return [...hit];
+  const result = getDashboardLessonsForRangeRaw(params);
+  if (slot.size >= 16) slot.clear();
+  slot.set(key, result);
+  return [...result];
+};
+
+export const getDashboardTodaySummary = (
+  params: Parameters<typeof getDashboardTodaySummaryRaw>[0],
+): DashboardTodaySummary => {
+  const { lessons, groups, groupWeeklySessions, students, dismissedDashboardLessonIds } = params;
+  if (!Array.isArray(lessons) || !Array.isArray(groups) || !Array.isArray(students)) {
+    return getDashboardTodaySummaryRaw(params);
+  }
+  const sessionsKey = Array.isArray(groupWeeklySessions) ? groupWeeklySessions : EMPTY_DASH_INPUT;
+  const dismissedKey = Array.isArray(dismissedDashboardLessonIds)
+    ? dismissedDashboardLessonIds : EMPTY_DASH_INPUT;
+  const key = [params.todayStr, lessons.length, groups.length,
+    sessionsKey.length, students.length, dismissedKey.length].join('\u0000');
+  const slot = dashCacheSlot(dashTodayCache, lessons, groups, sessionsKey, students);
+  // dismissed ids are part of the identity chain via a nested map
+  // would need a 5th level; fold their identity into the slot key
+  // through a per-array token instead.
+  const dismissedToken = dashArrayToken(dismissedKey);
+  const fullKey = `${key}\u0000${dismissedToken}`;
+  const hit = slot.get(fullKey);
+  if (hit) return hit;
+  const result = getDashboardTodaySummaryRaw(params);
+  if (slot.size >= 16) slot.clear();
+  slot.set(fullKey, result);
+  return result;
+};
+
+const dashArrayTokens = new WeakMap<object, number>();
+let dashArrayTokenSeq = 0;
+function dashArrayToken(arr: object): number {
+  let token = dashArrayTokens.get(arr);
+  if (token === undefined) {
+    token = ++dashArrayTokenSeq;
+    dashArrayTokens.set(arr, token);
+  }
+  return token;
+}

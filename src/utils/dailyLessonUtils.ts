@@ -338,7 +338,7 @@ export function getLessonsForDate(
  * twice. Only a completed twin resolves a slot; cancelled does not
  * swallow its live re-creation (same rule as getLessonsForDate).
  */
-export function getPendingPastLessons(
+function getPendingPastLessonsRaw(
   lessons: Lesson[],
   todayStr: string,
   dismissedLessonIds: string[] = [],
@@ -401,4 +401,43 @@ export function getPendingPastLessons(
   return Array.from(bySlot.values()).sort((a, b) =>
     normalizeDateToISO(b.date).localeCompare(normalizeDateToISO(a.date))
     || (normalizeTime(a.time) || a.time || '').localeCompare(normalizeTime(b.time) || b.time || ''));
+}
+
+// Hang hunt 2026-12-24 (home render): the timeline's pending-past
+// scan re-ran over the full lesson history whenever its memo deps
+// churned (getFullLessonsSnapshot identity, context arrays), unlike
+// its sibling getLessonsForDate above. Same identity-cache shape:
+// one result per input-array identity + day, lengths in the key so
+// in-place push/splice cannot read stale, copy returned.
+const pendingPastCache = new WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, Map<string, Lesson[]>>>>>();
+export function getPendingPastLessons(
+  lessons: Lesson[],
+  todayStr: string,
+  dismissedLessonIds: string[] = [],
+  students?: Student[],
+  groups?: Group[]
+): Lesson[] {
+  if (!Array.isArray(lessons)) {
+    return getPendingPastLessonsRaw(lessons, todayStr, dismissedLessonIds, students, groups);
+  }
+  const dismissedKey = Array.isArray(dismissedLessonIds) ? dismissedLessonIds : EMPTY_DAY_INPUT;
+  const studentsKey = Array.isArray(students) ? students : EMPTY_DAY_INPUT;
+  const groupsKey = Array.isArray(groups) ? groups : EMPTY_DAY_INPUT;
+  const key = [todayStr, lessons.length, dismissedKey.length,
+    studentsKey.length, groupsKey.length,
+    Array.isArray(students) ? '1' : '0', Array.isArray(groups) ? '1' : '0'].join('\u0000');
+  let byDismissed = pendingPastCache.get(lessons);
+  if (!byDismissed) { byDismissed = new WeakMap(); pendingPastCache.set(lessons, byDismissed); }
+  let byStudents = byDismissed.get(dismissedKey);
+  if (!byStudents) { byStudents = new WeakMap(); byDismissed.set(dismissedKey, byStudents); }
+  let byGroups = byStudents.get(studentsKey);
+  if (!byGroups) { byGroups = new WeakMap(); byStudents.set(studentsKey, byGroups); }
+  let slot = byGroups.get(groupsKey);
+  if (!slot) { slot = new Map(); byGroups.set(groupsKey, slot); }
+  const hit = slot.get(key);
+  if (hit) return [...hit];
+  const result = getPendingPastLessonsRaw(lessons, todayStr, dismissedLessonIds, students, groups);
+  if (slot.size >= 16) slot.clear();
+  slot.set(key, result);
+  return [...result];
 }

@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { lookupPaymentAlertsToken } from '../shared/statusTokenSynonymsD'; // bundle D: shared packed token table
 import { useApp } from '../context/AppContext';
-import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/paymentUtils';
+import { isGroupMissingPricing } from '../utils/paymentUtils';
+import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
 import { summarizeStudentDueForBanner } from '../services/financeService';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
@@ -38,9 +39,9 @@ export const PaymentAlertsCard: React.FC = () => {
   // Helper for inline translations
   
 
-  const dueCycles = useMemo(() => {
-    return calculateDuePaymentCycles(students, groups, lessons, payments);
-  }, [students, groups, lessons, payments]);
+  // Hang hunt 2026-12-24: paint first, derive dues on idle (the
+  // synchronous derivation blocked the navigation commit).
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   // Groups with NO price at all: the pricing math returns 0 for them (never
   // an invented number since push2), so their cycles never appear in the due

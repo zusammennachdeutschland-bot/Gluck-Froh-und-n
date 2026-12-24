@@ -573,6 +573,34 @@ export function sanitizeZoomStringForStorage(key: string, value: string): string
   return redactZoomSecrets(value);
 }
 
+// Hang hunt 2026-12-24: was rebuilt (Set of 24 + array) for
+// every record object sanitized — thousands per save/sync pass.
+const FORBIDDEN_ZOOM_KEYS = new Set([
+  'starturl',
+  'zoomclientsecret',
+  'clientsecret',
+  'zoomaccesstoken',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'oauthcode',
+  'zoomaccountid',
+  'accountid',
+  'clientid',
+  'zak',
+  'transcript',
+  'rawtranscript',
+  'transcripttext',
+  'plaintext',
+  'grainapitoken',
+  'password',
+  'meetingpassword',
+  'zoompassword',
+  'secret',
+  'apikey',
+  'authorization'
+]);
+const FORBIDDEN_ZOOM_KEY_SUFFIXES = ['clientsecret', 'accesstoken', 'refreshtoken', 'apikey', 'starturl', 'meetingpassword'];
 export function sanitizeZoomRecordForStorage<T>(item: T, seen46 = new WeakSet<object>()): T {
   if (!item || typeof item !== 'object') return item;
   // R46: circular record stack-overflowed the whole save.
@@ -585,36 +613,10 @@ export function sanitizeZoomRecordForStorage<T>(item: T, seen46 = new WeakSet<ob
   // records (access_token, client_secret, account_id, client_id)
   // and case variants persist their values. Names only; no values
   // are inspected here.
-  const forbidden = new Set([
-    'starturl',
-    'zoomclientsecret',
-    'clientsecret',
-    'zoomaccesstoken',
-    'accesstoken',
-    'refreshtoken',
-    'idtoken',
-    'oauthcode',
-    'zoomaccountid',
-    'accountid',
-    'clientid',
-    'zak',
-    'transcript',
-    'rawtranscript',
-    'transcripttext',
-    'plaintext',
-    'grainapitoken',
-    'password',
-    'meetingpassword',
-    'zoompassword',
-    'secret',
-    'apikey',
-    'authorization'
-  ]);
   for (const [k, v] of Object.entries(item as Record<string, any>)) {
     const normKey46 = k.toLowerCase().replace(/[_\-\s]/g, '');
-    if (forbidden.has(normKey46)
-      || ['clientsecret', 'accesstoken', 'refreshtoken', 'apikey', 'starturl', 'meetingpassword']
-        .some((f) => normKey46.includes(f))) continue; // R46 secret-suffix keys
+    if (FORBIDDEN_ZOOM_KEYS.has(normKey46)
+      || FORBIDDEN_ZOOM_KEY_SUFFIXES.some((f) => normKey46.includes(f))) continue; // R46 secret-suffix keys
     if (typeof v === 'string') {
       clone[k] = sanitizeZoomStringForStorage(k, v);
     } else if (Array.isArray(v)) {

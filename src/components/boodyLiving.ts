@@ -36,13 +36,20 @@ export function useBoodyLiving(root:RefObject<HTMLElement|null>,mood:BoodyMood,p
    const targets=[body,...(hands?[hands]:[])];
    const wanderTargets=[wanderEl,...(handsWander?[handsWander]:[])].filter(Boolean) as Element[];
    const registry:any[]=[];const reg=(t:any)=>{registry.push(t);return t;};
+   // Hang hunt 2026-12-24 (resume): registry only ever grew — every
+   // breath (~4 s), wander and mood tween stayed forever, and the
+   // visibilitychange handler iterated ALL of them on foreground.
+   // After hours that is thousands of dead tweens in the resume
+   // burst. Prune finished tweens whenever we schedule / resume.
+   const prune=()=>{for(let i=registry.length-1;i>=0;i--){const t=registry[i];
+    try{if(!t.isActive()&&t.progress()>=1)registry.splice(i,1);}catch{registry.splice(i,1);}}};
    let alive=true;let moodActive=false;
    // Irregular breathing: never the same two breaths. Scheduler is a
    // delayedCall (survives the mood timeline's overwrite:'auto'
    // killing the breath tween) and skips while a mood is acting, so
    // breathing always resumes instead of dying after the first mood
    // or after the tab was hidden (old onComplete chain did both).
-   const breathe=()=>{if(!alive)return;
+   const breathe=()=>{if(!alive)return;prune();
     if(moodActive||document.hidden){reg(gsap.delayedCall(.4,breathe));return;}
     const d=1.5+Math.random()*.9;
     reg(gsap.to(targets,{scaleY:1.018,scaleX:.994,duration:d,ease:'sine.inOut',
@@ -76,9 +83,18 @@ export function useBoodyLiving(root:RefObject<HTMLElement|null>,mood:BoodyMood,p
     leanFns={lean,shift,dip};};
    makeLean();
    let last=0;
+   // Hang hunt 2026-12-24: getBoundingClientRect on every throttled
+   // pointermove forced synchronous layout whenever the dock morph /
+   // tab switch had dirtied styles. Boody is fixed to the dock edge;
+   // his centre moves only with the morph, so a 1 s-old rect is
+   // plenty for a lean direction.
+   let cachedRect:{left:number;top:number;width:number;height:number;at:number}|null=null;
    const onPointer=(e:PointerEvent)=>{
     const now=performance.now();if(now-last<50||document.hidden)return;last=now;
-    const r=el.getBoundingClientRect();if(!r.width)return;
+    if(!cachedRect||now-cachedRect.at>1000){
+     const b=el.getBoundingClientRect();
+     cachedRect={left:b.left,top:b.top,width:b.width,height:b.height,at:now};}
+    const r=cachedRect;if(!r.width)return;
     const dx=(e.clientX-(r.left+r.width/2))/Math.max(innerWidth,1);
     const dy=(e.clientY-(r.top+r.height/2))/Math.max(innerHeight,1);
     // Eyes follow even while a mood acts (parallax vars, composed
@@ -104,7 +120,7 @@ export function useBoodyLiving(root:RefObject<HTMLElement|null>,mood:BoodyMood,p
    // resume on return — rAF alone does not stop delayedCalls in
    // every WebView, and a mood must not finish unseen.
    const pausedByVis=new Set<any>();
-   const vis=()=>{registry.forEach(t=>{try{
+   const vis=()=>{prune();registry.forEach(t=>{try{
      if(document.hidden){if(t.isActive()){pausedByVis.add(t);t.pause();}}
      else if(pausedByVis.has(t)){pausedByVis.delete(t);t.resume();}
     }catch{}});};

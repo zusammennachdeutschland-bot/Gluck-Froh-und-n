@@ -161,9 +161,13 @@ function MainApp() {
       | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
     let idleId: number | undefined;
     let timer: number | undefined;
-    // Home long-task fix 2026-12-23: 3 s cap forced Boody's chunk
-    // parse into active interaction; wait for real idle (30 s cap
-    // only so the peek/badge eventually appear on a busy page).
+    // Home long-task fix 2026-12-23 + hang hunt 2026-12-24: the old
+    // 3 s idle cap FORCED Boody's ~1.25 MB chunk parse+mount at
+    // ~3.7 s even mid-navigation (idle callbacks only wait while
+    // busy — exactly when a parse hurts). Hang raised the cap to
+    // 10 s; shrink raised it further: wait for real idle, 30 s cap
+    // only so the peek/badge eventually appear on a busy page. When
+    // idle he mounts immediately as before.
     timer = window.setTimeout(() => {
       if (cancelled) return;
       if (typeof ric === 'function') idleId = ric(mount, { timeout: 30000 });
@@ -278,12 +282,21 @@ function MainApp() {
   // blank embed iframes (Grain YouTube player) in hidden kept tabs,
   // restore the embed when its tab shows again. Parity with the old
   // unmount, which killed both.
+  const prevMediaTabRef = useRef<string | null>(null);
   useEffect(() => {
     try {
-      document.querySelectorAll('[data-kept-alive-tab]').forEach((el) => {
-        if ((el as HTMLElement).hidden) silenceHiddenTabMedia(el);
-        else restoreShownTabMedia(el);
-      });
+      // Hang hunt 2026-12-24: this scanned EVERY kept-alive tree
+      // (up to 5 full pages) with querySelectorAll('video, audio') +
+      // ('iframe') on every tab switch. Only the tab that just hid
+      // and the tab that just showed can change media state.
+      const prev = prevMediaTabRef.current;
+      prevMediaTabRef.current = activeTab;
+      if (prev && prev !== activeTab) {
+        const prevEl = document.querySelector(`[data-kept-alive-tab="${prev}"]`);
+        if (prevEl) silenceHiddenTabMedia(prevEl);
+      }
+      const activeEl = document.querySelector(`[data-kept-alive-tab="${activeTab}"]`);
+      if (activeEl) restoreShownTabMedia(activeEl);
     } catch { /* best-effort: never break a tab switch */ }
   }, [activeTab, keptAliveTabs]);
 

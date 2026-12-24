@@ -141,10 +141,14 @@ export async function refreshDiscovery(
  */
 export function startRediscoveryLoop(getPeers: () => PairedPeer[]): () => void {
   let probeRunning = false;
+  let lastProbeStartedAt = 0;
   const runProbe = () => {
     // Round13: a throwing getPeers crashed loop startup (and every
     // interval tick); overlapping ticks stacked probes. Skip both.
     if (probeRunning) return;
+    // Hang hunt 2026-12-24 (resume burst): visibility + online +
+    // overdue 30s tick all probed in the same second on resume.
+    if (Date.now() - lastProbeStartedAt < 5000) return;
     let peers: PairedPeer[] = [];
     try {
       peers = getPeers() || [];
@@ -153,6 +157,7 @@ export function startRediscoveryLoop(getPeers: () => PairedPeer[]): () => void {
     }
     if (peers.length > 0) {
       probeRunning = true;
+      lastProbeStartedAt = Date.now();
       void rediscoverPairedPeers(peers)
         .catch(() => {})
         .finally(() => { probeRunning = false; });

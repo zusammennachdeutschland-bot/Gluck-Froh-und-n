@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
 import { computeStudentPaymentGains } from '../services/financeService';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
@@ -41,6 +41,9 @@ export const SmartDailySummaryWidget: React.FC = () => {
   const [isAlertsExpanded, setIsAlertsExpanded] = useState(false);
 
   const todayStr = useLocalDateKey(0);
+  // Hang hunt 2026-12-24: dues derive on idle, not in the
+  // navigation commit (useDuePaymentCycles).
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   const summary = useMemo(() => {
     // Single source of truth shared identically with Header
@@ -64,8 +67,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
     // exemption/refund, includes partials + payment-history entries).
     const collectedToday = computeStudentPaymentGains(payments, todayStr).dailyTotal;
 
-    // Overdue students count
-    const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+    // Overdue students count (dueCycles from useDuePaymentCycles)
     // Review23 round9: 0-amount (unpriced) cycles are not late
     // payment; a missing studentId is not a student either.
     const lateStudentsCount = countLatePaymentStudents(dueCycles);
@@ -156,7 +158,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
       currency,
       hwInsights
     };
-  }, [lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, todayStr, language, t, syncedAssignments, syncedSubmissions, currentOwnerUid, dismissedDashboardLessonIds]);
+  }, [lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, todayStr, language, t, syncedAssignments, syncedSubmissions, currentOwnerUid, dismissedDashboardLessonIds, dueCycles]);
 
   const { hwInsights } = summary;
   const hasAlerts = hwInsights.alerts.length > 0;

@@ -17,6 +17,10 @@ export class PresenceService {
   // to overwrite fresher state / mark a peer online after shutdown.
   private pulseGeneration = 0;
   private pulseInFlightGeneration = 0;
+  // Hang hunt 2026-12-24 (resume burst): visibility return + the
+  // overdue 12s interval tick fired back-to-back pulses. A pulse
+  // that started <5s ago already carries fresh truth.
+  private lastPulseStartedAt = 0;
   private currentGetPeers: (() => PairedPeer[]) | null = null;
 
   constructor() {
@@ -51,6 +55,7 @@ export class PresenceService {
       this.heartbeatTimer = null;
     }
     this.isRunning = false;
+    this.lastPulseStartedAt = 0;
     // Invalidate any in-flight pulse: its results must not land.
     this.pulseGeneration += 1;
   }
@@ -130,6 +135,8 @@ export class PresenceService {
     // result was always discarded and the peer never showed online.
     // Skip ticks while a pulse is in flight instead.
     if (this.pulseInFlightGeneration === this.pulseGeneration && this.pulseGeneration !== 0) return;
+    if (Date.now() - this.lastPulseStartedAt < 5000) return;
+    this.lastPulseStartedAt = Date.now();
     const generation = ++this.pulseGeneration;
     this.pulseInFlightGeneration = generation;
     try {

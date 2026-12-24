@@ -3610,6 +3610,61 @@ const calculateDuePaymentCyclesRaw = (
 // date-sensitive and push/splice mutations must not read stale).
 type DueCyclesCacheEntry = { day: string; lens: string; result: DuePaymentCycle[] };
 const dueCyclesCache = new WeakMap<object, WeakMap<object, WeakMap<object, WeakMap<object, DueCyclesCacheEntry>>>>();
+const dueCyclesSlot = (
+  students: Student[],
+  groups: Group[],
+  lessons: Lesson[],
+  create: boolean,
+): WeakMap<object, DueCyclesCacheEntry> | null => {
+  let byGroups = dueCyclesCache.get(students);
+  if (!byGroups) {
+    if (!create) return null;
+    byGroups = new WeakMap(); dueCyclesCache.set(students, byGroups);
+  }
+  let byLessons = byGroups.get(groups);
+  if (!byLessons) {
+    if (!create) return null;
+    byLessons = new WeakMap(); byGroups.set(groups, byLessons);
+  }
+  let byPayments = byLessons.get(lessons);
+  if (!byPayments) {
+    if (!create) return null;
+    byPayments = new WeakMap(); byLessons.set(lessons, byPayments);
+  }
+  return byPayments;
+};
+const dueCyclesKey = (
+  students: Student[], groups: Group[], lessons: Lesson[], payments: PaymentRecord[],
+) => ({
+  day: formatLocalDate(),
+  lens: `${students.length}/${groups.length}/${lessons.length}/${payments.length}`,
+});
+
+/**
+ * Hang hunt 2026-12-24 (home render / navigation): the cached
+ * result for these exact inputs, or null when it has not been
+ * computed yet — WITHOUT running the derivation. Home/dock
+ * surfaces use this to paint first and compute on idle
+ * (useDuePaymentCycles) instead of blocking the navigation
+ * commit on the full due-cycle derivation (~76 ms desktop CPU at
+ * 71 students/1800 lessons/600 payments, several x that on phone).
+ */
+export const peekCachedDuePaymentCycles = (
+  students: Student[],
+  groups: Group[],
+  lessons: Lesson[],
+  payments: PaymentRecord[]
+): DuePaymentCycle[] | null => {
+  if (!Array.isArray(students) || !Array.isArray(groups) || !Array.isArray(lessons) || !Array.isArray(payments)) {
+    return null;
+  }
+  const slot = dueCyclesSlot(students, groups, lessons, false);
+  const hit = slot?.get(payments);
+  if (!hit) return null;
+  const { day, lens } = dueCyclesKey(students, groups, lessons, payments);
+  return hit.day === day && hit.lens === lens ? hit.result : null;
+};
+
 export const calculateDuePaymentCycles = (
   students: Student[],
   groups: Group[],
@@ -3619,18 +3674,11 @@ export const calculateDuePaymentCycles = (
   if (!Array.isArray(students) || !Array.isArray(groups) || !Array.isArray(lessons) || !Array.isArray(payments)) {
     return calculateDuePaymentCyclesRaw(students, groups, lessons, payments);
   }
-  const day = formatLocalDate();
-  const lens = `${students.length}/${groups.length}/${lessons.length}/${payments.length}`;
-  let byGroups = dueCyclesCache.get(students);
-  if (!byGroups) { byGroups = new WeakMap(); dueCyclesCache.set(students, byGroups); }
-  let byLessons = byGroups.get(groups);
-  if (!byLessons) { byLessons = new WeakMap(); byGroups.set(groups, byLessons); }
-  let byPayments = byLessons.get(lessons);
-  if (!byPayments) { byPayments = new WeakMap(); byLessons.set(lessons, byPayments); }
-  const hit = byPayments.get(payments);
-  if (hit && hit.day === day && hit.lens === lens) return hit.result;
+  const cached = peekCachedDuePaymentCycles(students, groups, lessons, payments);
+  if (cached) return cached;
   const result = calculateDuePaymentCyclesRaw(students, groups, lessons, payments);
-  byPayments.set(payments, { day, lens, result });
+  const { day, lens } = dueCyclesKey(students, groups, lessons, payments);
+  dueCyclesSlot(students, groups, lessons, true)?.set(payments, { day, lens, result });
   return result;
 };
 

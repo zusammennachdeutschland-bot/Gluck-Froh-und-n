@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { jsPDF } from 'jspdf';
+import { loadJsPdf } from '../utils/loadJsPdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { 
@@ -663,6 +663,7 @@ export async function exportSchoolScheduleAsPdf(
     const imgData = canvas.toDataURL('image/jpeg', 0.98);
 
     // Standard A4 Landscape: 297mm width x 210mm height
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',

@@ -4,6 +4,8 @@ import { SyncStateMetadata } from '../types';
 
 export type DlSyncStatus = 'online' | 'syncing' | 'offline' | 'error';
 
+export const DL_SYNC_STATE_POLL_MS = 15000;
+
 /** Round16: a junk persisted status must never leak into the badge. */
 export function resolveDlSyncStatus(isOnline: boolean, storedStatus: unknown): DlSyncStatus {
   if (!isOnline) return 'offline';
@@ -49,6 +51,16 @@ export function useDlSyncState() {
 
     const handleStorageChange = (e: StorageEvent | CustomEvent) => {
       if ('key' in e && e.key !== 'dl_sync_state' && e.key !== null) return;
+      // Hang hunt 2026-12-24: dl_sync_state_changed now carries the
+      // new state (updateSyncState + revision publish both dispatch
+      // it) — apply it directly instead of an IndexedDB re-read +
+      // JSON.stringify compare on every revision publish.
+      const detail = (e as CustomEvent)?.detail;
+      if (detail && typeof detail === 'object') {
+        reloadSeqRef.current++;
+        setSyncState((prev) => (prev && JSON.stringify(prev) === JSON.stringify(detail) ? prev : detail));
+        return;
+      }
       reloadSyncState();
     };
 
@@ -60,13 +72,16 @@ export function useDlSyncState() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Poll IndexedDB every 3s only while the tab is visible; when hidden,
-    // the storage + dl_sync_state_changed listeners above are enough, and
-    // a fresh reload runs as soon as the tab becomes visible again.
+    // Safety-net poll only while visible. Every in-app writer now
+    // dispatches dl_sync_state_changed with the new state, so this
+    // only catches writers that don't (localServer pairing writes,
+    // backup safety, migration) — 15s is plenty for the header
+    // badge and stops waking the WebView + IndexedDB every 3s
+    // forever. A fresh reload still runs on visibility return.
     let interval: ReturnType<typeof setInterval> | null = null;
     const startPolling = () => {
       if (interval !== null) return;
-      interval = setInterval(reloadSyncState, 3000);
+      interval = setInterval(reloadSyncState, DL_SYNC_STATE_POLL_MS);
     };
     const stopPolling = () => {
       if (interval !== null) {

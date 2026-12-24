@@ -453,18 +453,48 @@ class AutoSyncEngine {
     }
   }
 
+  private lastVisibleAt = 0;
+  private resumeDeferTimer: any = null;
+
   private startBackgroundSchedule() {
     if (this.backgroundInterval) {
       clearInterval(this.backgroundInterval);
     }
 
     if (typeof window !== 'undefined') {
+      // Hang hunt 2026-12-24 (resume burst): timers freeze/throttle
+      // in background, so the 60s background tick, presence pulse,
+      // rediscovery probe, connectivity check and notification
+      // rebuild all land in the first second after resume — and a
+      // background sync cycle (getLocalData + delta + merge over
+      // thousands of records) stacked on top froze first taps.
+      // Catch-up still runs, just a few seconds after wake.
+      if (typeof document !== 'undefined' && !this.resumeListenerAttached) {
+        this.resumeListenerAttached = true;
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            this.lastVisibleAt = Date.now();
+          }
+        });
+      }
       this.backgroundInterval = setInterval(() => {
         if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
+        const sinceVisible = Date.now() - this.lastVisibleAt;
+        if (this.lastVisibleAt > 0 && sinceVisible < 4000) {
+          if (this.resumeDeferTimer) clearTimeout(this.resumeDeferTimer);
+          this.resumeDeferTimer = setTimeout(() => {
+            this.resumeDeferTimer = null;
+            if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
+            void this.runBackgroundSyncOnce();
+          }, 4000 - sinceVisible);
+          return;
+        }
         void this.runBackgroundSyncOnce();
       }, BACKGROUND_SYNC_INTERVAL_MS);
     }
   }
+
+  private resumeListenerAttached = false;
 
   private cancelPendingDebounce() {
     if (this.debounceTimer) {
@@ -475,6 +505,10 @@ class AutoSyncEngine {
   }
 
   public destroy() {
+    if (this.resumeDeferTimer) {
+      clearTimeout(this.resumeDeferTimer);
+      this.resumeDeferTimer = null;
+    }
     this.cancelPendingDebounce();
     if (this.backgroundInterval) {
       clearInterval(this.backgroundInterval);

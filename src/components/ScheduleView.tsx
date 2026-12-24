@@ -18,7 +18,11 @@ import { StartLessonNowModal } from './StartLessonNowModal';
 import { LessonReminderModal } from './LessonReminderModal';
 import { ExportMonthlyCalendarModal } from './ExportMonthlyCalendarModal';
 import { DeleteSessionConfirmModal } from './DeleteSessionConfirmModal';
-import { GroupProfileModal } from './GroupProfileModal';
+// Hang hunt team 5 (2026-12-24): GroupProfileModal (284 KB chunk +
+// StudentProfileModal chain) is tap-opened only; lazy so first entry
+// into this tab does not parse it.
+const GroupProfileModal = React.lazy(() =>
+  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
 import { SelectParentCallModal } from './SelectParentCallModal';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { getSchoolSettings, calculatePeriodsTimings } from '../utils/schoolUtils';
@@ -1970,10 +1974,12 @@ export const ScheduleView: React.FC = () => {
 
       {/* GROUP PROFILE MODAL */}
       {selectedGroupForModal && (
+        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={selectedGroupForModal}
           onClose={() => setSelectedGroupForModal(null)}
         />
+        </React.Suspense>
       )}
 
       {/* SELECT PARENT CALL/WHATSAPP MODAL */}

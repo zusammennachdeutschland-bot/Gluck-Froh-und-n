@@ -606,6 +606,10 @@ interface PendingWrite {
   value: unknown;
   firstQueuedAt: number;
   resolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+  // Hang hunt 2026-12-24: the shared promise for this queued value,
+  // so a repeat setItem of the identical value joins it instead of
+  // resetting the debounce timer (starving the flush to max-wait).
+  promise?: Promise<void>;
 }
 
 const pendingWrites: Record<string, PendingWrite> = Object.create(null);
@@ -833,7 +837,57 @@ async function performWrite(key: string, value: unknown): Promise<void> {
   if (!pendingWrites[key]) memoryStore[key] = value;
 }
 
-async function flushPendingWrite(key: string): Promise<void> {
+// Hang hunt 2026-12-24: at boot settle ~29 persist effects queue
+// writes in one commit; their 250ms debounce timers then fired
+// together and every flush (IndexedDB structured-clone + mirror
+// JSON.stringify of whole collections) ran back-to-back in one
+// long task — taps queued behind it (cards untappable, scroll
+// still works). Flushes now run through one queue that yields to
+// the event loop between keys when more are waiting, so input is
+// handled between collection writes. Lessons/payments/sync-state
+// jump the queue (user-visible saves first). A single flush with
+// nothing behind it adds no delay. Durability is unchanged: every
+// queued write still lands, in per-key order, and flushAllPending-
+// Writes still awaits all of them.
+const FLUSH_PRIORITY_KEYS = new Set(['dl_lessons', 'dl_payments', 'dl_sync_state']);
+interface FlushJob {
+  key: string;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+const flushJobQueue: FlushJob[] = [];
+let flushQueueRunning = false;
+async function runFlushQueue(): Promise<void> {
+  if (flushQueueRunning) return;
+  flushQueueRunning = true;
+  try {
+    while (flushJobQueue.length > 0) {
+      let idx = flushJobQueue.findIndex((j) => FLUSH_PRIORITY_KEYS.has(j.key));
+      if (idx < 0) idx = 0;
+      const [job] = flushJobQueue.splice(idx, 1);
+      try {
+        await flushPendingWriteNow(job.key);
+        job.resolve();
+      } catch (err) {
+        job.reject(err);
+      }
+      if (flushJobQueue.length > 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+  } finally {
+    flushQueueRunning = false;
+  }
+}
+function flushPendingWrite(key: string): Promise<void> {
+  if (!pendingWrites[key]) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    flushJobQueue.push({ key, resolve, reject });
+    void runFlushQueue();
+  });
+}
+
+async function flushPendingWriteNow(key: string): Promise<void> {
   const pending = pendingWrites[key];
   if (!pending) return;
   if (writeDebounceTimers[key]) {
@@ -1185,6 +1239,14 @@ export const storage = {
   },
 
   async setItem<T>(key: string, value: T): Promise<void> {
+    // Identical value already queued: join its flush. Re-queueing
+    // reset the debounce timer on every repeat call (boot effects +
+    // revision publishes re-set the same object), pushing the
+    // durable write to the max-wait cap for no change.
+    const alreadyQueued = pendingWrites[key];
+    if (alreadyQueued && alreadyQueued.value === value && alreadyQueued.promise) {
+      return alreadyQueued.promise;
+    }
     bumpKeyGeneration(key);
     // Latest value is visible to reads immediately (memoryStore + the
     // pending-write check in getItem); the durable write is debounced so
@@ -1216,6 +1278,7 @@ export const storage = {
     const promise = new Promise<void>((resolve, reject) => {
       pending.resolvers.push({ resolve, reject });
     });
+    pending.promise = promise;
     // Debounce, but never past the max-wait deadline from first queue.
     const waitMs = Math.max(
       0,

@@ -110,7 +110,13 @@ import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
 // Bundle D (2026-12-23): the snapshot builder (+ recordingLinkUtils)
 // is only needed inside a publish pass, which runs ~5 s after a lesson
 // save/cancel — never at boot. Dynamic-import it there so ~325 KB of
-// source leaves the entry chunk; the pass is already async.
+// source leaves the entry chunk; the pass is already async. Same for
+// paymentUtils/grainService (hang hunt 2026-12-24 precompute below):
+// dynamic-imported inside getPrecomputed; inline import-type here
+// (erased at compile time, and keeps the bundleD static-import pin
+// exact — no `from '.../parentPortalSnapshotPublisher'` line).
+type PortalSnapshotPrecomputed =
+  import('../services/parentPortalSnapshotPublisher').PortalSnapshotPrecomputed;
 import {
   resolveMirrorPrimaryProvider,
   type RecordingMirror
@@ -122,6 +128,51 @@ import { safeLocalStorageSetItem } from '../services/storageService';
  * every portal student once (F33 — the in-memory-only dedupe re-wrote
  * all snapshots after every app restart). */
 export const PARENT_PORTAL_PUBLISHED_HASHES_KEY = 'dl_parent_portal_published_hashes';
+
+/**
+ * Hang hunt 2026-12-24 (team 3): yield one frame between heavy
+ * per-student chunks so taps/scroll/paint interleave with the pass
+ * instead of queueing behind back-to-back setTimeout(0) tasks. The
+ * 32ms cap keeps a hidden/backgrounded page (rAF never fires) and
+ * the pagehide flush moving. scheduler.yield is preferred where the
+ * WebView has it — it resumes ahead of ordinary timers.
+ */
+export function yieldToFrame(): Promise<void> {
+  const sched = (globalThis as any).scheduler;
+  if (sched && typeof sched.yield === 'function') {
+    return sched.yield().catch(() => undefined);
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        resolve();
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => finish());
+    }
+    setTimeout(finish, 32);
+  });
+}
+
+/** Wait for an idle slot (capped) before starting a background pass. */
+export function yieldToIdle(capMs = 1500): Promise<void> {
+  const ric = (globalThis as any).requestIdleCallback;
+  if (typeof ric !== 'function') return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        resolve();
+      }
+    };
+    ric(finish, { timeout: capMs });
+    setTimeout(finish, capMs + 50);
+  });
+}
 
 export function useParentPortalSnapshotPublisher(): void {
   const { students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot } = useApp();
@@ -181,8 +232,26 @@ export function useParentPortalSnapshotPublisher(): void {
       }
     };
 
-    const runPublishPass = async () => {
+    // Wake handle for a pass waiting on its idle slot: the
+    // pagehide/unmount flush must start it NOW, not lose it to the
+    // idle wait (the timers that flushPendingPass checks are
+    // already gone by then).
+    let idleWake: (() => void) | null = null;
+    const runPublishPass = async (idleFirst = false) => {
       if (cancelled) return;
+      // Hang hunt 2026-12-24: a debounced/retry pass is background
+      // work — start it in an idle slot (capped 1.5s) instead of
+      // landing on top of whatever tap/scroll/resume storm is in
+      // flight when the timer fires. The pagehide/unmount flush
+      // passes idleFirst=false: there the publish races the unload.
+      if (idleFirst && !passActive) {
+        await Promise.race([
+          yieldToIdle(),
+          new Promise<void>((resolve) => { idleWake = resolve; })
+        ]);
+        idleWake = null;
+        if (cancelled) return;
+      }
       // S8-16: one pass at a time — schedulePass / retry / flush used to
       // start parallel passes over the same students. A request during
       // a pass queues exactly one follow-up pass.
@@ -311,23 +380,56 @@ export function useParentPortalSnapshotPublisher(): void {
           if (!at) return;
           if (!earliestRetryAt || at < earliestRetryAt) earliestRetryAt = at;
         };
-        // Home long-task fix 2026-12-23: due cycles ONCE per pass over
-        // the full roster (stable array identity also hits the shared
-        // BottomNav/Finance cache), computed lazily on the first
-        // publishable student so a pass that publishes nobody pays
-        // nothing. The publisher module import is hoisted the same way.
-        let passDueCycles: import('../utils/paymentUtils').DuePaymentCycle[] | undefined;
-        let passDueCyclesTried = false;
+        // Hang hunt 2026-12-24 (team 3) + home long-task fix
+        // 2026-12-23: pass-level facts computed ONCE, lazily on the
+        // first student who actually builds — dues for the whole
+        // roster (the builder used to recompute them per student
+        // behind a fresh [student] array that defeated the identity
+        // cache; stable identity also hits the shared
+        // BottomNav/Finance cache) and the discovered-recordings
+        // list (re-normalized per build before). A failure leaves
+        // the field undefined and the builder computes it per
+        // student exactly as before. The mirror cache is shared
+        // across the pass: group members share lesson grain ids.
+        // Bundle D: paymentUtils/grainService/publisher stay
+        // dynamic imports, so getPrecomputed is async.
         let publisherMod: typeof import('../services/parentPortalSnapshotPublisher') | undefined;
-        let lastYieldAt = Date.now();
+        let precomputed: PortalSnapshotPrecomputed | null = null;
+        const getPrecomputed = async (): Promise<PortalSnapshotPrecomputed> => {
+          if (precomputed) return precomputed;
+          precomputed = {};
+          try {
+            const { calculateDuePaymentCycles } = await import('../utils/paymentUtils');
+            precomputed.dueCycles = calculateDuePaymentCycles(
+              s || [],
+              g || [],
+              fullLessons || [],
+              p || []
+            );
+          } catch {
+            precomputed.dueCycles = undefined;
+          }
+          try {
+            const { loadDiscoveredGrainRecordings } = await import('../services/grainService');
+            precomputed.discoveredRecordings =
+              loadDiscoveredGrainRecordings({ includeRemoved: true });
+          } catch {
+            precomputed.discoveredRecordings = undefined;
+          }
+          return precomputed;
+        };
+        const sharedMirrorCache = new Map<string, RecordingMirror | null>();
+        let lastYieldAt = performance.now();
         for (const student of s || []) {
-          // Perf 2026-12-22 + 2026-12-23: building+hashing a snapshot
-          // per tokened student is synchronous CPU; yield in ~8 ms
-          // slices so a save/cancel pass never freezes the UI in one
-          // long task, without a timer round-trip per student.
-          if (Date.now() - lastYieldAt >= 8) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            lastYieldAt = Date.now();
+          // Perf 2026-12-22 + hang hunt 2026-12-24: building+hashing
+          // a snapshot per tokened student is synchronous CPU. Yield
+          // a frame whenever ~12ms of pass work has accumulated
+          // (skipped/archived students cost ~nothing and no longer
+          // pay a timer each), so taps/scroll/paint interleave with
+          // the pass instead of queueing behind 71 back-to-back tasks.
+          if (performance.now() - lastYieldAt > 12) {
+            await yieldToFrame();
+            lastYieldAt = performance.now();
           }
           // Team30 #13: one student's build/mirror/publish error must
           // not abort the whole pass for every later student.
@@ -451,16 +553,7 @@ export function useParentPortalSnapshotPublisher(): void {
             await publisherMod.preloadParentPortalPublisherModules().catch(() => undefined);
           }
           const { buildParentPortalSnapshotForStudent, loadStudentSnapshotMirrors } = publisherMod;
-          if (!passDueCyclesTried) {
-            passDueCyclesTried = true;
-            try {
-              const { calculateDuePaymentCycles } = await import('../utils/paymentUtils');
-              passDueCycles = calculateDuePaymentCycles(s || [], g || [], fullLessons || [], p || []);
-            } catch {
-              passDueCycles = undefined; // builder falls back per-student
-            }
-          }
-          const recordingMirrors = await loadStudentSnapshotMirrors(student, fullLessons || []);
+          const recordingMirrors = await loadStudentSnapshotMirrors(student, fullLessons || [], sharedMirrorCache);
           const snapshot = buildParentPortalSnapshotForStudent(
             student,
             groupsById.get(student.groupId),
@@ -474,7 +567,7 @@ export function useParentPortalSnapshotPublisher(): void {
             // A2 (sixth-pass 2026-12-07): earned certificates ride the
             // snapshot — the builder filters to this student.
             certs || [],
-            passDueCycles
+            await getPrecomputed()
           );
           snapshot.ownerUid = uid;
           // Stamp BEFORE hashing: the hash includes portalToken, so a
@@ -592,7 +685,7 @@ export function useParentPortalSnapshotPublisher(): void {
       clearPassTimer();
       passTimer = setTimeout(() => {
         passTimer = null;
-        void runPublishPass();
+        void runPublishPass(true);
       }, delayMs);
     };
 
@@ -602,7 +695,7 @@ export function useParentPortalSnapshotPublisher(): void {
       clearRetryTimer();
       retryTimer = setTimeout(() => {
         retryTimer = null;
-        void runPublishPass();
+        void runPublishPass(true);
       }, Math.max(0, delayMs));
     };
 
@@ -615,11 +708,19 @@ export function useParentPortalSnapshotPublisher(): void {
     // back/forward cache, and the hook must keep publishing afterwards.
     // Returns true when a pass was started.
     const flushPendingPass = (markCancelAfterPass: boolean): boolean => {
-      if (!passTimer && !retryTimer) return false;
+      if (!passTimer && !retryTimer && !idleWake) return false;
       clearPassTimer();
       clearRetryTimer();
       if (markCancelAfterPass) cancelAfterPass = true;
-      void runPublishPass();
+      if (idleWake) {
+        // Pass already started and is only waiting for idle: wake it
+        // instead of starting a second (queued) pass.
+        const wake = idleWake;
+        idleWake = null;
+        wake();
+      } else {
+        void runPublishPass();
+      }
       return true;
     };
 

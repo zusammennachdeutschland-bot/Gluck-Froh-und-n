@@ -87,6 +87,60 @@ export function shouldPollHomeworkNow(
  * Quota-optimized: reads from local authoritative storage and P2P sync events by default,
  * and fetches from Homework Cloud on-demand when `refresh()` is explicitly invoked.
  */
+/**
+ * Hang hunt 2026-12-24 (home render / navigation / resume): three
+ * home widgets (HomeworkFollowUp, SmartDailySummary, Tomorrows)
+ * each mount this hook, and EACH instance re-read + JSON.parsed the
+ * full assignments/submissions localStorage blobs on mount, on the
+ * auth callback, on the ownerUid effect — which re-runs on every
+ * return to Home because keep-alive <Activity> remounts effects —
+ * and after every stale (>60 s) cloud pull. Every parse minted new
+ * array identities, busting the widgets' memos and re-running the
+ * follow-up list build on the navigation commit.
+ *
+ * One shared snapshot per owner uid instead: instances reuse the
+ * parsed arrays (stable identity, memos hold) until a real
+ * invalidation — a homework mutation event, an explicit refresh's
+ * pull completing, or an owner change — forces one re-parse that
+ * every instance then shares. Mutation events are coalesced by
+ * event-object identity (all listeners receive the same Event), so
+ * a later distinct mutation always re-reads.
+ */
+interface HomeworkSnapshot {
+  uid: string | null;
+  assignments: HomeworkAssignment[];
+  submissions: HomeworkSubmission[];
+}
+let sharedHomeworkSnapshot: HomeworkSnapshot | null = null;
+let lastHandledMutationEvent: object | null = null;
+// Concurrent refresh() calls (three home widgets remounting their
+// stale-check effect on the same tab return) share ONE cloud pull
+// and ONE forced re-parse; a later refresh is a new generation and
+// pulls/forces again exactly as before.
+let homeworkRefreshInFlight: Promise<void> | null = null;
+let homeworkRefreshGeneration = 0;
+let homeworkRefreshForcedGeneration = 0;
+
+function readHomeworkSnapshot(
+  uid: string | null,
+  force: boolean,
+): HomeworkSnapshot {
+  if (!force && sharedHomeworkSnapshot && sharedHomeworkSnapshot.uid === uid) {
+    return sharedHomeworkSnapshot;
+  }
+  const snapshot: HomeworkSnapshot = {
+    uid,
+    assignments: getLocalAssignments(uid),
+    submissions: getLocalSubmissions(uid),
+  };
+  // Bundle E merge guard: before the lazy homework chunk lands the
+  // getters above return empty arrays — never cache that placeholder
+  // as the shared snapshot, or a null-uid scope would keep serving
+  // it after the chunk loads (the load effect reloads non-forced).
+  if (homeworkModule) sharedHomeworkSnapshot = snapshot;
+  return snapshot;
+}
+
 export function useSyncedHomeworkData(options?: {
   /** Modal surfaces only: while enabled, pull at most once per
    * HOMEWORK_MODAL_POLL_INTERVAL_MS (visible tab only) so a submission
@@ -97,31 +151,48 @@ export function useSyncedHomeworkData(options?: {
 }): SyncedHomeworkDataState {
   const [ownerUid, setOwnerUid] = useState<string | null>(() => getCurrentHomeworkOwnerUid());
   const [assignments, setAssignments] = useState<HomeworkAssignment[]>(() =>
-    getLocalAssignments(ownerUid)
+    readHomeworkSnapshot(ownerUid, false).assignments
   );
   const [submissions, setSubmissions] = useState<HomeworkSubmission[]>(() =>
-    getLocalSubmissions(ownerUid)
+    readHomeworkSnapshot(ownerUid, false).submissions
   );
   const [loading, setLoading] = useState<boolean>(false);
 
-  const reloadLocalSnapshot = useCallback((uidOverride?: string | null) => {
+  const reloadLocalSnapshot = useCallback((
+    uidOverride?: string | null,
+    force = false,
+  ) => {
     const activeUid = uidOverride !== undefined ? uidOverride : getCurrentHomeworkOwnerUid();
-    setAssignments(getLocalAssignments(activeUid));
-    setSubmissions(getLocalSubmissions(activeUid));
+    const snapshot = readHomeworkSnapshot(activeUid, force);
+    setAssignments(snapshot.assignments);
+    setSubmissions(snapshot.submissions);
   }, []);
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    if (!homeworkRefreshInFlight) {
+      homeworkRefreshGeneration += 1;
+      homeworkRefreshInFlight = (async () => {
+        try {
+          await syncAndFetchTeacherAssignments(undefined, { force: true });
+        } catch {
+          // Keep local snapshot if offline
+        }
+      })().finally(() => { homeworkRefreshInFlight = null; });
+    }
+    const generation = homeworkRefreshGeneration;
     try {
-      await syncAndFetchTeacherAssignments(undefined, { force: true });
-    } catch {
-      // Keep local snapshot if offline
+      await homeworkRefreshInFlight;
     } finally {
       // P2 (2026-12-08): re-read the uid AFTER the sync — capturing it
       // before meant an auth restore landing during the sync reloaded
       // the unauthenticated scope, so assignments stored under the
       // teacher scope stayed invisible ("linked assignment not found").
-      reloadLocalSnapshot(getCurrentHomeworkOwnerUid());
+      // The pull may have rewritten local storage: one forced
+      // re-parse per refresh generation, shared by every instance.
+      const force = homeworkRefreshForcedGeneration < generation;
+      if (force) homeworkRefreshForcedGeneration = generation;
+      reloadLocalSnapshot(getCurrentHomeworkOwnerUid(), force);
       setLoading(false);
     }
   }, [reloadLocalSnapshot]);
@@ -184,8 +255,11 @@ export function useSyncedHomeworkData(options?: {
     const unsubAuth = subscribeTeacherAuth((user) => {
       const nextUid = user?.uid?.trim() || null;
       setOwnerUid(nextUid);
-      setAssignments(getLocalAssignments(nextUid));
-      setSubmissions(getLocalSubmissions(nextUid));
+      // Same uid reuses the shared snapshot; a uid change misses
+      // the cache key and parses that owner's scope once.
+      const snapshot = readHomeworkSnapshot(nextUid, false);
+      setAssignments(snapshot.assignments);
+      setSubmissions(snapshot.submissions);
     });
     return () => unsubAuth();
   }, []);
@@ -193,8 +267,13 @@ export function useSyncedHomeworkData(options?: {
   useEffect(() => {
     reloadLocalSnapshot(ownerUid);
 
-    const handleLocalMutation = () => {
-      reloadLocalSnapshot(getCurrentHomeworkOwnerUid());
+    const handleLocalMutation = (event: Event) => {
+      // A real mutation invalidates the shared snapshot — but all
+      // hook instances receive the SAME Event object, so only the
+      // first re-parses; the rest adopt the fresh shared arrays.
+      const force = lastHandledMutationEvent !== event;
+      if (force) lastHandledMutationEvent = event;
+      reloadLocalSnapshot(getCurrentHomeworkOwnerUid(), force);
     };
 
     window.addEventListener('glueck-homework-sync-updated', handleLocalMutation);

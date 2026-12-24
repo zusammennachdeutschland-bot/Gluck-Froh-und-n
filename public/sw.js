@@ -27,9 +27,22 @@ self.addEventListener('activate', (event) => {
     (async () => {
       try {
         const names = await caches.keys();
+        // Hang/reload hunt 2026-12-24: skipWaiting+clients.claim make
+        // this SW control a page still running the PREVIOUS build
+        // (OTA applied while the app was backgrounded). Purging the
+        // previous build's cache instantly meant that page's next
+        // lazy tab chunk 404'd -> vite:preloadError -> full reload
+        // mid-navigation / on resume. Keep the most recent previous
+        // cache as a read-only fallback (fetch handler below); the
+        // next activation purges it. Bounded: at most two builds'
+        // actually-fetched chunks.
+        const previous = names.filter(
+          (name) => name.startsWith('gluck-assets-') && name !== ASSET_CACHE,
+        );
+        const keepPrevious = previous.length ? previous[previous.length - 1] : null;
         await Promise.all(
-          names
-            .filter((name) => name.startsWith('gluck-assets-') && name !== ASSET_CACHE)
+          previous
+            .filter((name) => name !== keepPrevious)
             .map((name) => caches.delete(name)),
         );
       } catch {
@@ -57,6 +70,17 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(ASSET_CACHE);
       const cached = await cache.match(request);
       if (cached) return withImmutableHeader(cached);
+      // Previous-build fallback (see activate): an old page's hashed
+      // chunk is immutable, so serving it from the kept previous
+      // cache is exact — and avoids the 404 -> full-reload path.
+      try {
+        const names = await caches.keys();
+        for (const name of names) {
+          if (!name.startsWith('gluck-assets-') || name === ASSET_CACHE) continue;
+          const old = await (await caches.open(name)).match(request);
+          if (old) return withImmutableHeader(old);
+        }
+      } catch { /* fall through to network */ }
       const response = await fetch(request);
       if (response && response.ok) {
         // Store the original; Cache Storage matching is ours, so the
@@ -75,8 +99,12 @@ async function withImmutableHeader(response) {
   try {
     const headers = new Headers(response.headers);
     headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-    const body = await response.clone().blob();
-    return new Response(body, {
+    // Hang hunt 2026-12-24: this used to await a cloned blob body,
+    // materialising the WHOLE chunk (0.5–1.5 MB tab chunks, ~5.5 MB
+    // entry) in the SW before the page saw a byte — every cached
+    // chunk load on tab entry / app resume paid a full copy + delay.
+    // Stream the body through instead; bytes are identical.
+    return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,

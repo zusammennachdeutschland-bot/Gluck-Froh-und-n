@@ -97,9 +97,31 @@ export const PREFETCH_STAGGER_MS = 1000;
 // is interacting), stacking parse work on his taps. Prefetch is
 // opportunistic: wait for real idle, cap only at 30 s.
 export const PREFETCH_IDLE_TIMEOUT_MS = 30000;
+/**
+ * Hang hunt 2026-12-24 (Abdo: hang WHILE navigating «وأنا بتنقل»):
+ * requestIdleCallback's timeout FORCES the callback after the cap
+ * even when the main thread is busy, and the deadline was ignored —
+ * so a 0.5–1.5 MB chunk parse+execute (Finance/HOD/Lernstudio, plus
+ * their shared deps) could land exactly on a dock tap / tab switch
+ * in the first minute, freezing taps while scroll (compositor)
+ * still worked. A chunk now only starts after a real quiet window
+ * with no pointer/touch/key/scroll interaction, on top of the idle
+ * slot. (Shrink's home long-task fix added the same 2.5 s quiet
+ * window independently; unified here, alias kept below.)
+ */
+export const PREFETCH_QUIET_MS = 2500;
 // After any user interaction, hold prefetch this long — taps/scrolls
 // mean the main thread belongs to the user, not to chunk parsing.
-export const PREFETCH_INTERACTION_QUIET_MS = 2500;
+export const PREFETCH_INTERACTION_QUIET_MS = PREFETCH_QUIET_MS;
+
+/** Pure quiet-window check (lastInteractionAt 0 = never interacted). */
+export function isPrefetchQuiet(
+  lastInteractionAt: number,
+  now: number,
+  quietMs: number = PREFETCH_QUIET_MS,
+): boolean {
+  return !lastInteractionAt || now - lastInteractionAt >= quietMs;
+}
 
 const DOCK_ORDER_KEY = 'dl_mobile_bottom_nav_order';
 
@@ -178,8 +200,10 @@ export interface IdleTabPrefetchDeps {
   waitForVisible?: () => Promise<void>;
   requestIdle?: (cb: () => void) => void;
   sleep?: (ms: number) => Promise<void>;
+  /** Quiet window before each chunk (default PREFETCH_QUIET_MS). */
+  quietMs?: number;
   /** Epoch ms of the last user interaction (0 = none). Injectable
-   * for tests; default tracks pointer/key/touch/wheel on window. */
+   * for tests; default tracks pointer/touch/key/wheel/scroll. */
   lastInteractionAt?: () => number;
   now?: () => number;
   onLoaded?: (tabId: string) => void;
@@ -199,10 +223,28 @@ function defaultSleep(ms: number): Promise<void> {
 
 function defaultRequestIdle(cb: () => void): void {
   const ric = (globalThis as any).requestIdleCallback as
-    | ((cb: () => void, opts?: { timeout: number }) => number)
+    | ((cb: (deadline?: { timeRemaining: () => number; didTimeout: boolean }) => void,
+        opts?: { timeout: number }) => number)
     | undefined;
-  if (typeof ric === 'function') ric(cb, { timeout: PREFETCH_IDLE_TIMEOUT_MS });
-  else setTimeout(cb, 800);
+  if (typeof ric !== 'function') { setTimeout(cb, 800); return; }
+  // Deadline-aware: an idle slot with <10 ms left cannot absorb even
+  // the start of a chunk parse without janking the next frame —
+  // requeue instead of starting. A didTimeout slot (busy for the
+  // whole timeout) still proceeds; the quiet-window gate in the
+  // scheduler is what protects taps in that case.
+  let requeues = 0;
+  const attempt = () => {
+    ric((deadline) => {
+      if (deadline && !deadline.didTimeout && deadline.timeRemaining() < 10
+        && requeues < 8) {
+        requeues += 1;
+        attempt();
+        return;
+      }
+      cb();
+    }, { timeout: PREFETCH_IDLE_TIMEOUT_MS });
+  };
+  attempt();
 }
 
 function readLocalStorageKey(key: string): string | null {
@@ -275,25 +317,33 @@ export function scheduleIdleTabPrefetch(deps: IdleTabPrefetchDeps = {}): () => v
     document.addEventListener('visibilitychange', onChange);
   }));
   const idle = () => new Promise<void>((resolve) => requestIdle(resolve));
+  // Interaction tracker for the quiet window (see PREFETCH_QUIET_MS).
+  // Passive + capture so scrolls inside any container count; removed
+  // when the run ends so it never outlives prefetching.
   const now = deps.now ?? (() => Date.now());
-  // Default interaction tracker (removed when the run finishes).
   let trackedLastInteractionAt = 0;
-  const onInteraction = () => { trackedLastInteractionAt = now(); };
-  const interactionEvents = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const;
-  const canTrack = !deps.lastInteractionAt && typeof window !== 'undefined'
-    && typeof window.addEventListener === 'function';
-  if (canTrack) {
-    for (const ev of interactionEvents) window.addEventListener(ev, onInteraction, { passive: true });
+  const onInteract = () => { trackedLastInteractionAt = now(); };
+  const interactionEvents = ['pointerdown', 'touchstart', 'wheel', 'keydown', 'scroll'];
+  const trackInteractions = !deps.lastInteractionAt
+    && typeof document !== 'undefined' && typeof document.addEventListener === 'function';
+  if (trackInteractions) {
+    for (const type of interactionEvents) {
+      document.addEventListener(type, onInteract, { passive: true, capture: true });
+    }
   }
   const lastInteractionAt = deps.lastInteractionAt ?? (() => trackedLastInteractionAt);
-  const waitForInteractionQuiet = async (): Promise<void> => {
-    for (;;) {
-      const quietFor = now() - lastInteractionAt();
-      if (!lastInteractionAt() || quietFor >= PREFETCH_INTERACTION_QUIET_MS) return;
-      await sleep(PREFETCH_INTERACTION_QUIET_MS - quietFor);
-      if (cancelled) return;
+  const quietMs = deps.quietMs ?? PREFETCH_QUIET_MS;
+  // Wait until no interaction for quietMs. Re-checked after sleeping
+  // the remainder, so a tap during the wait extends it — a chunk
+  // parse never starts on top of navigation.
+  const waitForQuiet = async (): Promise<void> => {
+    while (!cancelled && !isPrefetchQuiet(lastInteractionAt(), now(), quietMs)) {
+      await sleep(Math.max(50, quietMs - (now() - lastInteractionAt())));
     }
   };
+  // Shrink's call site (quiet before the hidden check) uses this
+  // name; same unified wait, so both gates share one tracker.
+  const waitForInteractionQuiet = waitForQuiet;
 
   // Release the singleton when this run ends (done, gated out, or
   // failed) so a later explicit schedule — e.g. after Wi-Fi connects
@@ -301,8 +351,10 @@ export function scheduleIdleTabPrefetch(deps: IdleTabPrefetchDeps = {}): () => v
   // calls stay no-ops.
   const finish = () => {
     started = false;
-    if (canTrack) {
-      for (const ev of interactionEvents) window.removeEventListener(ev, onInteraction);
+    if (trackInteractions) {
+      for (const type of interactionEvents) {
+        document.removeEventListener(type, onInteract, { capture: true } as any);
+      }
     }
   };
 
@@ -328,6 +380,19 @@ export function scheduleIdleTabPrefetch(deps: IdleTabPrefetchDeps = {}): () => v
         if (cancelled || !isRouteAllowed()) return;
         await idle();
         if (cancelled) return;
+      }
+      // Resume counts as interaction: returning to the app and
+      // immediately tapping must not meet a chunk parse either.
+      await waitForQuiet();
+      if (cancelled || !isRouteAllowed() || isHidden()) {
+        // Became hidden while waiting for quiet: re-enter the loop
+        // gates for this same tab instead of loading in background.
+        if (!cancelled && isRouteAllowed() && isHidden()) {
+          await waitForVisible();
+          await idle();
+          await waitForQuiet();
+        }
+        if (cancelled || !isRouteAllowed() || isHidden()) return;
       }
       try {
         await load();

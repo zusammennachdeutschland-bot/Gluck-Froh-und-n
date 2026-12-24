@@ -33,9 +33,18 @@ import { isLivePortalTokenDocForStudent } from '../shared/parentPortalToken';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
-import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
-import { CertificatePreviewModal } from './certificates/CertificatePreviewModal';
-import { downloadCertificatePDF, shareCertificateWhatsApp } from '../utils/certificateExportUtils';
+import { buildOneTapCertificatePrefill } from '../utils/certificatePrefill';
+// Hang hunt team 5 (2026-12-24): certificate modals are lazy — a
+// static import dragged CreateCertificateModal/CertificatePreviewModal
+// + certificateExportUtils into this surface's first-open parse.
+const CreateCertificateModal = React.lazy(() =>
+  import('./certificates/CreateCertificateModal').then(m => ({ default: m.CreateCertificateModal })));
+const CertificatePreviewModal = React.lazy(() =>
+  import('./certificates/CertificatePreviewModal').then(m => ({ default: m.CertificatePreviewModal })));
+// Hang hunt team 5 (2026-12-24): certificateExportUtils is dynamic-
+// imported at the export tap below; a static import dragged it
+// (and jspdf/html2canvas) into first entry of Schedule/Students/
+// Finance/Settings via GroupProfileModal -> this modal.
 import { useCertificateExportGuard } from './certificates/useCertificateExportGuard';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ensureTwoPartName, transliterateArabicNameToEnglish } from '../utils/nameUtils';
@@ -1745,7 +1754,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           </button>
                           <button
                             type="button"
-                            onClick={() => void runCertExport(`${cert.id}:pdf`, () => downloadCertificatePDF(cert))}
+                            onClick={() => void runCertExport(`${cert.id}:pdf`, async () => (await import('../utils/certificateExportUtils')).downloadCertificatePDF(cert))}
                             disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:pdf`}
                             className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
                             title="Download PDF"
@@ -1754,7 +1763,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           </button>
                           <button
                             type="button"
-                            onClick={() => void runCertExport(`${cert.id}:whatsapp`, () => shareCertificateWhatsApp(cert, currentStudent.parentPhone || currentStudent.studentPhone))}
+                            onClick={() => void runCertExport(`${cert.id}:whatsapp`, async () => (await import('../utils/certificateExportUtils')).shareCertificateWhatsApp(cert, currentStudent.parentPhone || currentStudent.studentPhone))}
                             disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:whatsapp`}
                             className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 hover:text-emerald-500 transition-colors cursor-pointer disabled:opacity-50"
                             title="Share WhatsApp"
@@ -2650,18 +2659,22 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
       {/* Certificate Modals */}
       {isIssueCertModalOpen && (
-        <CreateCertificateModal
-          initialStudentId={student.id}
-          prefill={oneTapCertificatePrefill}
-          onClose={() => setIsIssueCertModalOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <CreateCertificateModal
+            initialStudentId={student.id}
+            prefill={oneTapCertificatePrefill}
+            onClose={() => setIsIssueCertModalOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {previewCert && (
-        <CertificatePreviewModal
-          certificate={previewCert}
-          onClose={() => setPreviewCert(null)}
-        />
+        <React.Suspense fallback={null}>
+          <CertificatePreviewModal
+            certificate={previewCert}
+            onClose={() => setPreviewCert(null)}
+          />
+        </React.Suspense>
       )}
     </DrillInPageShell>
   );

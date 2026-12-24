@@ -29,7 +29,13 @@
  * (The lesson report card is hand-built SVG with hex fills — no
  * html2canvas, not affected.)
  */
-import html2canvas from 'html2canvas';
+// Hang hunt team 5 (2026-12-24): html2canvas (~200 KB) is loaded
+// dynamically inside renderWithHtml2CanvasOnce. A static import here
+// dragged it (with jspdf, in vendor-export-pdf) into the first-entry
+// parse of every tab that statically reaches an export util
+// (Schedule/Students/Finance/Settings/Hod/Lernstudio), although it
+// only runs on an actual export tap.
+import type html2canvas from 'html2canvas';
 
 type Rgba = [number, number, number, number]; // r,g,b 0..255, a 0..1
 
@@ -789,6 +795,7 @@ async function renderWithHtml2CanvasOnce(
     }
   }
   try {
+    const { default: html2canvas } = await import('html2canvas');
     return await html2canvas(element, {
       ...options,
       onclone: (clonedDoc, clonedElement) => {

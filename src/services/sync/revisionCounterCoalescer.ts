@@ -52,16 +52,34 @@ export function createRevisionCounterCoalescer(
   } = {
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (handle) => clearTimeout(handle as any),
-  }
+  },
+  // Hang hunt 2026-12-24: with maxWaitMs, each bump pushes the
+  // trailing flush out by delayMs but never past firstBump+maxWaitMs.
+  // A bulk op awaiting ~250ms of persist debounce per record used to
+  // outlive the fixed window and publish (full re-render + badge
+  // scan) once per record; now the whole burst publishes once.
+  maxWaitMs?: number
 ): RevisionCounterCoalescer {
   let handle: unknown = null;
+  let firstBumpAt = 0;
   const run = () => {
     handle = null;
+    firstBumpAt = 0;
     publish();
   };
   return {
     bump() {
-      if (handle !== null) return; // burst already has a flush coming
+      const now = Date.now();
+      if (handle !== null) {
+        if (!maxWaitMs) return; // burst already has a flush coming
+        const wait = Math.min(delayMs, firstBumpAt + maxWaitMs - now);
+        if (wait <= 0) return; // cap reached; imminent flush covers it
+        timers.clearTimeout(handle);
+        handle = timers.setTimeout(run, wait);
+        (handle as any)?.unref?.();
+        return;
+      }
+      firstBumpAt = now;
       handle = timers.setTimeout(run, delayMs);
       // Never keep a Node process (tests/server) alive for this.
       (handle as any)?.unref?.();
@@ -75,6 +93,7 @@ export function createRevisionCounterCoalescer(
       if (handle === null) return;
       timers.clearTimeout(handle);
       handle = null;
+      firstBumpAt = 0;
     },
     isPending() {
       return handle !== null;

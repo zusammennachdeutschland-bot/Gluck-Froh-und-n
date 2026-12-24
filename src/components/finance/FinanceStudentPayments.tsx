@@ -17,7 +17,11 @@ import {
   Users, Filter, AtSign, Globe, Percent
 } from 'lucide-react';
 import { Pagination } from '../common/Pagination';
-import { GroupProfileModal } from '../GroupProfileModal';
+// Hang hunt team 5 (2026-12-24): GroupProfileModal (284 KB chunk +
+// StudentProfileModal chain) is tap-opened only; lazy so first entry
+// into this tab does not parse it.
+const GroupProfileModal = React.lazy(() =>
+  import('../GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
 import { AutoPaymentDetectionCard } from './AutoPaymentDetectionCard';
 import { saveToPhoneSubfolderAndRegister } from '../../services/downloadedFilesService';
 import { releaseDeferredSingleton } from '../../shared/deferredTabSwitch';
@@ -2818,10 +2822,12 @@ export const FinanceStudentPayments: React.FC = () => {
       )}
 
       {selectedGroupForProfile && (
+        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={selectedGroupForProfile}
           onClose={() => setSelectedGroupForProfile(null)}
         />
+        </React.Suspense>
       )}
     </div>
   );

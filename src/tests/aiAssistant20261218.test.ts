@@ -135,7 +135,11 @@ console.log('aiAssistant full-name + plus camera/gallery ok');
 assert.ok(!viewSrc.includes('gluckFloat')&&!viewSrc.includes('gluckFlap'),'no bobbing/flap animation');
 assert.ok(viewSrc.includes('var(--gluck-dock-top-offset,0px)')&&viewSrc.includes('var(--gluck-dock-edge-x,0px)'),'Boody rides dock morph top+edge offsets');
 const navSrc=readFs2(new URL('../components/BottomNav.tsx',import.meta.url),'utf8');
-assert.ok(navSrc.includes("setProperty(\n        '--gluck-dock-top-offset'"),'dock publishes top offset per frame');
+// Hang hunt 2026-12-24: geometry cached (dockSizeRef, no per-frame
+// offsetHeight/offsetWidth layout reads) and var writes deduped via
+// setDockVar — top offset still published whenever its value changes.
+assert.ok(navSrc.includes("setDockVar('--gluck-dock-top-offset'"),'dock publishes top offset per frame');
+assert.ok(navSrc.includes('dockSizeRef.current.h')&&navSrc.includes('dockVarsRef.current[name] === value'),'dock geometry cached + var writes deduped');
 console.log('aiAssistant static + dock-ride ok');
 // 2026-12-19: tucked robot (no raised arm/flying book) + avatar life:
 // blinking eyelids, antenna glow, breathing — in place only.

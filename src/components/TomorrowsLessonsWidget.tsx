@@ -57,6 +57,25 @@ export const TomorrowsLessonsWidget: React.FC = () => {
     );
   }, [lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, tomorrowStr, profile.defaultZoomLink, students]);
 
+  // Hang hunt 2026-12-24: the prev-homework lookup ran in the
+  // render body per row — a full-history scan per tomorrow lesson
+  // on EVERY context re-render (tab switch, resume tick, any data
+  // change), although its inputs only change with the data below.
+  const prevOnlineHwByLessonId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveLinkedOnlineHomeworkForLesson>>();
+    for (const lesson of tomorrowsLessons) {
+      const prevEligibleLesson = findLatestEligiblePreviousLesson(lesson, lessons, {
+        requireCompletedOrReported: true
+      });
+      map.set(lesson.id, prevEligibleLesson?.report?.onlineHomeworkAssignmentId
+        ? resolveLinkedOnlineHomeworkForLesson(prevEligibleLesson, syncedAssignments, {
+            currentOwnerUid
+          })
+        : null);
+    }
+    return map;
+  }, [tomorrowsLessons, lessons, syncedAssignments, currentOwnerUid]);
+
   // N22 (third pass): the online badge follows effective online-ness
   // (R1-7) — a lesson mistyped 'online' for an offline group shows the
   // in-person badge. The other badges still follow the stored type.
@@ -139,14 +158,7 @@ export const TomorrowsLessonsWidget: React.FC = () => {
         <div className="space-y-1.5">
           {tomorrowsLessons.map((lesson) => {
             const displayName = lesson.title || lesson.studentName || lesson.groupName || (t('auto_lesson'));
-            const prevEligibleLesson = findLatestEligiblePreviousLesson(lesson, lessons, {
-              requireCompletedOrReported: true
-            });
-            const prevOnlineHw = prevEligibleLesson?.report?.onlineHomeworkAssignmentId
-              ? resolveLinkedOnlineHomeworkForLesson(prevEligibleLesson, syncedAssignments, {
-                  currentOwnerUid
-                })
-              : null;
+            const prevOnlineHw = prevOnlineHwByLessonId.get(lesson.id) ?? null;
 
             return (
               <div

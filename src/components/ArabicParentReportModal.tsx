@@ -16,7 +16,10 @@ import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
   X, Copy, Check, Clock, Send, Sparkles, User, MessageSquare, Users, AtSign, Video, ExternalLink, Plus, RefreshCw, ClipboardCheck, BookOpen, Flame, ArrowRight, AlertCircle, Award, Loader2
 } from 'lucide-react';
-import { GroupProfileModal } from './GroupProfileModal';
+// Hang hunt team 5 (2026-12-24): GroupProfileModal is tap-opened only; lazy so
+// it is not parsed on first entry/open of this surface.
+const GroupProfileModal = React.lazy(() =>
+  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { recordStudentReportDispatched, isStudentReportDispatched } from '../utils/whatsappQueueUtils';
@@ -54,9 +57,16 @@ import { loadMirrorProvider } from '../shared/mirrorSettings';
 import { loadTelegramInviteLinks, type TelegramInviteLinks } from '../shared/telegramChannelLink';
 import { createPendingPersistQueue, getMissingGradesGapsForReport, stableStringify, type ReportGradesGap } from '../utils/gradesNudge';
 import { pickRecordingLinkFromMessageText } from '../utils/recordingLinkUtils';
-import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
-import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
-import { shareCertificate } from '../utils/certificateExportUtils';
+import { buildOneTapCertificatePrefill } from '../utils/certificatePrefill';
+// Hang hunt team 5 (2026-12-24): certificate modals are lazy — a
+// static import dragged CreateCertificateModal/CertificatePreviewModal
+// + certificateExportUtils into this surface's first-open parse.
+const CreateCertificateModal = React.lazy(() =>
+  import('./certificates/CreateCertificateModal').then(m => ({ default: m.CreateCertificateModal })));
+import type { OneTapCertificatePrefill } from '../utils/certificatePrefill';
+// Hang hunt team 5 (2026-12-24): shareCertificate dynamic-imported
+// at its two call sites; static import dragged certificate export
+// (jspdf/html2canvas chain) into LessonControl first-open parse.
 import { inAppConfirm } from '../shared/inAppDialog';
 import { countStudentAttendanceForCertificate, pickLatestStudentCertificate } from '../utils/certificateUtils';
 
@@ -2446,13 +2456,19 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     if (latestStudentCertificate) {
       setIsSharingCertPdf(true);
       try {
-        const shared = await shareCertificate(
+        const shared = await (await import('../utils/certificateExportUtils')).shareCertificate(
           latestStudentCertificate,
           latestStudentCertificate.title,
           latestStudentCertificate.recipientName || latestStudentCertificate.studentName,
           'pdf'
         );
         notifyCertShareResult(shared);
+      } catch {
+        // Hang hunt (2026-12-24): shareCertificate itself never throws
+        // (it returns false), but the dynamic import can reject (chunk
+        // load failure) — that must toast like a failed share (P2-2),
+        // not fail silently.
+        notifyCertShareResult(false);
       } finally {
         setIsSharingCertPdf(false);
       }
@@ -4004,10 +4020,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       </div>
 
       {showGroupProfile && associatedGroup && (
+        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={associatedGroup}
           onClose={() => setShowGroupProfile(false)}
         />
+        </React.Suspense>
       )}
 
       {showDispatchQueueModal && (
@@ -4025,6 +4043,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           student (no certificate yet). On save, the create modal closes
           and the fresh certificate PDF is shared right away. */}
       {certCreatePrefill && activeStudent?.id && (
+        <React.Suspense fallback={null}>
         <CreateCertificateModal
           initialStudentId={activeStudent.id}
           prefill={certCreatePrefill}
@@ -4033,16 +4052,23 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             setCertCreatePrefill(null);
             // P2-2 (review 2026-12-02): capture the result — a failed share must toast, a success reminds about the report text.
             void (async () => {
-              const shared = await shareCertificate(
-                cert,
-                cert.title,
-                cert.recipientName || cert.studentName,
-                'pdf'
-              );
-              notifyCertShareResult(shared);
+              try {
+                const shared = await (await import('../utils/certificateExportUtils')).shareCertificate(
+                  cert,
+                  cert.title,
+                  cert.recipientName || cert.studentName,
+                  'pdf'
+                );
+                notifyCertShareResult(shared);
+              } catch {
+                // Dynamic-import rejection (chunk load failure) must
+                // toast like a failed share (P2-2), not fail silently.
+                notifyCertShareResult(false);
+              }
             })();
           }}
         />
+        </React.Suspense>
       )}
     </DrillInPageShell>
   );

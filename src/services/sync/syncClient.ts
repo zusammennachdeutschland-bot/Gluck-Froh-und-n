@@ -425,7 +425,43 @@ export async function pairWithPeer(
   };
 }
 
-export async function sendHeartbeat(
+// Hang hunt 2026-12-24 (resume burst): on visibility return the
+// presence pulse, the rediscovery probe and their overdue interval
+// ticks all heartbeat the same peer at once — each is an
+// authenticateResponder + WebRTC fetch with 5s timeouts. Coalesce
+// in-flight heartbeats per device+token so concurrent callers share
+// one probe and one result.
+const inFlightHeartbeats = new Map<string, Promise<{
+  ok: boolean;
+  latencyMs?: number;
+  errorCode?: P2pSyncErrorCode;
+  message?: string;
+}>>();
+
+export function sendHeartbeat(
+  peer: PairedPeer
+): Promise<{
+  ok: boolean;
+  latencyMs?: number;
+  errorCode?: P2pSyncErrorCode;
+  message?: string;
+}> {
+  if (peer && typeof peer.deviceId === 'string' && peer.deviceId.trim()) {
+    const key = `${peer.deviceId.trim()}\u0000${peer.pairingToken || ''}`;
+    const existing = inFlightHeartbeats.get(key);
+    if (existing) return existing;
+    const probe = sendHeartbeatOnce(peer);
+    inFlightHeartbeats.set(key, probe);
+    const cleanup = () => {
+      if (inFlightHeartbeats.get(key) === probe) inFlightHeartbeats.delete(key);
+    };
+    void probe.then(cleanup, cleanup);
+    return probe;
+  }
+  return sendHeartbeatOnce(peer);
+}
+
+async function sendHeartbeatOnce(
   peer: PairedPeer
 ): Promise<{
   ok: boolean;

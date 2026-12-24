@@ -1,7 +1,7 @@
 
 import { SchoolSettings, TeacherProfile, AppLanguage, CustomTimedSession } from '../types';
 import { calculatePeriodsTimings, getCustomSessionsForPeriod, getUnmatchedCustomSessions, customSessionBelongsToTeacher, pdfImageSliceOffsets, getActiveSchoolDayKeys } from '../utils/schoolUtils';
-import { jsPDF } from 'jspdf';
+import { loadJsPdf } from '../utils/loadJsPdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { dataUrlToBlob } from '../utils/certificateExportUtils';
@@ -60,6 +60,7 @@ export async function exportMasterSchedule(
 
     if (type === 'pdf') {
       const imgData = canvas.toDataURL('image/jpeg', 0.98);
+      const jsPDF = await loadJsPdf();
       const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();

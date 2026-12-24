@@ -1086,6 +1086,26 @@ export function stripFeedbackGreeting(text: string): string {
   return rest;
 }
 
+/**
+ * Hang hunt 2026-12-24 (team 3): pass-level facts the auto-publish
+ * hook computes ONCE for all 71 students instead of every snapshot
+ * build redoing them. `dueCycles` must be
+ * calculateDuePaymentCycles(allStudents, groups, lessons, payments)
+ * over the SAME arrays passed to the builder — the builder only
+ * filters it to this student (the per-student `[student]` call it
+ * replaces defeated the identity cache in paymentUtils with a fresh
+ * one-element array every time: 71 full dues recomputes per pass).
+ * `discoveredRecordings` is loadDiscoveredGrainRecordings(
+ * { includeRemoved: true }) loaded once — it re-normalizes the whole
+ * discovered list (and re-reads the removed-ids store) per call.
+ * Omit either and the builder computes it exactly as before, so the
+ * one-shot publish path is unchanged.
+ */
+export interface PortalSnapshotPrecomputed {
+  dueCycles?: DuePaymentCycle[];
+  discoveredRecordings?: ReturnType<typeof loadDiscoveredGrainRecordings>;
+}
+
 export function buildParentPortalSnapshotForStudent(
   student: Student,
   group: Group | undefined,
@@ -1114,13 +1134,15 @@ export function buildParentPortalSnapshotForStudent(
   // (old behaviour); callers that hold the records (auto-pass hook,
   // one-shot wrapper) pass them through.
   certificates?: CertificateRecord[],
-  // Home long-task fix 2026-12-23: due cycles precomputed ONCE per
-  // publish pass over the full roster. The old per-student call passed
-  // a fresh [student] array, which always missed paymentUtils'
-  // identity cache and rescanned all lessons/payments per student
-  // (~978 ms/pass on desktop). Omit it (one-shot callers) and the
-  // builder computes for this student alone, as before.
-  precomputedDueCycles?: DuePaymentCycle[]
+  // Home long-task fix 2026-12-23 + hang hunt 2026-12-24: pass-level
+  // facts precomputed ONCE per publish pass over the full roster
+  // (dueCycles + discoveredRecordings — see PortalSnapshotPrecomputed
+  // above). The old per-student dues call passed a fresh [student]
+  // array, which always missed paymentUtils' identity cache and
+  // rescanned all lessons/payments per student (~978 ms/pass on
+  // desktop). Omit it (one-shot callers) and the builder computes
+  // for this student alone, as before.
+  precomputed?: PortalSnapshotPrecomputed
 ): ParentPortalSnapshotDoc {
   const now = new Date();
   const todayStr = toLocalDateStr(now);
@@ -1432,12 +1454,13 @@ export function buildParentPortalSnapshotForStudent(
   try {
     cyclePricing = getStudentCyclePricing(student, group);
     if (cyclePricing.cycleLength > 1 && payments) {
-      const dueCycles = (precomputedDueCycles ?? calculateDuePaymentCycles(
-        [student],
-        groups || [],
-        lessons || [],
-        payments
-      )).filter((c) => id34(c.studentId) === id34(student.id));
+      const dueCycles = (precomputed?.dueCycles
+        ?? calculateDuePaymentCycles(
+          [student],
+          groups || [],
+          lessons || [],
+          payments
+        )).filter((c) => id34(c.studentId) === id34(student.id));
       // N9-F10 + review 2026-12-15 P3-44: amountDue AND cyclePaid are
       // both CURRENT-group scoped — old-group historical cycles
       // (due_hist_*) priced the old group, not this cycle, while
@@ -2028,11 +2051,14 @@ export function buildParentPortalSnapshotForStudent(
   // reads lesson.grainMeta first and only falls back to this list. A
   // load failure degrades to [] (every Grain link then reads 'unknown'
   // and is gated out until its mirror completes — the safe direction).
-  let discoveredRecordings: ReturnType<typeof loadDiscoveredGrainRecordings> = [];
-  try {
-    discoveredRecordings = loadDiscoveredGrainRecordings({ includeRemoved: true });
-  } catch {
-    discoveredRecordings = [];
+  let discoveredRecordings: ReturnType<typeof loadDiscoveredGrainRecordings> =
+    precomputed?.discoveredRecordings ?? [];
+  if (!precomputed?.discoveredRecordings) {
+    try {
+      discoveredRecordings = loadDiscoveredGrainRecordings({ includeRemoved: true });
+    } catch {
+      discoveredRecordings = [];
+    }
   }
   const recordings: ParentPortalRecordingEntry[] = [];
   for (const l of byDateDesc) {
@@ -2321,7 +2347,15 @@ export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesso
  */
 export async function loadStudentSnapshotMirrors(
   student: Student,
-  lessons: Lesson[]
+  lessons: Lesson[],
+  // Hang hunt 2026-12-24 (team 3): pass-level cache shared by the
+  // auto-publish hook. Group members share the same lesson grain ids,
+  // so without this every member re-read the same mirror docs (71
+  // students in ~28 groups = each doc read ~2.5x per pass, serially
+  // awaited). Null = known miss this pass. The cache lives for ONE
+  // pass only — a mirror completed later is read fresh next pass, so
+  // the P7 hash agreement with the one-shot publish is untouched.
+  sharedCache?: Map<string, RecordingMirror | null>
 ): Promise<Map<string, RecordingMirror>> {
   try {
     // Review 13 #59: fetch in batches of 20 until 20 COMPLETE mirrors
@@ -2332,13 +2366,28 @@ export async function loadStudentSnapshotMirrors(
     const allIds = collectStudentSnapshotMirrorIds(student, lessons || [], 100);
     const mirrors = new Map<string, RecordingMirror>();
     for (let i = 0; i < allIds.length; i += 20) {
-      let batch: Map<string, RecordingMirror>;
-      try {
-        batch = await loadRecordingMirrors(allIds.slice(i, i + 20));
-      } catch {
-        break; // keep mirrors already loaded; later batches are a bonus
+      const batchIds = allIds.slice(i, i + 20);
+      const uncached = sharedCache
+        ? batchIds.filter((id) => !sharedCache.has(id))
+        : batchIds;
+      if (sharedCache) {
+        for (const id of batchIds) {
+          const hit = sharedCache.get(id);
+          if (hit) mirrors.set(id, hit);
+        }
       }
-      for (const [id, mirror] of batch) mirrors.set(id, mirror);
+      if (uncached.length > 0) {
+        let batch: Map<string, RecordingMirror>;
+        try {
+          batch = await loadRecordingMirrors(uncached);
+        } catch {
+          break; // keep mirrors already loaded; later batches are a bonus
+        }
+        for (const [id, mirror] of batch) mirrors.set(id, mirror);
+        if (sharedCache) {
+          for (const id of uncached) sharedCache.set(id, batch.get(id) ?? null);
+        }
+      }
       let complete = 0;
       for (const mirror of mirrors.values()) {
         if (Object.keys(getCompleteProviderUrls(mirror)).length > 0) complete += 1;
