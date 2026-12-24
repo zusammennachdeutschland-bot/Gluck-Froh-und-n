@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { isRedundantScreenHidden } from '../../utils/boodyFeatureRegistry';
 import { 
@@ -12,7 +12,8 @@ import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { pairWithPeer } from '../../services/sync/syncClient';
 import { countTrashItems } from '../../services/sync/trashCount';
-import { calculateDuePaymentCycles, normalizeRecordedToken } from '../../utils/paymentUtils';
+import { normalizeRecordedToken } from '../../utils/paymentUtils';
+import { useDuePaymentCycles } from '../../hooks/useDuePaymentCycles';
 import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
 import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
@@ -197,13 +198,9 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   const activeStudentsCount = countLive32(students); // R32
   const activeGroupsCount = countLive32(groups); // R32
 
-  // Memoized like BottomNav: full due-cycle computation on every
-  // context render (toasts/sync/timers) stuttered the always-mounted
-  // sidebar.
-  const dueCycles = useMemo(
-    () => calculateDuePaymentCycles(students, groups, lessons, payments),
-    [students, groups, lessons, payments]
-  );
+  // Memoized like BottomNav + deferred (hang hunt 2026-12-24):
+  // dues derive on idle, not in the navigation commit.
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   const dueIdsKey = [...new Set(dueCycles.filter(c => parseHumanNumber(c.amountDue) > 0).map(c => String(c.id ?? '').trim()).filter(Boolean))].join('|'); // R37
   useEffect(() => {

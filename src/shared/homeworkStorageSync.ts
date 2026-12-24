@@ -209,7 +209,7 @@ export interface ArchivedAssignmentMeta {
   ownerUid?: string;
 }
 
-function getArchivedAssignmentsMetaKey(explicitUid?: string | null): string {
+export function getArchivedAssignmentsMetaKey(explicitUid?: string | null): string {
   const scope = sanitizeDocId(getActiveHomeworkScopeUid(explicitUid));
   return `glueck_hw_archived_meta_v1_${scope}`;
 }

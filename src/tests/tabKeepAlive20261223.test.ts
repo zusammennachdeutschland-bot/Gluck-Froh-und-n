@@ -131,8 +131,10 @@ assert.ok(app.includes('aria-hidden={!isActiveTab || undefined}'),
 assert.ok(app.includes('keptAliveTabs.mounted.map'), 'all kept tabs rendered, one visible');
 assert.ok(app.includes('updateKeptAliveTabs(keptAliveTabs, activeTab, KNOWN_TAB_IDS)'),
   'bounded LRU drives mounting');
-assert.ok(app.includes('silenceHiddenTabMedia(el)'), 'hidden tab media silenced on switch');
-assert.ok(app.includes('restoreShownTabMedia(el)'), 'shown tab embed restored');
+// Hang hunt 2026-12-24: only the tab that just hid / just showed is
+// scanned, not all 5 kept trees on every switch.
+assert.ok(app.includes('silenceHiddenTabMedia(prevEl)'), 'hidden tab media silenced on switch');
+assert.ok(app.includes('restoreShownTabMedia(activeEl)'), 'shown tab embed restored');
 assert.ok(app.includes(".filter((el) => !overlayInHiddenBranch(el))"),
   'Android Back ignores drill-in pages in hidden kept tabs');
 // Every renderable tab still has exactly one content branch.

@@ -75,6 +75,20 @@ export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[], 
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const seenGroupIds = new Set<string>();
 
+  // Hang hunt 2026-12-24 (home render): this filtered the FULL
+  // lesson history once per group (~30 groups x 1800 lessons, and
+  // the whole pass ran twice per widget compute). Index live
+  // lessons by group once; per-group pools keep original order, so
+  // every downstream filter/sort sees exactly the old sequence.
+  const lessonsByGroup = new Map<string, Lesson[]>();
+  for (const l of safeLessons) {
+    if (!l || isLessonGone(l)) continue;
+    const gid = trimId(l.groupId);
+    const pool = lessonsByGroup.get(gid);
+    if (pool) pool.push(l);
+    else lessonsByGroup.set(gid, [l]);
+  }
+
   for (const group of Array.isArray(groups) ? groups : []) {
     if (!group || isGoneEntity(group)) continue;
     // R23 R9: a duplicated group row duplicated the follow-up item.
@@ -82,9 +96,7 @@ export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[], 
       if (seenGroupIds.has(trimId(group.id))) continue;
       seenGroupIds.add(trimId(group.id));
     }
-    const groupLessons = safeLessons.filter(
-      (l) => l && !isLessonGone(l) && trimId(l.groupId) === trimId(group.id)
-    );
+    const groupLessons = lessonsByGroup.get(trimId(group.id)) || [];
 
     // 1. Find the latest completed lesson
     const completedLessons = groupLessons
@@ -164,6 +176,11 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
   revokedShortIds?: Set<string>;
   ignoreBrowserLocalFlags?: boolean;
   now?: Date;
+  /** Hang hunt 2026-12-24: buildSeparatedHomeworkTrackingLists
+   * already computed the traditional pass over the same inputs;
+   * passing it in avoids running getPendingHomeworkFollowUps
+   * (per-group history scan) a second time per home compute. */
+  traditionalItems?: PendingFollowUp[];
 }): PendingFollowUp[] {
   const {
     lessons,
@@ -186,7 +203,24 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
   const resultsByKey = new Map<string, PendingFollowUp>();
 
   // 1. Seed with traditional schedule-window pending follow-ups for groups
-  const traditionalItems = getPendingHomeworkFollowUps(lessons, activeGroups, now);
+  const traditionalItems = params.traditionalItems
+    ?? getPendingHomeworkFollowUps(lessons, activeGroups, now);
+
+  // Hang hunt 2026-12-24: sections 2/3 below filtered the full
+  // lesson history per group / per private lesson. Index once:
+  // live lessons by trimmed groupId, plus the private pool. Pools
+  // keep original order and are supersets of each old filter, and
+  // the original predicates still run on the pool unchanged.
+  const liveByGroup = new Map<string, Lesson[]>();
+  const privatePool: Lesson[] = [];
+  for (const l of lessons || []) {
+    if (!l || isLessonGone(l)) continue;
+    const gid = trimId(l.groupId);
+    const pool = liveByGroup.get(gid);
+    if (pool) pool.push(l);
+    else liveByGroup.set(gid, [l]);
+    if (!gid || normToken(l.groupId) === 'quick_group') privatePool.push(l);
+  }
   for (const item of traditionalItems) {
     const linkInfo = resolveLinkedOnlineHomeworkForLesson(item.latestCompletedLesson, assignments, {
       currentOwnerUid,
@@ -222,13 +256,10 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
     const mapKey = `group::${group.id}`;
     if (resultsByKey.has(mapKey)) continue;
 
-    const eligiblePrev = (lessons || [])
+    const eligiblePrev = (liveByGroup.get(trimId(group.id)) || [])
       .filter(
         (l) =>
-          l &&
-          !isLessonGone(l) &&
-          trimId(l.groupId) === trimId(group.id) &&
-          (lessonStatus(l) === 'completed' || (Boolean(l.report) && (!l.date || l.date <= todayStr)))
+          lessonStatus(l) === 'completed' || (Boolean(l.report) && (!l.date || l.date <= todayStr))
       )
       .sort((a, b) => compareLessonsChronologically(b, a));
 
@@ -249,13 +280,10 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
         ? evaluateOnlineHomeworkFollowUp(linkInfo.assignment, submissions, students, latestPrev)
         : null;
 
-    const upcomingLessons = (lessons || [])
+    const upcomingLessons = (liveByGroup.get(trimId(group.id)) || [])
       .filter(
         (l) =>
-          l &&
-          !isLessonGone(l) &&
           lessonStatus(l) !== 'completed' &&
-          trimId(l.groupId) === trimId(group.id) &&
           l.date >= todayStr &&
           // R23 R9: today's already-started lesson was reported as the
           // "next" lesson (section 1 already excluded it).
@@ -341,13 +369,10 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
         ? evaluateOnlineHomeworkFollowUp(linkInfo.assignment, submissions, students, lesson)
         : null;
 
-    const upcomingPrivate = (lessons || [])
+    const upcomingPrivate = privatePool
       .filter(
         (l) =>
-          l &&
-          !isLessonGone(l) &&
           lessonStatus(l) !== 'completed' &&
-          (!trimId(l.groupId) || normToken(l.groupId) === 'quick_group') &&
           l.date >= todayStr &&
           (() => {
             const start = parseLocalDate(l.date);
@@ -410,10 +435,30 @@ export interface SeparatedHomeworkTrackingLists {
  */
 const DISMISSED_FOLLOWUP_STORAGE_KEY = 'glueck_hw_followup_dismissed_v1';
 
+// Hang hunt 2026-12-24: isHomeworkFollowUpDismissed re-read +
+// JSON.parsed this key for EVERY assignment in a build. Cache by
+// raw string with a short TTL (the 30-day cutoff inside is
+// time-based, so never serve a parse older than a few seconds;
+// a dismissal write changes the raw string and misses at once).
+let dismissedIdsCache: { raw: string | null; at: number; ids: Set<string> } | null = null;
 function readDismissedFollowUpIds(): Set<string> {
   try {
     if (typeof localStorage === 'undefined') return new Set();
     const raw = localStorage.getItem(DISMISSED_FOLLOWUP_STORAGE_KEY);
+    if (dismissedIdsCache && dismissedIdsCache.raw === raw
+      && Date.now() - dismissedIdsCache.at < 5000) {
+      return dismissedIdsCache.ids;
+    }
+    const ids = readDismissedFollowUpIdsRaw(raw);
+    dismissedIdsCache = { raw, at: Date.now(), ids };
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
+function readDismissedFollowUpIdsRaw(raw: string | null): Set<string> {
+  try {
     const parsed = raw ? JSON.parse(raw) : {};
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Set();
     const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
@@ -518,7 +563,8 @@ export function buildSeparatedHomeworkTrackingLists(params: {
     }));
 
   // 2. Online Homework: start with lesson-linked online homework items from buildOnlineAwareHomeworkFollowUps
-  const allCombined = buildOnlineAwareHomeworkFollowUps(params);
+  // (traditional pass reused — same lessons/activeGroups/now inputs)
+  const allCombined = buildOnlineAwareHomeworkFollowUps({ ...params, traditionalItems: rawTraditional });
   const onlineFollowUps: PendingFollowUp[] = [];
   const seenAssignmentIds = new Set<string>();
 

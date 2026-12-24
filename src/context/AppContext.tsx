@@ -497,6 +497,24 @@ const getSubmissionsStorageKey = (explicitUid?: string | null): string => {
   homeworkStorageSyncLazy.warm();
   return '';
 };
+// Hang hunt 2026-12-24: getLocalData's homework fingerprint reads
+// these keys too. Same lazy-wrapper shape as above ('' until the
+// module lands — the fingerprint then simply misses its cache).
+const getDeletedAssignmentsStorageKey = (explicitUid?: string | null): string => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getDeletedAssignmentsStorageKey(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return '';
+};
+const getArchivedAssignmentsMetaKey = (explicitUid?: string | null): string => {
+  const m = homeworkStorageSyncLazy.peek();
+  if (m) return m.getArchivedAssignmentsMetaKey(explicitUid);
+  homeworkStorageSyncLazy.warm();
+  return '';
+};
+// Literal copy of homeworkStorageSync's exported constant (a lazy
+// peek at module init would always miss); keep in sync with it.
+const UNAUTHENTICATED_HOMEWORK_SCOPE = 'local_unauthenticated';
 const getCurrentHomeworkOwnerUid = (): string | null => {
   const m = homeworkStorageSyncLazy.peek();
   if (m) return m.getCurrentHomeworkOwnerUid();
@@ -2042,6 +2060,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // spreading syncStateRef.current already carries the new counter.
   const revisionPublishCoalescerRef = React.useRef<ReturnType<typeof createRevisionCounterCoalescer> | null>(null);
   if (!revisionPublishCoalescerRef.current) {
+    // Hang hunt 2026-12-24: 250ms fixed window still published once
+    // per record in bulk ops whose per-record await (persist debounce)
+    // exceeds the window — each publish re-renders all useApp
+    // consumers + re-runs the badge full-record scan. Trailing 1s
+    // window, hard cap 3s from the first bump; flush on hide (below)
+    // still closes the durability window on backgrounding. The event
+    // lets useDlSyncState update without its 3s IndexedDB poll.
     revisionPublishCoalescerRef.current = createRevisionCounterCoalescer(() => {
       const current = syncStateRef.current;
       if (!current) return;
@@ -2049,7 +2074,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       syncStateRef.current = published;
       setSyncState(published);
       storage.setItem('dl_sync_state', published);
-    });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('dl_sync_state_changed', { detail: published }));
+      }
+    }, 1000, undefined, 3000);
   }
   useEffect(() => {
     // Close the coalescing window when the app backgrounds.
@@ -2969,6 +2997,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [payments]);
 
   // Safe atomic full-storage manipulation methods to prevent synchronization race conditions or phantom resurrection
+  // Hang hunt 2026-12-24: updateFull*Storage already dedupes +
+  // persists the full collection, then setLessons/setPayments fired
+  // the [lessons]/[payments] effect which re-merged, re-deduped
+  // (measured 4.6ms lessons / 10.2ms payments on VM at 1800/1200
+  // records, several x on phone), re-logged diag lines and persisted
+  // the whole collection a SECOND time — per mutation. Remember the
+  // exact active-array identity updateFull produced; the effect
+  // skips only that identity (its merge of full+active is identity
+  // there: full is already the deduped authoritative list). Any
+  // other setLessons/setPayments identity runs the effect as before.
+  const lastFullLessonsActiveRef = React.useRef<Lesson[] | null>(null);
+  const lastFullPaymentsActiveRef = React.useRef<PaymentRecord[] | null>(null);
   // DIAG-FLIP (temporary): optional debugLabel only names the caller in the
   // log; the queue and the write are untouched.
   // Home long-task fix 2026-12-23: element-identity no-op detection.
@@ -3007,7 +3047,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         fullLessonsRef.current = deduped;
         // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
         diagFlipRefAssign(`storage:${debugLabel || 'update'}`, deduped);
-        setLessons(filterActiveLessons(deduped));
+        const activeLessons = filterActiveLessons(deduped);
+        lastFullLessonsActiveRef.current = activeLessons;
+        setLessons(activeLessons);
         await persistDurably('dl_lessons', deduped);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
@@ -3041,15 +3083,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             const item = rawUpdated[i];
             if (item && item.id && !seen.has(item.id)) {
               seen.add(item.id);
-              dedupedById.unshift(item);
+              dedupedById.push(item); // reverse below; unshift was O(n^2)
             }
           }
+          dedupedById.reverse();
 
           // Comprehensive payment deduplication
           const { deduplicated: deduped } = deduplicatePaymentsList(dedupedById);
 
           fullPaymentsRef.current = deduped;
-          setPayments(filterActivePayments(deduped));
+          const activePayments = filterActivePayments(deduped);
+          lastFullPaymentsActiveRef.current = activePayments;
+          setPayments(activePayments);
           await persistDurably('dl_payments', deduped);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
@@ -3225,6 +3270,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Settle any lingering pending payment records whose lessons or dates are already paid FOR THAT SPECIFIC STUDENT
     updateFullPaymentsStorage(allP => {
+      // Paid-record coverage index: lessonId -> paid records (id
+      // sets built once) covering it. Built from allP, the same list
+      // the old per-candidate scan read.
+      const paidCoverageByLesson = new Map<string, Array<{ id: string; studentId?: string; ids: Set<string> }>>();
+      for (const paid of allP) {
+        if (!paid || paid.deleted || paid.status !== 'paid') continue;
+        const ids = new Set<string>([...(paid.lessonIds || []), ...(paid.lessonId ? [paid.lessonId] : [])]);
+        const entry = { id: paid.id, studentId: paid.studentId, ids };
+        for (const lid of ids) {
+          const list = paidCoverageByLesson.get(lid);
+          if (list) list.push(entry); else paidCoverageByLesson.set(lid, [entry]);
+        }
+      }
       let paymentsChanged = false;
       const updatedP = allP.map(p => {
         if (!p.deleted && ((p.status as string) === 'pending' || (p.status as string) === 'not_yet' || (p.status as string) === 'unpaid')) {
@@ -3242,12 +3300,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // S8-1: no date-based settling and no partial-overlap settling —
           // a paid record settles this one only when it covers EVERY
           // lesson id on it. Same dueDate+amount proves nothing.
-          const hasMatchingPaidRecord = allP.some(paid => {
-            if (paid.id === p.id || paid.deleted || paid.status !== 'paid') return false;
-            if (paid.studentId !== p.studentId) return false;
-            if (realIds.length === 0) return false;
-            const paidIds = new Set([...(paid.lessonIds || []), ...(paid.lessonId ? [paid.lessonId] : [])]);
-            return realIds.every(id => paidIds.has(id));
+          // Hang hunt 2026-12-24: was allP.some(...) rebuilding a Set
+          // per candidate inside the map — O(P^2) Set constructions
+          // on every app start (measured 5.5ms VM at 1200 payments).
+          // paidCoverageByLesson (built once below) only lists paid
+          // records covering this record's first lesson.
+          const hasMatchingPaidRecord = realIds.length > 0 && (paidCoverageByLesson.get(realIds[0]) || []).some(paid => {
+            if (paid.id === p.id || paid.studentId !== p.studentId) return false;
+            return realIds.every(id => paid.ids.has(id));
           });
 
           if ((p.amountDue || 0) > 0 && (hasCoveredPaidIds || hasMatchingPaidRecord)) {
@@ -4991,6 +5051,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncLessons() {
       if (!lessons) return;
+      // Already deduped + persisted by updateFullLessonsStorage.
+      if (lessons === lastFullLessonsActiveRef.current) return;
       retryPendingPersists('dl_lessons');
       // R20P2-1: boot value stays blocked; a changed value releases
       // the guard (quarantine first) instead of being swallowed.
@@ -5029,6 +5091,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncPayments() {
       if (!payments) return;
+      // Already deduped + persisted by updateFullPaymentsStorage
+      // (also avoids its full dl_payments IndexedDB re-read).
+      if (payments === lastFullPaymentsActiveRef.current) return;
       retryPendingPersists('dl_payments');
       if (corruptBootKeysRef.current.has('dl_payments')) { void persistUnlessCorrupt('dl_payments', fullPaymentsRef.current || payments); return; } // R20P2-1
       const currentPayments = payments;
@@ -5052,9 +5117,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const item = merged[i];
           if (item && item.id && !seen.has(item.id)) {
             seen.add(item.id);
-            deduped.unshift(item);
+            deduped.push(item); // reverse below; unshift was O(n^2)
           }
         }
+        deduped.reverse();
 
         fullPaymentsRef.current = deduped;
         await persistDurably('dl_payments', deduped);
@@ -16513,6 +16579,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     zoomMeetingHistory,
     grainRecordingMatches
   });
+  // Hang hunt 2026-12-24: this effect runs when ANY of 24
+  // collections changes, and it deep-cloned + regex-redacted every
+  // record of all four Zoom/Grain collections every time (measured
+  // 18ms VM for 4x600 records; several x on phone, per mutation).
+  // Sanitize is a pure function of the collection array identity
+  // (React state is replaced, not mutated), so memoize per array.
+  const sanitizedZoomCollectionsRef = React.useRef(new Map<string, { raw: any[]; clean: any[] }>());
+  const sanitizeCollectionMemo = React.useCallback((key: string, raw: any[]): any[] => {
+    const hit = sanitizedZoomCollectionsRef.current.get(key);
+    if (hit && hit.raw === raw) return hit.clean;
+    const clean = raw.map((x) => sanitizeZoomRecordForStorage(x));
+    sanitizedZoomCollectionsRef.current.set(key, { raw, clean });
+    return clean;
+  }, []);
   useEffect(() => {
     localDataRef.current = { 
       groups, 
@@ -16536,12 +16616,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       financeInstallments,
       financeNotifications,
       lernstudioSets,
-      groupWeeklySessions: groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingRecords: zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingHistory: zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)),
-      grainRecordingMatches: grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x))
+      groupWeeklySessions: sanitizeCollectionMemo('groupWeeklySessions', groupWeeklySessions),
+      zoomMeetingRecords: sanitizeCollectionMemo('zoomMeetingRecords', zoomMeetingRecords),
+      zoomMeetingHistory: sanitizeCollectionMemo('zoomMeetingHistory', zoomMeetingHistory),
+      grainRecordingMatches: sanitizeCollectionMemo('grainRecordingMatches', grainRecordingMatches)
     };
-  }, [groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches]);
+  }, [groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches, sanitizeCollectionMemo]);
 
   // Notify P2P auto-sync engine whenever local homework assignments or submissions mutate
   useEffect(() => {
@@ -16602,8 +16682,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return () => { cancelled = true; };
   }, []);
 
+  // Hang hunt 2026-12-24: getLocalData() runs for every badge scan
+  // and every delta build. It re-parsed homework assignments +
+  // submissions from localStorage (getLocalSubmissions re-parses
+  // assignments internally too), re-normalized and spread-copied
+  // every homework/set/background/game record, and re-merged the
+  // full lessons/payments lists — measured ~7ms VM per call at
+  // realistic scale, several x on phone, per mutation publish.
+  // Cache each derived collection on its exact inputs: array
+  // identity for in-memory collections, the raw localStorage
+  // strings for homework (every key getLocalAssignments/
+  // getLocalSubmissions read, so any write invalidates). Derived
+  // records are read-only for delta/outbox consumers.
+  const getLocalDataCacheRef = React.useRef<{
+    lessonsIn?: any; lessonsFull?: any; lessonsOut?: any[];
+    paymentsIn?: any; paymentsFull?: any; paymentsOut?: any[];
+    setsIn?: any; setsDevice?: string; setsOut?: any[];
+    hwFingerprint?: Array<string | null>; hwDevice?: string; hwPlatform?: string;
+    hwAssignmentsOut?: any[]; hwSubmissionsOut?: any[];
+    bgIn?: any; bgDevice?: string; bgPlatform?: string; bgOut?: any[];
+    gameIn?: any; gameDevice?: string; gamePlatform?: string; gameOut?: any[];
+  }>({});
+
   const syncDataSource: SyncDataSource = useMemo(() => ({
     getLocalData: () => {
+      const cache = getLocalDataCacheRef.current;
       const data: Record<string, any[]> = {
         ...unknownSyncCollectionsRef.current,
         ...localDataRef.current
@@ -16611,7 +16714,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const localDeviceId = syncStateRef.current?.localDeviceId || 'local';
       const localPlatform = detectLocalOriginPlatform();
       
-      if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
+      if (cache.lessonsOut && cache.lessonsIn === data.lessons && cache.lessonsFull === fullLessonsRef.current) {
+        data.lessons = cache.lessonsOut;
+      } else if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
+        const lessonsIn = data.lessons;
         // Guarantee latest active lessons are merged synchronously regardless of async storage queue
         const activeMap = new Map(data.lessons.map((l: any) => [l.id, l]));
         const fullMerged = fullLessonsRef.current.map(l => activeMap.has(l.id) ? activeMap.get(l.id) : l);
@@ -16629,9 +16735,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           seen.add(l.id);
           return true;
         });
+        cache.lessonsIn = lessonsIn;
+        cache.lessonsFull = fullLessonsRef.current;
+        cache.lessonsOut = data.lessons;
       }
       
-      if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
+      if (cache.paymentsOut && cache.paymentsIn === data.payments && cache.paymentsFull === fullPaymentsRef.current) {
+        data.payments = cache.paymentsOut;
+      } else if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
+        const paymentsIn = data.payments;
         // Guarantee latest active payments are merged synchronously regardless of async storage queue
         const activeMap = new Map(data.payments.map((p: any) => [p.id, p]));
         const fullMerged = fullPaymentsRef.current.map(p => activeMap.has(p.id) ? activeMap.get(p.id) : p);
@@ -16646,13 +16758,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           seen.add(p.id);
           return true;
         });
+        cache.paymentsIn = paymentsIn;
+        cache.paymentsFull = fullPaymentsRef.current;
+        cache.paymentsOut = data.payments;
       }
 
       // C8: sets that reached state without wrapMutation (backup restore,
       // direct setters) still need origin metadata, or the sync engine
       // re-sends them on every cycle forever. C17: de-duplicate by id so a
       // duplicated id is never sent twice in one delta.
-      if (Array.isArray(data.lernstudioSets)) {
+      if (Array.isArray(data.lernstudioSets) && cache.setsOut && cache.setsIn === data.lernstudioSets && cache.setsDevice === localDeviceId) {
+        data.lernstudioSets = cache.setsOut;
+      } else if (Array.isArray(data.lernstudioSets)) {
+        const setsIn = data.lernstudioSets;
         const seenSetIds = new Set<string>();
         data.lernstudioSets = data.lernstudioSets
           .filter((st: any) => {
@@ -16665,6 +16783,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             originDeviceId: st.originDeviceId || localDeviceId,
             originRevision: st.originRevision || 1
           }));
+        cache.setsIn = setsIn;
+        cache.setsDevice = localDeviceId;
+        cache.setsOut = data.lernstudioSets;
       }
 
       // Hang/queue fix (2026-12-22): a record with no parseable
@@ -16675,70 +16796,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // Unstamped = oldest (0): first contact still sends it
       // (initialPeerTransfer), after that the watermark covers it.
       // Include local homework assignments & submissions in P2P sync so Computer and Android stay 100% consistent via P2P
+      // Cached on the raw strings of every localStorage key the two
+      // readers consult (scope + unauthenticated fallback + deleted
+      // ids + archived metadata): any homework write changes a raw
+      // string and invalidates; unchanged homework costs six
+      // getItem + string compares instead of three JSON.parse +
+      // normalize passes over the whole homework store.
+      let hwFingerprint: Array<string | null> | null = null;
       try {
-        const rawHwAssignments = getLocalAssignments();
-        data.homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
-          const ts = typeof a.updatedAt === 'number'
-            ? a.updatedAt
-            : Date.parse(a.updatedAt || a.createdAt || '') || 0;
-          return {
-            ...a,
-            updatedAt: ts,
-            originDeviceId: a.originDeviceId || localDeviceId,
-            originPlatform: a.originPlatform || localPlatform,
-            originRevision: a.originRevision || 1
-          };
-        });
-      } catch {
-        data.homeworkAssignments = [];
-      }
+        if (typeof localStorage !== 'undefined') {
+          hwFingerprint = [
+            localStorage.getItem(getAssignmentsStorageKey()),
+            localStorage.getItem(getAssignmentsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
+            localStorage.getItem(getSubmissionsStorageKey()),
+            localStorage.getItem(getSubmissionsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
+            localStorage.getItem(getDeletedAssignmentsStorageKey()),
+            localStorage.getItem(getArchivedAssignmentsMetaKey()),
+          ];
+        }
+      } catch { hwFingerprint = null; }
+      const hwCacheHit = !!hwFingerprint && !!cache.hwFingerprint
+        && cache.hwDevice === localDeviceId && cache.hwPlatform === localPlatform
+        && hwFingerprint.length === cache.hwFingerprint.length
+        && hwFingerprint.every((raw, i) => raw === cache.hwFingerprint![i]);
+      if (hwCacheHit) {
+        data.homeworkAssignments = cache.hwAssignmentsOut || [];
+        data.homeworkSubmissions = cache.hwSubmissionsOut || [];
+      } else {
+        try {
+          const rawHwAssignments = getLocalAssignments();
+          data.homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
+            const ts = typeof a.updatedAt === 'number'
+              ? a.updatedAt
+              : Date.parse(a.updatedAt || a.createdAt || '') || 0;
+            return {
+              ...a,
+              updatedAt: ts,
+              originDeviceId: a.originDeviceId || localDeviceId,
+              originPlatform: a.originPlatform || localPlatform,
+              originRevision: a.originRevision || 1
+            };
+          });
+        } catch {
+          data.homeworkAssignments = [];
+        }
 
-      try {
-        const rawHwSubmissions = getLocalSubmissions();
-        data.homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
-          const ts = typeof s.updatedAt === 'number'
-            ? s.updatedAt
-            : Date.parse(s.updatedAt || s.completedAt || s.startedAt || '') || 0;
-          return {
-            ...s,
-            updatedAt: ts,
-            originDeviceId: s.originDeviceId || localDeviceId,
-            originPlatform: s.originPlatform || localPlatform,
-            originRevision: s.originRevision || 1
-          };
-        });
-      } catch {
-        data.homeworkSubmissions = [];
+        try {
+          const rawHwSubmissions = getLocalSubmissions();
+          data.homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
+            const ts = typeof s.updatedAt === 'number'
+              ? s.updatedAt
+              : Date.parse(s.updatedAt || s.completedAt || s.startedAt || '') || 0;
+            return {
+              ...s,
+              updatedAt: ts,
+              originDeviceId: s.originDeviceId || localDeviceId,
+              originPlatform: s.originPlatform || localPlatform,
+              originRevision: s.originRevision || 1
+            };
+          });
+        } catch {
+          data.homeworkSubmissions = [];
+        }
+        if (hwFingerprint) {
+          cache.hwFingerprint = hwFingerprint;
+          cache.hwDevice = localDeviceId;
+          cache.hwPlatform = localPlatform;
+          cache.hwAssignmentsOut = data.homeworkAssignments;
+          cache.hwSubmissionsOut = data.homeworkSubmissions;
+        }
       }
 
       // Ensure customAiBackgrounds have normalized numeric updatedAt and origin metadata for P2P
       const rawAiBgs = Array.isArray(data.customAiBackgrounds)
         ? data.customAiBackgrounds
         : [];
-      data.customAiBackgrounds = rawAiBgs.map((b: any) => {
-        const ts = typeof b.updatedAt === 'number'
-          ? b.updatedAt
-          : Date.parse(String(b.updatedAt || b.createdAt || '')) || 0;
-        return {
-          ...b,
-          updatedAt: ts,
-          originDeviceId: b.originDeviceId || localDeviceId,
-          originPlatform: b.originPlatform || localPlatform,
-          originRevision: b.originRevision || 1
-        };
-      });
+      if (cache.bgOut && cache.bgIn === rawAiBgs && cache.bgDevice === localDeviceId && cache.bgPlatform === localPlatform) {
+        data.customAiBackgrounds = cache.bgOut;
+      } else {
+        data.customAiBackgrounds = rawAiBgs.map((b: any) => {
+          const ts = typeof b.updatedAt === 'number'
+            ? b.updatedAt
+            : Date.parse(String(b.updatedAt || b.createdAt || '')) || 0;
+          return {
+            ...b,
+            updatedAt: ts,
+            originDeviceId: b.originDeviceId || localDeviceId,
+            originPlatform: b.originPlatform || localPlatform,
+            originRevision: b.originRevision || 1
+          };
+        });
+        cache.bgIn = rawAiBgs;
+        cache.bgDevice = localDeviceId;
+        cache.bgPlatform = localPlatform;
+        cache.bgOut = data.customAiBackgrounds;
+      }
 
       // S7 (sixth pass): Lernstudio game results travel as their own
       // collection — append-only by id, capped at 200 per device.
       // playedAt is the record's timestamp (no separate updatedAt).
       const localGameResults = lernstudioGameResultsRef.current || [];
-      data.lernstudioGameResults = localGameResults.map((r: any) => ({
-        ...r,
-        updatedAt: typeof r.playedAt === 'number' ? r.playedAt : 0,
-        originDeviceId: r.originDeviceId || localDeviceId,
-        originPlatform: r.originPlatform || localPlatform,
-        originRevision: r.originRevision || 1
-      }));
+      if (cache.gameOut && cache.gameIn === localGameResults && cache.gameDevice === localDeviceId && cache.gamePlatform === localPlatform) {
+        data.lernstudioGameResults = cache.gameOut;
+      } else {
+        data.lernstudioGameResults = localGameResults.map((r: any) => ({
+          ...r,
+          updatedAt: typeof r.playedAt === 'number' ? r.playedAt : 0,
+          originDeviceId: r.originDeviceId || localDeviceId,
+          originPlatform: r.originPlatform || localPlatform,
+          originRevision: r.originRevision || 1
+        }));
+        cache.gameIn = localGameResults;
+        cache.gameDevice = localDeviceId;
+        cache.gamePlatform = localPlatform;
+        cache.gameOut = data.lernstudioGameResults;
+      }
 
       // S10 (sixth pass): downloaded-files registry METADATA only — the
       // peer lists what exists, it cannot open the file (the device-local

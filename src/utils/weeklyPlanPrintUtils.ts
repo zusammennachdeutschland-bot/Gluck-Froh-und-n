@@ -1,6 +1,6 @@
 import { SchoolSettings } from '../types';
 import { renderWithHtml2Canvas } from './html2canvasColorSanitize';
-import { jsPDF } from 'jspdf';
+import { loadJsPdf } from './loadJsPdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName } from './alsunLogoData';
@@ -1179,6 +1179,7 @@ export async function downloadSingleWeeklyPlanPdf(
     }
 
     const imgData = canvas.toDataURL('image/jpeg', 0.98);
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
@@ -1387,6 +1388,7 @@ export async function downloadAllWeeklyPlansCombinedPdf(
     }
 
     const imgData = canvas.toDataURL('image/jpeg', 0.98);
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();

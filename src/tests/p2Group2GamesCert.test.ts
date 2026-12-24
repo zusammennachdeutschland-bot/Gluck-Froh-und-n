@@ -93,10 +93,18 @@ const modalSrc = read('src/components/ArabicParentReportModal.tsx');
 
 check('P2-2: certificate share result is never discarded', () => {
   assert.ok(modalSrc.includes("from '@capacitor/toast'"), 'Modal must import the native Toast');
-  const captures = modalSrc.split('const shared = await shareCertificate(').length - 1;
+  // Hang hunt (2026-12-24): shareCertificate is dynamic-imported at the
+  // tap sites (static import dragged the jspdf/html2canvas chain into
+  // first-open parse) — the boolean capture must survive that form.
+  const captures = modalSrc.split("const shared = await (await import('../utils/certificateExportUtils')).shareCertificate(").length - 1;
   assert.ok(captures >= 2, 'Both share paths (Award button + onCertificateSaved) must capture shareCertificate’s boolean');
   const notifies = modalSrc.split('notifyCertShareResult(shared)').length - 1;
   assert.ok(notifies >= 2, 'Both share paths must report the result through notifyCertShareResult');
+  // shareCertificate itself never throws (returns false), but the
+  // dynamic import can reject on chunk-load failure; both paths must
+  // catch that and toast it as a failed share, never fail silently.
+  const importFailures = modalSrc.split('notifyCertShareResult(false)').length - 1;
+  assert.ok(importFailures >= 2, 'Both share paths must catch a dynamic-import rejection and report it as a failed share');
 });
 
 check('P2-2: failed share toasts, successful share reminds about the report text', () => {

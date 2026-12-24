@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { jsPDF } from 'jspdf';
+import { loadJsPdf } from './loadJsPdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Toast } from '@capacitor/toast';
@@ -655,6 +655,7 @@ export async function exportCertificateAsPdf(
     const canvas = await renderCertificateToCanvas(target, undefined, options.elementId);
     const imgData = canvas.toDataURL('image/jpeg', 0.96);
 
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',
@@ -879,6 +880,7 @@ export async function shareCertificate(
     if (format === 'pdf') {
       const canvas = await renderCertificateToCanvas(target, undefined, elementId);
       const imgData = canvas.toDataURL('image/jpeg', 0.96);
+      const jsPDF = await loadJsPdf();
       const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       pdf.addImage(imgData, 'JPEG', 0, 0, pdf.internal.pageSize.getWidth(), pdf.internal.pageSize.getHeight(), undefined, 'FAST');
       const safeFilename = sanitizeCertificateFilename(safeBase, 'pdf');

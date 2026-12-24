@@ -15,11 +15,19 @@ import {
 } from 'lucide-react';
 import { StudentSessionPerformanceSelector } from './StudentSessionPerformanceSelector';
 import { ArabicParentReportModal } from './ArabicParentReportModal';
-import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
-import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
+import { buildOneTapCertificatePrefill } from '../utils/certificatePrefill';
+// Hang hunt team 5 (2026-12-24): certificate modals are lazy — a
+// static import dragged CreateCertificateModal/CertificatePreviewModal
+// + certificateExportUtils into this surface's first-open parse.
+const CreateCertificateModal = React.lazy(() =>
+  import('./certificates/CreateCertificateModal').then(m => ({ default: m.CreateCertificateModal })));
+import type { OneTapCertificatePrefill } from '../utils/certificatePrefill';
 import { LessonReminderModal } from './LessonReminderModal';
 import { HomeworkFollowUpModal } from './HomeworkFollowUpModal';
-import { GroupProfileModal } from './GroupProfileModal';
+// Hang hunt team 5 (2026-12-24): GroupProfileModal is tap-opened only; lazy so
+// it is not parsed on first entry/open of this surface.
+const GroupProfileModal = React.lazy(() =>
+  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
 import { GrainLessonMatcherPanel } from './GrainLessonMatcherPanel';
 import { GrainTitlePicker } from './GrainTitlePicker';
 import { LernstudioHomeworkModal } from '../shared/components/LernstudioHomeworkModal';
@@ -3483,10 +3491,12 @@ export const LessonControlModal: React.FC = () => {
 
       {/* Group Profile Modal overlay */}
       {showGroupProfile && targetGroup && (
+        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={targetGroup}
           onClose={() => setShowGroupProfile(false)}
         />
+        </React.Suspense>
       )}
 
       {/* Group WhatsApp & Parents Contacts Modal */}
@@ -3671,11 +3681,13 @@ export const LessonControlModal: React.FC = () => {
 
       {/* Idea 6 — the one-tap certificate modal for the chosen student. */}
       {certificateStudent && (
-        <CreateCertificateModal
-          initialStudentId={certificateStudent.studentId}
-          prefill={certificateStudent.prefill}
-          onClose={() => setCertificateStudent(null)}
-        />
+        <React.Suspense fallback={null}>
+          <CreateCertificateModal
+            initialStudentId={certificateStudent.studentId}
+            prefill={certificateStudent.prefill}
+            onClose={() => setCertificateStudent(null)}
+          />
+        </React.Suspense>
       )}
     </DrillInPageShell>
   );

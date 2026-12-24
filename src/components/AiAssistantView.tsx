@@ -273,7 +273,32 @@ export const AiAssistantView:React.FC=()=>{
    try{return buildAssistantSnapshot({students:app.students,groups:app.groups,lessons:app.lessons,payments:app.payments,todos:app.todos,dueCycles,projectedLessons,...extra});}
    catch{try{return buildAssistantSnapshot({});}catch{return {today:todayStr};}}}};
  const buildSnapRef=useRef(buildSnap);buildSnapRef.current=buildSnap;
- const snapshot=useMemo(()=>buildSnapRef.current(),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,app.groupWeeklySessions,dayTick]);
+ // Hang hunt 2026-12-24 (team 3): the snapshot used to rebuild
+ // synchronously on EVERY change to ~30 collections even with the
+ // chat closed — on resume, sync lands several array replacements
+ // in a burst and each one paid a full build (projection + dues +
+ // snapshot) on the tap path. Closed, only the badge/brief/bg-check
+ // read it, so rebuilds coalesce into one idle rebuild (800ms
+ // debounce + requestIdleCallback, 2s cap). Open, behaviour is
+ // unchanged: rebuild immediately on open and on every change.
+ // ask()/runBgCheck force a fresh build if one is still pending, so
+ // no command or alert ever acts on the stale snapshot.
+ const [snapshot,setSnapshot]=useState(()=>buildSnapRef.current());
+ const snapshotStaleRef=useRef(false);
+ const openRef=useRef(open);openRef.current=open;
+ const snapshotInitRef=useRef(true);
+ useEffect(()=>{
+  if(snapshotInitRef.current){snapshotInitRef.current=false;if(!open)return;}
+  if(open){snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  snapshotStaleRef.current=true;
+  let cancelled=false;let idleId:any=null;
+  const rebuild=()=>{if(!cancelled&&!openRef.current){snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());}};
+  const timer=setTimeout(()=>{const ric=(globalThis as any).requestIdleCallback;
+   if(typeof ric==='function')idleId=ric(rebuild,{timeout:2000});else rebuild();},800);
+  return ()=>{cancelled=true;clearTimeout(timer);
+   const cic=(globalThis as any).cancelIdleCallback;
+   if(idleId!==null&&typeof cic==='function')cic(idleId);};
+ },[open,dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,app.groupWeeklySessions,dayTick]);
  // Background tasks + proactive thinking (2026-12-20): persistent task
  // queue in localStorage, periodic LOCAL check (zero Gemini quota)
  // while the app is open and on return/visibility. Fresh alerts join
@@ -298,6 +323,11 @@ export const AiAssistantView:React.FC=()=>{
   const st=load(BOODY_BG_STATE_KEY,{at:0,keys:[]});
   if(!force&&!shouldRunBoodyBackgroundCheck(Number(st.at||0)))return;
   bgLastRunRef.current=Date.now();
+  // Hang hunt 2026-12-24: closed-chat snapshot rebuilds are idle-
+  // coalesced; a due bg check (already 60s/15min gated above, so the
+  // visibility+focus+online resume trio pays this at most once)
+  // forces the pending rebuild instead of alerting from stale data.
+  if(snapshotStaleRef.current){snapshotStaleRef.current=false;const fresh=buildSnapRef.current();snapshotRef.current=fresh;setSnapshot(fresh);}
   // In-memory seen keys merged in: on his full localStorage the
   // state write fails silently and the same alert re-lit the badge
   // on every focus, forever (team 19).
@@ -604,7 +634,10 @@ export const AiAssistantView:React.FC=()=>{
   }catch{setCamError('تعذرت قراءة الصورة، جرب تاني.');}};
  const ask=async(q:string,voice=false)=>{if((!q.trim()&&!images.length)||busyRef.current)return; if(voice||voiceReply)speakNextRef.current=true;
   // Chat left open across midnight: today/tomorrow must recompute.
-  const snap={...(snapshot.today===localDate(new Date())?snapshot:buildSnap({boodyTasks:bgTasksRef.current})),tasks:bgTasksRef.current};
+  const freshSnap=(snapshot.today===localDate(new Date())&&!snapshotStaleRef.current)?snapshot:buildSnap({boodyTasks:bgTasksRef.current});
+  if(freshSnap!==snapshot)setSnapshot(freshSnap);
+  snapshotStaleRef.current=false;
+  const snap={...freshSnap,tasks:bgTasksRef.current};
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   // Local parser chunk (bundle split): await before ANY local
   // parsing so behaviour is identical to the old static import.

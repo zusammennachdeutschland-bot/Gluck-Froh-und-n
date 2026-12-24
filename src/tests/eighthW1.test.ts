@@ -43,7 +43,12 @@ check('S8-1 exempted excluded, no date/partial settling', () => {
   has(ctx, "p.status === 'paid' && p.paymentType !== 'exemption'", 'exempted not in paid map');
   lacks(ctx, 'paidDateSignaturesByStudent', 'date signatures removed');
   lacks(ctx, 'p.dueDate === paid.dueDate && p.amountDue === paid.amountDue', 'dueDate+amount match removed');
-  has(ctx, 'realIds.every(id => paidIds.has(id))', 'full coverage required');
+  // Hang hunt 2026-12-24: O(P^2) per-candidate Set rebuild replaced
+  // by paidCoverageByLesson index (paid, non-deleted records only,
+  // built once); full-coverage + same-student + not-self unchanged.
+  has(ctx, 'realIds.every(id => paid.ids.has(id))', 'full coverage required');
+  has(ctx, 'if (!paid || paid.deleted || paid.status !== \'paid\') continue;', 'index holds paid non-deleted only');
+  has(ctx, 'paid.id === p.id || paid.studentId !== p.studentId', 'self/other-student excluded');
 });
 
 // S8-2 auto-heal

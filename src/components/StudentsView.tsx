@@ -14,7 +14,11 @@ import {
   BarChart3, GraduationCap, Smartphone, UserCheck, Dices, Flame
 } from 'lucide-react';
 import { StudentProfileModal } from './StudentProfileModal';
-import { GroupProfileModal } from './GroupProfileModal';
+// Hang hunt team 5 (2026-12-24): GroupProfileModal (284 KB chunk +
+// StudentProfileModal chain) is tap-opened only; lazy so first entry
+// into this tab does not parse it.
+const GroupProfileModal = React.lazy(() =>
+  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { AiImportModal } from './AiImportModal';
 import { CascadeDeleteGroupModal } from './CascadeDeleteGroupModal';
@@ -1960,6 +1964,7 @@ export const StudentsView: React.FC = () => {
       )}
 
       {selectedGroup && (
+        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={selectedGroup}
           initialTab={selectedGroupInitialTab}
@@ -1968,6 +1973,7 @@ export const StudentsView: React.FC = () => {
             setSelectedGroupInitialTab('details');
           }}
         />
+        </React.Suspense>
       )}
 
       {/* AI Import Group + Students Modal */}

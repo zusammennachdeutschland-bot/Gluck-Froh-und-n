@@ -85,8 +85,10 @@ check('visual16 white swatches visible (strong border, slate ring)', () => {
 
 const sidebar = read('src/components/desktop/DesktopSidebar.tsx');
 check('#5 sidebar due cycles memoized', () => {
-  assert.ok(sidebar.includes('const dueCycles = useMemo('));
-  assert.ok(!sidebar.includes('const dueCycles = calculateDuePaymentCycles'));
+  // Hang hunt 2026-12-24: memoized+deferred via useDuePaymentCycles
+  // (identity cache peek, idle derivation) instead of useMemo.
+  assert.ok(sidebar.includes('const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);'));
+  assert.ok(!sidebar.includes('calculateDuePaymentCycles('));
 });
 check('visual10 badges inline with label, footer cannot clip', () => {
   assert.ok(sidebar.includes('flex-1 min-h-0 py-3 overflow-y-auto'));

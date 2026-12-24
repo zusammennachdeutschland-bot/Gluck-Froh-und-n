@@ -1,5 +1,6 @@
 import { SchoolSettings, VisitRecord, StageFollowUpRecord, StudentActionPlan } from '../types';
-import jsPDF from 'jspdf';
+import { loadJsPdf } from './loadJsPdf';
+import type { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { escapeHtml } from './securityUtils';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -501,6 +502,7 @@ export async function generateStageFollowUpPdfInstance(
 ): Promise<jsPDF> {
   const visitsToRender = getVisitsForStageReport(record, settings);
 
+  const jsPDF = await loadJsPdf();
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -979,6 +981,7 @@ export async function generateCombinedObservationReportsPdfInstance(
     throw new Error('No visit records provided');
   }
 
+  const jsPDF = await loadJsPdf();
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1218,6 +1221,7 @@ export async function generateObservationReportPdfInstance(
     });
 
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
@@ -1667,6 +1671,7 @@ export async function downloadActionPlansPdf(
     const canvas = await renderContainerToCanvas(container, { width: 794, height: Math.max(1123, container.scrollHeight || 1123) });
 
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
+    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF('p', 'mm', 'a4');
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();

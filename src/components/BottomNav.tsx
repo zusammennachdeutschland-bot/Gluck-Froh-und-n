@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { 
@@ -6,7 +6,7 @@ import {
   History, Clock, Award, BookOpen, Layers, 
   Gamepad2, Video, ShieldCheck, MoonStar, Sparkles
 } from 'lucide-react';
-import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
 import { parseHumanNumber } from '../utils/timeUtils'; // R37 due money
 // Bundle D (2026-12-23): long-press-only modal lazy-loads on first
 // open and stays mounted after, so its exit animation is unchanged.
@@ -125,10 +125,43 @@ export const BottomNav: React.FC = () => {
   const morphRafRef = useRef(0);
   const scrollElRef = useRef<HTMLElement | null>(null);
   const ignoreScrollUntilRef = useRef(0);
+  // Hang hunt 2026-12-24 (navigation/resume): applyDockProgress ran
+  // on every morph rAF frame AND after every BottomNav re-render,
+  // each time reading offsetHeight/offsetWidth (forced synchronous
+  // layout — on a tab switch, of the whole incoming page) and
+  // writing three CSS vars on <html> (style invalidation across a
+  // DOM that now holds up to 5 kept-alive page trees). Dock size
+  // only changes on resize / tab-count change, so cache it, and
+  // skip var writes whose rounded value did not change.
+  const dockSizeRef = useRef<{ h: number; w: number; rtl: boolean } | null>(null);
+  const dockVarsRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const invalidate = () => { dockSizeRef.current = null; };
+    window.addEventListener('resize', invalidate);
+    window.addEventListener('orientationchange', invalidate);
+    return () => {
+      window.removeEventListener('resize', invalidate);
+      window.removeEventListener('orientationchange', invalidate);
+    };
+  }, []);
+  // Tab count changes the dock's width: re-measure next apply.
+  useEffect(() => { dockSizeRef.current = null; }, [bottomNavTabCount, language]);
 
   const applyDockProgress = (progress: number) => {
     const dock = dockElRef.current;
     if (dock) {
+      if (!dockSizeRef.current) {
+        dockSizeRef.current = {
+          h: dock.offsetHeight,
+          w: dock.offsetWidth,
+          rtl: document.documentElement.getAttribute('dir') === 'rtl',
+        };
+      }
+      const setDockVar = (name: string, value: string) => {
+        if (dockVarsRef.current[name] === value) return;
+        dockVarsRef.current[name] = value;
+        document.documentElement.style.setProperty(name, value);
+      };
       // Uniform scale (device bug 2026-12-18): scaleX alone shrank
       // only the width — height stayed full, so the pill/icons sat
       // in a tall distorted bar. One scale factor for both axes
@@ -142,20 +175,17 @@ export const BottomNav: React.FC = () => {
       // bottom-anchored scale) so the static character translates by
       // exactly that — moving only while the dock shrinks/expands.
       const topOffset = progress * DOCK_COMPACT_DROP_PX
-        + dock.offsetHeight * (1 - dockScaleForProgress(progress));
-      document.documentElement.style.setProperty(
-        '--gluck-dock-top-offset', `${topOffset.toFixed(2)}px`);
+        + dockSizeRef.current.h * (1 - dockScaleForProgress(progress));
+      setDockVar('--gluck-dock-top-offset', `${topOffset.toFixed(2)}px`);
       // Boody peeks from behind the dock's end edge, hands on top
       // (Abdo 2026-12-19): as the dock shrinks toward the centre its
       // end edge also moves inward — publish that (signed for RTL,
       // where Boody peeks from the left) plus raw progress for his
       // lean, so his hands stay glued to the edge while it drops.
-      const edgeIn = dock.offsetWidth * (1 - dockScaleForProgress(progress)) / 2;
-      const rtl = document.documentElement.getAttribute('dir') === 'rtl';
-      document.documentElement.style.setProperty(
-        '--gluck-dock-edge-x', `${(rtl ? edgeIn : -edgeIn).toFixed(2)}px`);
-      document.documentElement.style.setProperty(
-        '--gluck-dock-progress', progress.toFixed(4));
+      const edgeIn = dockSizeRef.current.w * (1 - dockScaleForProgress(progress)) / 2;
+      const rtl = dockSizeRef.current.rtl;
+      setDockVar('--gluck-dock-edge-x', `${(rtl ? edgeIn : -edgeIn).toFixed(2)}px`);
+      setDockVar('--gluck-dock-progress', progress.toFixed(4));
     }
   };
 
@@ -264,13 +294,12 @@ export const BottomNav: React.FC = () => {
   // the Settings tab so he sees it without opening About & Version.
   const pendingUpdate = usePendingUpdateAlert();
 
-  // Memoized (lag fix 2026-12-17): this is the full finance due-cycle
-  // computation; running it on every AppContext render made the dock
-  // (and tab taps) stutter. It only depends on these four arrays.
-  const dueCycles = useMemo(
-    () => calculateDuePaymentCycles(students, groups, lessons, payments),
-    [students, groups, lessons, payments]
-  );
+  // Memoized (lag fix 2026-12-17) + deferred (hang hunt
+  // 2026-12-24): the full finance due-cycle derivation no longer
+  // runs inside the tab-tap commit on a data-identity change; the
+  // badge paints with the previous count and updates on idle with
+  // the exact same values (useDuePaymentCycles).
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
   // Review23 round9: a 0-amount cycle (unresolved price) is not
   // collectable — DesktopSidebar/FinanceView filter it, the dock
   // badged it forever.

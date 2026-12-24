@@ -14,10 +14,28 @@ export const AvailableTodayWidget: React.FC = () => {
   // sat idle. useLocalDateKey rolls at midnight; the 60s tick
   // re-clips free periods from "now" like sibling widgets.
   const todayStr = useLocalDateKey(0);
-  const [minuteTick, setMinuteTick] = useState(0);
+  // Hang hunt 2026-12-24 (resume): the tick incremented
+  // unconditionally, so the catch-up interval after returning from
+  // another app forced a memo recompute + re-render even inside
+  // the same minute. Tick only on a real minute flip, skip hidden
+  // (same rule as TodaysProgressTimeline / SchoolTodayCard).
+  const [minuteTick, setMinuteTick] = useState(() => Math.floor(Date.now() / 60_000));
   useEffect(() => {
-    const id = window.setInterval(() => setMinuteTick((v) => v + 1), 60_000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (document.hidden) return;
+      setMinuteTick((prev) => {
+        const next = Math.floor(Date.now() / 60_000);
+        return next === prev ? prev : next;
+      });
+    };
+    const id = window.setInterval(tick, 60_000);
+    // Resume: refresh at once if the minute moved while away
+    // (the old unconditional interval caught up the same way).
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, []);
 
   const { totalHours, slotsCount, nextSlot } = useMemo(() => {

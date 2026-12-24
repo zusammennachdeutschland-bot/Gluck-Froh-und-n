@@ -3,7 +3,10 @@ import { useDialogFocus } from '../shared/useDialogFocus';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import { StudentProfileModal } from './StudentProfileModal';
-import { GroupProfileModal } from './GroupProfileModal';
+// Hang hunt team 5 (2026-12-24): GroupProfileModal is tap-opened only; lazy so
+// it is not parsed on first entry/open of this surface.
+const GroupProfileModal = React.lazy(() =>
+  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
 import { Student, Group, Lesson, PaymentRecord, PurgedRecordTombstone } from '../types';
 import { storage } from '../services/storageService';
 import { LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel, LessonDeletionAuditEntry, appendLessonDeletionAudit } from '../utils/lessonDeletionAudit';
@@ -1535,10 +1538,12 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       )}
 
       {selectedGroup && (
+        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={selectedGroup}
           onClose={() => setSelectedGroup(null)}
         />
+        </React.Suspense>
       )}
     </DrillInPageShell>
   );

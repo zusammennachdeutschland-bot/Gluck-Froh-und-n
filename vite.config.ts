@@ -189,9 +189,14 @@ export default defineConfig(() => {
               if (id.includes('recharts')) {
                 return 'vendor-charts';
               }
-              if (id.includes('jspdf') || id.includes('html2canvas')) { // canvas-confetti: homework-only, follows its lazy chunk
-                return 'vendor-export-pdf';
-              }
+              // Hang hunt team 5 (2026-12-24): jspdf/html2canvas are
+              // dynamic-imported at export time (loadJsPdf /
+              // renderWithHtml2Canvas). Do NOT pin them into one
+              // manual chunk: that forced a 580 KB vendor-export-pdf
+              // parse on first entry into six tabs (static export-util
+              // chains) and would still make a PNG-only export parse
+              // jspdf too. Unpinned, each gets its own lazy chunk.
+              // canvas-confetti: homework-only, follows its lazy chunk.
               if (id.includes('@capacitor') || id.includes('localforage')) {
                 return 'vendor-capacitor-storage';
               }

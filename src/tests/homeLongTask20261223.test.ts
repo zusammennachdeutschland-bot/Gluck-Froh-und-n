@@ -58,17 +58,30 @@ assert.ok(prefetchSrc.includes("'pointerdown'"), 'prefetch tracks interaction');
 }
 
 // --- 1: dues once per pass ---
+// Hang hunt 2026-12-24 superseded the exact shapes pinned here:
+// dues now ride the PortalSnapshotPrecomputed object (with the
+// discovered-recordings list) built once by getPrecomputed, and the
+// pass yields a frame after >12ms of work instead of an 8ms timer.
+// Same semantics: once over the full roster, builder fallback only.
 const hook = read('src/hooks/useParentPortalSnapshotPublisher.ts');
 assert.ok(
-  hook.includes('calculateDuePaymentCycles(s || [], g || [], fullLessons || [], p || [])'),
+  /calculateDuePaymentCycles\(\s*s \|\| \[\],\s*g \|\| \[\],\s*fullLessons \|\| \[\],\s*p \|\| \[\]\s*\)/.test(hook),
   'hook computes dues once over the full roster',
 );
-assert.ok(hook.includes('passDueCycles'), 'hook passes precomputed dues to the builder');
-assert.ok(hook.includes('Date.now() - lastYieldAt >= 8'), 'publish pass yields in 8ms slices');
-const publisher = read('src/services/parentPortalSnapshotPublisher.ts');
-assert.ok(publisher.includes('precomputedDueCycles?: DuePaymentCycle[]'), 'builder accepts precomputed dues');
+assert.equal(
+  (hook.match(/calculateDuePaymentCycles\(/g) || []).length,
+  1,
+  'hook has exactly one dues compute site (getPrecomputed, cached per pass)',
+);
+assert.ok(hook.includes('await getPrecomputed()'), 'hook passes precomputed facts to the builder');
 assert.ok(
-  publisher.includes('(precomputedDueCycles ?? calculateDuePaymentCycles('),
+  hook.includes('performance.now() - lastYieldAt > 12') && hook.includes('await yieldToFrame()'),
+  'publish pass yields a frame in ~12ms slices',
+);
+const publisher = read('src/services/parentPortalSnapshotPublisher.ts');
+assert.ok(publisher.includes('precomputed?: PortalSnapshotPrecomputed'), 'builder accepts precomputed facts');
+assert.ok(
+  publisher.includes('precomputed?.dueCycles') && publisher.includes('?? calculateDuePaymentCycles('),
   'builder falls back to per-student compute only when not precomputed',
 );
 

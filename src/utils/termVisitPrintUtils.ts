@@ -1,4 +1,5 @@
-import jsPDF from 'jspdf';
+import { loadJsPdf } from './loadJsPdf';
+import type { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { SchoolSettings } from '../types';
@@ -816,6 +817,7 @@ export async function generateTermVisitPlanPdfInstance(
   const is4PerSheet = options?.exportLayout === 'weekly_4per_page';
   const isSingleWeek = options?.exportLayout === 'single_week' || (Boolean(options?.weekFilter && options.weekFilter !== 'all') && options?.exportLayout !== 'standard');
 
+  const jsPDF = await loadJsPdf();
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',

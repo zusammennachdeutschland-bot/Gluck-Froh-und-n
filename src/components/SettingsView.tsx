@@ -54,7 +54,10 @@ import {
 } from 'lucide-react';
 import { NotificationSettingsSection } from './NotificationSettingsSection';
 import { SmartBackupCenter } from './SmartBackupCenter';
-import { DataHealthCenterModal } from './DataHealthCenterModal';
+// Hang hunt team 5 (2026-12-24): DataHealthCenterModal is tap-opened only; lazy so
+// it is not parsed on first entry/open of this surface.
+const DataHealthCenterModal = React.lazy(() =>
+  import('./DataHealthCenterModal').then(m => ({ default: m.DataHealthCenterModal })));
 import { SchoolSettingsSection } from './SchoolSettingsSection';
 import { TeacherProfileSection } from './TeacherProfileSection';
 import { COLOR_FAMILIES, getContrastTextColor, localizedShadeName } from '../utils/colorUtils';
@@ -2617,7 +2620,9 @@ export const SettingsView: React.FC = () => {
 
       {/* Data Health Center Modal */}
       {showDataHealthCenterModal && (
-        <DataHealthCenterModal onClose={() => setShowDataHealthCenterModal(false)} />
+        <React.Suspense fallback={null}>
+          <DataHealthCenterModal onClose={() => setShowDataHealthCenterModal(false)} />
+        </React.Suspense>
       )}
 
       {/* Custom 2D Color Picker Modal */}
