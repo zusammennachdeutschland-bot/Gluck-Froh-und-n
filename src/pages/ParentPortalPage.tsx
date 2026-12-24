@@ -1829,7 +1829,12 @@ export const ParentPortalPage: React.FC = () => {
       {hw.shortId ? (
         <a
           className="pp-btn"
-          href={buildShortHomeworkShareUrl(hw.shortId, getVercelPublicDomain())}
+          href={
+            buildShortHomeworkShareUrl(hw.shortId, getVercelPublicDomain()) +
+            (hw.studentId && hw.studentSecret
+              ? `?sid=${encodeURIComponent(hw.studentId)}&sk=${encodeURIComponent(hw.studentSecret)}`
+              : '')
+          }
         >
           {t.enterHw}
         </a>

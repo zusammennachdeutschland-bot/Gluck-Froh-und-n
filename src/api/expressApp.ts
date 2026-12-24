@@ -1040,7 +1040,14 @@ function normalizeServerAssignment(hw: any): any {
           id: cleanId,
           name: cleanName,
           ...(raw.code ? { code: raw.code } : {}),
-          ...(raw.groupId || targetGroupId ? { groupId: String(raw.groupId || targetGroupId).trim() } : {})
+          ...(raw.groupId || targetGroupId ? { groupId: String(raw.groupId || targetGroupId).trim() } : {}),
+          // Server-internal only: per-student secret + revocation survive
+          // normalization for submission validation. The public DTO
+          // (toPublicAssignmentDto) re-allowlists roster fields and never
+          // emits the secret itself.
+          ...(raw.secret ? { secret: String(raw.secret).trim() } : {}),
+          ...(raw.requiresSecret ? { requiresSecret: true } : {}),
+          ...(raw.secretRevoked ? { secretRevoked: true } : {})
         });
       }
     }
@@ -1347,7 +1354,11 @@ export function toPublicAssignmentDto(hw: any): any {
       publicDto.assignedStudents = normalized.assignedStudents.map((st: any) => ({
         id: String(st.id || ''),
         name: String(st.name || ''),
-        groupId: String(st.groupId || normalized.groupId || '')
+        groupId: String(st.groupId || normalized.groupId || ''),
+        // Secret value never leaves the server; the player only learns
+        // whether this student must present one (personal link required).
+        ...(st.secret && !st.secretRevoked ? { requiresSecret: true } : {}),
+        ...(st.secretRevoked ? { secretRevoked: true } : {})
       }));
     } else {
       publicDto.assignedStudents = [];
@@ -1463,6 +1474,33 @@ function validateServerSubmission(hw: any, body: any): {
         error: 'Submitted studentName does not match registered student record',
         audienceMode: 'group'
       };
+    }
+    // Per-student secret (impersonation guard): a classmate holding the
+    // group link can no longer submit under this student's name. Only
+    // enforced when the roster entry carries a secret — legacy
+    // assignments (old group links) have none and keep working. A
+    // revoked entry (archived student) rejects every submission, even
+    // with the formerly correct secret. Viewing/study/check-answer are
+    // unaffected, so the generic link stays a teacher preview.
+    if (matchedStudent.secretRevoked) {
+      return {
+        valid: false,
+        status: 403,
+        error: 'Student homework link revoked',
+        audienceMode: 'group'
+      };
+    }
+    const expectedStudentSecret = String(matchedStudent.secret || '').trim();
+    if (expectedStudentSecret) {
+      const providedStudentSecret = String(body?.studentSecret || '').trim();
+      if (!providedStudentSecret || providedStudentSecret !== expectedStudentSecret) {
+        return {
+          valid: false,
+          status: 403,
+          error: 'Valid studentSecret is required: open your personal homework link',
+          audienceMode: 'group'
+        };
+      }
     }
     return {
       valid: true,
@@ -3118,6 +3156,21 @@ export function isPortalHomeworkRowStillVisible(
 }
 
 /**
+ * Per-student homework secret for THIS portal student only (the DTO is
+ * already per-token/per-child). Null for legacy secret-less assignments
+ * and revoked (archived) entries — the portal link then stays generic.
+ */
+export function portalStudentHomeworkSecret(a: any, studentId: string): string | null {
+  const roster = Array.isArray(a?.assignedStudents) ? a.assignedStudents : [];
+  const entry = roster.find(
+    (st: any) => String(st?.id || '').trim() === String(studentId || '').trim()
+  );
+  if (!entry || entry.secretRevoked) return null;
+  const secret = String(entry.secret || '').trim();
+  return secret || null;
+}
+
+/**
  * S7-25 (seventh-pass 2026-12-09): a live unlinked assignment reads
  * "upcoming" only while it is recent or its deadline is still ahead;
  * a months-old undone assignment is pending, not upcoming.
@@ -3676,9 +3729,10 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         existing.deadline = deadline;
         // #40: a closed/deleted live assignment keeps its history row
         // but loses the entry link.
-        existing.shortId = isPortalHomeworkRowStillVisible(a, studentId, ownerUid, groupId)
-          ? shortId
-          : null;
+        const rowVisible = isPortalHomeworkRowStillVisible(a, studentId, ownerUid, groupId);
+        existing.shortId = rowVisible ? shortId : null;
+        existing.studentId = rowVisible ? studentId : null;
+        existing.studentSecret = rowVisible ? portalStudentHomeworkSecret(a, studentId) : null;
         if (linkedRecording) existing.linkedRecording = linkedRecording;
       } else {
         const stillVisible = isPortalHomeworkRowStillVisible(a, studentId, ownerUid, groupId);
@@ -3698,9 +3752,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           // Review16 #36: the new-row branch served the link
           // unconditionally — a closed/locked assignment showed a dead
           // homework link. Same visibility gate as the existing row.
-          shortId: isPortalHomeworkRowStillVisible(a, studentId, ownerUid, groupId)
-            ? shortId
-            : null,
+          shortId: stillVisible ? shortId : null,
+          studentId: stillVisible ? studentId : null,
+          studentSecret: stillVisible ? portalStudentHomeworkSecret(a, studentId) : null,
           ...(linkedRecording ? { linkedRecording } : {})
         });
       }
@@ -3723,9 +3777,13 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         }
         if (!isPortalHomeworkRowStillVisible(live, studentId, ownerUid, groupId)) {
           row.shortId = null;
+          row.studentId = null;
+          row.studentSecret = null;
           delete row.linkedRecording;
-        } else if (live?.shortId) {
-          row.shortId = String(live.shortId);
+        } else {
+          if (live?.shortId) row.shortId = String(live.shortId);
+          row.studentId = studentId;
+          row.studentSecret = portalStudentHomeworkSecret(live, studentId);
         }
       })
   );

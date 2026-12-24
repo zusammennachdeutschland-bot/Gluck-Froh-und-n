@@ -3400,20 +3400,20 @@ await check('publish_portal_snapshot: the UI sites request the retry they promis
   // requestPortalRepublish() on failure — otherwise the promise is false.
   const profileSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'StudentProfileModal.tsx'), 'utf8');
   assert.ok(
-    profileSrc.includes("if (!published) requestPortalRepublish();"),
+    profileSrc.includes("if (!published) requestPortalRepublish({ studentIds: [student.id] });"),
     'R1-19: StudentProfileModal create-link failure must request a republish'
   );
   assert.ok(
-    profileSrc.includes("if (!ok) requestPortalRepublish();"),
+    profileSrc.includes("if (!ok) requestPortalRepublish({ studentIds: [student.id] });"),
     'R1-19: StudentProfileModal update-now failure must request a republish'
   );
   const mgmtSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'pages', 'ParentPortalManagementPage.tsx'), 'utf8');
   assert.ok(
-    mgmtSrc.includes("if (!ok) requestPortalRepublish();"),
+    mgmtSrc.includes("if (!ok) requestPortalRepublish({ studentIds: [studentId] });"),
     'R1-19: management-page single update failure must request a republish'
   );
   assert.ok(
-    mgmtSrc.includes("if (result.failed > 0 || result.stoppedEarly) requestPortalRepublish();"),
+    mgmtSrc.includes("if (result.failed > 0 || result.stoppedEarly) requestPortalRepublish({ studentIds: attemptable.map((s) => s.id) });"),
     'R1-19: management-page bulk failure must request a republish'
   );
 });

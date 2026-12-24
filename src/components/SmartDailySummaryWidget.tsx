@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../utils/duePaymentCyclesSelector';
 import { computeStudentPaymentGains } from '../services/financeService';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
@@ -51,7 +51,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
     const collectedToday = computeStudentPaymentGains(payments, todayStr).dailyTotal;
 
     // Overdue students count
-    const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+    const dueCycles = selectDuePaymentCycles(students, groups, lessons, payments);
     const lateStudentsCount = new Set(dueCycles.map(c => c.studentId)).size;
 
     // Verified reports & Online Homework insights

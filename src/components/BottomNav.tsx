@@ -6,7 +6,7 @@ import {
   History, Clock, Award, BookOpen, Layers, 
   Gamepad2, Video, ShieldCheck, MoonStar, Sparkles
 } from 'lucide-react';
-import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../utils/duePaymentCyclesSelector';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
@@ -231,7 +231,7 @@ export const BottomNav: React.FC = () => {
   // computation; running it on every AppContext render made the dock
   // (and tab taps) stutter. It only depends on these four arrays.
   const dueCycles = useMemo(
-    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    () => selectDuePaymentCycles(students, groups, lessons, payments),
     [students, groups, lessons, payments]
   );
   const dueIdsKey = dueCycles.map((c) => c.id).join('|');

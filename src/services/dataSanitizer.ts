@@ -459,7 +459,10 @@ export const EMERGENCY_BACKUP_KEYS = [
   'hod_german_students',
   'hod_complaints',
   'hod_student_action_plans',
-  'hod_visit_records'
+  'hod_visit_records',
+  // D16-7: archived settled-lessons history — an emergency restore
+  // must bring it back too, not just the live collections.
+  'gluck_pruned_lessons_archive'
 ] as const;
 
 export const EMERGENCY_BACKUP_INDEX_KEY = 'dl_emergency_backup_index';
@@ -528,7 +531,12 @@ export async function saveEmergencyBackup(): Promise<{
   const failedKeys: string[] = [];
   for (const liveKey of EMERGENCY_BACKUP_KEYS) {
     try {
-      const value = await storage.getItem(liveKey);
+      // D16-1: strict read — a READ FAILURE must count as a failed
+      // key (saved=false), never as "nothing stored". The repair
+      // path gates mounting empty data on this snapshot; a core
+      // collection that failed to read was previously skipped
+      // silently and the empty mount overwrote it.
+      const value = await storage.getItemStrict(liveKey);
       if (value === null || value === undefined) {
         // Nothing stored for this collection — nothing to snapshot.
         continue;
@@ -790,7 +798,11 @@ export const WIPE_PRESERVED_STORAGE_KEYS = [
   // pruned lessons resurrect via sync after a wipe. Both spellings: the
   // storage-service key and the legacy localStorage key.
   'dl_pruned_lesson_ids',
-  'gluck_pruned_lesson_ids'
+  'gluck_pruned_lesson_ids',
+  // D16-7: the archived settled-lessons history itself survives a
+  // wipe like the other on-device backups (it is history, and the
+  // wipe's preserved backups are the recovery net).
+  'gluck_pruned_lessons_archive'
 ] as const;
 
 // Key literals duplicated from hooks/useAutomatedDailyBackup.ts

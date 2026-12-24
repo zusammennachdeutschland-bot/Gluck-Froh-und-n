@@ -46,7 +46,7 @@ async function run() {
     'publisher hook stamps portalToken BEFORE hashing'
   );
   const svc = src('../shared/parentPortalService.ts');
-  assert.equal((svc.match(/requestPortalRepublish\(\);/g) || []).length, 4,
+  assert.equal((svc.match(/requestPortalRepublish\(\{ studentIds:/g) || []).length, 4,
     'create + regenerate + merge + duplicate-revoke each request a publish pass');
 
   // ---- P3: snapshot clamp name/groupName (rules: name 1..200, group <=200) ----

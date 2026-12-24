@@ -298,6 +298,11 @@ export interface ParentPortalHomeworkDtoRow {
   attempts: number;
   completedAt: string | null;
   shortId: string | null;
+  /** Own student id + per-student homework secret for the personal
+   * homework link (?sid=&sk=). Null on legacy secret-less assignments.
+   * Only ever this token's child's secret. */
+  studentId?: string | null;
+  studentSecret?: string | null;
   /** Linked past-lesson recording (B7) — the portal shows "watch first,
    * then solve" only when this is set. Same shape as HomeworkLinkedRecording
    * in homeworkTypes.ts; the server copies it field-by-field (allowlist). */
@@ -455,6 +460,8 @@ export function normalizeParentPortalDto(
       attempts: Math.max(0, num(r.attempts)),
       completedAt: typeof r.completedAt === 'string' ? r.completedAt : null,
       shortId: typeof r.shortId === 'string' ? r.shortId : null,
+      studentId: typeof r.studentId === 'string' ? r.studentId : null,
+      studentSecret: typeof r.studentSecret === 'string' ? r.studentSecret : null,
       ...(r.linkedRecording && typeof r.linkedRecording === 'object'
         ? { linkedRecording: r.linkedRecording }
         : {})

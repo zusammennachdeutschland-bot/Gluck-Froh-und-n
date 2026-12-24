@@ -417,7 +417,14 @@ export function getAuthorizedGroupStudentsForAssignment(
           id: cleanId,
           name: cleanName,
           ...(raw.code ? { code: raw.code } : {}),
-          ...(raw.groupId || targetGroupId ? { groupId: (raw.groupId || targetGroupId).trim() } : {})
+          ...(raw.groupId || targetGroupId ? { groupId: (raw.groupId || targetGroupId).trim() } : {}),
+          // Per-student secret fields survive normalization (teacher record
+          // carries `secret`; public DTO carries only `requiresSecret`).
+          ...((raw as AssignedStudentSnapshot).secret
+            ? { secret: String((raw as AssignedStudentSnapshot).secret).trim() }
+            : {}),
+          ...((raw as AssignedStudentSnapshot).requiresSecret ? { requiresSecret: true } : {}),
+          ...((raw as AssignedStudentSnapshot).secretRevoked ? { secretRevoked: true } : {})
         });
       }
     }
@@ -435,7 +442,10 @@ export function getAuthorizedGroupStudentsForAssignment(
         id: cleanId,
         name: cleanName,
         ...(st.code || existing?.code ? { code: st.code || existing?.code } : {}),
-        groupId: targetGroupId
+        groupId: targetGroupId,
+        ...(existing?.secret ? { secret: existing.secret } : {}),
+        ...(existing?.requiresSecret ? { requiresSecret: true } : {}),
+        ...(existing?.secretRevoked ? { secretRevoked: true } : {})
       });
     }
   }
@@ -711,10 +721,18 @@ export interface SubmissionIdentityValidationResult {
 
 /**
  * Validates student/participant identity against the assignment's audienceMode and group roster.
+ *
+ * Per-student secret (impersonation guard): enforced only when the caller
+ * passes `requireStudentSecret` — i.e. a live student submission from the
+ * player. Teacher-side ingestion of already-server-validated submissions
+ * (saveLocalSubmission sync/pull) must NOT require it: the server strips
+ * the secret before storing, so pulled submissions never carry one.
+ * Legacy assignments whose roster has no secret stay open (old links).
  */
 export function validateHomeworkSubmissionIdentity(
   hw: Partial<HomeworkAssignment> | null | undefined,
-  submission: Partial<HomeworkSubmission> | null | undefined
+  submission: Partial<HomeworkSubmission> | null | undefined,
+  options?: { requireStudentSecret?: boolean }
 ): SubmissionIdentityValidationResult {
   if (!hw || !hw.id) {
     return {
@@ -785,6 +803,36 @@ export function validateHomeworkSubmissionIdentity(
         audienceMode: 'group',
         error: 'اسم الطالب المرسل لا يطابق السجل الرسمي للطالب في هذه المجموعة.'
       };
+    }
+
+    if (options?.requireStudentSecret) {
+      if (matchedStudent.secretRevoked) {
+        return {
+          valid: false,
+          audienceMode: 'group',
+          error: 'رابط هذا الطالب موقوف — تواصل مع المعلم.'
+        };
+      }
+      const expectedSecret = (matchedStudent.secret || '').trim();
+      const providedSecret = String((submission as any).studentSecret || '').trim();
+      // Teacher record: exact match. Public DTO: only requiresSecret is
+      // known client-side, so presence is checked here and the value is
+      // verified by the server on submit.
+      if (expectedSecret) {
+        if (!providedSecret || providedSecret !== expectedSecret) {
+          return {
+            valid: false,
+            audienceMode: 'group',
+            error: 'افتح رابط الواجب الخاص بيك اللي وصلك من المعلم، مش رابط الجروب العام.'
+          };
+        }
+      } else if (matchedStudent.requiresSecret && !providedSecret) {
+        return {
+          valid: false,
+          audienceMode: 'group',
+          error: 'افتح رابط الواجب الخاص بيك اللي وصلك من المعلم، مش رابط الجروب العام.'
+        };
+      }
     }
 
     return {
@@ -2166,6 +2214,9 @@ export function saveLocalAssignment(
   const normalizedHw = normalizeHomeworkAssignment({
     ...existing,
     ...hw,
+    ...(hw.assignedStudents
+      ? { assignedStudents: preserveRosterStudentSecrets(hw.assignedStudents, existing?.assignedStudents) }
+      : {}),
     ...(resolvedShortId ? { shortId: resolvedShortId } : {}),
     ...(resolvedOriginalShortId ? { originalShortId: resolvedOriginalShortId } : {}),
     ...(resolvedOwnerUid ? { ownerUid: resolvedOwnerUid } : {}),
@@ -2291,9 +2342,28 @@ export async function saveAssignmentWithConfirmation(hw: HomeworkAssignment): Pr
   let normalizedHw = normalizeHomeworkAssignment({
     ...existing,
     ...hw,
+    ...(hw.assignedStudents
+      ? { assignedStudents: preserveRosterStudentSecrets(hw.assignedStudents, existing?.assignedStudents) }
+      : {}),
     shortId: candidateShortId,
     ...(resolvedOwnerUid ? { ownerUid: resolvedOwnerUid } : {}),
     ...(resolvedOwnerEmail ? { ownerEmail: resolvedOwnerEmail } : {})
+  });
+
+  // Per-student secrets: mint for a brand-new group assignment (not in the
+  // local list and created within the last 48h — creation/retry window).
+  // An older assignment first seen here is a re-save of a legacy homework
+  // whose group link is already in students' hands; minting would break
+  // it, so it stays secret-less. Already-secreted rosters get secrets for
+  // any newly added student (see ensureHomeworkStudentSecrets).
+  const createdAtMs = Date.parse(String(normalizedHw.createdAt || ''));
+  const isBrandNewAssignment =
+    !existing &&
+    Number.isFinite(createdAtMs) &&
+    Date.now() - createdAtMs < 48 * 60 * 60 * 1000 &&
+    createdAtMs - Date.now() < 48 * 60 * 60 * 1000;
+  normalizedHw = ensureHomeworkStudentSecrets(normalizedHw, {
+    mintForNewAssignment: isBrandNewAssignment
   });
 
   const safeId = sanitizeDocId(normalizedHw.id);
@@ -4247,7 +4317,11 @@ export async function saveSubmissionWithConfirmation(
     attemptSecret: resolvedAttemptSecret
   };
   if (hw && hw.id) {
-    const validation = validateHomeworkSubmissionIdentity(hw, sub);
+    // Live student submission: per-student secret required when the
+    // roster carries one (legacy assignments without secrets pass).
+    const validation = validateHomeworkSubmissionIdentity(hw, sub, {
+      requireStudentSecret: true
+    });
     if (!validation.valid) {
       throw new Error(validation.error || 'فشل التحقق من هوية الطالب لهذا الواجب.');
     }
@@ -4915,6 +4989,106 @@ export function createHomeworkShareToken(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** Per-student homework secret: 16 random bytes, hex (URL-safe). */
+export function createHomeworkStudentSecret(): string {
+  const cryptoApi = globalThis.crypto;
+  if (!cryptoApi || typeof cryptoApi.getRandomValues !== 'function') {
+    throw new Error('Secure random number generation is unavailable in this browser.');
+  }
+  const bytes = new Uint8Array(16);
+  cryptoApi.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Mints per-student secrets on a group assignment's roster.
+ *
+ * Backward compatibility: minting happens ONLY for a brand-new assignment
+ * (`mintForNewAssignment`, created just now — see saveAssignmentWithConfirmation)
+ * or when the roster already carries secrets (a student added later to a
+ * secreted assignment). A legacy assignment re-saved/edited keeps its
+ * secret-less roster, so the old group link students already hold keeps
+ * accepting submissions. Revoked (archived) entries are never re-minted.
+ * Pure: returns the same object when nothing changed.
+ */
+export function ensureHomeworkStudentSecrets(
+  hw: HomeworkAssignment,
+  options?: { mintForNewAssignment?: boolean }
+): HomeworkAssignment {
+  if (!hw || resolveAssignmentAudienceMode(hw) !== 'group') return hw;
+  const roster = Array.isArray(hw.assignedStudents) ? hw.assignedStudents : [];
+  if (roster.length === 0) return hw;
+  const alreadySecreted = roster.some(
+    (st) => st && ((st.secret || '').trim() || st.secretRevoked)
+  );
+  if (!alreadySecreted && !options?.mintForNewAssignment) return hw;
+  let changed = false;
+  const nextRoster = roster.map((st) => {
+    if (!st || !st.id) return st;
+    if ((st.secret || '').trim() || st.secretRevoked) return st;
+    changed = true;
+    return { ...st, secret: createHomeworkStudentSecret() };
+  });
+  return changed ? { ...hw, assignedStudents: nextRoster } : hw;
+}
+
+/**
+ * Revokes one student's homework secret on every local assignment that
+ * rosters them (archived/deleted student = link dead, mirroring the
+ * portal rule; restoring the student does not revive it). Secret is
+ * cleared and `secretRevoked` set, then each changed assignment is
+ * saved locally + pushed to cloud so the server rejects submissions.
+ * Idempotent: assignments already revoked are untouched (no cloud write).
+ * Returns how many assignments changed.
+ */
+export function revokeHomeworkStudentSecrets(studentId: string): number {
+  const cleanId = (studentId || '').trim();
+  if (!cleanId || typeof window === 'undefined') return 0;
+  let changedCount = 0;
+  for (const hw of getLocalAssignments()) {
+    if (!hw || hw.deleted || !Array.isArray(hw.assignedStudents)) continue;
+    const entry = hw.assignedStudents.find((st) => st && st.id === cleanId);
+    if (!entry || (entry.secretRevoked && !(entry.secret || '').trim())) continue;
+    const nextRoster = hw.assignedStudents.map((st) =>
+      st && st.id === cleanId
+        ? { ...st, secret: undefined, requiresSecret: undefined, secretRevoked: true }
+        : st
+    );
+    changedCount += 1;
+    saveLocalAssignment({ ...hw, assignedStudents: nextRoster }, true);
+  }
+  return changedCount;
+}
+
+/**
+ * Incoming roster entries that lost their secret fields (server DTO /
+ * stripped copy spread over the teacher record) inherit secret/revoked
+ * state from the existing local roster by student id. An explicit
+ * incoming secret or revocation always wins.
+ */
+export function preserveRosterStudentSecrets(
+  incoming: AssignedStudentSnapshot[] | undefined,
+  existing: AssignedStudentSnapshot[] | undefined
+): AssignedStudentSnapshot[] | undefined {
+  if (!Array.isArray(incoming) || !Array.isArray(existing) || existing.length === 0) {
+    return incoming;
+  }
+  const byId = new Map(existing.filter((st) => st && st.id).map((st) => [st.id, st]));
+  let changed = false;
+  const next = incoming.map((st) => {
+    if (!st || !st.id || (st.secret || '').trim() || st.secretRevoked) return st;
+    const prev = byId.get(st.id);
+    if (!prev || (!(prev.secret || '').trim() && !prev.secretRevoked)) return st;
+    changed = true;
+    return {
+      ...st,
+      ...(prev.secret ? { secret: prev.secret } : {}),
+      ...(prev.secretRevoked ? { secretRevoked: true } : {})
+    };
+  });
+  return changed ? next : incoming;
+}
+
 export const HOMEWORK_SHORT_LINK_PATH_SEGMENT = 'Herr-Abdul-rahman';
 const SHORT_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
@@ -5141,6 +5315,30 @@ export function buildHomeworkShareUrl(hw: HomeworkAssignment, overrideDomain?: s
     return buildShortHomeworkShareUrl(hw, overrideDomain);
   }
   return buildMinimalHomeworkShareUrl(hw, overrideDomain);
+}
+
+/**
+ * Personal homework link for ONE student: the canonical share URL plus
+ * `?sid=<studentId>&sk=<secret>` when that student has a secret. The
+ * player locks identity to that student and sends the secret with every
+ * submission; the server rejects submissions for a secreted student
+ * without it. Without a secret (legacy assignment / open mode / revoked)
+ * this is exactly the generic link — which remains the teacher-preview /
+ * study link for secreted assignments (viewing never needs a secret).
+ */
+export function buildHomeworkShareUrlForStudent(
+  hw: HomeworkAssignment,
+  studentId: string | null | undefined,
+  overrideDomain?: string
+): string {
+  const base = buildHomeworkShareUrl(hw, overrideDomain);
+  const cleanId = (studentId || '').trim();
+  if (!cleanId || !hw || !Array.isArray(hw.assignedStudents)) return base;
+  const entry = hw.assignedStudents.find((st) => st && st.id === cleanId);
+  const secret = (entry?.secret || '').trim();
+  if (!entry || !secret || entry.secretRevoked) return base;
+  const separator = base.includes('?') ? '&' : '?';
+  return `${base}${separator}sid=${encodeURIComponent(cleanId)}&sk=${encodeURIComponent(secret)}`;
 }
 
 /**

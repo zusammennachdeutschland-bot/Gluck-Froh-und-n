@@ -2,6 +2,11 @@ import { SyncableRecord, SyncConflictRecord, SyncEntityDiff, TeacherSettingsReco
 import { HybridLogicalClock, globalHlc } from './hlcClock';
 import { mergeDispatchedSentState } from '../../utils/whatsappQueueUtils';
 import { mergeIntegrationSyncState } from '../integrationSyncState';
+import {
+  isProtectedLessonRecord,
+  lessonRestoredAfterTombstone,
+  lessonTombstoneAt
+} from '../../utils/lessonUtils';
 
 export interface MergeResult<T extends SyncableRecord> {
   merged: T[];
@@ -1448,10 +1453,66 @@ export function mergeEntities<T extends SyncableRecord>(
         }
       }
 
+      // D16 (2026-12-24): lesson deletion tombstone / protected-lesson
+      // decision — overrides the generic LWW outcome above for lessons.
+      // (6) A stamped tombstone (deletedAt ON the lesson, travelling in
+      // the delta with the record) beats a stale active copy from the
+      // other device no matter how much later that copy was touched —
+      // the 10 s rule / same-origin revision bypass used to resurrect
+      // a PC-deleted lesson from the phone. Only an explicit restore
+      // stamped after the delete revives it.
+      // (9) A sync delete must never silently erase a completed/paid/
+      // report lesson from the other device: the delete is rejected,
+      // the protected copy stays, and the conflict is recorded with a
+      // reason instead of a silent deletion. Symmetric: a local
+      // tombstone loses to an incoming protected copy.
+      // Exception: a same-slot live winner already present locally
+      // (slot-dedup loser tombstone) — the data lives on in the
+      // winner, so the loser delete still applies and the two devices
+      // converge instead of keeping a duplicate forever.
+      let lessonConflictReason: string | undefined;
+      const isLessonEntity =
+        (entityTypeName || '').toLowerCase() === 'lesson' ||
+        (entityTypeName || '').toLowerCase() === 'lessons';
+      if (isLessonEntity && Boolean(incomingItem.deleted) !== Boolean(localItem.deleted)) {
+        const deletedSide: any = incomingItem.deleted ? incomingItem : localItem;
+        const activeSide: any = incomingItem.deleted ? localItem : incomingItem;
+        const tombstoneAt = lessonTombstoneAt(deletedSide);
+        const activeSlotKey = activeSide.groupId && activeSide.groupId !== 'quick_group'
+          && activeSide.date && activeSide.time
+          ? `${String(activeSide.groupId).trim()}_${String(activeSide.date).trim()}_${normalizeSlotTime(activeSide.time)}`
+          : '';
+        const hasSameSlotLiveWinner = Boolean(activeSlotKey) && Array.from(entityMap.values()).some((other: any) =>
+          other && other.id !== id && !other.deleted
+          && other.groupId && String(other.groupId).trim() === String(activeSide.groupId).trim()
+          && String(other.date || '').trim() === String(activeSide.date).trim()
+          && normalizeSlotTime(other.time) === normalizeSlotTime(activeSide.time));
+        if (isProtectedLessonRecord(activeSide) && !hasSameSlotLiveWinner) {
+          // (9) reject the delete, keep the protected lesson.
+          shouldAcceptIncoming = !incomingItem.deleted;
+          lessonConflictReason = 'protected-lesson-delete-rejected';
+        } else if (tombstoneAt && !lessonRestoredAfterTombstone(activeSide, tombstoneAt)) {
+          // (6) stamped tombstone wins over the stale active copy.
+          shouldAcceptIncoming = Boolean(incomingItem.deleted);
+          lessonConflictReason = 'lesson-tombstone';
+        } else if (tombstoneAt && lessonRestoredAfterTombstone(activeSide, tombstoneAt)) {
+          // Explicit restore after the delete revives the lesson.
+          shouldAcceptIncoming = !incomingItem.deleted;
+          lessonConflictReason = 'lesson-restored-after-delete';
+        }
+        // Legacy deleted:true without a deletedAt stamp and without a
+        // protected copy keeps the generic outcome above (10 s rule).
+      }
+
       const baseItem = baseMap.get(id);
 
       if (shouldAcceptIncoming) {
         let finalItem = incomingItem;
+        // D16: a live lesson accepted over a tombstone (protected copy
+        // or explicit restore) never carries the deletion stamp on.
+        if (!finalItem.deleted && (finalItem as any).deletedAt !== undefined) {
+          finalItem = { ...finalItem, deletedAt: undefined };
+        }
         if (isLernstudioSet && (incomingItem as any).assignedGroupId === undefined && (localItem as any).assignedGroupId) {
           finalItem = { ...finalItem, assignedGroupId: (localItem as any).assignedGroupId };
         }
@@ -1515,7 +1576,8 @@ export function mergeEntities<T extends SyncableRecord>(
           remoteUpdatedAt: incomingTime,
           winner: 'remote',
           resolutionStrategy,
-          timestamp: Date.now()
+          timestamp: Date.now(),
+          ...(lessonConflictReason ? { reason: lessonConflictReason } : {})
         });
       } else {
         // Local won primary envelope; apply non-conflicting field merge if neither record is deleted
@@ -1567,7 +1629,7 @@ export function mergeEntities<T extends SyncableRecord>(
           }
         }
 
-        if (incomingTime !== localTime || incomingRev !== localRev || resolutionStrategy === 'FIELD_MERGE') {
+        if (lessonConflictReason || incomingTime !== localTime || incomingRev !== localRev || resolutionStrategy === 'FIELD_MERGE') {
           conflicts.push({
             entityType: entityTypeName,
             entityId: incomingItem.id,
@@ -1575,7 +1637,8 @@ export function mergeEntities<T extends SyncableRecord>(
             remoteUpdatedAt: incomingTime,
             winner: 'local',
             resolutionStrategy,
-            timestamp: Date.now()
+            timestamp: Date.now(),
+            ...(lessonConflictReason ? { reason: lessonConflictReason } : {})
           });
         }
       }
@@ -1747,10 +1810,16 @@ export function mergeEntities<T extends SyncableRecord>(
     for (const loserId of slotDedupLoserIds) {
       const loser = entityMap.get(loserId) as any;
       if (loser && !loser.deleted) {
+        const dedupDeletedAt = Date.now();
         entityMap.set(loserId, {
           ...loser,
           deleted: true,
-          updatedAt: Date.now(),
+          // D16: stamped tombstone on the lesson itself, like a
+          // teacher delete — the same-slot-winner exception in the
+          // merge above lets it delete a protected duplicate whose
+          // data already lives on in the winner.
+          deletedAt: dedupDeletedAt,
+          updatedAt: dedupDeletedAt,
           version: (Number(loser.version) || 0) + 1,
         } as T);
         deletedCount++;
@@ -2875,12 +2944,13 @@ export function executeRestoreItemOnWorkspace<T extends WorkspaceMutableState>(
     // honours the restore instead of re-deleting the record.
     const restoredAt = Date.now();
     if (wrapMutationFn) {
-      const wrapped = wrapMutationFn({ ...item, deleted: false, restoredAt } as R);
-      return { ...wrapped, deleted: false, restoredAt: (wrapped as any).restoredAt || restoredAt };
+      const wrapped = wrapMutationFn({ ...item, deleted: false, deletedAt: undefined, restoredAt } as R);
+      return { ...wrapped, deleted: false, deletedAt: undefined, restoredAt: (wrapped as any).restoredAt || restoredAt };
     }
     return {
       ...item,
       deleted: false,
+      deletedAt: undefined,
       restoredAt,
       updatedAt: Date.now(),
       version: ((item as any).version || 1) + 1,

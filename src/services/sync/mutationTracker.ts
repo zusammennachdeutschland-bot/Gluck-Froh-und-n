@@ -40,6 +40,11 @@ export function trackLocalMutation<T extends SyncableRecord>(
     originRevision: newLocalRevision,
     version: nextVersion,
     hlc,
+    // D16: a live mutation (incl. an explicit restore, which stamps
+    // restoredAt) clears the deletion stamp so the record no longer
+    // travels as a tombstone. A mutation OF a still-deleted record
+    // keeps its stamp.
+    ...(record.deleted ? {} : { deletedAt: undefined }),
   };
 }
 
@@ -54,15 +59,20 @@ export function trackLocalDeletion<T extends SyncableRecord>(
   // and must order causally too.
   globalHlc.setNodeId(localDeviceId);
   const hlc = globalHlc.now();
+  const now = Date.now();
   return {
     ...record,
-    updatedAt: Date.now(),
+    updatedAt: now,
     updatedByDeviceId: localDeviceId,
     originDeviceId: localDeviceId,
     originPlatform: explicitOriginPlatform || record.originPlatform || detectLocalOriginPlatform(localDeviceId),
     originRevision: newLocalRevision,
     version: nextVersion,
     deleted: true,
+    // D16: the tombstone stamp travels ON the record in the sync delta
+    // (deletedAt), so the receiving merge can tell a deliberate delete
+    // from a stale active copy even when that copy was touched later.
+    deletedAt: now,
     hlc,
   };
 }

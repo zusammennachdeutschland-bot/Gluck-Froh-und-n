@@ -57,6 +57,18 @@ export interface AssignedStudentSnapshot {
   name: string;
   code?: string;
   groupId?: string;
+  /**
+   * Per-student homework secret (impersonation guard): minted at assignment
+   * creation, carried only in that student's personal link (?sid=&sk=) and
+   * stored only on the owner-only assignment record. NEVER served in the
+   * public DTO / short-link snapshot — those expose `requiresSecret` only.
+   * Absent on legacy assignments (old group links keep working).
+   */
+  secret?: string;
+  /** Public-DTO-only flag: this student must present their secret to submit. */
+  requiresSecret?: boolean;
+  /** Archived/deleted student: secret cleared, submissions always rejected. */
+  secretRevoked?: boolean;
 }
 
 /** Optional past lesson recording linked to a homework (B7, teacher's choice only). */
@@ -146,6 +158,9 @@ export interface HomeworkSubmission {
   studentName: string;
   attemptNumber: number;
   attemptSecret?: string; // Per-attempt unguessable token preventing cross-student overwrite
+  /** Transient: the student's per-student link secret, sent with the
+   * submission for server validation. Server strips it before storing. */
+  studentSecret?: string;
   status?: 'in_progress' | 'completed' | string;
   startedAt: string;
   completedAt: string;

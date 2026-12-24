@@ -14,8 +14,10 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
-import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
+import { calculateTodaysIncome, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
+import { calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../../utils/duePaymentCyclesSelector';
+import { summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
 import { BankCard } from './BankCard';
 import { dedupeInvestmentPeriodTransactions } from './FinanceAccounts';
 
@@ -52,12 +54,27 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   // 0. STUDENT PAYMENTS DUE CALCULATION (FOR CONDITIONAL SHORTCUT)
   // --------------------------------------------------------------------------
   const dueCycles = useMemo(() => {
-    return calculateDuePaymentCycles(students, groups, lessons, payments);
+    return selectDuePaymentCycles(students, groups, lessons, payments);
   }, [students, groups, lessons, payments]);
 
+  // D16 #5: the finance strip summarizes the SAME dues calculation
+  // as the dues list (dueCycles + summarizeDueCyclesForBanner, as in
+  // FinanceStudentPayments / PaymentAlertsCard). The old banner
+  // totals additionally counted standalone open records the dues
+  // engine deliberately holds back (mid-cycle on_completion), so
+  // the strip showed money due early that the list did not.
   const { totalStudentsNeedingPayment, totalAmountDueFromStudents } = useMemo(() => {
-    return calculateStudentDueBannerTotals(dueCycles, payments);
-  }, [dueCycles, payments]);
+    const summary = summarizeDueCyclesForBanner(dueCycles);
+    const studentKeys = new Set(
+      dueCycles
+        .filter(c => (Number(c.amountDue) || 0) > 0)
+        .map(c => c.studentId || `cycle:${c.id}`)
+    );
+    return {
+      totalStudentsNeedingPayment: summary.total > 0 ? studentKeys.size : 0,
+      totalAmountDueFromStudents: summary.total,
+    };
+  }, [dueCycles]);
 
   // --------------------------------------------------------------------------
   // 0.5 MONTHLY INCOME FORECAST (I5 — DISPLAY ONLY)

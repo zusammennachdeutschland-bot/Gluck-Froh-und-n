@@ -40,7 +40,7 @@ import {
   AndroidApkSigningInfo,
   AndroidAuthDiagnostic
 } from '../shared/firebaseCloudSync';
-import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
+import { getLoadedDefaultLernstudioSets, isBuiltinLernstudioSetId } from '../shared/defaultLernstudioSetsLoader';
 import {
   mergeEntities,
   mergeRecentlyDeleted,
@@ -69,7 +69,6 @@ export {
   isFirestoreReadQuotaExhausted,
   clearFirestoreReadQuotaFlag,
   isQuotaErrorLike,
-  DEFAULT_LERNSTUDIO_SETS,
   isAndroidNativePlatform,
   getLastAndroidAuthDiagnostic,
   clearLastAndroidAuthDiagnostic,
@@ -519,16 +518,12 @@ export const SINGLETON_KEYS = [
   'activeLessonSessionState'
 ] as const;
 
-// Pre-compute built-in Lernstudio sets lookup so we NEVER sync or duplicate built-in sets!
-export const BUILTIN_LERNSTUDIO_MAP = new Map<string, string>();
-for (const s of DEFAULT_LERNSTUDIO_SETS) {
-  if (s && s.id) {
-    BUILTIN_LERNSTUDIO_MAP.set(
-      s.id,
-      `${s.title || ''}|${Array.isArray(s.items) ? s.items.length : 0}`
-    );
-  }
-}
+// Built-in sets are NEVER synced/duplicated. All built-in ids are
+// curric_*/set_def_*, so membership is a prefix check — the curriculum
+// data itself lazy-loads on first need, out of the entry bundle.
+export const BUILTIN_LERNSTUDIO_MAP = {
+  has: (id: string) => isBuiltinLernstudioSetId(id)
+};
 
 /**
  * Strictly filters sets so built-in sets (DEFAULT_LERNSTUDIO_SETS) are NEVER uploaded.
@@ -563,8 +558,9 @@ export function mergeWithBuiltinLernstudioSets(customSets: any[]): any[] {
   // Keep deletion tombstones in the cloud snapshot so every account can apply them.
   // The app import layer filters tombstones from the visible library after merge.
   const combined: any[] = [...incoming.filter((s) => s && !BUILTIN_LERNSTUDIO_MAP.has(s.id))];
-  // Always attach built-in curriculum sets from the local app bundle
-  for (const defSet of DEFAULT_LERNSTUDIO_SETS) {
+  // Attach built-in curriculum sets when already lazy-loaded (Settings
+  // trigger); otherwise AppContext merges them on first Lernstudio need.
+  for (const defSet of getLoadedDefaultLernstudioSets() || []) {
     if (!defSet || !defSet.id) continue;
     combined.push(defSet);
   }

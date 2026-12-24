@@ -307,7 +307,7 @@ export interface TeacherCommandServiceOverrides {
    * Tests inject a spy here; production falls back to the lazy import
    * of requestPortalRepublish from portalPublishEvents.
    */
-  requestPortalRepublish?: () => void;
+  requestPortalRepublish?: (detail?: { studentIds?: string[]; groupIds?: string[]; lessonIds?: string[] }) => void;
   /**
    * Push 19: cancel a still-pending command (cancel_pending_command).
    * Returns the target's LIVE status as read just before the write:
@@ -4161,7 +4161,7 @@ async function execUpdateStudent(
     const republish =
       overrides.requestPortalRepublish ??
       (await import('../shared/portalPublishEvents')).requestPortalRepublish;
-    republish();
+    republish({ studentIds: [student.id] });
   } catch (err) {
     console.warn(
       'update_student: portal republish request failed (edit kept, will publish on next save):',
@@ -4411,13 +4411,13 @@ async function execPublishPortalSnapshot(
   // Same overrides pattern as resolveSnapshotPublisher (tests inject a
   // spy; production lazy-imports the real dispatcher, a no-op without
   // window). Best-effort: a republish failure never fails this command.
-  const requestRepublishBestEffort = async (): Promise<void> => {
+  const requestRepublishBestEffort = async (studentIds?: string[]): Promise<void> => {
     try {
       const overrides = getOverrides(ctx);
       const republish =
         overrides.requestPortalRepublish ??
         (await import('../shared/portalPublishEvents')).requestPortalRepublish;
-      republish();
+      republish(studentIds && studentIds.length > 0 ? { studentIds } : undefined);
     } catch {
       // Best-effort only.
     }
@@ -4465,7 +4465,7 @@ async function execPublishPortalSnapshot(
     const ok = await publishStudent(student);
     if (!ok) {
       // R1-19: the message promises an automatic retry — request the pass.
-      await requestRepublishBestEffort();
+      await requestRepublishBestEffort([student.id]);
       return { ok: false, message: `تعذّر تحديث بيانات بوابة ${student.name} — تحقّق من الإنترنت أو الكوتا، وسيُعاد تلقائياً.` };
     }
     return { ok: true, message: `تم تحديث بيانات بوابة ${student.name} — السنابشوت منشور الآن.` };
@@ -4480,7 +4480,7 @@ async function execPublishPortalSnapshot(
   const result = await bulkPublish(attemptable, async (s) => publishStudent(s), {});
   // R1-19: the tail promises the rest will retry later — request the pass
   // (also heals plain per-student failures the same way).
-  if (result.failed > 0 || result.stoppedEarly) await requestRepublishBestEffort();
+  if (result.failed > 0 || result.stoppedEarly) await requestRepublishBestEffort(attemptable.map((s) => s.id));
   const tail = result.stoppedEarly ? ' — توقّف النشر مبكراً بعد أخطاء متتالية، والباقي سيُعاد لاحقاً' : '';
   const skipNote = skipped > 0 ? ` (${skipped} طالب بلا لينك تم تخطيهم)` : '';
   const errNote = result.firstError ? ` — أول خطأ: ${result.firstError}` : '';

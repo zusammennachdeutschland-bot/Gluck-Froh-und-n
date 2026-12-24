@@ -792,7 +792,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         const lessonsForStudent = studentLessonsMap[st.id] || [studentLessonMap[st.id] || fallbackSyntheticLesson];
         return lessonsForStudent.map(ls => {
           const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
-          const onlineHw = resolveLinkedOnlineHomeworkForLesson(ls, syncedAssignments, { currentOwnerUid });
+          const onlineHw = resolveLinkedOnlineHomeworkForLesson(ls, syncedAssignments, { currentOwnerUid, studentId: st.id });
           return {
             student: st,
             lesson: ls,
@@ -959,7 +959,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           const lessonsForStudent = studentLessonsMap[other.id] || [studentLessonMap[other.id] || fallbackSyntheticLesson];
           return lessonsForStudent.map(ls => {
             const grp = (groups || []).find(g => g.id === ls.groupId) || targetGroup;
-            const onlineHw = resolveLinkedOnlineHomeworkForLesson(ls, syncedAssignments, { currentOwnerUid });
+            const onlineHw = resolveLinkedOnlineHomeworkForLesson(ls, syncedAssignments, { currentOwnerUid, studentId: other.id });
             return {
               student: other,
               lesson: ls,
@@ -974,7 +974,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       return buildMorningReminderMessage(rowGroupEntries, profile, { language, portalTokensByStudent });
     }
     const currentHw = resolveLinkedOnlineHomeworkForLesson(lesson, syncedAssignments, {
-      currentOwnerUid
+      currentOwnerUid,
+      studentId: st.id
     });
     const prevEligibleLesson = findLatestEligiblePreviousLesson(
       {

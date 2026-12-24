@@ -403,7 +403,7 @@ export async function createParentPortalToken(
     setLocalParentPortalToken(studentId, reusable.reuse.token);
     // Duplicates were just revoked above; if the snapshot was stamped
     // with one of them, a pass re-stamps it (dedupe skips when unchanged).
-    if (reusable.revoke.length > 0) requestPortalRepublish();
+    if (reusable.revoke.length > 0) requestPortalRepublish({ studentIds: [studentId] });
     if (duplicateRevokeFailed) {
       throw new ParentPortalPartialError(
         'الرابط الحالي شغال، بس تعذّر إيقاف رابط قديم مكرر لنفس الطالب — الرابط القديم لسه شغال. حاول مرة أخرى عشان يتلغي.',
@@ -417,7 +417,7 @@ export async function createParentPortalToken(
   setLocalParentPortalToken(studentId, token);
   // A brand-new link has NO snapshot yet — without a publish pass the
   // parent opens it to "no data" until the next lesson save/cancel.
-  requestPortalRepublish();
+  requestPortalRepublish({ studentIds: [studentId] });
   return token;
 }
 
@@ -486,7 +486,7 @@ export async function regenerateParentPortalToken(
   // The snapshot still carries the REVOKED token stamp; a publish pass
   // re-stamps it with the new token (hash includes portalToken, so the
   // dedupe cannot skip it).
-  requestPortalRepublish();
+  requestPortalRepublish({ studentIds: [studentId] });
   return token;
 }
 
@@ -668,7 +668,7 @@ export async function mergeParentPortalTokensIntoFamily(
   }
   // Merged-away children's snapshots still carry their revoked token
   // stamp — republish re-stamps every covered child with the family token.
-  requestPortalRepublish();
+  requestPortalRepublish({ studentIds: ids });
   if (mergedRevokeFailed) {
     throw new ParentPortalPartialError(
       'الدمج تم والإخوات بقوا على الرابط العائلي، بس تعذّر إيقاف الرابط القديم — الرابط القديم لسه شغال. حاول الدمج مرة أخرى عشان يتلغي.',

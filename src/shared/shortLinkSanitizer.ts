@@ -142,7 +142,11 @@ export function sanitizeShortLinkAssignmentSnapshot(hw: HomeworkAssignment, owne
     copy.assignedStudents = hw.assignedStudents.map((st: any) => ({
       id: String(st?.id || ''),
       name: String(st?.name || ''),
-      ...(st?.groupId || copy.groupId ? { groupId: String(st?.groupId || copy.groupId || '') } : {})
+      ...(st?.groupId || copy.groupId ? { groupId: String(st?.groupId || copy.groupId || '') } : {}),
+      // Per-student secret itself NEVER enters this public document —
+      // only whether the student must present one to submit.
+      ...(st?.secret && !st?.secretRevoked ? { requiresSecret: true } : {}),
+      ...(st?.secretRevoked ? { secretRevoked: true } : {})
     }));
   }
   return copy as HomeworkAssignment;

@@ -74,7 +74,7 @@ import {
   isStudentMatchingLessonWeek
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
-import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
+import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getMidCycleJoinVirtualOffset, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { formatTime, normalizeDateToISO, parseTime } from '../utils/timeUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
@@ -772,6 +772,8 @@ export function buildParentPortalSnapshotForStudent(
   // lessons' slices + partial entries on billable ones) — cyclePaid
   // used to stay 0 here while amountDue already netted the partial.
   let fallbackCyclePaid = 0;
+  // D16 #4: prorated first-cycle gross for a mid-cycle joiner (0 = full package).
+  let joinProratedCycleGross = 0;
   try {
     cyclePricing = getStudentCyclePricing(student, group);
     if (cyclePricing.cycleLength > 1 && payments) {
@@ -893,6 +895,23 @@ export function buildParentPortalSnapshotForStudent(
       const completed = studentLessons
         .filter(inCurrentCycle)
         .filter(isBillingEligible);
+      // D16 #4: a student who joined this group mid-cycle is charged
+      // only from joining — the current cycle's gross prorates to
+      // the sessions from their first attended lesson, exactly as
+      // Finance prorates the first cycle. Only while the anchor is
+      // still that first cycle.
+      if (cyclePricing && cyclePricing.cycleLength > 1 && (cyclePricing.amountDue || 0) > 0) {
+        const join = getMidCycleJoinVirtualOffset(
+          student, group?.id || student.groupId, lessons || [], cyclePricing.cycleLength);
+        const firstLesson = join.firstLessonId
+          ? (lessons || []).find((l) => l.id === join.firstLessonId) : undefined;
+        const firstRes = firstLesson ? safeCycleResolution(firstLesson) : null;
+        if (join.offset > 0 && firstRes && firstRes.cycleIndex === anchorRes.cycleIndex) {
+          joinProratedCycleGross = Math.round(
+            (cyclePricing.amountDue * (cyclePricing.cycleLength - join.offset)
+              / cyclePricing.cycleLength) * 100) / 100;
+        }
+      }
       // FIX165 (team29 P2): advance credit covers completed lessons
       // exactly as Finance does — the fallback used to ignore it and
       // demand the whole cycle from prepaid (upfront) students.
@@ -946,7 +965,8 @@ export function buildParentPortalSnapshotForStudent(
           amountDue = Math.max(0, billable.length * perSession - partialPaidOnBillable);
           paymentStatus = partialPaidOnBillable > 0 ? 'partial' : 'pending';
         } else if (resolvePaymentDueTiming(student) === 'upfront' || paidCompletedCount > 0 || partialPaidOnBillable > 0) {
-          amountDue = Math.max(0, (cyclePricing.amountDue || 0)
+          amountDue = Math.max(0, (joinProratedCycleGross > 0
+              ? joinProratedCycleGross : (cyclePricing.amountDue || 0))
             - paidCompletedCount * perSession - partialPaidOnBillable);
           paymentStatus = (paidCompletedCount > 0 || partialPaidOnBillable > 0) ? 'partial' : 'pending';
         } else {
@@ -1008,7 +1028,9 @@ export function buildParentPortalSnapshotForStudent(
     // current cycle's price.
     cycleTotal = hasDueCycle && dueCycleGrossSum > 0
       ? dueCycleGrossSum
-      : cyclePricing.amountDue;
+      : joinProratedCycleGross > 0
+        ? joinProratedCycleGross
+        : cyclePricing.amountDue;
     cyclePaid = hasDueCycle
       // N9-F10: never show more paid than the displayed total costs.
       ? Math.min(cycleTotal, Math.max(0, dueCyclePaidSum))
