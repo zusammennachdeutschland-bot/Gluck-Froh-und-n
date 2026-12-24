@@ -218,8 +218,6 @@ export const SetupWizard: React.FC = () => {
         setGoogleSignInError(
           'يلزم تفعيل بصمة شهادة التطبيق (SHA-1) في إعدادات Firebase، أو يمكنك تسجيل الدخول فوراً بالبريد وكلمة المرور السحابية بالأسفل.'
         );
-      } else if (!isNative && (code === 'auth/popup-blocked' || msg.includes('popup-blocked'))) {
-        setGoogleSignInError('المتصفح منع نافذة تسجيل الدخول من Google. اسمح بالنوافذ المنبثقة للموقع ده وحاول تاني، أو سجّل بالبريد وكلمة المرور السحابية بالأسفل.');
       } else if (code === 'auth/network-request-failed' || msg.toLowerCase().includes('network')) {
         setGoogleSignInError('تعذر الاتصال بالإنترنت لإتمام تسجيل الدخول. يرجى التحقق من الشبكة.');
       } else {
@@ -306,12 +304,9 @@ export const SetupWizard: React.FC = () => {
   const [autoCreateFinanceAccounts, setAutoCreateFinanceAccounts] = useState(true);
 
   // Step 4: Schedule & Working Days State
-  const [selectedDays, setSelectedDays] = useState<number[]>(() => {
-    // R23R7: legacy Sunday=7 selects no wizard day (keys are 0-6).
-    const days = [...new Set((profile.workingHours?.workingDays || [])
-      .map(d => (d === 7 ? 0 : d)).filter(d => d >= 0 && d <= 6))];
-    return days.length ? days : [6, 0, 1, 2, 3, 4]; // Sat-Thu
-  });
+  const [selectedDays, setSelectedDays] = useState<number[]>(
+    profile.workingHours?.workingDays?.length ? profile.workingHours.workingDays : [6, 0, 1, 2, 3, 4] // Sat-Thu
+  );
   const [startTime, setStartTime] = useState(profile.workingHours?.startTime || '09:00');
   const [endTime, setEndTime] = useState(profile.workingHours?.endTime || '21:00');
   const [defaultDuration, setDefaultDuration] = useState<number>(60);
@@ -388,49 +383,8 @@ export const SetupWizard: React.FC = () => {
   }, []);
 
   // Listen to manual open trigger from settings
-  const profileRef = useRef(profile);
-  profileRef.current = profile;
   useEffect(() => {
     const handleManualOpen = () => {
-      // R23R7: the wizard stays mounted (returns null), so its form
-      // state froze at first mount — reopening from Settings after
-      // editing phone/payment/school there and tapping Finish
-      // overwrote the newer values with the stale mount-time ones.
-      // Re-sync every field from the latest profile on open.
-      const p = profileRef.current;
-      setLocalLanguage(p.language || 'ar');
-      setCurrency(p.currency || 'EGP');
-      setDisplayName(p.displayName === 'Teacher' ? '' : p.displayName);
-      setDisplayNameEn(p.displayNameEn || p.nameEn || '');
-      setDisplayNameAr(p.displayNameAr || p.nameAr || '');
-      setPhone(p.phone || '');
-      setWhatsappNumber(p.whatsappNumber || '');
-      setEmail(p.email || '');
-      setSchoolName(p.schoolSettings?.schoolName || '');
-      setDepartmentName(p.schoolSettings?.departmentName || '');
-      setAcademicYear(p.schoolSettings?.academicYear || '2025 / 2026');
-      setCurrentTerm(p.schoolSettings?.currentTerm || 'الفصل الدراسي الأول');
-      setHodName(p.schoolSettings?.hodName || '');
-      setSchoolPresenceDays(p.schoolSettings?.presence
-        ? Object.keys(p.schoolSettings.presence).filter(k => p.schoolSettings!.presence[k]?.active)
-        : ['0', '1', '2', '3', '4']);
-      setSchoolArrivalTime(p.schoolSettings?.presence?.['0']?.arrivalTime || '07:30');
-      setSchoolDepartureTime(p.schoolSettings?.presence?.['0']?.departureTime || '14:30');
-      setPeriodsCount(p.schoolSettings?.periodSettings?.periodsCount || 7);
-      setFirstPeriodStart(p.schoolSettings?.periodSettings?.firstPeriodStart || '08:00');
-      setPeriodDuration(p.schoolSettings?.periodSettings?.defaultDuration || 45);
-      setInstaPayId(p.instaPayId || '');
-      setVodafoneCashNumber(p.vodafoneCashNumber || '');
-      setBankAccount(p.bankAccount || '');
-      setPaymentLink(p.paymentLink || '');
-      const days = [...new Set((p.workingHours?.workingDays || [])
-        .map(d => (d === 7 ? 0 : d)).filter(d => d >= 0 && d <= 6))];
-      setSelectedDays(days.length ? days : [6, 0, 1, 2, 3, 4]);
-      setStartTime(p.workingHours?.startTime || '09:00');
-      setEndTime(p.workingHours?.endTime || '21:00');
-      setDefaultZoomLink(p.defaultZoomLink || '');
-      setDefaultMeetLink(p.defaultMeetLink || '');
-      setEnableLessonAlerts(p.enableLessonAlerts !== false);
       // Opened from Settings: full 7-step setup, not the quick first-run flow.
       setQuickMode(false);
       setIsOpen(true);
@@ -496,16 +450,6 @@ export const SetupWizard: React.FC = () => {
     setIsRestoring(true);
     try {
       const text = await file.text();
-      // Team25: an encrypted backup cannot restore here (no
-      // password prompt in setup) — say where to restore it
-      // instead of the generic invalid-file message.
-      try {
-        const peek = JSON.parse(text);
-        if (peek && peek.encrypted && peek.encryptedData && !peek.data) {
-          inAppToast('الملف ده مشفر بكلمة مرور. استعده من مركز النسخ الاحتياطي بعد الإعداد.');
-          return;
-        }
-      } catch {}
       const success = await importBackupFile(text);
       if (success) {
         // FIX165-E (24-7): a quota throw on this small flag must not
@@ -607,9 +551,7 @@ export const SetupWizard: React.FC = () => {
       displayNameAr: finalAr,
       nameEn: finalEn,
       nameAr: finalAr,
-      // R23R7: finish() wiped the avatar (incl. the Google photo
-      // applySignedInCloudUser just saved) on every wizard re-run.
-      avatarUrl: connectedGoogleUser?.photoURL || profile.avatarUrl || '',
+      avatarUrl: '',
       phone: phone.trim(),
       whatsappNumber: (whatsappNumber || phone).trim(),
       email: email.trim(),

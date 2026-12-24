@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { studentBelongsToGroup } from '../utils/studentGroups';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useLocalToast } from '../shared/useLocalToast';
@@ -15,19 +14,11 @@ import {
 } from 'lucide-react';
 import { StudentSessionPerformanceSelector } from './StudentSessionPerformanceSelector';
 import { ArabicParentReportModal } from './ArabicParentReportModal';
-import { buildOneTapCertificatePrefill } from '../utils/certificatePrefill';
-// Hang hunt team 5 (2026-12-24): certificate modals are lazy — a
-// static import dragged CreateCertificateModal/CertificatePreviewModal
-// + certificateExportUtils into this surface's first-open parse.
-const CreateCertificateModal = React.lazy(() =>
-  import('./certificates/CreateCertificateModal').then(m => ({ default: m.CreateCertificateModal })));
-import type { OneTapCertificatePrefill } from '../utils/certificatePrefill';
+import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
+import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { LessonReminderModal } from './LessonReminderModal';
 import { HomeworkFollowUpModal } from './HomeworkFollowUpModal';
-// Hang hunt team 5 (2026-12-24): GroupProfileModal is tap-opened only; lazy so
-// it is not parsed on first entry/open of this surface.
-const GroupProfileModal = React.lazy(() =>
-  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
+import { GroupProfileModal } from './GroupProfileModal';
 import { GrainLessonMatcherPanel } from './GrainLessonMatcherPanel';
 import { GrainTitlePicker } from './GrainTitlePicker';
 import { LernstudioHomeworkModal } from '../shared/components/LernstudioHomeworkModal';
@@ -37,12 +28,11 @@ import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson, normalizeTime, cleanSelectLabelName } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
-import { buildPaymentMethodLines } from '../utils/paymentMethodsUtils';
 import { resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../services/financeService';
-import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
@@ -76,37 +66,6 @@ import { inAppToast } from '../shared/inAppDialog';
 // behaviour for the paid-on-0 case only: an explicit paid entry WITH money
 // (amount > 0) or a fee still wins. A truly free (exempted) lesson is the
 // only exception — pass isExempted for it.
-// Round22: variant stored tokens equal canonical; boolean money is
-// 0 (never 1 EGP / a fee), grouped-string money reads; archived
-// (any spelling) = doesn't exist.
-const TOK35: Record<string, string> = { 'تم_استلام_الكاش': 'paid', 'money_is_in': 'paid', 'transfer_arrived': 'paid', 'geld_überwiesen': 'paid', 'قبضت_الفلوس': 'paid', 'bill_still_open': 'not_paid', 'ما_دفعوش_لسه': 'not_paid', 'payment_overdue': 'not_paid', 'دفعت_عشره_في_الميه': 'partial', 'دفعت_عشرة_في_المية': 'partial', 'ten_percent_paid': 'partial', 'zehn_prozent_bezahlt': 'partial', 'دفعت_حته_صغيره': 'partial', 'دفعت_حتة_صغيرة': 'partial', 'جزء_صغير_اتدفع': 'partial', 'كانت_حاضره_في_الحصه': 'present', 'كانت_حاضرة_في_الحصة': 'present', 'attended_the_session': 'present', 'حضرت_من_أول_الحصه': 'present', 'حضرت_من_اول_الحصه': 'present', 'ما_حضرتش_السيشن': 'absent', 'حصه_ويبكس': 'online', 'حصة_ويبكس': 'online', 'webex_lesson': 'online', 'per_webex': 'online', 'facebook_live_lesson': 'online', 'حصه_في_المدرسه': 'offline', 'حصة_في_المدرسة': 'offline', 'in_der_schule': 'offline', 'at_school_lesson': 'offline', 'الحصه_اتلغت_من_عندي': 'cancelled', 'الحصة_اتلغت_من_عندي': 'cancelled', 'lesson_got_cancelled': 'cancelled', 'stunde_wurde_abgesagt': 'cancelled', 'الدرس_اتكنسل': 'cancelled', 'الحصه_دي_هديه': 'exempted', 'الحصة_دي_هدية': 'exempted', 'بدون_مقابل_مادي': 'exempted', 'ohne_bezahlung': 'exempted', 'دروس_خصوصيه': 'income', 'دروس_خصوصية': 'income', 'private_lessons_income': 'income', 'nachhilfeeinnahmen': 'income', 'مصاريف_سفر': 'expense', 'travel_expenses': 'expense', 'reisekosten': 'expense', 'مصاريف_علاج': 'expense', 'كل_سبعتاشر_يوم': 'every_17_days', 'every_seventeen_days': 'every_17_days', 'alle_siebzehn_tage': 'every_17_days', 'كل_سبعتاشر_شهر': 'every_17_months', 'every_seventeen_months': 'every_17_months', 'alle_siebzehn_monate': 'every_17_months', 'كل_تمنتاشر_يوم': 'every_18_days', 'every_eighteen_days': 'every_18_days', 'alle_achtzehn_tage': 'every_18_days', 'كل_سبعين_يوم': 'every_70_days', 'every_seventy_days': 'every_70_days', 'alle_siebzig_tage': 'every_70_days', /* R57 lessons */ 'money_arrived': 'paid', 'payment_went_through': 'paid', 'تمت_عملية_الدفع': 'paid', 'تمت_عمليه_الدفع': 'paid', 'transfer_completed': 'paid', 'التحويل_تم': 'paid', 'استلمت_كاش': 'paid', 'geld_ist_da': 'paid', 'الفلوس_جت': 'paid', 'payment_still_outstanding': 'not_paid', 'لسه_ما_دفعوش': 'not_paid', 'awaiting_transfer': 'not_paid', 'invoice_unpaid': 'not_paid', 'الفاتورة_غير_مدفوعة': 'not_paid', 'الفاتوره_غير_مدفوعه': 'not_paid', 'no_payment_yet': 'not_paid', 'لسه_مفيش_دفع': 'not_paid', 'paid_a_fifth': 'partial', 'دفعت_الخمس': 'partial', 'twenty_percent_paid': 'partial', 'zwanzig_prozent_bezahlt': 'partial', 'دفعت_حتة_منها': 'partial', 'دفعت_حته_منها': 'partial', 'دفع_جزئي_من_المبلغ': 'partial', 'was_in_the_session': 'present', 'كانت_في_السيشن': 'present', 'حضرت_السيشن': 'present', 'joined_the_session': 'present', 'war_in_der_stunde': 'present', 'دخلت_الحصة': 'present', 'دخلت_الحصه': 'present', 'ما_ظهرتش': 'absent', 'غابت_عن_السيشن': 'absent', 'ما_دخلتش_الحصة': 'absent', 'ما_دخلتش_الحصه': 'absent', 'signal_lesson': 'online', 'حصة_سيجنال': 'online', 'حصه_سيجنال': 'online', 'per_signal': 'online', 'حصة_سكايب': 'online', 'حصه_سكايب': 'online', 'per_skype': 'online', 'حصة_أونلاين_على_زووم': 'online', 'حصه_أونلاين_علي_زووم': 'online', 'حصه_اونلاين_علي_زووم': 'online', 'حصة_في_السنتر': 'offline', 'حصه_في_السنتر': 'offline', 'vor_ort_stunde': 'offline', 'حضوري_في_السنتر': 'offline', 'im_zentrum': 'offline', 'حصة_في_المركز': 'offline', 'حصه_في_المركز': 'offline', 'الدرس_اتلغى_النهاردة': 'cancelled', 'الدرس_اتلغي_النهارده': 'cancelled', 'session_was_cancelled': 'cancelled', 'اتكنسلت_الحصة': 'cancelled', 'اتكنسلت_الحصه': 'cancelled', 'unterricht_fällt_aus': 'cancelled', 'no_charge_for_this_lesson': 'exempted', 'الحصة_دي_من_غير_حساب': 'exempted', 'الحصه_دي_من_غير_حساب': 'exempted', 'without_payment': 'exempted', 'بدون_دفع': 'exempted', 'gratis_stunde': 'exempted', 'كل_أربعتاشر_يوم': 'every_14_days', 'كل_اربعتاشر_يوم': 'every_14_days', 'every_fourteen_days': 'every_14_days', 'alle_vierzehn_tage': 'every_14_days', 'كل_أربعتاشر_شهر': 'every_14_months', 'كل_اربعتاشر_شهر': 'every_14_months', 'every_fourteen_months': 'every_14_months', 'alle_vierzehn_monate': 'every_14_months', 'كل_ستاشر_يوم': 'every_16_days', 'every_sixteen_days': 'every_16_days', 'alle_sechzehn_tage': 'every_16_days', 'كل_ستين_يوم': 'every_60_days', 'every_sixty_days': 'every_60_days', 'alle_sechzig_tage': 'every_60_days', 'بيع_مذكرات': 'income', 'notes_sales': 'income', 'skriptverkauf': 'income', 'side_income': 'income', 'دخل_جانبي': 'income', 'صيانة_لابتوب': 'expense', 'صيانه_لابتوب': 'expense', 'laptop_repair': 'expense', 'laptopreparatur': 'expense', 'مصاريف_أكل': 'expense', 'مصاريف_اكل': 'expense', /* R56 lessons */ 'amount_received_in_full': 'paid', 'تم_استلام_المبلغ_كاملا': 'paid', 'received_the_money': 'paid', 'وصلني_المبلغ': 'paid', 'payment_confirmed': 'paid', 'تم_تأكيد_الدفع': 'paid', 'zahlung_bestätigt': 'paid', 'payment_not_yet_received': 'not_paid', 'لسه_الفلوس_ما_وصلتش': 'not_paid', 'still_waiting_for_payment': 'not_paid', 'مستني_الدفع': 'not_paid', 'amount_still_pending': 'not_paid', 'المبلغ_لسه_معلق': 'not_paid', 'paid_a_third': 'partial', 'دفعت_التلت': 'partial', 'paid_one_third': 'partial', 'fifty_percent_paid': 'partial', 'fünfzig_prozent_bezahlt': 'partial', 'دفعت_شوية_منها': 'partial', 'دفعت_شويه_منها': 'partial', 'paid_a_little_of_it': 'partial', 'showed_up_for_class': 'present', 'حضرت_الحصة_كلها': 'present', 'حضرت_الحصه_كلها': 'present', 'كانت_موجودة_في_الحصة': 'present', 'كانت_موجوده_في_الحصه': 'present', 'attended_fully': 'present', 'غابت_عن_الحصة': 'absent', 'غابت_عن_الحصه': 'absent', 'war_abwesend': 'absent', 'ما_جتش_الحصة': 'absent', 'ما_جتش_الحصه': 'absent', 'skipped_the_lesson': 'absent', 'telegram_lesson': 'online', 'حصة_تيليجرام': 'online', 'حصه_تيليجرام': 'online', 'per_telegram': 'online', 'teams_lesson': 'online', 'حصة_تيمز': 'online', 'حصه_تيمز': 'online', 'google_meet_lesson': 'online', 'حصة_وجها_لوجه': 'offline', 'حصه_وجها_لوجه': 'offline', 'vor_ort_unterricht': 'offline', 'lesson_dropped': 'cancelled', 'اتلغت_حصة_النهاردة': 'cancelled', 'اتلغت_حصه_النهارده': 'cancelled', 'unterricht_abgesagt': 'cancelled', 'الحصة_اتكنسلت': 'cancelled', 'الحصه_اتكنسلت': 'cancelled', 'من_غير_مقابل': 'exempted', 'بدون_رسوم': 'exempted', 'مجانا_بالكامل': 'exempted', 'كل_تلاتاشر_يوم': 'every_13_days', 'every_thirteen_days': 'every_13_days', 'alle_dreizehn_tage': 'every_13_days', 'كل_تلاتاشر_شهر': 'every_13_months', 'every_thirteen_months': 'every_13_months', 'alle_dreizehn_monate': 'every_13_months', 'كل_خمستاشر_يوم': 'every_15_days', 'every_fifteen_days': 'every_15_days', 'alle_fünfzehn_tage': 'every_15_days', 'كل_خمسين_يوم': 'every_50_days', 'every_fifty_days': 'every_50_days', 'alle_fünfzig_tage': 'every_50_days', 'extra_income': 'income', 'بيع_كتب': 'income', 'book_sales': 'income', 'buchverkauf': 'income', 'household_expenses': 'expense', 'haushaltskosten': 'expense', 'تصليح_موبايل': 'expense', 'phone_repair': 'expense', 'handyreparatur': 'expense', /* R55 lessons */ 'zahlung_erledigt': 'paid', 'دفعته_خلاص': 'paid', 'paid_successfully': 'paid', 'erfolgreich_bezahlt': 'paid', 'betrag_eingezahlt': 'paid', 'cash_deposited': 'paid', 'أودعت_المبلغ': 'paid', 'اودعت_المبلغ': 'paid', 'balance_still_due': 'not_paid', 'عليها_مبلغ_لسه': 'not_paid', 'outstanding_balance': 'not_paid', 'لسه_ما_خلصش_الحساب': 'not_paid', 'rechnung_noch_offen': 'not_paid', 'المديونيه_لسه_قائمه': 'not_paid', 'المديونية_لسه_قائمة': 'not_paid', 'paid_two_thirds': 'partial', 'zwei_drittel_bezahlt': 'partial', 'دفعت_الربع': 'partial', 'quarter_paid': 'partial', 'ein_viertel_bezahlt': 'partial', 'دفعت_معظمها': 'partial', 'most_of_it_paid': 'partial', 'entered_the_lesson': 'present', 'war_im_unterricht': 'present', 'حضرت_الدرس': 'present', 'attended_the_class': 'present', 'am_unterricht_teilgenommen': 'present', 'nicht_teilgenommen': 'absent', 'ما_حضرتش_الدرس': 'absent', 'missed_the_lesson': 'absent', 'stunde_verpasst': 'absent', 'whatsapp_call_lesson': 'online', 'discord_lesson': 'online', 'حصه_ديسكورد': 'online', 'حصة_ديسكورد': 'online', 'meet_unterricht': 'online', 'حصه_واتساب': 'online', 'حصة_واتساب': 'online', 'per_whatsapp': 'online', 'الحصه_مش_هتتعمل': 'cancelled', 'الحصة_مش_هتتعمل': 'cancelled', 'lesson_will_not_take_place': 'cancelled', 'stunde_entfällt': 'cancelled', 'الدرس_مش_هيتعمل': 'cancelled', 'no_lesson_this_week': 'cancelled', 'مفيش_درس_الأسبوع_ده': 'cancelled', 'أول_حصه_مجانا': 'exempted', 'أول_حصة_مجانا': 'exempted', 'first_lesson_free': 'exempted', 'erste_stunde_gratis': 'exempted', 'حصه_تعارف_مجانيه': 'exempted', 'حصة_تعارف_مجانية': 'exempted', 'intro_lesson_free': 'exempted', 'كل_حداشر_يوم': 'every_11_days', 'every_eleven_days': 'every_11_days', 'alle_elf_tage': 'every_11_days', 'كل_حداشر_شهر': 'every_11_months', 'every_eleven_months': 'every_11_months', 'alle_elf_monate': 'every_11_months', 'كل_اتناشر_شهر': 'every_12_months', 'every_twelve_months': 'every_12_months', 'alle_zwölf_monate': 'every_12_months', 'كل_أربعين_يوم': 'every_40_days', 'كل_اربعين_يوم': 'every_40_days', 'every_forty_days': 'every_40_days', 'alle_vierzig_tage': 'every_40_days', 'هديه_ماليه': 'income', 'هدية_مالية': 'income', 'cash_gift': 'income', 'geldgeschenk': 'income', 'مكافأه_ماليه': 'income', 'مكافأة_مالية': 'income', 'اشتراك_جيم': 'expense', 'gym_membership': 'expense', 'مصاريف_عربيه': 'expense', 'مصاريف_عربية': 'expense', 'car_expenses': 'expense', 'autokosten': 'expense', /* R54 lessons */ 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', 'مدفوعة': 'paid', 'تم_الدفع': 'paid', 'غير_مدفوع': 'not_paid', 'معفية': 'exempted', 'اعفاء': 'exemption', 'جزئيا': 'partial', 'قيد_الانتظار': 'pending', 'مقدم': 'advance_payment', 'تمت': 'completed', 'ملغي': 'cancelled', 'مجدول': 'scheduled', 'قيد_التنفيذ': 'in_progress', 'جاري': 'in_progress', 'حاضرة': 'present', 'غائبة': 'absent', 'متأخرة': 'late', 'حضور': 'present', 'غياب': 'absent', 'نشط': 'active', 'نشطة': 'active', 'بدون': 'none', canceled: 'cancelled', 'مدفوعه': 'paid', 'المدفوع': 'paid', 'paid_off': 'paid', 'معفاه': 'exempted', 'المعفي': 'exempted', 'waived': 'exempted', 'unpaid': 'not_paid', 'غير_مدفوعة': 'not_paid', 'غير_مدفوعه': 'not_paid', 'لم_يدفع': 'not_paid', 'جزئياً': 'partial', 'جزئيه': 'partial', 'ملغاه': 'cancelled', 'الملغاة': 'cancelled', 'اتلغت': 'cancelled', 'مكتمله': 'completed', 'انتهت': 'completed', 'منتهية': 'completed', 'خلصت': 'completed', 'finished': 'completed', 'غايب': 'absent', 'غايبة': 'absent', 'الغائب': 'absent', 'متاخر': 'late', 'متاخرة': 'late', 'حاضره': 'present', 'حضوريه': 'offline', 'وجها_لوجه': 'offline', 'in_person': 'offline', 'onsite': 'offline', 'face_to_face': 'offline', 'حضور_شخصي': 'offline', 'عن_بعد': 'online', 'remote': 'online', 'virtual': 'online', 'نعم': 'yes', 'لا': 'no', 'ايوه': 'yes', 'أيوه': 'yes', 'مجدوله': 'scheduled', 'جاريه': 'in_progress', 'نشطه': 'active', 'مؤرشفه': 'archived', 'محذوفه': 'deleted', 'مسددة': 'paid', 'مسدد': 'paid', 'مسدده': 'paid', 'المسددة': 'paid', 'المسدد': 'paid', 'خالصة': 'paid', 'خالص': 'paid', 'خالصه': 'paid', 'سدد': 'paid', 'تم_السداد': 'paid', settled: 'paid', cleared: 'paid', paid_in_full: 'paid', 'غير_مسددة': 'not_paid', 'غير_مسدد': 'not_paid', 'غير_مسدده': 'not_paid', 'مش_مسدد': 'not_paid', unsettled: 'not_paid', 'مجاناً': 'exempted', 'مجانا': 'exempted', 'مجاني': 'exempted', 'مجانية': 'exempted', 'مجانيه': 'exempted', 'بدون_مقابل': 'exempted', 'بلا_مقابل': 'exempted', free: 'exempted', complimentary: 'exempted', 'معفاة': 'exempted', 'بعذر': 'absent', 'معذور': 'absent', 'معذورة': 'absent', 'معذوره': 'absent', 'غياب_بعذر': 'absent', 'غائب_بعذر': 'absent', 'غائبة_بعذر': 'absent', 'غايب_بعذر': 'absent', 'بدون_عذر': 'absent', 'غير_معذور': 'absent', excused: 'absent', unexcused: 'absent', 'اعتذر': 'absent', 'اعتذار': 'absent', 'مكالمة': 'online', 'مكالمه': 'online', 'فيديو': 'online', 'مكالمة_فيديو': 'online', 'زوم': 'online', zoom: 'online', video: 'online', video_call: 'online', 'حضورية': 'offline', 'جزئية': 'partial', 'مؤرشفة': 'archived', 'محذوفة': 'deleted', 'إلغاء': 'cancelled', 'الغاء': 'cancelled', 'ألغيت': 'cancelled', 'الغيت': 'cancelled', 'منجزة': 'completed', 'منجزه': 'completed', 'أنجزت': 'completed', 'انجزت': 'completed', 'دفعها': 'paid', 'دفعت': 'paid', 'مدفوعاً': 'paid', 'مدفوعا': 'paid', 'سددت': 'paid', 'سددها': 'paid', 'paid_up': 'paid', 'لم_يتم_الدفع': 'not_paid', 'بانتظار_الدفع': 'not_paid', 'مستحق': 'not_paid', 'مستحقة': 'not_paid', 'مستحقه': 'not_paid', 'آجل': 'not_paid', 'اجل': 'not_paid', 'بالآجل': 'not_paid', 'نصف_مدفوع': 'partial', 'مدفوع_جزئياً': 'partial', 'مدفوع_جزئيا': 'partial', 'دفع_جزئي': 'partial', 'half_paid': 'partial', 'partly_paid': 'partial', 'عربون': 'advance_payment', 'دفعة_مقدمة': 'advance_payment', 'دفعه_مقدمه': 'advance_payment', 'مقدماً': 'advance_payment', 'مقدما': 'advance_payment', 'deposit': 'advance_payment', 'حضر': 'present', 'حضرت': 'present', 'موجود': 'present', 'موجودة': 'present', 'موجوده': 'present', 'غاب': 'absent', 'غابت': 'absent', 'لم_يحضر': 'absent', 'لم_تحضر': 'absent', 'غير_حاضر': 'absent', 'مش_حاضر': 'absent', 'ما_حضرش': 'absent', 'محضرش': 'absent', 'no_show': 'absent', 'تأخر': 'late', 'تاخر': 'late', 'تأخرت': 'late', 'وصل_متأخر': 'late', 'حاضر_متأخر': 'late', 'اون_لاين': 'online', 'أون_لاين': 'online', 'إنترنت': 'online', 'انترنت': 'online', 'internet': 'online', 'بالزوم': 'online', 'google_meet': 'online', 'جوجل_ميت': 'online', 'وجهاً_لوجه': 'offline', 'بالحضور': 'offline', 'شخصياً': 'offline', 'شخصيا': 'offline', 'حضور_فعلي': 'offline', 'اكتملت': 'completed', 'اكتمل': 'completed', 'تمت_الحصة': 'completed', 'خلصت_الحصة': 'completed', 'done': 'completed', 'ended': 'completed', 'تم_الإلغاء': 'cancelled', 'تم_الالغاء': 'cancelled', 'ألغيت_الحصة': 'cancelled', 'الغيت_الحصة': 'cancelled', 'اتحذفت': 'deleted', 'انحذفت': 'deleted', 'حذفت': 'deleted', 'أرشفت': 'archived', 'ارشفت': 'archived', 'في_الأرشيف': 'archived', 'قادمة': 'scheduled', 'قادمه': 'scheduled', 'مقررة': 'scheduled', 'مقرره': 'scheduled', 'upcoming': 'scheduled', 'قيد_التحصيل': 'pending', 'بانتظار': 'pending', 'بدأت': 'in_progress', 'بدات': 'in_progress', 'شغالة': 'in_progress', 'شغاله': 'in_progress', 'started': 'in_progress', 'ongoing': 'in_progress', 'كل_حصة': 'per_lesson', 'بالجلسة': 'per_lesson', 'شهرياً': 'monthly', 'شهريا': 'monthly', 'أسبوعياً': 'weekly', 'اسبوعيا': 'weekly', 'سنوياً': 'yearly', 'يومياً': 'daily', 'تم_التحصيل': 'paid', 'محصلة': 'paid', 'محصل': 'paid', 'قبضت': 'paid', 'تم_القبض': 'paid', 'مدفوع_بالكامل': 'paid', 'دفع_بالكامل': 'paid', 'سدد_بالكامل': 'paid', 'تم_استلام_المبلغ': 'paid', 'المدفوعة': 'paid', 'fully_paid': 'paid', 'payment_received': 'paid', 'prepaid': 'paid', 'مدفوع_مقدماً': 'paid', 'مش_دافع': 'not_paid', 'ما_دفعش': 'not_paid', 'مادفعش': 'not_paid', 'لم_يسدد': 'not_paid', 'ما_سددش': 'not_paid', 'مديون': 'not_paid', 'مديونة': 'not_paid', 'عليه_فلوس': 'not_paid', 'مش_مدفوعة': 'not_paid', 'متأخر_في_الدفع': 'not_paid', 'outstanding': 'not_paid', 'overdue': 'not_paid', 'معفيه': 'exempted', 'إعفاء_كامل': 'exempted', 'اعفاء_كامل': 'exempted', 'خصم_كامل': 'exempted', 'free_of_charge': 'exempted', 'no_charge': 'exempted', 'بدون_فلوس': 'exempted', 'من_غير_فلوس': 'exempted', 'على_حسابي': 'exempted', 'دفع_جزء': 'partial', 'جزء_مدفوع': 'partial', 'دفعة_جزئية': 'partial', 'سدد_جزء': 'partial', 'نص_المبلغ': 'partial', 'part_paid': 'partial', 'partially': 'partial', 'دفعة_أولى': 'advance_payment', 'دفعة_اولى': 'advance_payment', 'قسط_مقدم': 'advance_payment', 'مقدم_الحجز': 'advance_payment', 'رصيد_مقدم': 'advance_payment', 'تحت_الحساب': 'advance_payment', 'advance': 'advance_payment', 'دخل_الحصة': 'present', 'دخلت': 'present', 'انضم': 'present', 'انضمت': 'present', 'حضر_الحصة': 'present', 'joined': 'present', 'attended': 'present', 'ماجاش': 'absent', 'ما_جاش': 'absent', 'مجاش': 'absent', 'ما_حضرتش': 'absent', 'تغيب': 'absent', 'تغيبت': 'absent', 'متغيب': 'absent', 'متغيبة': 'absent', 'فاتته_الحصة': 'absent', 'فاتتها_الحصة': 'absent', 'مريض': 'absent', 'مريضة': 'absent', 'عيان': 'absent', 'عيانة': 'absent', 'sick': 'absent', 'جه_متأخر': 'late', 'جت_متأخرة': 'late', 'دخل_متأخر': 'late', 'دخلت_متأخرة': 'late', 'arrived_late': 'late', 'على_الزوم': 'online', 'عن_طريق_الزوم': 'online', 'عبر_الإنترنت': 'online', 'teams': 'online', 'microsoft_teams': 'online', 'تيمز': 'online', 'skype': 'online', 'سكايب': 'online', 'مكالمة_صوتية': 'online', 'هاتفي': 'online', 'في_السنتر': 'offline', 'بالسنتر': 'offline', 'سنتر': 'offline', 'حضور_في_السنتر': 'offline', 'in_centre': 'offline', 'لغيت': 'cancelled', 'لغيتها': 'cancelled', 'ألغيتها': 'cancelled', 'اتكنسلت': 'cancelled', 'كنسلت': 'cancelled', 'ملغيه': 'cancelled', 'الملغية': 'cancelled', 'تم_إلغاؤها': 'cancelled', 'تم_الغاؤها': 'cancelled', 'اتلغت_الحصة': 'cancelled', 'خلصنا': 'completed', 'خلصنا_الحصة': 'completed', 'الحصة_خلصت': 'completed', 'منتهيه': 'completed', 'المنتهية': 'completed', 'taught': 'completed', 'محجوزة': 'scheduled', 'محددة': 'scheduled', 'مخططة': 'scheduled', 'booked': 'scheduled', 'planned': 'scheduled', 'بدأنا': 'in_progress', 'شغالين': 'in_progress', 'في_الحصة': 'in_progress', 'live': 'in_progress', 'إيرادات': 'income', 'مدخول': 'income', 'مقبوضات': 'income', 'إيداع': 'income', 'ايداع': 'income', 'راتب': 'income', 'مرتب': 'income', 'نفقات': 'expense', 'سحب': 'expense', 'withdrawal': 'expense', 'حوالة': 'transfer', 'تحويل_بنكي': 'transfer', 'ربع_سنوي': 'quarterly', 'نصف_سنوي': 'semiannual', 'half_yearly': 'semiannual', 'كل_أسبوعين': 'biweekly', 'كل_اسبوعين': 'biweekly', 'كل_شهرين': 'every_2_months', 'مرتين_شهريا': 'semimonthly', 'مرتين_في_الشهر': 'semimonthly', 'twice_monthly': 'semimonthly', 'المسدده': 'paid', 'الملغاه': 'cancelled', 'غائبه': 'absent', 'متأخره': 'late', 'مكالمه_فيديو': 'online', 'غائبه_بعذر': 'absent', 'تمت_الحصه': 'completed', 'خلصت_الحصه': 'completed', 'ألغيت_الحصه': 'cancelled', 'الغيت_الحصه': 'cancelled', 'كل_حصه': 'per_lesson', 'بالجلسه': 'per_lesson', 'باقه': 'package', 'محفظه': 'wallet', 'تسويه': 'adjustment', 'أسبوعيا': 'weekly', 'سنويا': 'yearly', 'يوميا': 'daily', 'محصله': 'paid', 'المدفوعه': 'paid', 'مدفوع_مقدما': 'paid', 'مديونه': 'not_paid', 'مش_مدفوعه': 'not_paid', 'علي_حسابي': 'exempted', 'دفعه_جزئيه': 'partial', 'دفعه_أولي': 'advance_payment', 'دفعه_اولي': 'advance_payment', 'دخل_الحصه': 'present', 'حضر_الحصه': 'present', 'متغيبه': 'absent', 'فاتته_الحصه': 'absent', 'فاتتها_الحصه': 'absent', 'مريضه': 'absent', 'عيانه': 'absent', 'جت_متأخره': 'late', 'دخلت_متأخره': 'late', 'علي_الزوم': 'online', 'مكالمه_صوتيه': 'online', 'الملغيه': 'cancelled', 'اتلغت_الحصه': 'cancelled', 'خلصنا_الحصه': 'completed', 'الحصه_خلصت': 'completed', 'المنتهيه': 'completed', 'محجوزه': 'scheduled', 'محدده': 'scheduled', 'مخططه': 'scheduled', 'في_الحصه': 'in_progress', 'حواله': 'transfer', 'بالحصه': 'per_lesson', 'غايبه': 'absent', 'متاخره': 'late', 'bezahlt': 'paid', 'vorausbezahlt': 'paid', 'unbezahlt': 'not_paid', 'nicht_bezahlt': 'not_paid', 'offen': 'not_paid', 'fällig': 'not_paid', 'faellig': 'not_paid', 'befreit': 'exempted', 'kostenlos': 'exempted', 'gratis': 'exempted', 'teilzahlung': 'partial', 'teilweise_bezahlt': 'partial', 'anzahlung': 'advance_payment', 'abgesagt': 'cancelled', 'ausgefallen': 'cancelled', 'stattgefunden': 'completed', 'abgeschlossen': 'completed', 'geplant': 'scheduled', 'anwesend': 'present', 'abwesend': 'absent', 'krank': 'absent', 'entschuldigt': 'absent', 'verspätet': 'late', 'präsenz': 'offline', 'praesenz': 'offline', 'المكتمله': 'completed', 'الحاضر': 'present', 'الحاضره': 'present', 'الغائبه': 'absent', 'المتأخر': 'late', 'المعلق': 'pending', 'المؤرشف': 'archived', 'المحذوف': 'deleted', 'النشط': 'active', 'المجدوله': 'scheduled', 'الجاريه': 'in_progress', 'الجزئي': 'partial', 'مدفوعين': 'paid', 'مسددين': 'paid', 'حاضرين': 'present', 'غائبين': 'absent', 'مكتملين': 'completed', 'ملغيين': 'cancelled', 'معفيين': 'exempted', 'متأخرين': 'late', 'استلمت': 'paid', 'وصلني': 'paid', 'تم_الاستلام': 'paid', 'وصل_المبلغ': 'paid', 'دفع_كامل': 'paid', 'سداد_كامل': 'paid', 'تم_الدفع_بنجاح': 'paid', 'خدت_الفلوس': 'paid', 'لسه_ما_دفعش': 'not_paid', 'لسا_مدفعش': 'not_paid', 'باقي_عليه': 'not_paid', 'عليه_مبلغ': 'not_paid', 'دفع_النص': 'partial', 'دفعت_النص': 'partial', 'دفع_نصف_المبلغ': 'partial', 'مجامله': 'exempted', 'إيراد': 'income', 'ايراد': 'income', 'أرباح': 'income', 'ارباح': 'income', 'einnahmen': 'income', 'einnahme': 'income', 'مصاريف': 'expense', 'خساره': 'expense', 'ausgaben': 'expense', 'ausgabe': 'expense', 'überweisung': 'transfer', 'ueberweisung': 'transfer', 'bar': 'cash', 'كل_شهر': 'monthly', 'كل_أسبوع': 'weekly', 'كل_اسبوع': 'weekly', 'كل_يوم': 'daily', 'كل_سنه': 'yearly', 'نصف_شهري': 'semimonthly', 'fortnightly': 'biweekly', 'every_two_weeks': 'biweekly', 'täglich': 'daily', 'wöchentlich': 'weekly', 'monatlich': 'monthly', 'jährlich': 'yearly', 'vierteljährlich': 'quarterly', 'halbjährlich': 'semiannual', 'مؤجله': 'scheduled', 'مؤجل': 'scheduled', 'المؤجله': 'scheduled', 'اتأجلت': 'scheduled', 'تأجيل': 'scheduled', postponed: 'scheduled', rescheduled: 'scheduled', deferred: 'scheduled', verschoben: 'scheduled', verlegt: 'scheduled', held: 'completed', conducted: 'completed', delivered: 'completed', gehalten: 'completed', 'durchgeführt': 'completed', paid_in_cash: 'paid', cash_paid: 'paid', received: 'paid', collected: 'paid', settled_up: 'paid', erhalten: 'paid', eingegangen: 'paid', partially_paid: 'partial', comped: 'exempted', in_arrears: 'not_paid', balance_due: 'not_paid', amount_due: 'not_paid', 'überfällig': 'not_paid', ueberfaellig: 'not_paid', ausstehend: 'not_paid', payment_pending: 'pending', tardy: 'late', on_time: 'present', 'pünktlich': 'present', puenktlich: 'present', absentee: 'absent', unentschuldigt: 'absent', fehlend: 'absent', distance_learning: 'online', e_learning: 'online', webinar: 'online', on_campus: 'offline', at_center: 'offline', at_centre: 'offline', classroom: 'offline', 'في_الفصل': 'offline', 'بالمدرسه': 'offline', salary: 'income', bonus: 'income', 'مكافأه': 'income', 'استرداد': 'income', rent: 'expense', 'إيجار': 'expense', 'ايجار': 'expense', 'فواتير': 'expense', 'مواصلات': 'expense', every_month: 'monthly', every_week: 'weekly', every_day: 'daily', every_year: 'yearly', alle_zwei_wochen: 'biweekly', zweimal_monatlich: 'semimonthly', '14_tägig': 'biweekly', 'كل_يومين': 'every_2_days', 'مرتين_في_الأسبوع': 'twice_weekly', 'مرتين_في_الاسبوع': 'twice_weekly', 'مرتين_أسبوعيا': 'twice_weekly', 'مرتين_اسبوعيا': 'twice_weekly', twice_a_week: 'twice_weekly', cancelled_by_student: 'cancelled', cancelled_by_teacher: 'cancelled', cancelled_by_parent: 'cancelled', canceled_by_student: 'cancelled', canceled_by_teacher: 'cancelled', canceled_by_parent: 'cancelled', in_session: 'in_progress', left_early: 'present', 'مشي_بدري': 'present', 'حضر_نص_الحصه': 'present', partial_attendance: 'present', refunded: 'not_paid', void: 'not_paid', voided: 'not_paid', 'تم_الاسترداد': 'not_paid', charged: 'not_paid', invoiced: 'not_paid', billed: 'not_paid', to_be_paid: 'not_paid', yet_to_pay: 'not_paid', pay_later: 'not_paid', 'لسه_هيدفع': 'not_paid', 'هيدفع_بعدين': 'not_paid', waived_fee: 'exempted', fee_waived: 'exempted', on_hold: 'pending', paused: 'pending', frozen: 'pending', 'معلقه': 'pending', 'موقوفه': 'pending', 'مجمده': 'pending', every_2_weeks: 'biweekly', every_other_week: 'biweekly', alle_2_wochen: 'biweekly', every_fortnight: 'biweekly', every_other_month: 'every_2_months', semi_annual: 'semiannual', 'كل_نصف_سنه': 'semiannual', 'كل_ربع_سنه': 'quarterly', jeden_monat: 'monthly', jede_woche: 'weekly', jeden_tag: 'daily', jedes_jahr: 'yearly', '3_times_a_week': 'thrice_weekly', three_times_a_week: 'thrice_weekly', 'ثلاث_مرات_أسبوعيا': 'thrice_weekly', 'ثلاث_مرات_اسبوعيا': 'thrice_weekly', 'كل_٣_أيام': 'every_3_days', 'كل_3_أيام': 'every_3_days', 'كل_٣_ايام': 'every_3_days', 'كل_3_ايام': 'every_3_days', 'كل_ثلاثه_أيام': 'every_3_days', 'كل_ثلاثه_ايام': 'every_3_days', gift: 'income', 'هديه': 'income', commission: 'income', 'عموله': 'income', taxes: 'expense', 'ضرائب': 'expense', insurance: 'expense', 'تأمين': 'expense', subscription: 'expense', 'اشتراك': 'expense', utilities: 'expense', 'مرافق': 'expense', 'كهرباء': 'expense', food: 'expense', 'طعام': 'expense', health: 'expense', 'علاج': 'expense', shopping: 'expense', 'تسوق': 'expense', travel: 'expense', 'سفر': 'expense', fees: 'expense', 'رسوم': 'expense', penalty: 'expense', 'غرامه': 'expense', donation: 'expense', 'تبرع': 'expense', fully_settled: 'paid', all_paid: 'paid', payment_complete: 'paid', payment_completed: 'paid', balance_cleared: 'paid', zero_balance: 'paid', no_balance_due: 'paid', nothing_due: 'paid', 'تمت_التسويه': 'paid', 'اتسددت': 'paid', 'اتسدد': 'paid', 'خلص_اللي_عليه': 'paid', 'خلصت_اللي_عليها': 'paid', 'مفيش_عليه_حاجه': 'paid', 'مفيش_عليها_حاجه': 'paid', overpaid: 'paid', 'دفع_زياده': 'paid', 'دفعت_زياده': 'paid', awaiting_payment: 'not_paid', pending_payment: 'not_paid', due_now: 'not_paid', will_pay: 'not_paid', promised_to_pay: 'not_paid', 'وعد_يدفع': 'not_paid', 'وعدت_تدفع': 'not_paid', 'لسه_عليه': 'not_paid', 'لسه_عليها': 'not_paid', 'متبقي_عليه': 'not_paid', 'متبقي_عليها': 'not_paid', refunded_to_parent: 'not_paid', partly_settled: 'partial', 'دفع_جزء_من_المبلغ': 'partial', 'دفعت_جزء_من_المبلغ': 'partial', 'سدد_نصها': 'partial', 'سددت_نصها': 'partial', partially_refunded: 'partial', scholarship: 'exempted', 'منحه': 'exempted', 'منحه_كامله': 'exempted', on_the_house: 'exempted', 'ضيافه': 'exempted', courtesy: 'exempted', called_off: 'cancelled', no_lesson: 'cancelled', 'مفيش_حصه': 'cancelled', 'ما_فيش_حصه': 'cancelled', lesson_done: 'completed', wrapped_up: 'completed', 'تمت_الحصه_بنجاح': 'completed', to_be_held: 'scheduled', 'لسه_هتتاخد': 'scheduled', 'لسه_هيتاخد': 'scheduled', came_late: 'late', 'وصلت_متأخره': 'late', 'وصلت_متاخره': 'late', excused_absence: 'absent', 'غياب_مبرر': 'absent', 'من_البيت': 'online', in_the_classroom: 'offline', cashback: 'income', groceries: 'expense', transportation: 'expense', medical: 'expense', education: 'expense', clothing: 'expense', entertainment: 'expense', charity: 'expense', loan_repayment: 'expense', 'زكاه': 'expense', 'صدقه': 'expense', 'بقاله': 'expense', 'أدويه': 'expense', 'ادويه': 'expense', 'ملابس': 'expense', 'ترفيه': 'expense', 'قسط': 'expense', 'مصاريف_مدرسه': 'expense', twice_a_month: 'semimonthly', once_a_week: 'weekly', once_a_month: 'monthly', 'مره_في_الأسبوع': 'weekly', 'مره_في_الاسبوع': 'weekly', 'مره_في_الشهر': 'monthly', einmal_pro_woche: 'weekly', einmal_im_monat: 'monthly', zweimal_im_monat: 'semimonthly', every_quarter: 'quarterly', twice_a_year: 'semiannual', 'مرتين_في_السنه': 'semiannual', 'تم_الدفع_بالكامل': 'paid', beglichen: 'paid', ausgeglichen: 'paid', unpaid_balance: 'not_paid', still_owes: 'not_paid', 'لسه_مدفعش': 'not_paid', noch_offen: 'not_paid', paid_half: 'partial', 'دفع_النصف': 'partial', 'fällt_aus': 'cancelled', faellt_aus: 'cancelled', fertig: 'completed', 'الجايه': 'scheduled', bevorstehend: 'scheduled', arrived_on_time: 'present', 'حضر_في_معاده': 'present', via_zoom: 'online', per_zoom: 'online', 'علي_زووم': 'online', vor_ort: 'offline', alle_zwei_monate: 'every_2_months', semi_monthly: 'semimonthly', once_a_year: 'yearly', einmal_pro_jahr: 'yearly', '4_times_a_month': 'four_times_monthly', four_times_a_month: 'four_times_monthly', 'أربع_مرات_في_الشهر': 'four_times_monthly', 'اربع_مرات_في_الشهر': 'four_times_monthly', interest: 'income', 'فوائد': 'income', dividend: 'income', pension: 'income', 'معاش': 'income', mortgage: 'expense', 'بنزين': 'expense', fuel: 'expense', parking: 'expense', 'صيانه': 'expense', maintenance: 'expense', 'حضانه': 'expense', childcare: 'expense', 'فاتوره': 'expense', bill: 'expense', 'كهربا': 'expense', 'مياه': 'expense', 'غاز': 'expense', 'تم_تحويل_المبلغ': 'paid', 'حول_المبلغ': 'paid', 'المبلغ_وصل': 'paid', 'استلمت_المبلغ': 'paid', cash_received: 'paid', money_received: 'paid', transfer_received: 'paid', 'لم_يتم_السداد': 'not_paid', payment_outstanding: 'not_paid', balance_outstanding: 'not_paid', still_to_pay: 'not_paid', offener_betrag: 'not_paid', noch_zu_zahlen: 'not_paid', 'غير_مسدد_بعد': 'not_paid', 'دفع_جزء_وباقي_جزء': 'partial', partial_payment_made: 'partial', paid_part: 'partial', 'معفي_من_الدفع': 'exempted', 'لا_يوجد_مبلغ_مستحق': 'exempted', no_fee: 'exempted', fee_exempt: 'exempted', 'gebührenfrei': 'exempted', 'الحصه_اتلغت': 'cancelled', lesson_cancelled: 'cancelled', session_cancelled: 'cancelled', wurde_abgesagt: 'cancelled', findet_nicht_statt: 'cancelled', lesson_finished: 'completed', session_completed: 'completed', 'انتهت_الحصه': 'completed', 'الحصه_انتهت': 'completed', lesson_scheduled: 'scheduled', 'الحصه_الجايه': 'scheduled', steht_an: 'scheduled', was_present: 'present', 'كان_حاضر': 'present', 'حضرت_الحصه': 'present', 'تأخرت_عن_الحصه': 'late', late_arrival: 'late', 'kam_zu_spät': 'late', 'كان_غائب': 'absent', 'لم_يحضر_الحصه': 'absent', was_absent: 'absent', nicht_erschienen: 'absent', online_via_zoom: 'online', zoom_lesson: 'online', 'حصه_أونلاين': 'online', per_video: 'online', 'über_zoom': 'online', via_meet: 'online', 'حصه_حضوريه': 'offline', in_person_lesson: 'offline', offline_lesson: 'offline', im_klassenzimmer: 'offline', 'في_المدرسه': 'offline', every_other_day: 'every_2_days', alle_zwei_tage: 'every_2_days', every_two_months: 'every_2_months', '3_times_a_month': 'three_times_monthly', three_times_a_month: 'three_times_monthly', every_half_year: 'semiannual', semi_annually: 'semiannual', alle_zwei_jahre: 'every_2_years', 'كل_سنتين': 'every_2_years', once_every_two_years: 'every_2_years', alle_drei_wochen: 'every_3_weeks', dreimal_pro_woche: 'thrice_weekly', every_six_months: 'every_6_months', 'عائد': 'income', rental_income: 'income', salary_payment: 'income', 'مرتب_شهري': 'income', supermarket: 'expense', 'سوبر_ماركت': 'expense', restaurant: 'expense', 'مطعم': 'expense', coffee: 'expense', 'قهوه': 'expense', taxi: 'expense', 'تاكسي': 'expense', pharmacy: 'expense', 'صيدليه': 'expense', doctor: 'expense', 'دكتور': 'expense', hospital: 'expense', 'مستشفي': 'expense', internet_bill: 'expense', 'اشتراك_إنترنت': 'expense', mobile_recharge: 'expense', 'شحن_موبايل': 'expense', books: 'expense', 'كتب': 'expense', printing: 'expense', 'طباعه': 'expense', car_repair: 'expense', 'تصليح_العربيه': 'expense', rent_payment: 'expense', 'دفع_الإيجار': 'expense', 'هدايا': 'expense', gifts: 'expense', 'تم_دفع_المبلغ': 'paid', 'دفع_المبلغ_كامل': 'paid', paid_the_amount: 'paid', payment_done: 'paid', 'تم_تحويل_الفلوس': 'paid', 'وصل_التحويل': 'paid', 'überwiesen': 'paid', zahlung_erhalten: 'paid', 'المبلغ_لم_يصل': 'not_paid', 'لسه_ما_وصلش': 'not_paid', not_received_yet: 'not_paid', zahlung_ausstehend: 'not_paid', rechnung_offen: 'not_paid', 'دفع_جزء_من_الفلوس': 'partial', 'جزء_اتدفع': 'partial', half_payment: 'partial', teilbetrag_bezahlt: 'partial', 'من_غير_ما_يدفع': 'exempted', kostenfrei: 'exempted', 'ohne_gebühr': 'exempted', fee_free: 'exempted', 'تم_إلغاء_الحصه': 'cancelled', lesson_was_cancelled: 'cancelled', 'stunde_fällt_aus': 'cancelled', 'الحصه_تمت': 'completed', lesson_over: 'completed', stunde_beendet: 'completed', 'الحصه_القادمه': 'scheduled', upcoming_lesson: 'scheduled', 'nächste_stunde': 'scheduled', 'حضر_في_الوقت': 'present', was_there: 'present', war_da: 'present', 'جاء_متأخر': 'late', 'verspätet_gekommen': 'late', 'ما_حضرش_الحصه': 'absent', did_not_attend: 'absent', nicht_da: 'absent', fehlte: 'absent', 'عن_طريق_الإنترنت': 'online', via_internet: 'online', online_lesson: 'online', im_online_unterricht: 'online', face_to_face_lesson: 'offline', 'حضور_في_المدرسه': 'offline', every_ten_days: 'every_10_days', alle_zehn_tage: 'every_10_days', 'كل_عشره_أيام': 'every_10_days', 'كل_عشره_ايام': 'every_10_days', 'alle_fünf_wochen': 'every_5_weeks', once_every_three_months: 'every_3_months', 'كل_ثلاثه_شهور': 'every_3_months', four_times_a_week: 'four_times_weekly', 'أربع_مرات_أسبوعيا': 'four_times_weekly', 'اربع_مرات_اسبوعيا': 'four_times_weekly', viermal_pro_woche: 'four_times_weekly', every_eighteen_months: 'every_18_months', alle_sechs_monate: 'every_6_months', freelance_income: 'income', 'دخل_إضافي': 'income', 'بيع': 'income', sales: 'income', bus_fare: 'expense', haircut: 'expense', 'حلاقه': 'expense', gym: 'expense', 'جيم': 'expense', petrol: 'expense', school_fees: 'expense', 'مصاريف_المدرسه': 'expense', water_bill: 'expense', 'فاتوره_المياه': 'expense', electricity: 'expense', 'سدد_المبلغ_بالكامل': 'paid', 'خلص_الحساب': 'paid', 'حسابه_خالص': 'paid', paid_the_full_amount: 'paid', fully_paid_up: 'paid', alles_bezahlt: 'paid', betrag_beglichen: 'paid', 'الفلوس_وصلت': 'paid', 'استلمت_الفلوس': 'paid', 'سدد_اللي_عليه': 'paid', 'دفع_اللي_عليه_كله': 'paid', 'ما_عليهوش_حاجه': 'paid', 'رصيده_صفر': 'paid', 'تمت_المحاسبه': 'paid', 'لسه_عليه_فلوس': 'not_paid', 'لسه_مديون': 'not_paid', 'في_ذمته': 'not_paid', outstanding_amount: 'not_paid', betrag_offen: 'not_paid', 'لم_يسدد_بعد': 'not_paid', 'ما_دفعش_لسه': 'not_paid', 'الفلوس_ما_وصلتش': 'not_paid', 'التحويل_ما_وصلش': 'not_paid', waiting_for_payment: 'not_paid', 'في_انتظار_التحويل': 'not_paid', 'سدد_نصف_المبلغ': 'partial', paid_half_the_amount: 'partial', paid_partly: 'partial', 'جزء_من_المبلغ_اتدفع': 'partial', 'دفع_العربون': 'advance_payment', deposit_paid: 'advance_payment', anzahlung_geleistet: 'advance_payment', 'مجاني_تماما': 'exempted', completely_free: 'exempted', lesson_cancelled_today: 'cancelled', stunde_abgesagt: 'cancelled', 'اتأجلت_الحصه': 'scheduled', 'تأجيل_الحصه': 'scheduled', lesson_postponed: 'scheduled', 'الحصه_اتأجلت_لبكره': 'scheduled', stunde_vorbei: 'completed', 'حصه_مجدوله': 'scheduled', 'معاد_الحصه_الجايه': 'scheduled', lesson_booked: 'scheduled', terminiert: 'scheduled', gebucht: 'scheduled', 'حصه_محجوزه': 'scheduled', present_today: 'present', 'تأخر_عن_الحصه': 'late', 'zu_spät': 'late', 'غاب_عن_الحصه': 'absent', absent_today: 'absent', 'مش_موجود': 'absent', remote_lesson: 'online', virtuell: 'online', 'علي_زوم': 'online', semiannually: 'semiannual', twice_yearly: 'semiannual', annually: 'yearly', 'ثلاث_مرات_شهريا': 'three_times_monthly', 'ثلاث_مرات_في_الشهر': 'three_times_monthly', dreimal_im_monat: 'three_times_monthly', rent_income: 'income', 'إيجار_وارد': 'income', 'ايجار_وارد': 'income', refund_received: 'income', 'هديه_وارده': 'income', transport: 'expense', uber: 'expense', 'أوبر': 'expense', medicine: 'expense', 'دواء': 'expense', 'طبيب': 'expense', clothes: 'expense', shoes: 'expense', 'حذاء': 'expense', 'فاتوره_النت': 'expense', phone_bill: 'expense', 'فاتوره_الموبايل': 'expense', stationery: 'expense', 'أدوات_مكتبيه': 'expense', zakat: 'expense', 'سداد_قرض': 'expense', tuition: 'expense', 'مصروفات_دراسيه': 'expense', 'خلصت_حسابها': 'paid', 'حسابها_خلص': 'paid', 'خلص_حسابه': 'paid', paid_in_full_today: 'paid', rechnung_bezahlt: 'paid', 'تم_إرسال_المبلغ': 'paid', 'وصلني_التحويل': 'paid', 'سددت_حسابها': 'paid', 'لسه_ما_سددش': 'not_paid', 'لسه_ما_سددتش': 'not_paid', 'مبلغ_مستحق': 'not_paid', 'الدفع_لم_يصل': 'not_paid', 'دفع_نص': 'partial', 'سددت_نص': 'partial', paid_a_portion: 'partial', 'الحصه_فاتت': 'completed', 'حاضر_النهارده': 'present', 'حاضره_النهارده': 'present', nicht_anwesend: 'absent', online_class: 'online', 'وجه_لوجه': 'offline', 'أسبوع_وأسبوع_لا': 'biweekly', 'كل_أسبوعين_مره': 'biweekly', zweimal_wöchentlich: 'twice_weekly', '٣_مرات_أسبوعيا': 'thrice_weekly', dreimal_wöchentlich: 'thrice_weekly', 'كل_ست_شهور': 'semiannual', 'راتب_وارد': 'income', gehalt: 'income', 'prämie': 'income', 'فوايد_بنك': 'income', zinsen: 'income', lebensmittel: 'expense', electricity_bill: 'expense', 'فاتوره_الكهربا': 'expense', stromrechnung: 'expense', 'فاتوره_الميه': 'expense', wasserrechnung: 'expense', miete: 'expense', benzin: 'expense', doctor_visit: 'expense', arzt: 'expense', apotheke: 'expense', schulgeld: 'expense', tax: 'expense', 'ضرايب': 'expense', steuer: 'expense', versicherung: 'expense', spende: 'expense', repair: 'expense', 'تصليح': 'expense', reparatur: 'expense', friseur: 'expense', 'حولت_الفلوس': 'paid', 'دفعت_كله': 'paid', 'خلاص_دفعت': 'paid', bezahlt_worden: 'paid', geld_erhalten: 'paid', all_paid_up: 'paid', 'أنهت_الدفع': 'paid', 'انهت_الدفع': 'paid', 'لسه_مديونه': 'not_paid', 'عليها_فلوس': 'not_paid', 'المبلغ_لسه_ما_وصلش': 'not_paid', 'ما_وصلش_الدفع': 'not_paid', 'لسه_عليها_حساب': 'not_paid', 'لم_يتم_الدفع_بعد': 'not_paid', 'دفعت_شويه': 'partial', 'جزء_من_المبلغ': 'partial', paid_some: 'partial', 'كانت_موجوده_النهارده': 'present', anwesend_gewesen: 'present', 'ما_جاتش': 'absent', 'غابت_النهارده': 'absent', 'präsenzunterricht': 'offline', stunde_gehalten: 'completed', 'يوم_ويوم_لا': 'every_2_days', jeden_zweiten_tag: 'every_2_days', every_two_days: 'every_2_days', 'كل_تلات_أيام': 'every_3_days', 'كل_تلات_ايام': 'every_3_days', 'نص_سنوي': 'semiannual', provision: 'income', gewinn: 'income', mieteinnahme: 'income', verkauf: 'income', geschenk: 'income', fahrtkosten: 'expense', 'أكل': 'expense', essen: 'expense', kleidung: 'expense', 'موبايل': 'expense', handy: 'expense', 'bücher': 'expense', abo: 'expense', fitnessstudio: 'expense', 'zahlung_eingegangen': 'paid', 'betrag_erhalten': 'paid', 'paid_completely': 'paid', 'vollständig_bezahlt': 'paid', 'اتحصل_المبلغ': 'paid', 'حولت_المبلغ_كامل': 'paid', 'دفعت_الحساب_كله': 'paid', 'لسه_ما_دفعتش': 'not_paid', 'ما_سددتش': 'not_paid', 'لم_تسدد_بعد': 'not_paid', 'offene_rechnung': 'not_paid', 'owes_money': 'not_paid', 'الدفع_متأخر': 'not_paid', 'لسه_الحساب_مفتوح': 'not_paid', 'دفعت_جزء': 'partial', 'سددت_جزء': 'partial', 'partial_payment': 'partial', 'سداد_جزئي': 'partial', 'دفعت_شويه_من_الحساب': 'partial', 'جات_النهارده': 'present', 'كانت_حاضره': 'present', 'war_anwesend': 'present', 'attended_today': 'present', 'showed_up': 'present', 'غايبه_النهارده': 'absent', 'مش_موجوده_النهارده': 'absent', 'war_nicht_da': 'absent', 'failed_to_attend': 'absent', 'fernunterricht': 'online', 'online_unterricht': 'online', 'في_المركز': 'offline', 'stunde_stattgefunden': 'completed', 'unterricht_gehalten': 'completed', 'lesson_held': 'completed', 'الحصه_اتعملت': 'completed', 'تم_عقد_الحصه': 'completed', 'lesson_called_off': 'cancelled', 'كل_أربع_أيام': 'every_4_days', 'كل_اربع_ايام': 'every_4_days', 'alle_drei_tage': 'every_3_days', 'every_three_days': 'every_3_days', 'كل_خمس_أيام': 'every_5_days', 'كل_خمس_ايام': 'every_5_days', 'alle_fünf_tage': 'every_5_days', 'every_five_days': 'every_5_days', 'zweimal_pro_woche': 'twice_weekly', 'كل_تلات_شهور': 'quarterly', 'كل_نص_شهر': 'semimonthly', 'zuschuss': 'income', 'دعم': 'income', 'rückerstattung': 'income', 'dividende': 'income', 'أرباح_أسهم': 'income', 'nebeneinkommen': 'income', 'honorar': 'income', 'أتعاب': 'income', 'fahrkarte': 'expense', 'kaffee': 'expense', 'gasrechnung': 'expense', 'فاتوره_الغاز': 'expense', 'wartung': 'expense', 'büromaterial': 'expense', 'druckkosten': 'expense', 'werbung': 'expense', 'إعلانات': 'expense', 'تسويق': 'expense', 'marketing': 'expense', 'وقود': 'expense', 'reise': 'expense', 'فندق': 'expense', 'hotel': 'expense', 'betrag_überwiesen': 'paid', 'amount_received': 'paid', 'سددت_الحساب': 'paid', 'حسابها_اتسدد': 'paid', 'money_transferred': 'paid', 'الفلوس_اتحولت': 'paid', 'ausstehende_zahlung': 'not_paid', 'الفاتوره_مفتوحه': 'not_paid', 'لسه_الفاتوره_مفتوحه': 'not_paid', 'offener_posten': 'not_paid', 'balance_still_owed': 'not_paid', 'دفعت_نص_الحساب': 'partial', 'سددت_نصف_الحساب': 'partial', 'half_of_it_paid': 'partial', 'دفعت_ربع_المبلغ': 'partial', 'حضرت_النهارده': 'present', 'وصلت_الحصه': 'present', 'sie_war_da': 'present', 'she_attended': 'present', 'ما_جاتش_النهارده': 'absent', 'did_not_show_up': 'absent', 'هي_ما_جاتش': 'absent', 'zoom_unterricht': 'online', 'video_lesson': 'online', 'حصه_فيديو': 'online', 'عن_طريق_النت': 'online', 'الدرس_خلص': 'completed', 'stunde_ausgefallen': 'cancelled', 'free_lesson': 'exempted', 'حصه_مجانيه': 'exempted', 'معفيه_من_الدفع': 'exempted', 'كل_ست_أيام': 'every_6_days', 'كل_ست_ايام': 'every_6_days', 'alle_sechs_tage': 'every_6_days', 'every_six_days': 'every_6_days', 'كل_عشر_أيام': 'every_10_days', 'كل_عشر_ايام': 'every_10_days', 'كل_أربع_شهور': 'every_4_months', 'كل_اربع_شهور': 'every_4_months', 'alle_vier_monate': 'every_4_months', 'every_four_months': 'every_4_months', 'كل_خمس_شهور': 'every_5_months', 'alle_fünf_monate': 'every_5_months', 'every_five_months': 'every_5_months', 'راتب_شهري': 'income', 'gehaltseingang': 'income', 'دخل_شهري': 'income', 'schulmaterial': 'expense', 'أدوات_مدرسيه': 'expense', 'ضريبه': 'expense', 'رسوم_بنكيه': 'expense', 'bankgebühren': 'expense', 'medikamente': 'expense', 'إيجار_شقه': 'expense', 'geschenke': 'expense', 'مصاريف_بيت': 'expense', 'supermarkt': 'expense', 'versicherungsbeitrag': 'expense', 'اشتراك_شهري': 'expense' , payment_cleared: 'paid', 'تم_استلام_الدفع': 'paid', 'überweisung_erhalten': 'paid', cash_handed_over: 'paid', 'betrag_fällig': 'not_paid', 'المبلغ_مستحق': 'not_paid', 'لسه_عليهم_فلوس': 'not_paid', 'دفعت_تلت_المبلغ': 'partial', a_third_paid: 'partial', ein_drittel_bezahlt: 'partial', 'دفعت_معظم_المبلغ': 'partial', 'هي_موجوده': 'present', she_showed_up: 'present', 'حاضره_معانا': 'present', 'هي_غايبه': 'absent', she_was_away: 'absent', fehlte_heute: 'absent', 'حصه_جوجل_ميت': 'online', teams_unterricht: 'online', 'الدرس_اتعمل': 'completed', 'الدرس_اتلغي': 'cancelled', kostenlose_stunde: 'exempted', no_charge_lesson: 'exempted', 'كل_سبع_أيام': 'every_7_days', 'كل_سبع_ايام': 'every_7_days', every_seven_days: 'every_7_days', alle_sieben_tage: 'every_7_days', 'كل_تمن_أيام': 'every_8_days', 'كل_تمن_ايام': 'every_8_days', every_eight_days: 'every_8_days', alle_acht_tage: 'every_8_days', 'كل_سبع_شهور': 'every_7_months', every_seven_months: 'every_7_months', alle_sieben_monate: 'every_7_months', 'كل_تمن_شهور': 'every_8_months', every_eight_months: 'every_8_months', alle_acht_monate: 'every_8_months', bonus_payment: 'income', 'مكافأه_شهريه': 'income', 'كورسات': 'expense', weiterbildung: 'expense', 'أكل_وشرب': 'expense', geld_eingegangen: 'paid', rechnung_beglichen: 'paid', 'دفعت_كاش_النهارده': 'paid', paid_via_instapay: 'paid', 'حولت_انستاباي': 'paid', 'الرصيد_لسه_مفتوح': 'not_paid', 'في_ذمتها_مبلغ': 'not_paid', 'في_ذمته_مبلغ': 'not_paid', 'دفعت_جزء_بسيط': 'partial', small_part_paid: 'partial', einen_teil_bezahlt: 'partial', joined_the_lesson: 'present', 'ما_وصلتش': 'absent', did_not_show: 'absent', skype_lesson: 'online', 'حصه_فيس_تايم': 'online', 'مفيش_حصه_النهارده': 'cancelled', 'حصه_تجريبيه_مجانيه': 'exempted', trial_lesson_free: 'exempted', schnupperstunde_kostenlos: 'exempted', 'كل_تسع_أيام': 'every_9_days', 'كل_تسع_ايام': 'every_9_days', every_nine_days: 'every_9_days', alle_neun_tage: 'every_9_days', 'كل_تسع_شهور': 'every_9_months', every_nine_months: 'every_9_months', alle_neun_monate: 'every_9_months', 'كل_عشر_شهور': 'every_10_months', every_ten_months: 'every_10_months', alle_zehn_monate: 'every_10_months', 'فوايد': 'income', bank_interest: 'income', 'اشتراك_نت': 'expense', internet_subscription: 'expense', handyvertrag: 'expense', 'اشتراك_موبايل': 'expense' /* R53 paid/owing/att/platform/freq/finance-cat */ /* R52 paid/owing/att/platform/freq/finance-cat */ /* R51 paid/owing/att/platform/freq/finance-cat */ /* R50 paid/owing/att/platform/freq/finance-cat */ /* R49 paid/owing/att/platform/freq/finance-cat */ /* R48 paid/owing/att/platform/freq/finance-cat */ /* R47 settled/owing/postponed/att/platform/freq/finance-cat */ /* R46 paid-in-full/owing/att/platform/freq/finance-cat */ /* R45 transfer-received/owing/exempt/cancelled/att/platform/freq/finance-cat */ /* R44 beglichen/owes/fällt-aus/zoom/freq/finance-cat */ /* R43 settled/owing/scholarship/called-off/freq/finance-cat */ /* R42 cancelled-by/refund/on-hold/freq/finance-cat */ /* R41 postponed/held/en-de-pay/att/platform/finance/freq */ /* R40 german/definite/plural/received/finance/freq */ /* R39 folded keys */ /* R39 phrases/folding */ /* R38b verb forms */ }; // R38 settled/free/excused/online
-const hwTok37 = (v: unknown): string => { const t = normTok22(v); return ({ 'تم': 'yes', 'لم_يتم': 'no', done: 'yes' } as Record<string, string>)[t] || t; }; // R37
-const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/^[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+/u, '').replace(/[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي') : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
-const boolish22 = (v: unknown): boolean => v === true || v === 1
-  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
-const money22 = (v: unknown): number => {
-  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
-  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
-  if (typeof v !== 'string') return 0;
-  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
-    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
-  if (!t) return 0;
-  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
-    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
-  const n = Number(norm);
-  return Number.isFinite(n) ? n : 0;
-};
-const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
-  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
-// R32: isDeleted/deletedAt/archivedAt/Arabic-status tombstones were
-// live here; deleted:'false' stays live (boolish, never truthiness).
-const isGone22 = (x: any): boolean => !!x
-  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
-    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
-    || boolish22(x.archived) || boolish22(x.isArchived));
-
 export function resolveAbsentSafeStudentPayment(
   attendance: AttendanceStatus | undefined,
   entry: { status: PaymentStatus; amount: number } | undefined,
@@ -114,22 +73,11 @@ export function resolveAbsentSafeStudentPayment(
   fee: number,
   isExempted?: boolean
 ): { status: PaymentStatus; amount: number } {
-  if (normTok22(attendance) === 'absent') {
+  if (attendance === 'absent') {
     return { status: 'pending', amount: 0 };
   }
-  const fee22 = Math.max(0, money22(fee));
-  const entryStatus = normTok22(entry?.status) as PaymentStatus;
-  const status: PaymentStatus = entryStatus || (isOfflineLesson && fee22 > 0 ? 'paid' : 'pending');
-  // Team12: a PARTIAL entry's collected amount was zeroed on every
-  // report save — the money vanished from the map and amountPaid.
-  const amount = status === 'paid'
-    ? (Math.max(0, money22(entry?.amount)) || fee22)
-    : status === 'partial'
-      ? Math.max(0, money22(entry?.amount))
-      : 0;
-  if (status === 'partial' && amount <= 0) {
-    return { status: 'pending', amount: 0 };
-  }
+  const status: PaymentStatus = entry?.status || (isOfflineLesson && fee > 0 ? 'paid' : 'pending');
+  const amount = status === 'paid' ? (entry?.amount || fee) : 0;
   if (status === 'paid' && amount <= 0 && !isExempted) {
     return { status: 'pending', amount: 0 };
   }
@@ -167,65 +115,58 @@ export function detectPreviousHomeworkWithSource(
   const studentId = selectedLesson.studentId;
   const studentName = (selectedLesson.studentName || '').trim().toLowerCase();
 
-  const trimId22 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
   const candidateLessons = (lessons || []).filter(l => {
-    if (!l || trimId22(l.id) === trimId22(selectedLesson.id)) return false; // R32
-    if (isGone22(l)) return false;
-    if (normTok22(l.status) === 'cancelled') return false;
+    if (l.id === selectedLesson.id) return false;
+    if (l.deleted) return false;
+    if (l.status === 'cancelled') return false;
 
-    // Team12: a classmate's PRIVATE lesson shares the groupId — its
-    // homework is not this lesson's previous homework (the parent
-    // modal already guards this; this detector did not). Same for a
-    // same-named classmate's private lesson via the name match.
-    const matchGroup = groupId && trimId22(l.groupId) === trimId22(groupId) && (!trimId22(l.studentId) || trimId22(l.studentId) === trimId22(studentId));
-    const matchStudent = (studentId && (trimId22(l.studentId) === trimId22(studentId) || Object.keys(l.report?.studentAttendance || {}).some((k) => trimId22(k) === trimId22(studentId)))) ||
-      (studentName && l.studentName && l.studentName.trim().toLowerCase() === studentName && (!trimId22(l.studentId) || trimId22(l.studentId) === trimId22(studentId)));
+    const matchGroup = groupId && l.groupId === groupId;
+    const matchStudent = (studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined)) ||
+      (studentName && l.studentName && l.studentName.trim().toLowerCase() === studentName);
 
     return Boolean(matchGroup || matchStudent);
   });
 
   if (candidateLessons.length === 0) return { text: '', sourceLesson: null };
 
-  // Team12: "21:00-22:00" range times and non-ISO dates made
-  // `new Date(dateTtime)` NaN, and NaN meant isPrior=true for EVERY
-  // candidate — a FUTURE lesson's homework became "previous".
-  // Parse date+start-time properly; unparseable = not provably prior.
-  // Same start time is not previous either, and an explicit
-  // "لا يوجد واجب" / "غير محدد" is not homework text to carry over.
-  const lessonMs = (l: Lesson): number | null => {
-    if (!l.date) return null;
-    const d = parseLocalDate(l.date);
-    if (Number.isNaN(d.getTime())) return null;
-    const token = normalizeTime((l.time || '').split('-')[0].trim());
-    const m = token.match(/^(\d{1,2}):(\d{2})/);
-    if (m) d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
-    return d.getTime();
-  };
-  const homeworkTextOf = (l: Lesson): string => {
-    const hw = (l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle || '').trim();
-    const bare = hw.toLowerCase().replace(/[.!؟?،,؛;]+$/u, '').trim();
-    if (!hw || bare === 'غير محدد' || bare === 'لا يوجد واجب' || bare === 'لا يوجد' || bare === 'none' || bare === 'none assigned' || bare === 'keine hausaufgabe' || bare === 'keine') return '';
-    return hw;
-  };
   candidateLessons.sort((a, b) => {
-    const timeA = lessonMs(a);
-    const timeB = lessonMs(b);
-    if (timeA !== null && timeB !== null && timeA !== timeB) return timeB - timeA;
-    if (timeA !== null && timeB === null) return -1;
-    if (timeA === null && timeB !== null) return 1;
-    return money22(b.sessionNumber) - money22(a.sessionNumber);
+    const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
+    const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
+    if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
+      return timeB - timeA;
+    }
+    return (b.sessionNumber || 0) - (a.sessionNumber || 0);
   });
 
-  const currentLessonTime = lessonMs(selectedLesson);
-  const targetPrevLesson = candidateLessons.find(l => {
-    const lTime = lessonMs(l);
-    const isPrior = currentLessonTime !== null && lTime !== null && lTime < currentLessonTime;
-    return isPrior && Boolean(homeworkTextOf(l));
+  const currentLessonTime = new Date(`${selectedLesson.date}T${selectedLesson.time || '00:00'}`).getTime();
+
+  const earlierLesson = candidateLessons.find(l => {
+    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
+    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
+    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle;
+    return isPrior && Boolean(hw && hw.trim());
+  });
+
+  // X-P2-16: the fallback used to have NO time condition, so with no earlier
+  // lesson carrying homework it returned the newest lesson's homework —
+  // possibly from a lesson AFTER the current one. Same guard as above.
+  const targetPrevLesson = earlierLesson || candidateLessons.find(l => {
+    const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
+    const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
+    const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle;
+    return isPrior && Boolean(hw && hw.trim());
   });
 
   if (targetPrevLesson) {
     return {
-      text: homeworkTextOf(targetPrevLesson),
+      text: (
+        targetPrevLesson.report?.arabicHomeworkRequired ||
+        targetPrevLesson.report?.homeworkDescription ||
+        targetPrevLesson.report?.homeworkTitle ||
+        targetPrevLesson.homeworkDescription ||
+        targetPrevLesson.homeworkTitle ||
+        ''
+      ).trim(),
       sourceLesson: targetPrevLesson
     };
   }
@@ -406,10 +347,10 @@ export function hasReportDraftContent(s: LessonReportDraftContent): boolean {
     hasText(s.lessonRecordingLink) || hasText(s.lessonRecordingLink2) ||
     hasText(s.teacherNotes) || hasText(s.homeworkTitle) || hasText(s.homeworkDescription)
   ) return true;
-  if (s.attendance && normTok22(s.attendance) !== 'present') return true;
-  if (s.studentAttendance && Object.values(s.studentAttendance).some((a) => normTok22(a) !== 'present')) return true;
-  if (s.homeworkStatus && normTok22(s.homeworkStatus) !== 'assigned') return true;
-  if (money22(s.quizScore) > 0 || money22(s.examScore) > 0 || money22(s.participationScore) > 0) return true;
+  if (s.attendance && s.attendance !== 'present') return true;
+  if (s.studentAttendance && Object.values(s.studentAttendance).some((a) => a !== 'present')) return true;
+  if (s.homeworkStatus && s.homeworkStatus !== 'assigned') return true;
+  if ((s.quizScore || 0) > 0 || (s.examScore || 0) > 0 || (s.participationScore || 0) > 0) return true;
   if (s.previousHomeworkCleared) return true;
   for (const m of [s.studentHomeworkDone, s.studentDictationGrade, s.studentExamGrade, s.studentHomeworkGrade, s.studentNotes, s.studentPerformance]) {
     if (m && Object.keys(m).length > 0) return true;
@@ -557,9 +498,9 @@ export const LessonControlModal: React.FC = () => {
   const { toastMsg: cycleSaveToast, showToast: showCycleSaveToast, clearToast: clearCycleSaveToast } = useLocalToast(0); // pass8 P3-2
 
   // Payment Status & Receiving Account Controls (Integrated with Finance System)
-  const [isLessonPaid, setIsLessonPaid] = useState<boolean>(normTok22(selectedLesson?.paymentStatus) === 'paid');
+  const [isLessonPaid, setIsLessonPaid] = useState<boolean>(selectedLesson?.paymentStatus === 'paid');
   const [paymentAmountInput, setPaymentAmountInput] = useState<number>(() => {
-    return Math.max(0, money22(selectedLesson?.amountPaid)) || Math.max(0, money22(selectedLesson?.amountDue));
+    return selectedLesson?.amountPaid || selectedLesson?.amountDue || 0;
   });
   const [selectedReceivingAccountId, setSelectedReceivingAccountId] = useState<string>(() => {
     return resolveFinanceAccountId(undefined, financeAccounts);
@@ -580,7 +521,7 @@ export const LessonControlModal: React.FC = () => {
 
   // Group students for bulk/individual attendance
   const groupStudents = selectedLesson?.groupId 
-    ? students.filter(s => studentBelongsToGroup(s, selectedLesson.groupId) && !isGone22(s))
+    ? students.filter(s => s.groupId === selectedLesson.groupId && !s.deleted && s.status !== 'archived')
     : [];
 
   const lastInitializedLessonIdRef = useRef<string | null>(null);
@@ -600,7 +541,7 @@ export const LessonControlModal: React.FC = () => {
   const buildInitialStudentPayments = (
     saved: Record<string, any> | undefined
   ): Record<string, { status: PaymentStatus; amount: number }> => {
-    const isOfflineLesson = isEffectivelyOfflineLesson(selectedLesson, targetGroup) && normTok22(selectedLesson?.status) !== 'cancelled';
+    const isOfflineLesson = isEffectivelyOfflineLesson(selectedLesson, targetGroup) && selectedLesson?.status !== 'cancelled';
     const initialMap: Record<string, { status: PaymentStatus; amount: number }> = {};
     // F-P1-1: attendance known at open time comes from the saved report (a
     // fresh lesson defaults everyone to 'present', so nobody is known absent
@@ -608,13 +549,13 @@ export const LessonControlModal: React.FC = () => {
     // from a saved entry (which could only be 'paid' via the old bug) nor
     // from the offline default below.
     const knownAbsentAtOpen = (stId: string) =>
-      normTok22(selectedLesson?.report?.studentAttendance?.[stId]) === 'absent';
+      selectedLesson?.report?.studentAttendance?.[stId] === 'absent';
     // P2-6 (review round 3; Abdo 2026-12-02 "حوّل القديم لـ pending"): a
     // truly free (exempted) lesson keeps its paid-on-0 entries — they are
     // legitimate there. Every other lesson converts them to pending.
     const isExemptedLesson =
-      normTok22(selectedLesson?.paymentStatus) === 'exempted' ||
-      normTok22(selectedLesson?.report?.paymentStatus) === 'exempted';
+      selectedLesson?.paymentStatus === 'exempted' ||
+      selectedLesson?.report?.paymentStatus === 'exempted';
     if (saved) {
       Object.entries(saved).forEach(([stId, pDetail]: [string, any]) => {
         if (pDetail) {
@@ -628,8 +569,8 @@ export const LessonControlModal: React.FC = () => {
           // silently settled at 0.
           const savedSt = students.find((s) => s.id === stId);
           const savedFee = getCollectionFeeForStudent(savedSt);
-          const savedStatus: PaymentStatus = (normTok22(pDetail.status) || normTok22(pDetail.paymentStatus) || (isOfflineLesson && savedFee > 0 ? 'paid' : 'pending')) as PaymentStatus;
-          const savedAmount: number = Math.max(0, money22(pDetail.amount !== undefined && pDetail.amount !== null ? pDetail.amount : pDetail.amountPaid));
+          const savedStatus: PaymentStatus = pDetail.status || pDetail.paymentStatus || (isOfflineLesson && savedFee > 0 ? 'paid' : 'pending');
+          const savedAmount: number = typeof pDetail.amount === 'number' ? pDetail.amount : (typeof pDetail.amountPaid === 'number' ? pDetail.amountPaid : 0);
           // P2-6: an old saved 'paid' entry with no money behind it
           // (amount 0) and no fee to resolve it to is "no price", not a
           // payment — return it to pending on open, so the next save
@@ -724,7 +665,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentAttendance(selectedLesson.report.studentAttendance);
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
-        const groupSts = students.filter(s => !isGone22(s) && studentBelongsToGroup(s, selectedLesson.groupId) && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
+        const groupSts = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
         groupSts.forEach(st => {
           initialAtt[st.id] = selectedLesson.report?.attendanceStatus || 'present';
         });
@@ -773,14 +714,14 @@ export const LessonControlModal: React.FC = () => {
       // P2-3: the offline default is price-aware — no priced student, no
       // default paid.
       setPaymentStatus(resolveEffectiveLessonPaid(selectedLesson, groupStudents.map((st) => st.id), groupStudents.some((st) => getCollectionFeeForStudent(st) > 0), targetGroup) ? 'paid' : 'pending');
-      setAmountPaid(Math.max(0, money22(selectedLesson.report.amountPaid)) || Math.max(0, money22(selectedLesson.amountDue)));
+      setAmountPaid(selectedLesson.report.amountPaid || selectedLesson.amountDue);
       setTeacherNotes(selectedLesson.report.teacherNotes || '');
       setPackageChoice(selectedLesson.totalSessionsInPackage || 4);
       setStudentPayments(buildInitialStudentPayments(selectedLesson.studentPayments));
       setShowReportForm(true);
       setIsEditingReport(true);
     } else if (selectedLesson) {
-      setAmountPaid(Math.max(0, money22(selectedLesson.amountDue)));
+      setAmountPaid(selectedLesson.amountDue);
       // Same effective-status rule as the report branch above: a fresh
       // offline lesson defaults to paid even though creation stamped it
       // 'pending'; an explicit unpaid mark still wins. P2-3: price-aware
@@ -826,7 +767,7 @@ export const LessonControlModal: React.FC = () => {
         setStudentHomeworkGrade({});
       } else if (selectedLesson.groupId) {
         const initialAtt: Record<string, AttendanceStatus> = {};
-        const groupSts = students.filter(s => !isGone22(s) && studentBelongsToGroup(s, selectedLesson.groupId) && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
+        const groupSts = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date)));
         groupSts.forEach(st => {
           initialAtt[st.id] = 'present';
         });
@@ -959,27 +900,17 @@ export const LessonControlModal: React.FC = () => {
     }
   }, [selectedLesson?.id, initializedLessonId, attendance, studentAttendance, homeworkStatus, homeworkTitle, homeworkDescription, quizScore, examScore, participationScore, teacherNotes, lessonWhatWasTaught, lessonNextHomework, onlineHomeworkAssignmentId, onlineHomeworkShortId, onlineHomeworkTitle, lessonPreviousHomework, previousHomeworkCleared, lessonRecordingLink, lessonRecordingLink2, studentHomeworkDone, studentDictationGrade, studentExamGrade, studentHomeworkGrade, studentNotes, studentPerformance]);
 
-  const handleSendPaymentReminder = async () => {
+  const handleSendPaymentReminder = () => {
     const teacherAr = getTeacherArabicName(profile, 'المعلم');
     const teacherSig = teacherAr.startsWith('أ.') || teacherAr.startsWith('الأستاذ') ? teacherAr : `أ. ${teacherAr}`;
-    // R2-B 2026-12-21 (Team15 partial): list every CONFIGURED
-    // destination via the shared builder — never 'غير محدد'
-    // placeholders, and Vodafone/bank/link are no longer omitted.
-    // No destination configured = no transfer block at all.
-    const methodLines = buildPaymentMethodLines(profile, 'ar');
-    const methodsBlock = methodLines.length > 0
-      ? `\n\nبيانات التحويل:\n${methodLines.join('\n')}` : '';
-    const text = `السلام عليكم ورحمة الله وبركاته.\nتم الانتهاء من عدد الحصص المتفق عليها. برجاء تحويل الرسوم المستحقة.${methodsBlock}\n\nمع الشكر والتقدير\n${teacherSig}`;
-    // R2-B: 'copied' was set before the clipboard promise settled —
-    // a rejected write still showed success and the teacher pasted
-    // stale clipboard content to the parent.
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      inAppToast(_t('تعذّر نسخ رسالة التذكير — انسخها يدوياً.', 'Could not copy the reminder — copy it manually.', 'Erinnerung konnte nicht kopiert werden – bitte manuell kopieren.'));
-      return;
-    }
+    // G2 (sixth-pass 2026-12-07): NEVER fall back to a plausible-looking
+    // fake phone / InstaPay handle — a parent could send money to a
+    // stranger. Same honest fallback as SettingsView ('غير محدد'); the
+    // teacher fills the real details in Settings.
+    const text = `السلام عليكم ورحمة الله وبركاته.\nتم الانتهاء من عدد الحصص المتفق عليها. برجاء تحويل الرسوم المستحقة.\n\nبيانات التحويل:\n📱 رقم الهاتف: ${profile.phone || 'غير محدد'}\n💳 InstaPay: ${profile.instaPayId || 'غير محدد'}\n\nمع الشكر والتقدير\n${teacherSig}`;
+    navigator.clipboard.writeText(text);
     setReminderCopied(true);
+    /* confetti removed */
     setTimeout(() => setReminderCopied(false), 3000);
   };
 
@@ -997,7 +928,7 @@ export const LessonControlModal: React.FC = () => {
         setTimerSeconds(activeLessonSession.accumulatedSeconds);
         setIsTimerRunning(false);
       }
-    } else if (normTok22(selectedLesson.status) === 'in_progress' && !activeLessonSession) {
+    } else if (selectedLesson.status === 'in_progress' && !activeLessonSession) {
       // Auto-start active global timer if lesson is in_progress
       // G8: this fires ONLY when no session exists at all — when another
       // lesson's session is running, opening this lesson must not steal or
@@ -1061,8 +992,8 @@ export const LessonControlModal: React.FC = () => {
   const activeLessonStudents = isQuick
     ? [targetStudent || quickStudentSynthetic]
     : (selectedLesson.groupId 
-        ? students.filter(s => !isGone22(s) && studentBelongsToGroup(s, selectedLesson.groupId) && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date) || selectedLesson.report?.studentAttendance?.[s.id] !== undefined))
-        : (targetStudent && !isGone22(targetStudent) ? [targetStudent] : []));
+        ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === selectedLesson.groupId && (!selectedLesson.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, selectedLesson.date) || selectedLesson.report?.studentAttendance?.[s.id] !== undefined))
+        : (targetStudent && !targetStudent.deleted && targetStudent.status !== 'archived' ? [targetStudent] : []));
   
   const safeLessonTitle = typeof selectedLesson.title === 'string' ? selectedLesson.title : '';
   const safeLessonTitleLower = safeLessonTitle.toLowerCase();
@@ -1091,15 +1022,15 @@ export const LessonControlModal: React.FC = () => {
     // payment collection, matching the isQuick rule in lessonUtils).
     isQuick ||
     isGroupPerLesson(targetGroup) ||
-    (!targetGroup && targetStudent && (normTok22(targetStudent.paymentPlan) === 'per_lesson' || money22(targetStudent.bundleSize) === 1)) ||
-    (!targetGroup && !targetStudent && money22(selectedLesson.totalSessionsInPackage) === 1)
+    (!targetGroup && targetStudent && (targetStudent.paymentPlan === 'per_lesson' || targetStudent.bundleSize === 1)) ||
+    (!targetGroup && !targetStudent && selectedLesson.totalSessionsInPackage === 1)
   );
   // Each group already has its cycle session count recorded in its settings!
   const cycleTotalSessions = isPerLessonGroup
     ? 1
-    : (Math.floor(money22(targetGroup?.sessionCount)) > 1
-        ? Math.floor(money22(targetGroup?.sessionCount))
-        : (Math.floor(money22(selectedLesson?.totalSessionsInPackage)) > 1 ? Math.floor(money22(selectedLesson?.totalSessionsInPackage)) : 4));
+    : ((targetGroup?.sessionCount && targetGroup.sessionCount > 1) 
+        ? targetGroup.sessionCount 
+        : (selectedLesson?.totalSessionsInPackage && selectedLesson.totalSessionsInPackage > 1 ? selectedLesson.totalSessionsInPackage : 4));
   const hasCycle = Boolean(selectedLesson && !isPerLessonGroup && cycleTotalSessions > 1);
   
   // UNIFIED numbering (2026-12-11): the STORED session number is shown; the
@@ -1133,9 +1064,9 @@ export const LessonControlModal: React.FC = () => {
   // returned amountDue (e.g. 2400 for a 4-lesson package), so one tap on
   // one lesson settled the whole package at full price.
   const getCollectionFeeForStudent = (st?: Student): number => {
-    if (!st) return Math.max(0, money22(selectedLesson.amountDue));
+    if (!st) return selectedLesson.amountDue || 0;
     const stPricing = getStudentCyclePricing(st, targetGroup);
-    return Math.max(0, money22(stPricing.pricePerSession));
+    return stPricing.pricePerSession || 0;
   };
 
   const handleUpdateSessionNumber = (newNumber: number) => {
@@ -1192,7 +1123,7 @@ export const LessonControlModal: React.FC = () => {
       // R1-6 (2026-12-06): the input default is the per-lesson share —
       // the old `pricing?.amountDue` default pre-filled the FULL bundle
       // price for one lesson.
-      const defaultAmt = Math.max(0, money22(selectedLesson.amountPaid)) || Math.max(0, money22(selectedLesson.amountDue)) || Math.max(0, money22(pricing?.pricePerSession));
+      const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.pricePerSession || 0;
       setPaymentAmountInput(defaultAmt);
       // Review20 money F1: a suspended group default resolves to the
       // default cash account visibly, never books elsewhere silently.
@@ -1225,7 +1156,7 @@ export const LessonControlModal: React.FC = () => {
       // whose attendance is 'absent' records 'pending' instead, so no
       // finance record is created for them (and no paid map entry survives
       // for the save path to pick up). Marking pending is unaffected.
-      const effectiveMarkPaid = markPaid && normTok22(studentAttendance[stId]) !== 'absent';
+      const effectiveMarkPaid = markPaid && studentAttendance[stId] !== 'absent';
       setStudentPayments(prev => ({
         ...prev,
         [stId]: {
@@ -1237,11 +1168,10 @@ export const LessonControlModal: React.FC = () => {
       if (selectedLesson) {
         updateLessonPaymentStatus(selectedLesson.id, effectiveMarkPaid ? 'paid' : 'pending', effectiveMarkPaid ? fee : 0, targetAcc, stId, selectedLesson);
       }
-      const targetStName = cleanSelectLabelName(targetSt?.name);
       showPaymentToast(_t(
-        effectiveMarkPaid ? `تم تسجيل سداد الطالب (${targetStName || 'الطالب'}) بنجاح! ✓` : `تم تحويل حالة الطالب (${targetStName || 'الطالب'}) إلى معلقة`,
-        effectiveMarkPaid ? `Recorded payment for ${targetStName || 'the student'}! ✓` : `Payment marked pending for ${targetStName || 'the student'}`,
-        effectiveMarkPaid ? `Zahlung für ${targetStName || 'den Schüler'} erfasst! ✓` : `Zahlung für ${targetStName || 'den Schüler'} ausstehend`
+        effectiveMarkPaid ? `تم تسجيل سداد الطالب (${targetSt?.name}) بنجاح! ✓` : `تم تحويل حالة الطالب (${targetSt?.name}) إلى معلقة`,
+        effectiveMarkPaid ? `Recorded payment for ${targetSt?.name}! ✓` : `Payment marked pending for ${targetSt?.name}`,
+        effectiveMarkPaid ? `Zahlung für ${targetSt?.name} erfasst! ✓` : `Zahlung für ${targetSt?.name} ausstehend`
       ), 3000);
       return;
     }
@@ -1252,8 +1182,8 @@ export const LessonControlModal: React.FC = () => {
     // quick-lesson attendance key is the target/synthetic student id.
     const singleTargetId = selectedLesson?.studentId || targetStudent?.id;
     const singleTargetAbsent = !isGroup && (
-      (singleTargetId !== undefined && normTok22(studentAttendance[singleTargetId]) === 'absent') ||
-      (isQuick && normTok22(studentAttendance[targetStudent?.id || quickStudentSynthetic.id]) === 'absent')
+      (singleTargetId !== undefined && studentAttendance[singleTargetId] === 'absent') ||
+      (isQuick && studentAttendance[targetStudent?.id || quickStudentSynthetic.id] === 'absent')
     );
     const singleEffectiveMarkPaid = markPaid && !singleTargetAbsent;
     // P2-3 (re-review 2026-12-01): never mark paid for 0 — with no amount
@@ -1262,7 +1192,7 @@ export const LessonControlModal: React.FC = () => {
     // a real amount first; a typed amount > 0 still marks paid.) Group
     // lessons are unaffected here — the mark-all branch below skips
     // fee-less students one by one instead.
-    const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : Math.max(0, money22(selectedLesson?.amountDue));
+    const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson?.amountDue || 0);
     if (!isGroup && singleEffectiveMarkPaid && singleAmount <= 0) {
       showPaymentToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'), 3000);
       return;
@@ -1286,7 +1216,7 @@ export const LessonControlModal: React.FC = () => {
         // stay 'pending' and no finance record is created for them.
         // P2-3: so are students with no fee — marking paid for 0 would
         // silently settle them without a price.
-        const stMarkPaid = markPaid && normTok22(studentAttendance[st.id]) !== 'absent' && fee > 0;
+        const stMarkPaid = markPaid && studentAttendance[st.id] !== 'absent' && fee > 0;
         if (stMarkPaid) fundedCount++;
         newMap[st.id] = {
           status: stMarkPaid ? 'paid' : 'pending',
@@ -1335,7 +1265,7 @@ export const LessonControlModal: React.FC = () => {
 
   const isGroupLesson = Boolean(
     targetGroup && (
-      students.filter(s => !isGone22(s) && s.groupId === targetGroup.id).length > 1 ||
+      students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetGroup.id).length > 1 ||
       activeLessonStudents.length > 1 ||
       !selectedLesson.studentId
     )
@@ -1531,8 +1461,6 @@ export const LessonControlModal: React.FC = () => {
     activeLessonStudents.forEach(st => {
       if (!finalStudentAttendance[st.id]) {
         finalStudentAttendance[st.id] = 'present';
-      } else {
-        finalStudentAttendance[st.id] = (normTok22(finalStudentAttendance[st.id]) || 'present') as AttendanceStatus;
       }
       if (finalStudentAttendance[st.id] === 'absent') {
         // If absent: strictly REMOVE any homework done or grades!
@@ -1555,7 +1483,7 @@ export const LessonControlModal: React.FC = () => {
     });
 
     const isSingleStudentAbsent = isQuick
-      ? (normTok22(studentAttendance[qId]) === 'absent')
+      ? (studentAttendance[qId] === 'absent')
       : (activeLessonStudents.length === 1 && finalStudentAttendance[activeLessonStudents[0].id] === 'absent');
 
     // Grades/level nudge (NON-BLOCKING) — same shared check as the
@@ -1578,13 +1506,7 @@ export const LessonControlModal: React.FC = () => {
       }
     }
 
-    // Team12: a group lesson where EVERY student is absent saved
-    // overall attendanceStatus 'present', contradicting its own map.
-    const allStudentsAbsent = activeLessonStudents.length > 0 &&
-      activeLessonStudents.every(st => finalStudentAttendance[st.id] === 'absent');
-    const calculatedAttendanceStatus = (isSingleStudentAbsent || allStudentsAbsent)
-      ? 'absent'
-      : ((normTok22(attendance) || 'present') as AttendanceStatus);
+    const calculatedAttendanceStatus = isSingleStudentAbsent ? 'absent' : (attendance || 'present');
 
     // P1-N6: single-student source of truth — the studentPayments map (which
     // already defaults offline lessons to 'paid' and mirrors the paid toggle).
@@ -1604,10 +1526,10 @@ export const LessonControlModal: React.FC = () => {
       // the invariant — an absent student is never paid).
       ? false
       : singleMapPayment
-        ? normTok22(singleMapPayment.status) === 'paid'
+        ? singleMapPayment.status === 'paid'
         : isLessonPaid;
-    const singleEffectiveAmount = normTok22(singleMapPayment?.status) === 'paid'
-      ? (Math.max(0, money22(singleMapPayment?.amount)) || paymentAmountInput)
+    const singleEffectiveAmount = singleMapPayment?.status === 'paid'
+      ? (singleMapPayment.amount || paymentAmountInput)
       : paymentAmountInput;
 
     // F-P1-1 / F-P1-2: the effective per-student payment map — the single
@@ -1629,8 +1551,8 @@ export const LessonControlModal: React.FC = () => {
           // P2-6: an explicitly exempted lesson is truly free — its paid-on-0
           // entries are legitimate and must not be converted to pending.
           const isExemptedLesson =
-            normTok22(selectedLesson?.paymentStatus) === 'exempted' ||
-            normTok22(selectedLesson?.report?.paymentStatus) === 'exempted';
+            selectedLesson?.paymentStatus === 'exempted' ||
+            selectedLesson?.report?.paymentStatus === 'exempted';
           activeLessonStudents.forEach(st => {
             finalMap[st.id] = resolveAbsentSafeStudentPayment(
               finalStudentAttendance[st.id],
@@ -1691,10 +1613,10 @@ export const LessonControlModal: React.FC = () => {
           ? multiStudentPaymentStatus
           : (singleEffectivePaid ? 'paid' : (selectedLesson.paymentStatus || 'pending')),
       amountPaid: !shouldShowPaymentCollection
-        ? Math.max(0, money22(selectedLesson.amountPaid))
+        ? (selectedLesson.amountPaid || 0)
         : (activeLessonStudents.length > 1)
-          ? Object.values(finalStudentPaymentsMap || {}).reduce((sum, sp: any) => sum + ((normTok22(sp?.status) === 'paid' || normTok22(sp?.status) === 'partial') ? Math.max(0, money22(sp.amount)) : 0), 0)
-          : (singleEffectivePaid ? singleEffectiveAmount : Math.max(0, money22(selectedLesson.amountPaid))),
+          ? Object.values(finalStudentPaymentsMap || {}).reduce((sum, sp: any) => sum + (sp?.status === 'paid' ? (sp.amount || 0) : 0), 0)
+          : (singleEffectivePaid ? singleEffectiveAmount : (selectedLesson.amountPaid || 0)),
       studentPayments: !shouldShowPaymentCollection
         ? undefined
         : (activeLessonStudents.length > 1)
@@ -1760,9 +1682,9 @@ export const LessonControlModal: React.FC = () => {
         // In group lesson, update individual student payments safely
         activeLessonStudents.forEach(st => {
           const sp = reportData.studentPayments?.[st.id];
-          if (normTok22(sp?.status) === 'paid' && money22(sp.amount) > 0) {
-            updateLessonPaymentStatus(selectedLesson.id, 'paid', money22(sp.amount), targetAcc, st.id, selectedLesson);
-          } else if (normTok22(sp?.status) === 'pending') {
+          if (sp?.status === 'paid' && sp.amount > 0) {
+            updateLessonPaymentStatus(selectedLesson.id, 'paid', sp.amount, targetAcc, st.id, selectedLesson);
+          } else if (sp?.status === 'pending') {
             // P1-N5: un-marking a student paid must reach Finance too —
             // otherwise the Finance record stays 'paid' while the report
             // says 'pending'. Only un-pay when the lesson previously had
@@ -1770,7 +1692,7 @@ export const LessonControlModal: React.FC = () => {
             const prevEntry: any =
               selectedLesson.studentPayments?.[st.id] ||
               selectedLesson.report?.studentPayments?.[st.id];
-            const prevStatus = normTok22(prevEntry?.paymentStatus) || normTok22(prevEntry?.status);
+            const prevStatus = prevEntry?.paymentStatus || prevEntry?.status;
             if (prevStatus === 'paid') {
               updateLessonPaymentStatus(selectedLesson.id, 'pending', 0, undefined, st.id, selectedLesson);
             }
@@ -1779,7 +1701,7 @@ export const LessonControlModal: React.FC = () => {
       } else {
         if (singleEffectivePaid && singleEffectiveAmount > 0) {
           updateLessonPaymentStatus(selectedLesson.id, 'paid', singleEffectiveAmount, targetAcc, selectedLesson.studentId || targetStudent?.id, selectedLesson);
-        } else if (!singleEffectivePaid && normTok22(selectedLesson.paymentStatus) === 'paid') {
+        } else if (!singleEffectivePaid && selectedLesson.paymentStatus === 'paid') {
           updateLessonPaymentStatus(selectedLesson.id, 'pending', 0, undefined, selectedLesson.studentId || targetStudent?.id, selectedLesson);
         }
       }
@@ -1845,7 +1767,7 @@ export const LessonControlModal: React.FC = () => {
   // footer BELOW the scroll area (see below), so its visibility/validity
   // must be derivable outside the form IIFE that renders the fields.
   const showReportSection = showReportForm || timerSeconds > 0
-    || normTok22(selectedLesson.status) === 'in_progress' || normTok22(selectedLesson.status) === 'completed';
+    || selectedLesson.status === 'in_progress' || selectedLesson.status === 'completed';
   const isReportFormValid = isQuick
     || (Boolean(lessonWhatWasTaught.trim())
       && Boolean(lessonNextHomework.trim() || onlineHomeworkAssignmentId.trim()));
@@ -1876,7 +1798,7 @@ export const LessonControlModal: React.FC = () => {
         <div className="bg-surface border-b border-surface-border px-3 py-1.5 sm:p-2.5 flex items-center justify-between relative shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <div className="p-1.5 bg-primary-soft text-primary rounded-lg shrink-0">
-              {normTok22(selectedLesson.type) === 'online' ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
+              {selectedLesson.type === 'online' ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
             </div>
 
             <div className="min-w-0">
@@ -2192,7 +2114,7 @@ export const LessonControlModal: React.FC = () => {
                           options + Arabic homework options to tap. No long
                           summary paragraph is shown. R1-7: isEffectivelyOnline,
                           like the Grain panel above. */}
-                      {isEffectivelyOnline && normTok22(selectedLesson.status) !== 'cancelled' && (
+                      {isEffectivelyOnline && selectedLesson.status !== 'cancelled' && (
                         <GrainTitlePicker
                           selectedLesson={selectedLesson}
                           lessons={lessons}
@@ -2618,26 +2540,21 @@ export const LessonControlModal: React.FC = () => {
 
                       <div className="space-y-2.5">
                         {activeLessonStudents.map(st => {
-                          const stAtt = normTok22(studentAttendance[st.id]) || 'present';
-                          const stHw = hwTok37(studentHomeworkDone[st.id]); // R37 نعم selects Done
+                          const stAtt = studentAttendance[st.id] || 'present';
+                          const stHw = studentHomeworkDone[st.id];
                           const stDict = studentDictationGrade[st.id];
                           const stHwGrade = studentHomeworkGrade[st.id];
                           const stExam = studentExamGrade[st.id];
 
                           // Resolve the student's homework status from their last completed session
                           const lastSessionHwStatus = (() => {
-                            const studentLessons = lessons.filter(l =>
-                              // R37: deleted/future/classmate-private completed rows supplied prev-hw.
-                              !isGone22(l) && normTok22(l.status) === 'completed' && l.report &&
-                              String(l.id ?? '').trim() !== String(selectedLesson.id ?? '').trim() &&
-                              (typeof l.date !== 'string' || typeof selectedLesson.date !== 'string' || l.date <= selectedLesson.date) &&
-                              ((String(l.groupId ?? '').trim() === String(st.groupId ?? '').trim() && String(st.groupId ?? '').trim() !== '' && (!String(l.studentId ?? '').trim() || String(l.studentId).trim() === String(st.id).trim()))
-                                || String(l.studentId ?? '').trim() === String(st.id).trim())
+                            const studentLessons = lessons.filter(l => 
+                              l.status === 'completed' && l.report && 
+                              (l.groupId === st.groupId || l.studentId === st.id || (typeof st.name === 'string' && l.studentName?.trim().toLowerCase() === st.name.trim().toLowerCase()))
                             );
                             const completedLessons = [...studentLessons].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
                             const lastLessonWithReport = completedLessons.find(l => l.id !== selectedLesson.id && l.report);
-                            const hwMap37: any = lastLessonWithReport?.report?.studentHomeworkDone || {};
-                            return hwTok37(hwMap37[st.id] ?? Object.entries(hwMap37).find(([k]) => k.trim() === String(st.id).trim())?.[1]); // R37
+                            return lastLessonWithReport?.report?.studentHomeworkDone?.[st.id];
                           })();
 
                           return (
@@ -3004,9 +2921,9 @@ export const LessonControlModal: React.FC = () => {
                             <span className="text-[10.5px] text-text-main font-bold">
                               {activeLessonStudents.length > 1
                                 ? _t(
-                                    `مسدد: ${activeLessonStudents.filter(s => normTok22(studentPayments[s.id]?.status) === 'paid').length} من ${activeLessonStudents.length} طلاب`,
-                                    `Paid: ${activeLessonStudents.filter(s => normTok22(studentPayments[s.id]?.status) === 'paid').length}/${activeLessonStudents.length} students`,
-                                    `Bezahlt: ${activeLessonStudents.filter(s => normTok22(studentPayments[s.id]?.status) === 'paid').length}/${activeLessonStudents.length}`
+                                    `مسدد: ${activeLessonStudents.filter(s => studentPayments[s.id]?.status === 'paid').length} من ${activeLessonStudents.length} طلاب`,
+                                    `Paid: ${activeLessonStudents.filter(s => studentPayments[s.id]?.status === 'paid').length}/${activeLessonStudents.length} students`,
+                                    `Bezahlt: ${activeLessonStudents.filter(s => studentPayments[s.id]?.status === 'paid').length}/${activeLessonStudents.length}`
                                   )
                                 : `${_t('المبلغ المقدر:', 'Calculated Fee:', 'Berechneter Betrag:')} ${paymentAmountInput} ${profile.currency || 'EGP'}`}
                             </span>
@@ -3046,7 +2963,7 @@ export const LessonControlModal: React.FC = () => {
                         <div className="space-y-1.5 pt-1">
                           {activeLessonStudents.map(st => {
                             const stFee = getCollectionFeeForStudent(st);
-                            const isPaid = normTok22(studentPayments[st.id]?.status) === 'paid';
+                            const isPaid = studentPayments[st.id]?.status === 'paid';
                             return (
                               <div
                                 key={st.id}
@@ -3158,10 +3075,10 @@ export const LessonControlModal: React.FC = () => {
                                   const groupId = targetGroup?.id || selectedLesson.groupId || '';
                                   const groupName = targetGroup?.name || selectedLesson.groupName || 'Gruppe';
                                   const existingPaymentRecord = payments.find(p =>
-                                    !isGone22(p) &&
-                                    normTok22(p.paymentType) !== 'advance_payment' &&
-                                    normTok22(p.paymentType) !== 'exemption' &&
-                                    normTok22(p.status) !== 'exempted' &&
+                                    !p.deleted &&
+                                    p.paymentType !== 'advance_payment' &&
+                                    p.paymentType !== 'exemption' &&
+                                    p.status !== 'exempted' &&
                                     (p.studentId === studentId || !p.studentId) &&
                                     (p.lessonId === selectedLesson.id || (Array.isArray(p.lessonIds) && p.lessonIds.includes(selectedLesson.id)))
                                   );
@@ -3189,7 +3106,7 @@ export const LessonControlModal: React.FC = () => {
                               }}
                               className="w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:ring-1 focus:ring-primary focus:outline-none"
                             >
-                              {financeAccounts.filter(a => !isGone22(a) && !(a.isActive === false || (a.isActive as any) === 0 || ['false','no','off','n','0'].includes(normTok22(a.isActive)))).map(acc => (
+                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                                 <option key={acc.id} value={acc.id}>
                                   {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || 'EGP'})
                                 </option>
@@ -3284,7 +3201,7 @@ export const LessonControlModal: React.FC = () => {
             </button>
             </div>
           {/* v2: cancel stays only as a small quiet red text line under Save. */}
-          {normTok22(selectedLesson.status) !== 'completed' && normTok22(selectedLesson.status) !== 'cancelled' && (
+          {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
             <button
               type="button"
               onClick={() => setShowCancelPrompt(true)}
@@ -3365,9 +3282,9 @@ export const LessonControlModal: React.FC = () => {
             totalSessionsInPackage: cycleTotalSessions || selectedLesson.totalSessionsInPackage || 4,
             report: {
               ...(selectedLesson.report || {}),
-              attendanceStatus: (activeLessonStudents.length === 1 && (normTok22(studentAttendance[activeLessonStudents[0].id]) === 'absent' || (isQuick && normTok22(studentAttendance[targetStudent?.id || selectedLesson.studentId || selectedLesson.id || 'quick_student']) === 'absent'))) 
+              attendanceStatus: (activeLessonStudents.length === 1 && (studentAttendance[activeLessonStudents[0].id] === 'absent' || (isQuick && studentAttendance[targetStudent?.id || selectedLesson.studentId || selectedLesson.id || 'quick_student'] === 'absent'))) 
                 ? 'absent' 
-                : ((normTok22(selectedLesson.report?.attendanceStatus) || normTok22(attendance) || 'present') as AttendanceStatus),
+                : (selectedLesson.report?.attendanceStatus || attendance || 'present'),
               studentAttendance: Object.keys(studentAttendance).length > 0 ? studentAttendance : (selectedLesson.report?.studentAttendance || {}),
               studentHomeworkDone: (showReportForm || isEditingReport) ? studentHomeworkDone : (selectedLesson.report?.studentHomeworkDone || studentHomeworkDone),
               studentDictationGrade: (showReportForm || isEditingReport) ? studentDictationGrade : (selectedLesson.report?.studentDictationGrade || studentDictationGrade),
@@ -3491,12 +3408,10 @@ export const LessonControlModal: React.FC = () => {
 
       {/* Group Profile Modal overlay */}
       {showGroupProfile && targetGroup && (
-        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={targetGroup}
           onClose={() => setShowGroupProfile(false)}
         />
-        </React.Suspense>
       )}
 
       {/* Group WhatsApp & Parents Contacts Modal */}
@@ -3681,13 +3596,11 @@ export const LessonControlModal: React.FC = () => {
 
       {/* Idea 6 — the one-tap certificate modal for the chosen student. */}
       {certificateStudent && (
-        <React.Suspense fallback={null}>
-          <CreateCertificateModal
-            initialStudentId={certificateStudent.studentId}
-            prefill={certificateStudent.prefill}
-            onClose={() => setCertificateStudent(null)}
-          />
-        </React.Suspense>
+        <CreateCertificateModal
+          initialStudentId={certificateStudent.studentId}
+          prefill={certificateStudent.prefill}
+          onClose={() => setCertificateStudent(null)}
+        />
       )}
     </DrillInPageShell>
   );

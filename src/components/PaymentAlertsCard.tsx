@@ -1,37 +1,8 @@
 import React, { useMemo } from 'react';
-import { lookupPaymentAlertsToken } from '../shared/statusTokenSynonymsD'; // bundle D: shared packed token table
 import { useApp } from '../context/AppContext';
-import { isGroupMissingPricing } from '../utils/paymentUtils';
-import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
-import { summarizeStudentDueForBanner } from '../services/financeService';
+import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/paymentUtils';
+import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
-
-// Review23 round26: variant deleted/archived spellings read
-// canonically — a deleted:'false' unpriced group must warn, an
-// archived/deleted one must not (it doesn't exist), duplicates once.
-const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/^[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+/u, '').replace(/[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي') : ''; return lookupPaymentAlertsToken(t) || t; }; // R35 Arabic/synonym tokens
-// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
-const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
-const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
-const isGone26 = (e: any): boolean => Boolean(e) && (
-  flag26(e.deleted) || flag26(e.isDeleted)
-  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
-  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
-  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok26(e.status))
-  || (typeof e.archivedAt === 'string' && e.archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.archivedAt)))
-  || (typeof e.archivedAt === 'number' && e.archivedAt > 0)
-  || flag26(e.archived) || flag26(e.isArchived));
-
-export function selectMissingPricingGroups(groups: any[]): any[] {
-  const seen = new Set<string>(); const out: any[] = [];
-  for (const g of groups || []) {
-    if (!g || isGone26(g) || !isGroupMissingPricing(g)) continue;
-    const id = trimId26(g.id);
-    if (id) { if (seen.has(id)) continue; seen.add(id); }
-    out.push(g);
-  }
-  return out;
-}
 
 export const PaymentAlertsCard: React.FC = () => {
   const { students, groups, lessons, payments, profile, language, setActiveTab, t } = useApp();
@@ -39,26 +10,23 @@ export const PaymentAlertsCard: React.FC = () => {
   // Helper for inline translations
   
 
-  // Hang hunt 2026-12-24: paint first, derive dues on idle (the
-  // synchronous derivation blocked the navigation commit).
-  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
+  const dueCycles = useMemo(() => {
+    return calculateDuePaymentCycles(students, groups, lessons, payments);
+  }, [students, groups, lessons, payments]);
 
   // Groups with NO price at all: the pricing math returns 0 for them (never
   // an invented number since push2), so their cycles never appear in the due
   // list — they need a visible warning so the teacher sets the price.
   // Never show an invented number as if it were real.
-  const pricingGroups = useMemo(() => selectMissingPricingGroups(groups || []), [groups]);
+  const pricingGroups = useMemo(() => {
+    return (groups || []).filter(
+      (g) => g && !g.deleted && g.status !== 'archived' && isGroupMissingPricing(g)
+    );
+  }, [groups]);
 
   // P2-18: partially-overlapping pending records share lessons —
   // count/sum only the not-yet-counted share, never double-count.
-  // Money unity 2026-12-22: standalone open records (invoiced /
-  // partial / discounted remainders no due cycle covers) count too —
-  // the same shares the Finance overview and student page total, so
-  // this card can no longer hide a due the overview shows.
-  const bannerSummary = useMemo(
-    () => summarizeStudentDueForBanner(dueCycles, payments, students),
-    [dueCycles, payments, students]
-  );
+  const bannerSummary = useMemo(() => summarizeDueCyclesForBanner(dueCycles), [dueCycles]);
   const totalPendingAmount = bannerSummary.total;
 
   if (bannerSummary.count === 0 && pricingGroups.length === 0) {

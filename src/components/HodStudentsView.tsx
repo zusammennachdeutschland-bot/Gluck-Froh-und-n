@@ -12,7 +12,6 @@ import { useLocalToast } from '../shared/useLocalToast';
 import { HodGermanStudent, Complaint, StudentActionPlan } from '../types';
 import { storage } from '../services/storageService';
 import { buildCsv } from '../utils/exportUtils';
-import { isHodRecordDeleted } from '../utils/hodRecordUtils';
 import { copyText, COPY_FAILED } from '../shared/clipboard';
 import { ActionPlansView } from './ActionPlansView';
 import { HodFamiliesView, findSiblingGroups, SiblingGroup } from './HodFamiliesView';
@@ -139,9 +138,7 @@ export const HodStudentsView: React.FC = () => {
         const stored = await storage.getItem<HodGermanStudent[]>('hod_german_students');
         const storedComplaints = await storage.getItem<Complaint[]>('hod_complaints');
         if (storedComplaints && Array.isArray(storedComplaints)) {
-          // R2-F: tombstoned complaints (sync soft-delete) still showed
-          // in the per-student complaint list/count here.
-          setComplaints(storedComplaints.filter((c: any) => c && !isHodRecordDeleted(c))); // R23R34 raw flag
+          setComplaints(storedComplaints);
         }
         const storedPlans = await storage.getItem<StudentActionPlan[]>('hod_student_action_plans');
         if (storedPlans && Array.isArray(storedPlans)) {
@@ -911,9 +908,9 @@ export const HodStudentsView: React.FC = () => {
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ? (toastMessage) : ''}</div>
       {toastMessage && (
-        <div aria-hidden="true" className="fixed top-[calc(0.75rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span className="min-w-0 break-words">{toastMessage}</span>
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
+          <CheckCircle2 className="w-4 h-4" />
+          <span>{toastMessage}</span>
         </div>
       )}
 

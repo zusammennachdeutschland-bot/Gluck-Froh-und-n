@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { normalizeSearchText } from '../utils/nameUtils';
-import { isHodRecordDeleted } from '../utils/hodRecordDeleted'; // R23R35
 import { SchoolNote, SchoolNoteType } from '../types';
 import { 
   X, Plus, Trash2, Pin, Tag, User, BookOpen, Users, 
@@ -78,7 +77,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
 
     // 1. Check HOD students matching this class exactly or leniently
     hodStudents.filter(h => {
-      if (isHodRecordDeleted(h)) return false; // R23R35 raw flag
+      if (h.deleted) return false;
       if (!normalizedClass) return true;
       const hClass = (h.gradeClass || h.className || '').trim().toLowerCase().replace(/\s+/g, ''); // S8-97 canonical gradeClass, legacy className fallback
       return hClass === normalizedClass;
@@ -102,7 +101,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
   const existingNotes = useMemo(() => {
     const normalizedClass = className.trim().toLowerCase();
     return schoolNotes.filter(n => {
-      if (isHodRecordDeleted(n)) return false; // R23R35 raw flag
+      if (n.deleted) return false;
       // Match by lesson
       if (n.type === 'lesson') {
         const isPeriodMatch = n.periodNumber === periodNumber;

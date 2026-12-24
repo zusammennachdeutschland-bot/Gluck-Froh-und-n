@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
-import { TAB_SUBS } from '../utils/tabSubs';
+import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { copyText } from '../shared/clipboard';
@@ -54,10 +54,7 @@ import {
 } from 'lucide-react';
 import { NotificationSettingsSection } from './NotificationSettingsSection';
 import { SmartBackupCenter } from './SmartBackupCenter';
-// Hang hunt team 5 (2026-12-24): DataHealthCenterModal is tap-opened only; lazy so
-// it is not parsed on first entry/open of this surface.
-const DataHealthCenterModal = React.lazy(() =>
-  import('./DataHealthCenterModal').then(m => ({ default: m.DataHealthCenterModal })));
+import { DataHealthCenterModal } from './DataHealthCenterModal';
 import { SchoolSettingsSection } from './SchoolSettingsSection';
 import { TeacherProfileSection } from './TeacherProfileSection';
 import { COLOR_FAMILIES, getContrastTextColor, localizedShadeName } from '../utils/colorUtils';
@@ -84,9 +81,7 @@ import { APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '..
 import { getOtaDiagnostic } from '../shared/otaUpdate';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import AppUpdateCard from './AppUpdateCard';
-import { OPEN_METEO_ATTRIBUTION } from '../services/worship/weather';
 import { matchesSettingsSearch } from '../utils/settingsSearch';
-import { buildPaymentMethodLines } from '../utils/paymentMethodsUtils';
 
 type SettingsCategory =
   | 'sync'
@@ -183,32 +178,12 @@ export const SettingsView: React.FC = () => {
   });
   const [activeCategory, setActiveCategory] = useState<SettingsCategory | null>(
     // 'zoom' and 'grain' are tabs of the one integrations category.
-    () => (initialPendingCategory === 'zoom' ? 'grain' : (initialPendingCategory as SettingsCategory | null)) ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches ? 'language' : null)
+    () => (initialPendingCategory === 'zoom' ? 'grain' : (initialPendingCategory as SettingsCategory | null)) ?? null
   );
   const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>(
     () => (initialPendingCategory === 'grain' ? 'grain' : 'zoom')
   );
   usePendingSub('settings',(sub)=>{if(sub==='zoom'||sub==='grain'){setActiveCategory('grain' as any);setIntegrationTab(sub);}else setActiveCategory(sub as any);},TAB_SUBS.settings);
-  // Tab keep-alive (2026-12-23): Settings may already be mounted
-  // hidden when a deep-link stamps __glueckPendingSettingsCategory
-  // (Grain "Configure" button, updater banner, integrations return —
-  // the latter two also fire an event a hidden view cannot hear).
-  // Effects remount on every Activity re-show, so consume the intent
-  // here too; on first mount the initializer above already took it.
-  useEffect(() => {
-    try {
-      const pending = (window as any).__glueckPendingSettingsCategory;
-      if (!pending) return;
-      delete (window as any).__glueckPendingSettingsCategory;
-      if (!['sync','zoom','repair','profile','school','payment','grain','cloud','messages','contacts','language','notifications','inspiration','downloaded_files','backup','about','danger'].includes(pending)) return;
-      if (pending === 'zoom' || pending === 'grain') {
-        setActiveCategory('grain' as any);
-        setIntegrationTab(pending);
-      } else {
-        setActiveCategory(pending as SettingsCategory);
-      }
-    } catch {}
-  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isWiping, setIsWiping] = useState(false); // S7-69: before back-step effect (deps TDZ)
@@ -485,22 +460,8 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleSharePaymentInfo = async () => {
-    const arabicName = profile.displayNameAr?.trim() || profile.displayName || 'المعلم';
-    // Team15: no «أ. أ.» double prefix, and only CONFIGURED
-    // destinations are shared — the old text printed «غير محدد»
-    // placeholders for phone/InstaPay to the parent.
-    const arabicSignature = /^(أ\.|أ\/|أستاذ|الأستاذ|د\.|د\/|دكتور|م\.|م\/|مهندس)/.test(arabicName)
-      ? arabicName : `أ. ${arabicName}`;
-    const methodLines = buildPaymentMethodLines(
-      { phone, instaPayId, vodafoneCashNumber, bankAccount, paymentLink, whatsappNumber },
-      'ar',
-      { includeWhatsapp: true }
-    );
-    if (methodLines.length === 0) {
-      triggerToast(_t('لا توجد وسيلة دفع مُدخلة بعد — املأ بيانات الدفع أولاً', 'No payment method entered yet — fill in the payment details first', 'Noch keine Zahlungsmethode eingetragen – bitte zuerst ausfüllen'));
-      return;
-    }
-    const text = `السلام عليكم ورحمة الله وبركاته\n\nبيانات التحويل والدفع:\n\n${methodLines.join('\n\n')}\n\nشكراً لحضرتك.\n\nمع تحيات\n${arabicSignature}`;
+    const arabicSignature = profile.displayNameAr?.trim() || profile.displayName || 'المعلم';
+    const text = `السلام عليكم ورحمة الله وبركاته\n\nبيانات التحويل والدفع:\n\n📱 رقم الهاتف:\n${phone || 'غير محدد'}\n\n💳 InstaPay:\n${instaPayId || 'غير محدد'}\n${vodafoneCashNumber ? `\n💸 فودافون كاش:\n${vodafoneCashNumber}\n` : ''}${bankAccount ? `\n🏦 الحساب البنكي:\n${bankAccount}\n` : ''}${paymentLink ? `\n🔗 رابط الدفع:\n${paymentLink}\n` : ''}${whatsappNumber ? `\n💬 واتساب:\n${whatsappNumber}\n` : ''}\nشكراً لحضرتك.\n\nمع تحيات\nأ. ${arabicSignature}`;
     // Review21: clipboard API rejects on PC/http — copyText has the
     // fallback. CrossD: honour its boolean like the other copy sites;
     // showing "copied" on failure sends the teacher to paste nothing.
@@ -514,15 +475,13 @@ export const SettingsView: React.FC = () => {
 
   const handleSavePaymentInfo = (e: React.FormEvent) => {
     e.preventDefault();
-    // Team15: trim before saving — a pasted number with stray
-    // spaces was stored (and shared to parents) verbatim.
     updateProfile({
-      phone: phone.trim(),
-      instaPayId: instaPayId.trim(),
-      vodafoneCashNumber: vodafoneCashNumber.trim(),
-      bankAccount: bankAccount.trim(),
-      paymentLink: paymentLink.trim(),
-      whatsappNumber: whatsappNumber.trim()
+      phone,
+      instaPayId,
+      vodafoneCashNumber,
+      bankAccount,
+      paymentLink,
+      whatsappNumber
     });
     triggerSaveToast();
   };
@@ -877,7 +836,7 @@ export const SettingsView: React.FC = () => {
           LEFT / MAIN SIDEBAR LIST VIEW
       ========================================== */}
       <div
-        className={`w-full lg:w-[360px] xl:w-[390px] shrink-0 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pe-1 space-y-4 ${
+        className={`w-full lg:w-[360px] xl:w-[390px] shrink-0 lg:sticky lg:top-16 space-y-4 ${
           activeCategory !== null ? 'hidden lg:block' : 'block'
         }`}
       >
@@ -968,9 +927,6 @@ export const SettingsView: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        {item.description && (
-                          <span className="block text-[11px] text-text-muted truncate mt-0.5">{item.description}</span>
-                        )}
                       </div>
 
                       <ForwardChevron
@@ -995,7 +951,7 @@ export const SettingsView: React.FC = () => {
       <div className={`w-full flex-1 min-w-0 ${activeCategory === null ? 'hidden lg:block' : 'block'}`}>
         {activeCategory === null ? (
           /* Desktop Smart Overview Dashboard */
-          <div className="hidden lg:flex flex-col gap-4 animate-fade-in">
+          <div className="hidden lg:flex flex-col gap-4 animate-fade-in min-h-[55vh]">
             {/* Quick Settings Overview Grid */}
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
               <button
@@ -1069,7 +1025,7 @@ export const SettingsView: React.FC = () => {
 
           </div>
         ) : (
-          <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5">
+          <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5 lg:min-h-[55vh]">
             {/* ==========================================
                 SUBPAGE: INTEGRATIONS (ZOOM + CALENDAR + GRAIN)
             ========================================== */}
@@ -2239,23 +2195,6 @@ export const SettingsView: React.FC = () => {
 
                 <AppUpdateCard />
 
-                {/* Weather attribution (CC BY 4.0): deliberate link
-                    here in About only — on the prayer card it is
-                    plain text so a card tap can never eject Abdo to
-                    the browser (device bug 2026-12-22). */}
-                <p className="text-[11px] text-text-muted">
-                  {_t('بيانات الطقس من', 'Weather data by', 'Wetterdaten von')}{' '}
-                  <a
-                    href={OPEN_METEO_ATTRIBUTION.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-bold text-primary underline underline-offset-2"
-                  >
-                    {OPEN_METEO_ATTRIBUTION.label}
-                  </a>
-                  {' '}({OPEN_METEO_ATTRIBUTION.license})
-                </p>
-
                 {/* 1. App Identity Card */}
                 <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-4 space-y-3 text-center sm:text-start">
                   <div className="flex flex-col sm:flex-row items-center gap-3.5 pb-3 border-b border-surface-border">
@@ -2595,11 +2534,7 @@ export const SettingsView: React.FC = () => {
                     await clearAllData();
                   } catch (err) {
                     console.error('Data wipe failed:', err);
-                    // R23R3: clearAllData deletes storage before its
-                    // later steps, so a throw can land AFTER data is
-                    // gone — never claim nothing was deleted. Point
-                    // at the preserved on-device backups instead.
-                    triggerToast(_t('تعذّر إكمال مسح البيانات — قد يكون جزء منها قد مُسح بالفعل. النسخ الاحتياطية على الجهاز محفوظة للاسترجاع.', 'Data wipe did not finish — some data may already be deleted. Your on-device backups are preserved for restore.', 'Löschen nicht abgeschlossen — Daten können bereits gelöscht sein. Sicherungen auf dem Gerät bleiben erhalten.'));
+                    triggerToast(_t('تعذّر مسح البيانات — لم يُمسح شيء، أعد المحاولة.', 'Data wipe failed — nothing was deleted, please retry.', 'Löschen fehlgeschlagen — nichts wurde gelöscht.'));
                     wipingRef.current = false;
                     setIsWiping(false);
                     return;
@@ -2620,9 +2555,7 @@ export const SettingsView: React.FC = () => {
 
       {/* Data Health Center Modal */}
       {showDataHealthCenterModal && (
-        <React.Suspense fallback={null}>
-          <DataHealthCenterModal onClose={() => setShowDataHealthCenterModal(false)} />
-        </React.Suspense>
+        <DataHealthCenterModal onClose={() => setShowDataHealthCenterModal(false)} />
       )}
 
       {/* Custom 2D Color Picker Modal */}

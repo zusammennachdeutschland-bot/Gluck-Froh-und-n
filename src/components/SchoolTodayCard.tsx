@@ -2,9 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { getSchoolSettings, calculatePeriodsTimings, parseTimeToMinutes, getMergedDayScheduleItems } from '../utils/schoolUtils';
 import { Clock, ChevronRight, CheckCircle2, Calendar, BookOpen, AlertCircle, MessageSquare, Plus, Edit3 } from 'lucide-react';
-// Bundle D (2026-12-23): tap-only notes modal lazy-loads on open.
-const SchoolLessonNotesModal = React.lazy(() => import('./SchoolLessonNotesModal').then(m => ({ default: m.SchoolLessonNotesModal })));
-import { isHodRecordDeleted } from '../utils/hodRecordDeleted'; // R23R35
+import { SchoolLessonNotesModal } from './SchoolLessonNotesModal';
 
 export const SchoolTodayCard: React.FC = () => {
   const { profile, setActiveTab, schoolNotes, _t, language } = useApp();
@@ -42,19 +40,10 @@ export const SchoolTodayCard: React.FC = () => {
     dateStr: string;
   } | null>(null);
 
-  // 2. Real-time timer: period transitions are minute-granularity.
-  // Perf 2026-12-22: check every 15s but only re-render when the
-  // Cairo minute actually flips (was a fresh object = re-render
-  // every 15s), and skip while hidden.
+  // 2. Real-time timer: Updates every 15 seconds to ensure seamless transition of periods
   useEffect(() => {
     const timer = setInterval(() => {
-      if (document.hidden) return;
-      setCairoNow((prev) => {
-        const next = getCairoNow();
-        return prev.dateStr === next.dateStr && prev.currentMinutes === next.currentMinutes
-          ? prev
-          : next;
-      });
+      setCairoNow(getCairoNow());
     }, 15000);
     return () => clearInterval(timer);
   }, []);
@@ -199,7 +188,7 @@ export const SchoolTodayCard: React.FC = () => {
     const keyOf = (item: any) => `${item.period.periodNumber}|${item.period.startTime}`;
 
     (schoolNotes || []).forEach(n => {
-      if (isHodRecordDeleted(n)) return; // R23R35 raw flag
+      if (n.deleted) return;
       if (n.type === 'lesson' && n.date === dateStr && n.periodNumber !== undefined) {
         const first = filledTimeline.find(item => item.period.periodNumber === n.periodNumber);
         if (first) map.set(keyOf(first), (map.get(keyOf(first)) || 0) + 1);
@@ -363,7 +352,6 @@ export const SchoolTodayCard: React.FC = () => {
 
       {/* 4. Interactive Notes Modal */}
       {selectedPeriodForNotes && (
-        <React.Suspense fallback={null}>
         <SchoolLessonNotesModal
           isOpen={!!selectedPeriodForNotes}
           onClose={() => setSelectedPeriodForNotes(null)}
@@ -374,7 +362,6 @@ export const SchoolTodayCard: React.FC = () => {
           subjectName={selectedPeriodForNotes.subjectName}
           dateStr={selectedPeriodForNotes.dateStr}
         />
-        </React.Suspense>
       )}
     </>
   );

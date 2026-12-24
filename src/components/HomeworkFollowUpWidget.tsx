@@ -2,8 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { BookOpen, ChevronRight } from 'lucide-react';
 import { buildSeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
-// Bundle D (2026-12-23): tap-only modal (87 KB) lazy-loads on open.
-const HomeworkFollowUpModal = React.lazy(() => import('./HomeworkFollowUpModal').then(m => ({ default: m.HomeworkFollowUpModal })));
+import { HomeworkFollowUpModal } from './HomeworkFollowUpModal';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 
 /**
@@ -75,13 +74,11 @@ export const HomeworkFollowUpWidget: React.FC = () => {
       </div>
 
       {isModalOpen && (
-        <React.Suspense fallback={null}>
         <HomeworkFollowUpModal
           pendingFollowUps={[...separatedLists.normalFollowUps, ...separatedLists.onlineFollowUps]}
           separatedLists={separatedLists}
           onClose={() => setIsModalOpen(false)}
         />
-        </React.Suspense>
       )}
     </>
   );

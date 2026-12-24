@@ -16,7 +16,6 @@ import {
   getPhoneMatchKey
 } from '../utils/contactsStandardizer';
 import { normalizeSearchText } from '../utils/nameUtils';
-import { isLiveActiveRecord } from '../utils/studentGroupGuards'; // R33 variant archived/deleted
 import { isWhatsAppUsername } from '../utils/phoneUtils';
 import { storage } from '../services/storageService';
 
@@ -37,7 +36,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
   // Active students only
   const activeStudents = useMemo(
-    () => students.filter((s) => isLiveActiveRecord(s)),
+    () => students.filter((s) => s.status !== 'archived' && !s.deleted),
     [students]
   );
 
@@ -647,7 +646,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                 className="min-h-[44px] flex-1 sm:w-40 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
               >
                 <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')}</option>
-                {groups.filter((g) => isLiveActiveRecord(g)).map((g) => (
+                {groups.filter((g) => !g.deleted && g.status !== 'archived').map((g) => (
                   <option key={g.id} value={g.id}>{g.name}</option>
                 ))}
               </select>

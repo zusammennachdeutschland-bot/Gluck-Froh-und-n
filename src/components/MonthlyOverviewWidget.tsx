@@ -1,13 +1,11 @@
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLocalDateKey } from '../hooks/useLocalDateKey';
-import { parseLocalDate } from '../utils/timeUtils';
+import { normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import {
   computeDashboardPeriodStats,
-  computeOverviewPaymentTotals,
   getDashboardLessonsForRange,
   getMonthDateRange,
-  resolveIncomeGoal,
 } from '../utils/dashboardStatsUtils';
 import { TrendingUp, CheckCircle2, XCircle, Clock, Wallet, Target } from 'lucide-react';
 
@@ -31,9 +29,20 @@ export const MonthlyOverviewWidget: React.FC = () => {
 
     const { completed, cancelled, remaining } = computeDashboardPeriodStats(monthLessons);
 
-    // Round22: shared totals — variant/exempted/boolean/dedupe safe.
-    const { collected, uncollected } = computeOverviewPaymentTotals(
-      payments as any, (iso) => iso.startsWith(monthPrefix));
+    // Use actual payment records for accurate revenue tracking (matching Payments View)
+    const paidOnly = payments.filter(p => p.status === 'paid' && !p.deleted);
+    const monthlyPayments = paidOnly.filter(p => {
+      const d = p.paidDate || p.dueDate;
+      return d && normalizeDateToISO(d).startsWith(monthPrefix);
+    });
+    const collected = monthlyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+
+    const pendingOnly = payments.filter(p => p.status !== 'paid' && !p.deleted);
+    const monthlyPending = pendingOnly.filter(p => {
+      const d = p.dueDate;
+      return d && normalizeDateToISO(d).startsWith(monthPrefix);
+    });
+    const uncollected = monthlyPending.reduce((sum, p) => sum + p.amountDue, 0);
     const totalExpected = collected + uncollected;
 
     return {
@@ -47,7 +56,7 @@ export const MonthlyOverviewWidget: React.FC = () => {
     };
   }, [todayStr, lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, language, students]);
 
-  const targetGoal = resolveIncomeGoal(profile.monthlyIncomeGoal);
+  const targetGoal = profile.monthlyIncomeGoal || 0;
   const goalPercent = targetGoal > 0 ? Math.min(100, Math.round((monthStats.collected / targetGoal) * 100)) : 0;
 
   return (

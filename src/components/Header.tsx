@@ -8,14 +8,11 @@ import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } fr
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
 import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar } from 'lucide-react';
-// Bundle D (2026-12-23): tap-only modals lazy-load; NotificationsModal
-// was dragging react-virtuoso into the entry chunk via Header.
-const NotificationsModal = React.lazy(() => import('./NotificationsModal').then(m => ({ default: m.NotificationsModal })));
+import { NotificationsModal } from './NotificationsModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { SyncHeaderButton } from './sync/SyncHeaderButton';
-const SyncCenterModal = React.lazy(() => import('./sync/SyncCenterModal').then(m => ({ default: m.SyncCenterModal })));
-// Bundle D: pairWithPeer dynamic-imported in onPair (syncClient leaves entry).
-import { countTrashItems } from '../services/sync/trashCount';
+import { SyncCenterModal } from './sync/SyncCenterModal';
+import { pairWithPeer } from '../services/sync/syncClient';
 import { getCairoHour } from '../utils/greetingUtils';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { overlayInHiddenBranch } from '../shared/backNavigation';
@@ -112,7 +109,7 @@ export const Header: React.FC = () => {
   }, []);
 
   const unreadCount = notifications.filter(n => !n.read).length;
-  const deletedCount = countTrashItems(recentlyDeleted); // Team7: badge == dialog (incl. payments/sets, deduped)
+  const deletedCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length;
 
   // Derived P2P sync values
   const onlineCount = useMemo(() => {
@@ -137,11 +134,8 @@ export const Header: React.FC = () => {
   };
 
   const onPair = async (targetDeviceId: string, pairingPin: string) => {
-    // Team21: a silent return resolved as success — the wizard
-    // showed "paired" and closed with nothing paired.
-    if (!syncState) throw new Error('Sync is not initialized yet. Reopen the app and try pairing again.');
+    if (!syncState) return;
     const localDevice = { deviceId: syncState.localDeviceId, deviceName: syncState.localDeviceName };
-    const { pairWithPeer } = await import('../services/sync/syncClient');
     const res = await pairWithPeer(targetDeviceId, pairingPin, localDevice);
     if (!res.ok || !res.peer) {
       const msg = res.message || res.errorCode || 'Could not pair with peer device.';
@@ -345,7 +339,7 @@ export const Header: React.FC = () => {
                   </h1>
                   <p 
                     style={{ fontSize: 'clamp(10.5px, 2.7vw, 12px)' }}
-                    className="font-medium text-text-muted dark:text-slate-400 tracking-tight leading-tight flex flex-wrap items-center gap-x-1.5 mt-0.5"
+                    className="font-medium text-text-muted dark:text-slate-400 tracking-tight leading-tight truncate flex items-center gap-1.5 mt-0.5"
                   >
                     <span className="font-semibold text-slate-700 dark:text-slate-300">{lessonsCount} {_t('حصص', 'Lessons', 'Lektionen')}</span>
                     <span className="text-slate-300 dark:text-slate-600 select-none">•</span>
@@ -359,7 +353,7 @@ export const Header: React.FC = () => {
                   <p className="text-[9.5px] sm:text-[10px] font-bold text-text-muted flex items-center gap-1">
                     <span>{_t('القسم الحالي', 'Section', 'Bereich')}</span>
                   </p>
-                  <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 capitalize leading-snug truncate">
+                  <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 capitalize leading-snug whitespace-normal break-words truncate">
                     {activeTab === 'assistant' ? _t('المساعد الذكي','AI Assistant','KI-Assistent')
                      : activeTab === 'schedule' ? (t('nav_schedule') || 'Termine')
                      : activeTab === 'students' ? (t('nav_students') || 'Schüler')
@@ -488,7 +482,7 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full min-h-[44px] shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
+                  className="w-full h-9 shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-7 h-7 rounded-lg bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">
@@ -608,10 +602,9 @@ export const Header: React.FC = () => {
       )}
  
       {/* Modals */}
-      {showNotifications && <React.Suspense fallback={null}><NotificationsModal onClose={() => setShowNotifications(false)} /></React.Suspense>}
+      {showNotifications && <NotificationsModal onClose={() => setShowNotifications(false)} />}
       
       {isSyncModalOpen && (
-        <React.Suspense fallback={null}>
         <SyncCenterModal
           isOpen={isSyncModalOpen}
           onClose={() => setIsSyncModalOpen(false)}
@@ -644,7 +637,6 @@ export const Header: React.FC = () => {
           onClearSyncHistory={clearSyncHistory}
           onForceFullSync={forceSyncPeer}
         />
-        </React.Suspense>
       )}
     </>
   );

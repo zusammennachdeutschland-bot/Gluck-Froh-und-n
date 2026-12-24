@@ -2,37 +2,6 @@ import React from 'react';
 import { Student } from '../types';
 import { Phone, MessageCircle, X, User, Flame } from 'lucide-react';
 import { buildWhatsAppUrl, openWhatsAppUrl, cleanPhoneNumberForTel, formatContactDisplay } from '../utils/phoneUtils';
-import { isLiveActiveRecord } from '../utils/studentGroupGuards';
-
-// Review23 round27: archived/deleted students were offered for
-// call/WhatsApp, duplicates double-listed, a blank parentPhone
-// blocked the recorded fallback, boolean/object phones became a
-// callable "true"/"[object Object]".
-export function selectParentCallStudents(students: Student[] | null | undefined): Student[] {
-  const seen = new Set<string>();
-  return (students || []).filter((st) => {
-    if (!st || !isLiveActiveRecord(st)) return false;
-    const key = typeof st.id === 'string' || typeof st.id === 'number' ? String(st.id).trim() : '';
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-export function resolveParentCallPhone(
-  student: Student | null | undefined,
-  contactMode: 'parent' | 'student'
-): string {
-  if (!student) return '';
-  const candidates = contactMode === 'student'
-    ? [(student as any).studentPhone, (student as any).studentUsername]
-    : [(student as any).parentPhone, (student as any).phone, (student as any).parentUsername];
-  for (const raw of candidates) {
-    if (typeof raw === 'string' && raw.trim()) return raw.trim();
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return String(raw);
-  }
-  return '';
-}
 
 interface SelectParentCallModalProps {
   isOpen: boolean;
@@ -53,7 +22,6 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
   onStartWhatsAppQueue,
   contactMode = 'parent'
 }) => {
-  const liveStudents = selectParentCallStudents(students);
   if (!isOpen) return null;
 
   const handleCall = (phone?: string) => {
@@ -96,10 +64,10 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
           </button>
         </div>
 
-        {onStartWhatsAppQueue && liveStudents.length > 1 && (
+        {onStartWhatsAppQueue && students.length > 1 && (
           <div className="px-3.5 py-2 bg-emerald-500/10 border-b border-emerald-500/20 flex items-center justify-between gap-2 shrink-0">
             <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-              {_t(`إرسال تقارير ورسائل للجميع (${liveStudents.length})؟`, `Dispatch to all (${liveStudents.length})?`, `An alle senden?`)}
+              {_t(`إرسال تقارير ورسائل للجميع (${students.length})؟`, `Dispatch to all (${students.length})?`, `An alle senden?`)}
             </span>
             <button
               type="button"
@@ -117,13 +85,15 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
 
         {/* Modal Content - Student Contacts List */}
         <div className="p-3 overflow-y-auto space-y-2 divide-y divide-surface-border/50">
-          {liveStudents.length === 0 ? (
+          {students.length === 0 ? (
             <p className="text-xs text-text-muted text-center py-4">
               {_t('لا يوجد طلاب مسجلون في هذه المجموعة', 'No students registered in this group', 'Keine Schüler in dieser Gruppe')}
             </p>
           ) : (
-            liveStudents.map((st) => {
-              const primaryPhone = resolveParentCallPhone(st, contactMode);
+            students.map((st) => {
+              const primaryPhone = contactMode === 'student'
+                ? (st.studentPhone || st.studentUsername || '')
+                : (st.parentPhone || st.phone || st.parentUsername || '');
               const displayPhone = primaryPhone ? formatContactDisplay(primaryPhone) : '';
 
               return (

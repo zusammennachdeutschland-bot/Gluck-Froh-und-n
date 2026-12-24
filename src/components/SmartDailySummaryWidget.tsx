@@ -1,12 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
+import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { computeStudentPaymentGains } from '../services/financeService';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { buildSmartDailySummaryHomeworkInsights } from '../utils/lessonHomeworkLinkUtils';
-import { parseHumanNumber, parseTime, isValidTimeString } from '../utils/timeUtils';
 
 import {
   Sparkles,
@@ -22,28 +21,12 @@ import {
   ClipboardCheck
 } from 'lucide-react';
 
-// Review23 round26: grouped/Arabic-digit dues are real money,
-// boolean/missing amountDue is 0 (never a late-payment notice),
-// padded student ids are one student.
-export function countLatePaymentStudents(dueCycles: any[]): number {
-  const ids = new Set<string>();
-  for (const c of dueCycles || []) {
-    const due = parseHumanNumber(c?.amountDue);
-    const id = typeof c?.studentId === 'string' ? c.studentId.trim() : '';
-    if (id && Number.isFinite(due) && due > 0) ids.add(id);
-  }
-  return ids.size;
-}
-
 export const SmartDailySummaryWidget: React.FC = () => {
   const { lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, language, t, _t, dismissedDashboardLessonIds = [] } = useApp();
   const { assignments: syncedAssignments, submissions: syncedSubmissions, currentOwnerUid } = useSyncedHomeworkData();
   const [isAlertsExpanded, setIsAlertsExpanded] = useState(false);
 
   const todayStr = useLocalDateKey(0);
-  // Hang hunt 2026-12-24: dues derive on idle, not in the
-  // navigation commit (useDuePaymentCycles).
-  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   const summary = useMemo(() => {
     // Single source of truth shared identically with Header
@@ -67,10 +50,9 @@ export const SmartDailySummaryWidget: React.FC = () => {
     // exemption/refund, includes partials + payment-history entries).
     const collectedToday = computeStudentPaymentGains(payments, todayStr).dailyTotal;
 
-    // Overdue students count (dueCycles from useDuePaymentCycles)
-    // Review23 round9: 0-amount (unpriced) cycles are not late
-    // payment; a missing studentId is not a student either.
-    const lateStudentsCount = countLatePaymentStudents(dueCycles);
+    // Overdue students count
+    const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+    const lateStudentsCount = new Set(dueCycles.map(c => c.studentId)).size;
 
     // Verified reports & Online Homework insights
     const hwInsights = buildSmartDailySummaryHomeworkInsights({
@@ -88,16 +70,17 @@ export const SmartDailySummaryWidget: React.FC = () => {
     const firstLessonTime = todaySummary.firstLessonTime;
 
     const formatTime12h = (timeStr: string) => {
-      if (!timeStr || typeof timeStr !== 'string' || !isValidTimeString(timeStr)) return timeStr || '';
-      const mins = parseTime(timeStr);
-      let h = Math.floor(mins / 60);
-      const m = String(mins % 60).padStart(2, '0');
+      if (!timeStr) return '';
+      const parts = timeStr.split(':');
+      let h = parseInt(parts[0], 10);
+      const m = parts[1] || '00';
+      if (isNaN(h)) return timeStr;
       if (language === 'ar') {
         const period = h >= 12 ? 'مساءً' : 'صباحاً';
         h = h % 12 || 12;
         return `${h}:${m} ${period}`;
       } else if (language === 'de') {
-        return `${String(h).padStart(2, '0')}:${m} Uhr`;
+        return `${timeStr} Uhr`;
       } else {
         const period = h >= 12 ? 'PM' : 'AM';
         h = h % 12 || 12;
@@ -158,7 +141,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
       currency,
       hwInsights
     };
-  }, [lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, todayStr, language, t, syncedAssignments, syncedSubmissions, currentOwnerUid, dismissedDashboardLessonIds, dueCycles]);
+  }, [lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, todayStr, language, t, syncedAssignments, syncedSubmissions, currentOwnerUid, dismissedDashboardLessonIds]);
 
   const { hwInsights } = summary;
   const hasAlerts = hwInsights.alerts.length > 0;

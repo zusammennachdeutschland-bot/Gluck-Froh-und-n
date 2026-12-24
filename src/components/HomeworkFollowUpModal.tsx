@@ -5,17 +5,16 @@ import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { PendingFollowUp, SeparatedHomeworkTrackingLists, markHomeworkFollowUpDismissed } from '../utils/homeworkFollowUpUtils';
 import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, CheckCircle2, Link as LinkIcon, ExternalLink, MessageSquare, AlertCircle, Clock, RefreshCw } from 'lucide-react';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact , resolveGroupInviteLink } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { inAppToast } from '../shared/inAppDialog';
-import { getStudentGender, getStudentRoleLabel } from '../utils/genderUtils'; // R23R24
+import { getStudentRoleLabel, isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { evaluateOnlineHomeworkFollowUp, resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { normalizeName } from '../utils/lessonUtils';
-import { isLiveActiveRecord } from '../utils/studentGroupGuards'; // R33 variant archived/deleted
-const trimId33 = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
 import {
   restoreOriginalHomeworkShortLink,
   regenerateHomeworkShortLink,
@@ -397,7 +396,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         ? evaluateOnlineHomeworkFollowUp(
             activeOnlineValidation.assignment,
             syncedSubmissions,
-            students, // F1: full roster so archived snapshot members are excluded
+            students.filter((s) => s && !s.deleted && s.status !== 'archived'),
             prevLesson
           )
         : selectedGroup.onlineFollowUpSummary || null;
@@ -430,22 +429,24 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
         ? students.filter(
             (s) =>
               s &&
-              isLiveActiveRecord(s) &&
+              !s.deleted &&
+              s.status !== 'archived' &&
               normalizeName(s.name) === normalizeName(prevLesson.studentName)
           )
         : [];
     const groupStudents = isPrivateScope
       ? privateStudentId
         ? students.filter(
-            (s) => s && isLiveActiveRecord(s) && trimId33(s.id) === trimId33(privateStudentId)
+            (s) => s && !s.deleted && s.status !== 'archived' && s.id === privateStudentId
           )
         : privateNameMatches.length === 1
           ? privateNameMatches
           : []
       : students.filter(
           (s) =>
-            isLiveActiveRecord(s) &&
-            trimId33(s.groupId) === trimId33(selectedGroup.groupId) &&
+            !s.deleted &&
+            s.status !== 'archived' &&
+            s.groupId === selectedGroup.groupId &&
             (!lessonDate || isStudentMatchingLessonWeek(s.scheduleRecurrence, lessonDate))
         );
     const allStudentNames = groupStudents.map(s => {
@@ -544,7 +545,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           message += `${arG}\n\n`;
           if (isMultiple) {
             const targetStudents = groupStudents.filter(s => names.includes(s.name));
-            const allFemale = targetStudents.length > 0 && targetStudents.every(s => getStudentGender(s) === 'female'); // R23R24 variants
+            const allFemale = targetStudents.length > 0 && targetStudents.every(s => (s.gender === 'female' || (!s.gender && isLikelyFemaleStudent(s.name))));
             message += allFemale ? `تذكير بمتابعة واجب الطالبات:\n` : `تذكير بمتابعة واجب الطلاب:\n`;
             names.forEach(name => {
               message += `• ${name}\n`;
@@ -559,7 +560,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           message += `السلام عليكم ورحمة الله وبركاته،\n\n`;
           if (isMultiple) {
             const targetStudents = groupStudents.filter(s => names.includes(s.name));
-            const allFemale = targetStudents.length > 0 && targetStudents.every(s => getStudentGender(s) === 'female'); // R23R24 variants
+            const allFemale = targetStudents.length > 0 && targetStudents.every(s => (s.gender === 'female' || (!s.gender && isLikelyFemaleStudent(s.name))));
             message += allFemale ? `تذكير بمتابعة واجب الطالبات:\n` : `تذكير بمتابعة واجب الطلاب:\n`;
             names.forEach(name => {
               message += `• ${name}\n`;
@@ -643,7 +644,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           setLinkActionMessage(null);
         }}
         backLabel={_t('عودة للقائمة', 'Back to list', 'Zurück zur Liste')}
-        width="wide"
+        width="narrow"
       >
         <div 
           onClick={(e) => e.stopPropagation()}
