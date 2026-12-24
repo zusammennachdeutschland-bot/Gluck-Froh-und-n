@@ -11,6 +11,9 @@ import {
   deduplicateLessonList,
   deduplicateLessonsById,
   getLessonSessionNumber,
+  isProtectedLessonRecord,
+  lessonRestoredAfterTombstone,
+  lessonTombstoneAt,
   normalizeTime,
   pickAuthoritativeLesson,
   resequenceScheduledLessonsAfterChange,
@@ -105,6 +108,29 @@ export function mergeLessonRecordMonotonically(
   const incomingTs = getNumericTimestamp(incoming.updatedAt);
   const existingRank = getLessonStatusRank(existing.status);
   const incomingRank = getLessonStatusRank(incoming.status);
+
+  // D16 (2026-12-24): deletion tombstone vs active copy — same rule as
+  // the sync merge (mergeEngine), because saveMergedData re-merges the
+  // sync result against the full local list here and must not undo it.
+  // A stamped tombstone (deletedAt on the lesson) beats a stale active
+  // copy regardless of updatedAt; a protected completed/paid/report
+  // copy beats any delete; an explicit restore after the delete wins.
+  if (Boolean(existing.deleted) !== Boolean(incoming.deleted)) {
+    const deletedSide: any = existing.deleted ? existing : incoming;
+    const activeSide: any = existing.deleted ? incoming : existing;
+    const tombstoneAt = lessonTombstoneAt(deletedSide);
+    if (isProtectedLessonRecord(activeSide)
+      || (tombstoneAt && lessonRestoredAfterTombstone(activeSide, tombstoneAt))) {
+      return activeSide === incoming
+        ? ({ ...incoming, deleted: false, deletedAt: undefined } as Lesson)
+        : existing;
+    }
+    if (tombstoneAt) {
+      return deletedSide === incoming ? incoming : existing;
+    }
+    // Legacy deleted:true without the stamp falls through to the
+    // timestamp rules below (protected copies already handled above).
+  }
 
   // Stale React render snapshot guard:
   // If `existing` in fullLessonsRef/storage is strictly newer than `incoming` from a stale

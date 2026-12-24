@@ -10,11 +10,12 @@ import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStanda
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,isWeakBoodyAffirmation,isExplicitBoodyConfirm,boodyExecutionClaim,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import { executeParityAction,isDangerousBoodyAction } from '../utils/boodyParity';
 import {toEnglishGroupName} from '../utils/nameUtils';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
-import {calculateDuePaymentCycles,freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
+import {freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
+import {selectDuePaymentCycles} from '../utils/duePaymentCyclesSelector';
 import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
 import {goToTabWhenPagesClosed} from '../shared/deferredTabSwitch';
 import {auth,getVercelPublicDomain} from '../shared/firebaseCloudSync';
@@ -223,7 +224,7 @@ export const AiAssistantView:React.FC=()=>{
  const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
  const [recording,setRecording]=useState(false);const [transcribing,setTranscribing]=useState(false);const [voiceReply,setVoiceReply]=useState(()=>{try{return localStorage.getItem('gluck_assistant_voice_reply')==='1'}catch{return false}});const recRef=useRef<any>(null);const recStartingRef=useRef(false);const recDiscardRef=useRef(false);const camStartingRef=useRef(false);const tapTimerRef=useRef<any>(null);const msgsRef=useRef<any[]>(msgs);const micStreamRef=useRef<MediaStream|null>(null);const recTimerRef=useRef<any>(null);const speakNextRef=useRef(false);
  const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
- const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
+ const dueCycles=useMemo(()=>{try{return selectDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
  const snapshot=useMemo(()=>{try{return buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});}catch(e){console.error('[boody snapshot]',e);try{return buildAssistantSnapshot({});}catch{return {today:localDate(new Date())};}}},[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
@@ -432,17 +433,17 @@ export const AiAssistantView:React.FC=()=>{
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
-  if(!/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|تمام نفذ|تمام نفذها|ايوه نفذ|اه نفذ|ايوه اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|ايوه|اه|تمام)$/.test(text.trim())&&!(pending?.length&&isQuestionOnlyRequest(text)))lastQuestionRef.current=q;
+  if(!isWeakBoodyAffirmation(text)&&!isExplicitBoodyConfirm(text)&&!(pending?.length&&isQuestionOnlyRequest(text)))lastQuestionRef.current=q;
   const next=[...msgsRef.current,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');
   // A pending confirmation card survives follow-up questions
   // («مظهرتش ليه؟» must not silently destroy the unconfirmed lesson,
   // 2026-12-20). «تأكيد الحصة» executes THAT card once — it never
   // re-runs the request as a new command.
-  if(pending?.length&&/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|تمام نفذ|تمام نفذها|ايوه نفذ|اه نفذ|ايوه اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|ايوه|اه|تمام)$/.test(text.trim())){
-   // Weak «تمام/ايوه» never executes a destructive card (it may
-   // just mean «understood» after a follow-up question, audit P1).
-   const destructive=pending.some((a:any)=>/^delete_|^archive_|^cancel_|^clear_/.test(a.type)||['cascade_delete_group','bulk_delete_students','permanent_delete','clear_trash','delete_future_group_lessons'].includes(a.op));
-   if(destructive&&/^(ايوه|اه|تمام)$/.test(text.trim())){save([...next,{role:'assistant',text:`الكارت ده فيه حذف: ${pending.map((a:any)=>a.label).join('، ')}. لو قصدك أنفذه قولي «نفذ» صراحة، ولو لا قولي «الغي الكارت».`}]);return;}
+  if(pending?.length&&(isExplicitBoodyConfirm(text)||isWeakBoodyAffirmation(text))){
+   // Weak «تمام/ايوه/اه/ماشي» NEVER executes a dangerous card (it
+   // may just mean «understood»); pending cards are dangerous by
+   // construction. Only explicit «نفذ» or the card button executes.
+   if(!isExplicitBoodyConfirm(text)){save([...next,{role:'assistant',text:`لسه ما نفذتش حاجة. الكارت المستني: ${pending.map((a:any)=>a.label).join('، ')}. لو قصدك أنفذه قولي «نفذ» صراحة أو دوس زرار «نفذ» على الكارت، ولو لا قولي «الغي الكارت».`}]);return;}
    await execute(undefined,next);return;}
   if(pending?.length&&/^(لا|الغاء|إلغاء|كنسل|كنسلها|الغي الكارت|مش عايز|مش عايزها|لا متعملش|متعملش|بلاش|لا بلاش|سيبها|سيبه)$/.test(text.trim())){setPendingBoth(null);save([...next,{role:'assistant',text:'تمام، لغيت كارت التأكيد ومش هنفذ حاجة.'}]);return;}
   if(images.length){const pages=images.slice(0,6).map((p:any)=>({mimeType:p.mimeType||'image/jpeg',base64Data:p.dataUrl.slice(p.dataUrl.indexOf(',')+1)}));setBusyBoth(true);
@@ -497,7 +498,7 @@ export const AiAssistantView:React.FC=()=>{
   if(instant){save([...next,{role:'assistant',text:instant}]);return;}
   const cache=load(CACHE,{});const key=assistantCacheKey(q,snap);const hit=cache[key];
   const followUp=q.trim().split(/\s+/).filter(Boolean).length<=4&&/^(طب|وهي|وهو|وده|ودي|كمل|كام|امتى|الغيها|غيرها)/.test(q.trim());
-  if(!followUp&&hit&&Date.now()-hit.at<6*3600*1000&&!cachedReplyStale(hit.reply,snap)){save([...next,{role:'assistant',text:correctWeekdays(hit.reply,snap),followUps:hit.followUps,draft:hit.draft}]);return;}
+  if(!followUp&&hit&&Date.now()-hit.at<6*3600*1000&&!cachedReplyStale(hit.reply,snap)&&!boodyExecutionClaim(hit.reply)){save([...next,{role:'assistant',text:correctWeekdays(hit.reply,snap),followUps:hit.followUps,draft:hit.draft}]);return;}
   if(typeof navigator!=='undefined'&&navigator.onLine===false){save([...next,{role:'assistant',text:'إنت أوفلاين دلوقتي — الأسئلة المحلية شغالة، وجرب تاني لما النت يرجع.'}]);return;}
   setBusyBoth(true);
   try{const semMem=await semanticMemoryTexts(memory,q).catch(()=>null);const raw=(await generateAssistantText(buildAssistantPrompt(q,snap,memory,next,soul,semMem))).text;const r=parseAssistantReply(raw,snap,q,{history:msgsRef.current});
@@ -528,7 +529,7 @@ export const AiAssistantView:React.FC=()=>{
   const publish=async(token:string)=>{
    const ok=await publishParentPortalSnapshotForStudentNow(student,(app.groups||[]).find((g:any)=>g.id===student.groupId),
     app.getFullLessonsSnapshot?app.getFullLessonsSnapshot():(app.lessons||[]),app.groups||[],app.groupWeeklySessions||[],uid,app.payments||[],undefined,token,app.certificates||[]);
-   if(!ok){requestPortalRepublish();notes.push(`رابط ${name} جاهز، بس نشر البيانات اتأجل وهيتعاد تلقائيًا`);}};
+   if(!ok){requestPortalRepublish({studentIds:[student.id]});notes.push(`رابط ${name} جاهز، بس نشر البيانات اتأجل وهيتعاد تلقائيًا`);}};
   if(a.op==='create'||a.op==='regenerate'){
    let token='';let partial='';
    try{token=a.op==='create'
@@ -554,7 +555,7 @@ export const AiAssistantView:React.FC=()=>{
    for(const id of ids){const tok=tokens.get(id);if(!tok||tok===keep)continue;
     try{await mergeParentPortalTokensIntoFamily(keep,tok,ids);}
     catch(e:any){if(isParentPortalPartialError(e))notes.push(e.message);else throw e;}}
-   requestPortalRepublish();
+   requestPortalRepublish({studentIds:ids});
    notes.push(`بقوا على رابط عائلة واحد: ${fam.students.map((x:any)=>x.name).join('، ')}`);return;}
   // status/copy/whatsapp/open: verify against the server first.
   const docs=await listParentPortalTokens(uid);
@@ -637,7 +638,7 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='unarchive_student'){mustOk(app.updateStudent(a.studentId,{status:'active',archived:false}));notes.push('رابط البوابة القديم مش هيرجع يشتغل — اعمل رابط جديد لو محتاجه');}
    if(a.type==='unarchive_group')mustOk(app.updateGroup(a.groupId,{status:'active',archived:false}));
    if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(t?.id)undo={kind:'delete_todo',id:t.id};}
-   if(a.type==='cancel_lesson')mustOk(app.cancelLesson(a.lessonId));
+   if(a.type==='cancel_lesson'){if(!(app.lessons||[]).some((l:any)=>l.id===a.lessonId&&!l.deleted))throw new Error('الحصة دي مش موجودة دلوقتي');mustOk(await app.cancelLesson(a.lessonId));}
    if(a.type==='reschedule_lesson'){const before=app.lessons.find((l:any)=>l.id===a.lessonId);await app.updateLesson(a.lessonId,{date:a.date,time:a.time},before);
     const g=before&&app.groups.find((x:any)=>x.id===before.groupId);
     if(before&&g&&isEffectivelyOnlineLesson(before,g)&&!isMeetGroup(g)){
@@ -659,14 +660,17 @@ export const AiAssistantView:React.FC=()=>{
     if(!id)throw new Error('الحصة ما اتسجلتش في الكالندر — راجع الجروب والميعاد');
     if(beforeIds.has(id))notes.push(`حصة ${g.name} ${a.date} ${a.time} موجودة أصلًا في الكالندر، فما سجلتهاش تاني`);
     else{undo={kind:'delete_lesson',id};app.refreshCalendarAndDashboard?.();notes.push(`بانت في الكالندر${a.date===localDate(new Date())?' وفي حصص النهاردة في الهومسكرين':''}: ${g.name} ${a.date} الساعة ${a.time}`);}}
-   if(a.type==='record_payment')mustOk(app.recordPayment(a.paymentId,a.amount,a.method||'cash'));
+   if(a.type==='record_payment'){if(!(app.payments||[]).some((x:any)=>x.id===a.paymentId&&!x.deleted))throw new Error('سجل الدفع ده مش موجود دلوقتي');mustOk(await app.recordPayment(a.paymentId,a.amount,a.method||'cash'));
+    notes.push(`اتسجل دفع ${a.amount} جنيه`);}
    if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{})}));
    if(a.type==='move_student')mustOk(app.moveStudent(a.studentId,a.groupId));
-   if(a.type==='archive_student'){mustOk(app.archiveStudent(a.studentId));undo={kind:'unarchive_student',id:a.studentId};}
-   if(a.type==='delete_student'){mustOk(app.deleteStudent(a.studentId));undo={kind:'restore_student',id:a.studentId};}
+   if(a.type==='archive_student'){if(!(app.students||[]).some((x:any)=>x.id===a.studentId&&!x.deleted))throw new Error('الطالب ده مش موجود دلوقتي');mustOk(await app.archiveStudent(a.studentId));undo={kind:'unarchive_student',id:a.studentId};}
+   if(a.type==='delete_student'){const st0=(app.students||[]).find((x:any)=>x.id===a.studentId&&!x.deleted);if(!st0)throw new Error('الطالب ده مش موجود دلوقتي — ما اتحذفش حاجة');mustOk(await app.deleteStudent(a.studentId));undo={kind:'restore_student',id:a.studentId};notes.push(`اتحذف ${st0.nameAr||st0.name} وراح السلة`);}
    if(a.type==='update_group')mustOk(app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.pricePerSession!==undefined?{pricePerSession:a.pricePerSession,monthlyPackagePrice:a.pricePerSession*((app.groups.find((g:any)=>g.id===a.groupId)?.sessionCount)||1)}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{}) ,...(a.grade?{grade:a.grade}:{}) ,...(a.groupType?{type:a.groupType}:{}) ,...(a.durationMinutes?{lessonDurationMinutes:a.durationMinutes}:{}) ,...(a.color?{color:a.color}:{})}));
-   if(a.type==='archive_group'){mustOk(app.archiveGroup(a.groupId));undo={kind:'unarchive_group',id:a.groupId};}
-   if(a.type==='delete_group'){mustOk(await app.deleteGroup(a.groupId));undo={kind:'restore_group',id:a.groupId};}
+   if(a.type==='archive_group'){if(!(app.groups||[]).some((g:any)=>g.id===a.groupId&&!g.deleted))throw new Error('المجموعة دي مش موجودة دلوقتي');mustOk(await app.archiveGroup(a.groupId));undo={kind:'unarchive_group',id:a.groupId};}
+   if(a.type==='delete_group'){const g0=(app.groups||[]).find((g:any)=>g.id===a.groupId&&!g.deleted);if(!g0)throw new Error('المجموعة دي مش موجودة دلوقتي — ما اتحذفش حاجة');
+    // Awaited: success only after the async group delete completes.
+    mustOk(await app.deleteGroup(a.groupId));undo={kind:'restore_group',id:a.groupId};notes.push(`اتحذفت مجموعة ${g0.name} وراحت السلة`);}
    if(a.type==='delete_lesson'){const dl=await app.deleteLesson(a.lessonId);if(dl===false)throw new Error('الحصة دي ما اتمسحتش — ممكن تكون مدفوعة أو مكتملة');undo={kind:'restore_lesson',id:a.lessonId};}
    if(a.type==='complete_lesson'||a.type==='save_lesson_report'){
     const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId);
@@ -712,10 +716,10 @@ export const AiAssistantView:React.FC=()=>{
     void (async()=>{try{const matchedIds=result.autoMatchedLessonIds||[];if(!matchedIds.length)return;
      const ids:string[]=[];for(const rec of result.recordings||[]){const linkedId=(rec as any).confirmedLessonId||(rec as any).suggestedLessonId;
       if(linkedId&&matchedIds.includes(linkedId)&&(rec as any).id)ids.push((rec as any).id);}
-     if(ids.length&&await hasAnyRecordingMirror(ids))requestPortalRepublish();}catch{}})();}
+     if(ids.length&&await hasAnyRecordingMirror(ids))requestPortalRepublish({lessonIds:matchedIds});}catch{}})();}
    if(a.type==='toggle_todo')mustOk(app.toggleTodo(a.todoId));
    if(a.type==='delete_todo')mustOk(app.deleteTodo(a.todoId));
-   if(a.type==='add_finance')app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'',date:localDate(new Date()),note:a.note||'بودي'});
+   if(a.type==='add_finance'){const tx=await app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'',date:localDate(new Date()),note:a.note||'بودي'});if(!tx?.id)throw new Error('المعاملة المالية ما اتسجلتش');}
    if(a.type==='set_appearance'){if(a.theme)app.setTheme(a.theme);if(a.language)app.setLanguage(a.language);if(a.accent)app.setAccentColor(a.accent);if(a.reportLanguage)app.setReportLanguage(a.reportLanguage);if(a.showAbsentNames!==undefined)app.setShowAbsentNamesInGroupReport(a.showAbsentNames);}
    if(a.type==='refresh_data')app.refreshCalendarAndDashboard?.();
    if(a.type==='sync_now'){const r=await app.syncAllPeers?.();if(!r?.syncedCount)throw new Error('المزامنة ما وصلتش لأي جهاز — اتأكد إن الجهاز التاني مفتوح ومقترن');}
@@ -732,15 +736,15 @@ export const AiAssistantView:React.FC=()=>{
      scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,students:[],archived:false});
     if(!ng?.id)throw new Error('group not created');undo={kind:'delete_group',id:ng.id};
     notes.push('النسخة من غير طلاب ولا روابط زوم/واتساب — ضيف الطلاب واعمل رابط جديد');}
-   if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(!st)throw new Error('student gone');app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:localDate(new Date())});}
-   if(a.type==='add_school_note')app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});
+   if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(!st)throw new Error('student gone');const certMade=await app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:localDate(new Date())});if(!certMade?.id)throw new Error('الشهادة ما اتعملتش');}
+   if(a.type==='add_school_note'){const noteMade=await app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});if(!noteMade?.id)throw new Error('الملحوظة ما اتسجلتش');}
    if(a.type==='advance_payment'){const st=app.students.find((x:any)=>x.id===a.studentId);const g=st&&app.groups.find((x:any)=>x.id===st.groupId);if(!st)throw new Error('student gone');app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP')?.id});}
-   if(a.type==='exempt_lesson')mustOk(app.exemptSingleLesson(a.lessonId));
-   if(a.type==='update_payment_plan')mustOk(app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price));
+   if(a.type==='exempt_lesson'){if(!(app.lessons||[]).some((l:any)=>l.id===a.lessonId&&!l.deleted))throw new Error('الحصة دي مش موجودة دلوقتي');mustOk(await app.exemptSingleLesson(a.lessonId));}
+   if(a.type==='update_payment_plan'){if(!(app.students||[]).some((x:any)=>x.id===a.studentId&&!x.deleted))throw new Error('الطالب ده مش موجود دلوقتي');mustOk(await app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price));}
    if(a.type==='open_lesson'){const l=app.lessons.find((x:any)=>x.id===a.lessonId);if(!l)throw new Error('lesson gone');app.openLessonControl(l);closeChat();}
-   if(a.type==='add_finance_account')app.addFinanceAccount({name:a.name,initialBalance:0,currentBalance:0,currency:'EGP'});
+   if(a.type==='add_finance_account'){const accMade=await app.addFinanceAccount({name:a.name,initialBalance:0,currentBalance:0,currency:'EGP'});if(!accMade?.id)throw new Error('الحساب ما اتعملش');}
    if(a.type==='update_todo')mustOk(app.updateTodo(a.todoId,{...(a.text?{text:a.text}:{}),...(a.dueDate?{dueDate:a.dueDate}:{})}));
-   if(a.type==='add_finance_category')app.addFinanceCategory({name:a.name,type:a.kind,isActive:true});
+   if(a.type==='add_finance_category'){const catMade=await app.addFinanceCategory({name:a.name,type:a.kind,isActive:true});if(!catMade?.id)throw new Error('التصنيف ما اتعملش');}
    if(a.type==='add_finance_recurring'||a.type==='add_finance_installment'){
     const accountId=a.accountId||(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&!x.deleted&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'';
     const categoryId=a.categoryId||(app.financeCategories||[]).find((c:any)=>!c.deleted&&c.isActive!==false&&c.type===(a.type==='add_finance_recurring'?a.kind:'expense'))?.id||'';
@@ -750,16 +754,16 @@ export const AiAssistantView:React.FC=()=>{
      else if(a.frequency==='weekly')next.setDate(next.getDate()+7);
      else if(a.frequency==='yearly')next.setFullYear(next.getFullYear()+1);
      else{const day=Math.min(a.dueDayOfMonth||todayD.getDate(),28);next.setDate(day);if(next<=todayD)next.setMonth(next.getMonth()+1);}
-     app.addFinanceRecurring({name:a.name,type:a.kind,amount:a.amount,categoryId,accountId,frequency:a.frequency,
+     const recMade=await app.addFinanceRecurring({name:a.name,type:a.kind,amount:a.amount,categoryId,accountId,frequency:a.frequency,
       dueDayOfMonth:a.frequency==='monthly'?(a.dueDayOfMonth||todayD.getDate()):undefined,
-      startDate:localDate(todayD),nextDueDate:localDate(next),autoGenerateTransaction:false,notificationsEnabled:true,isActive:true});
+      startDate:localDate(todayD),nextDueDate:localDate(next),autoGenerateTransaction:false,notificationsEnabled:true,isActive:true});if(!recMade?.id)throw new Error('المعاملة المتكررة ما اتعملتش');
      notes.push('المتكرر هيظهر في ميعاده للتأكيد، ومش هيتسجل لوحده في الحساب');}
     else{
      const down=Number(a.downPayment||0);const remaining=Math.max(0,a.originalAmount-down);
-     const created=app.addFinanceInstallment({name:a.name,categoryId,accountId,originalAmount:a.originalAmount,downPayment:down,
+     const created=await app.addFinanceInstallment({name:a.name,categoryId,accountId,originalAmount:a.originalAmount,downPayment:down,
       installmentAmount:a.installmentAmount,totalInstallments:a.totalInstallments,paidInstallments:0,remainingAmount:remaining,
       frequency:'monthly',firstDueDate:a.firstDueDate,nextDueDate:a.firstDueDate,
-      status:remaining<=0?'completed':'active',notificationsEnabled:true});
+      status:remaining<=0?'completed':'active',notificationsEnabled:true});if(!created?.id)throw new Error('القسط ما اتعملش');
      if(down>0)app.addFinanceTransaction({type:'expense',amount:down,accountId,categoryId,date:localDate(new Date()),
       relatedInstallmentId:created?.id,note:`${a.name} - مقدم قسط`});}}
    if(a.type==='delete_finance_recurring')mustOk(app.deleteFinanceRecurring(a.recurringId));
@@ -780,7 +784,7 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='lesson_timer'){if(!app.activeLessonSession)throw new Error('مفيش مؤقت حصة شغال دلوقتي');
     if(a.op==='pause')app.pauseActiveLessonTimer();else if(a.op==='resume')app.resumeActiveLessonTimer();
     else if(a.op==='end')app.endActiveLessonTimer();else app.cancelActiveLessonTimer();}
-   if(a.type==='add_inspiration')app.addInspirationMessage(a.text);
+   if(a.type==='add_inspiration'){const inspMade=await app.addInspirationMessage(a.text);if(!inspMade?.id)throw new Error('رسالة الإلهام ما اتسجلتش');}
    if(a.type==='set_auto_sync')app.setAutoSyncEnabled(a.enabled);
    if(a.type==='add_task'){const dueAt=a.dueDate?new Date(`${a.dueDate}T09:00:00`).getTime():undefined;
     const r=addBoodyTask(bgTasksRef.current,{text:a.text,kind:a.kind,...(dueAt?{dueAt}:{})});saveBgTasks(r.tasks);

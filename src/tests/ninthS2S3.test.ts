@@ -4,6 +4,9 @@ import {
   isLernstudioSetPristine
 } from '../utils/backupEngine.js';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets.js';
+import { loadDefaultLernstudioSets } from '../shared/defaultLernstudioSetsLoader.js';
+// Defaults lazy-load in the app; prime so pristine/restore merges see them.
+await loadDefaultLernstudioSets();
 
 // N9-S2: restoring a backup strips embedded images from learning sets
 // (local and incoming) — a restore must reproduce the backup, not mutate

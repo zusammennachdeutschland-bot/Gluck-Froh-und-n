@@ -78,7 +78,7 @@ assert.ok(prompt.includes('مسح كل البيانات'), 'exclusions stated ho
 // Execute dispatch against a fake app.
 const calls: any[] = [];
 const fakeApp: any = {
-  students: [{ id: 's1', name: 'Karma Amir', groupId: 'g1' }], groups: [], lessons: [], payments: [],
+  students: [{ id: 's1', name: 'Karma Amir', groupId: 'g1' }], groups: [{ id: 'g1', name: 'Karma' }], lessons: [], payments: [],
   moveStudentsBulk: (ids: string[], g: string) => { calls.push(['move', ids, g]); return true; },
   setHodComplaints: (fn: any) => { calls.push(['complaints', fn([])]); },
   updateProfile: (u: any) => calls.push(['profile', u]),
@@ -119,7 +119,7 @@ assert.ok(ok({ op: 'set_worship_settings', cityId: 'cairo', azkarStartHour: 5 })
 assert.ok(ok({ op: 'update_lesson_grades', lessonId: 'l1', studentId: 's1', dictation: 9 }, 'إملاء كارما 9'));
 assert.equal(ok({ op: 'update_lesson_grades', lessonId: 'l1', studentId: 's1', dictation: 9 }, 'حط درجة'), null, 'invented grade refused');
 assert.ok(ok({ op: 'adjust_finance_balance', accountId: 'a1', amount: 5000 }, 'اضبط الرصيد على 5000'));
-assert.match(parityLabel({ op: 'set_payment_destination', field: 'bank' }, snap), /راجع الرقم/);
+assert.match(parityLabel({ op: 'set_payment_destination', field: 'bank', value: '123456' }, snap), /123456/, 'destination card shows the new value');
 const prompt2 = buildAssistantPrompt('علم الفجر', snap, [], []);
 assert.ok(prompt2.includes('worship_mark') && prompt2.includes('set_payment_destination'), 'extension catalog in prompt');
 

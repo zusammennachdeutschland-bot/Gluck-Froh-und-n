@@ -15,6 +15,7 @@ import {
   nativeAlarmScheduleGeneration, pushPrayerWidgetData,
   scheduleFullAdhanAlarms, type PrayerWidgetData,
 } from './adhanNative';
+import { registerResumeTask } from '../resumeCoordinator';
 
 /**
  * One entry point the app calls on start/foreground and whenever
@@ -287,7 +288,6 @@ async function syncWorshipSchedulesInternal(): Promise<void> {
 }
 
 let started = false;
-let lastForegroundSync = 0;
 /** Subscribe once: settings changes + foreground resync everything. */
 export function initWorshipSync(): void {
   if (started) return;
@@ -297,22 +297,19 @@ export function initWorshipSync(): void {
   });
   void syncWorshipSchedules();
   // Review20 P1-2: returning from recents days later must resync even
-  // though the page never reloaded (init is once-guarded). Throttled
-  // so rapid focus flips don't thrash the scheduler.
-  const foreground = () => {
-    const now = Date.now();
-    if (now - lastForegroundSync < 60000) return;
-    lastForegroundSync = now;
-    void syncWorshipSchedules();
-  };
+  // though the page never reloaded (init is once-guarded). D16-16:
+  // foreground resync runs through the single resume coordinator
+  // (idle-staggered, burst-deduped); the 60s throttle is preserved
+  // as the task's min interval.
+  registerResumeTask(
+    'worship-resync',
+    async () => {
+      await syncWorshipSchedules();
+    },
+    { minIntervalMs: 60000 }
+  );
   try {
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') foreground();
-      });
-    }
     if (typeof window !== 'undefined') {
-      window.addEventListener('focus', foreground);
       window.setInterval(() => { void syncWorshipSchedules(); }, 6 * 60 * 60 * 1000);
     }
   } catch { /* non-browser runtime */ }

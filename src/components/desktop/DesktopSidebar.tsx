@@ -11,7 +11,7 @@ import { AvatarImage } from '../AvatarImage';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { pairWithPeer } from '../../services/sync/syncClient';
-import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../../utils/duePaymentCyclesSelector';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
 import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
@@ -163,7 +163,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   // context render (toasts/sync/timers) stuttered the always-mounted
   // sidebar.
   const dueCycles = useMemo(
-    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    () => selectDuePaymentCycles(students, groups, lessons, payments),
     [students, groups, lessons, payments]
   );
 

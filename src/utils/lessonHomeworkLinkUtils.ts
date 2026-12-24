@@ -2,6 +2,7 @@ import { Group, Lesson, Student } from '../types';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
 import {
   buildHomeworkShareUrl,
+  buildHomeworkShareUrlForStudent,
   deduplicateSubmissions,
   getHomeworkFollowUpRoster,
   getSubmissionIdentityKey,
@@ -45,6 +46,8 @@ export interface OnlineHomeworkValidationOptions {
   overrideDomain?: string;
   ignoreBrowserLocalFlags?: boolean;
   lessonGroupId?: string;
+  /** When set, shareUrl is that student's personal secret link. */
+  studentId?: string;
   cachedShortId?: string;
   cachedTitle?: string;
 }
@@ -69,6 +72,7 @@ export function isOnlineHomeworkValid(
     overrideDomain,
     ignoreBrowserLocalFlags = false,
     lessonGroupId,
+    studentId,
     cachedShortId,
     cachedTitle
   } = options;
@@ -235,7 +239,9 @@ export function isOnlineHomeworkValid(
   // 7. Build canonical share URL (short link if shortId exists, legacy fallback otherwise)
   let shareUrl: string | null = null;
   try {
-    shareUrl = buildHomeworkShareUrl(assignment, overrideDomain);
+    shareUrl = studentId
+      ? buildHomeworkShareUrlForStudent(assignment, studentId, overrideDomain)
+      : buildHomeworkShareUrl(assignment, overrideDomain);
   } catch {
     shareUrl = null;
   }

@@ -30,11 +30,15 @@ import {
   PendingRemoteQueueItem
 } from '../hooks/useGoogleCloudWorkspaceSync';
 import { SyncableRecord } from '../types';
+import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
+import { loadDefaultLernstudioSets } from '../shared/defaultLernstudioSetsLoader';
+// Curriculum defaults are lazy-loaded in the app (Settings trigger);
+// prime the loader so sync/backup merges attach them as in production.
+await loadDefaultLernstudioSets();
 import {
   filterCustomOrModifiedLernstudioSets,
   mergeWithBuiltinLernstudioSets,
   BUILTIN_LERNSTUDIO_MAP,
-  DEFAULT_LERNSTUDIO_SETS,
   SYNC_CONTROL_DOC_ID,
   SYNC_CONTROL_CATEGORY_KEY,
   SINGLETON_KEYS,

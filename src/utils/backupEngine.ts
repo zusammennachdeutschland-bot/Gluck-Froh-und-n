@@ -12,7 +12,7 @@ import { normalizeLernstudioSet } from '../shared/grammarEngine';
 import { stableStringify } from './gradesNudge';
 import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from './timeUtils';
 export { parseHumanNumber };
-import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
+import { getLoadedDefaultLernstudioSets, isBuiltinLernstudioSetId } from '../shared/defaultLernstudioSetsLoader';
 import {
   mergeEntities,
   mergeRecentlyDeleted,
@@ -27,6 +27,7 @@ import { sanitizeEntityForGrainPrivacy, sanitizeGrainLessonMetadata, sanitizeGra
 import { storage } from '../services/storageService';
 import { isDispatchedSentKey } from './whatsappQueueUtils';
 import { normalizeDigits } from './phoneUtils';
+import { mergeArchivedLessons } from '../services/backupEmptyGuard';
 
 
 /** R20-data10: an ISO-string / numeric-string updatedAt is a real
@@ -590,7 +591,7 @@ export function generateBackupFilename(isFull: boolean, now: Date = new Date()):
 export const BACKUP_CATEGORY_PAYLOAD_KEYS: Partial<Record<BackupCategory, string[]>> = {
   students: ['students'],
   groups: ['groups'],
-  schedule: ['lessons', 'prunedLessonIds', 'activeLessonSessionState', 'recentlyDeleted'],
+  schedule: ['lessons', 'archivedLessons', 'prunedLessonIds', 'activeLessonSessionState', 'recentlyDeleted'],
   financial: ['payments', 'financeAccounts', 'financeCategories', 'financeTransactions', 'financeRecurring', 'financeInstallments', 'financeNotifications'],
   notifications: ['notifications', 'notificationSettings'],
   certificates: ['certificates'],
@@ -681,6 +682,7 @@ export const BACKUP_SECTION_CATEGORY: { key: string; category: BackupCategory; l
   { key: 'hodVisits', category: 'school_hod', label: 'HOD visits' },
   { key: 'dismissedDashboardLessons', category: 'dashboard', label: 'Dismissed dashboard lessons' },
   { key: 'prunedLessonIds', category: 'schedule', label: 'Pruned lesson ids' },
+  { key: 'archivedLessons', category: 'schedule', label: 'Archived settled lessons' },
   { key: 'activeLessonSessionState', category: 'schedule', label: 'Active lesson session' }
   // NB: `recentlyDeleted` is deliberately absent — the restore paths merge
   // the tombstones unconditionally (for the purge sweep) before any
@@ -1669,6 +1671,16 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     // count + size, so a hostile backup cannot smuggle arbitrary keys
     // into localStorage on restore.
     dispatchedSentState: sanitizeDispatchedSentState(data.dispatchedSentState),
+    // D16-7: archived settled lessons — id-bearing lesson objects
+    // only, deduped; grain-privacy scrubbed with the whole payload
+    // below. Absent section stays absent (old backups restore as
+    // before, archive untouched).
+    archivedLessons: Array.isArray(data.archivedLessons)
+      ? dedupeById(data.archivedLessons.filter(
+          (l: any) => l && typeof l === 'object' && !Array.isArray(l)
+            && typeof l.id === 'string' && l.id.trim()
+        ).map((l: any) => ({ ...l, id: l.id.trim() })))
+      : undefined,
     activeLessonSessionState:
       data.activeLessonSessionState && typeof data.activeLessonSessionState === 'object'
         ? {
@@ -2292,7 +2304,7 @@ function omitVolatileSetKeys(value: any): any {
  */
 export function isLernstudioSetPristine(set: any): boolean {
   if (!set || typeof set.id !== 'string') return false;
-  const pristine = DEFAULT_LERNSTUDIO_SETS.find((d) => d.id === set.id);
+  const pristine = (getLoadedDefaultLernstudioSets() || []).find((d) => d.id === set.id);
   if (!pristine) return false;
   return (
     stableStringify(omitVolatileSetKeys(normalizeLernstudioSet(set))) ===
@@ -2402,8 +2414,7 @@ export function mergeBackupPayloadIntoWorkspace(
     }
 
     if (hasBackupSection(parsed, 'lernstudioSets') && Array.isArray(data.lernstudioSets)) {
-      const defaultIds = new Set(DEFAULT_LERNSTUDIO_SETS.map((d) => d.id));
-      const isDefaultId = (s: any) => Boolean(s && s.id && defaultIds.has(s.id));
+      const isDefaultId = (s: any) => Boolean(s && s.id && isBuiltinLernstudioSetId(s.id));
       // N9-S2: restore reproduces the backup — normalize shape only, never
       // strip media here (no stripHeavyGrammarMediaForSync). The old code
       // mapped BOTH local and incoming sets through the sync strip, so a
@@ -2445,10 +2456,23 @@ export function mergeBackupPayloadIntoWorkspace(
         .filter((p: any) => p && (p.type === 'lernstudioSet' || p.type === 'lernstudioSets'))
         .map((p: any) => p.id));
       const deletedBuiltinIds = new Set(mergedBuiltins.filter((s: any) => s?.deleted).map((s: any) => s.id));
-      const pristineDefaults = DEFAULT_LERNSTUDIO_SETS.filter(
+      // Defaults attach when lazy-loaded (restore happens from
+      // Settings, which triggers the load); if not yet loaded, the
+      // AppContext merge adds them on first Lernstudio need — teacher
+      // overrides above are kept either way.
+      const pristineDefaults = (getLoadedDefaultLernstudioSets() || []).filter(
         (d) => !overrideIds.has(d.id) && !purgedSetIds.has(d.id) && !deletedBuiltinIds.has(d.id)
       );
       nextWorkspace.lernstudioSets = [...customActive, ...builtinOverrides, ...pristineDefaults];
+    }
+
+    // D16-7: archived history union-merges (never shrinks, never
+    // enters live lessons).
+    if (hasBackupSection(parsed, 'archivedLessons') && Array.isArray((data as any).archivedLessons)) {
+      nextWorkspace.archivedLessons = mergeArchivedLessons(
+        (localWorkspace as any).archivedLessons || [],
+        (data as any).archivedLessons
+      );
     }
 
     if (hasBackupSection(parsed, 'dismissedDashboardLessons') && Array.isArray(data.dismissedDashboardLessons)) {

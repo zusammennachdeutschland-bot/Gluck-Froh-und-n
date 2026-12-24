@@ -17,6 +17,12 @@
  *   at the end of saveLessonReport and cancelLesson (see
  *   src/shared/portalPublishEvents.ts). A pass is debounced ~5s after the
  *   event so a save + immediate cancel collapse into one pass.
+ * - D16 dirty tracking: callers that know what changed name the
+ *   student/group/lesson in the event detail and the pass rebuilds
+ *   ONLY those students (previously every save rebuilt all ~71
+ *   snapshots + mirror reads and hash-skipped the writes). Retries
+ *   likewise re-run only the failed/cooldown students. An unscoped
+ *   request still runs the full pass (archived sweep + token heal).
  * - Offline / timeout / quota cooldown: the dirty flag is kept (the last
  *   published hash is NOT updated) and the publish is retried once after a
  *   60s cooldown via a one-shot timer — no recurring interval.
@@ -63,7 +69,12 @@ import {
   pickReusableParentPortalToken,
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
-import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
+import {
+  PORTAL_REPUBLISH_EVENT,
+  hasPortalRepublishScope,
+  resolvePortalDirtyStudentIds,
+  type PortalRepublishDetail
+} from '../shared/portalPublishEvents';
 import { buildParentPortalSnapshotForStudent, loadStudentSnapshotMirrors } from '../services/parentPortalSnapshotPublisher';
 import {
   resolveMirrorPrimaryProvider,
@@ -97,8 +108,51 @@ export function useParentPortalSnapshotPublisher(): void {
     let passTimer: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let passActive = false;
-    let passQueued = false;
     let cancelAfterPass = false;
+    // D16: minimal dirty tracking. Pending republish details (scoped
+    // saves name their student/group/lesson) plus the retry set
+    // (students whose publish failed / is in cooldown). A pass
+    // rebuilds ONLY the union of the two; an unscoped request
+    // (pendingAll / retryAll) keeps the old full pass. Details are
+    // resolved against the data at pass time, not event time, so a
+    // group membership change inside the debounce window is honoured.
+    let pendingDetails: PortalRepublishDetail[] = [];
+    let pendingAll = false;
+    let hasPending = false;
+    let retryStudentIds = new Set<string>();
+    let retryAll = false;
+    const addPendingDetail = (detail?: PortalRepublishDetail | null) => {
+      hasPending = true;
+      if (hasPortalRepublishScope(detail)) pendingDetails.push(detail as PortalRepublishDetail);
+      else pendingAll = true;
+    };
+    // Consume pending + retry into this pass's scope: null = full
+    // pass, otherwise exactly these student ids.
+    const takeScope = (): Set<string> | null => {
+      let scope: Set<string> | null;
+      if (pendingAll || retryAll) {
+        scope = null;
+      } else {
+        scope = new Set(retryStudentIds);
+        const { students: s, lessons: l, getFullLessonsSnapshot: getFull } = dataRef.current;
+        const fullLessons = getFull ? getFull() : (l || []);
+        for (const detail of pendingDetails) {
+          const resolved = resolvePortalDirtyStudentIds(detail, s || [], fullLessons || []);
+          if (!resolved) { scope = null; break; }
+          resolved.forEach((id) => scope!.add(id));
+        }
+      }
+      pendingDetails = [];
+      pendingAll = false;
+      hasPending = false;
+      retryStudentIds = new Set();
+      retryAll = false;
+      return scope;
+    };
+    const restoreScopeForRetry = (scope: Set<string> | null) => {
+      if (scope === null) retryAll = true;
+      else scope.forEach((id) => retryStudentIds.add(id));
+    };
 
     // F33: restore the persisted published-hashes map into the ref so
     // the dedupe survives a reload. Corrupt JSON starts empty (the next
@@ -134,21 +188,27 @@ export function useParentPortalSnapshotPublisher(): void {
       if (cancelled) return;
       // S8-16: one pass at a time — schedulePass / retry / flush used to
       // start parallel passes over the same students. A request during
-      // a pass queues exactly one follow-up pass.
-      if (passActive) {
-        passQueued = true;
-        return;
-      }
+      // a pass stays pending (hasPending) and queues exactly one
+      // follow-up pass with its own scope.
+      if (passActive) return;
       passActive = true;
+      // D16: this pass's dirty scope (null = full pass).
+      const scope = takeScope();
       try {
+        if (scope && scope.size === 0) return; // nothing actually dirty
         const uid = auth?.currentUser?.uid || '';
-        if (!uid) return;
+        if (!uid) {
+          // Keep the scope for the next trigger instead of dropping it.
+          restoreScopeForRetry(scope);
+          return;
+        }
         // Portal auto-update (2026-12-04): a change that lands inside the
         // 45s quota cooldown must not sit unpublished until the next user
         // action — arm one retry past the cooldown (60s > 45s) instead of
         // dropping the pass silently. The retry re-checks the quota, so a
         // still-exhausted quota simply waits for the next trigger.
         if (isFirestoreWriteQuotaExhaustedToday()) {
+          restoreScopeForRetry(scope);
           scheduleRetry(60 * 1000);
           return;
         }
@@ -235,6 +295,9 @@ export function useParentPortalSnapshotPublisher(): void {
         for (const student of s || []) {
           if (cancelled) return;
           if (!student?.id) continue;
+          // D16: scoped pass — rebuild only dirty students. Everyone
+          // else costs no snapshot build and no mirror reads.
+          if (scope && !scope.has(student.id)) continue;
           // Review22 P1: DELETED students take the same revoke path
           // as archived — a cascade-deleted student (status was left
           // 'active') used to keep publishing with a live link.
@@ -249,7 +312,12 @@ export function useParentPortalSnapshotPublisher(): void {
             // link is still live, and the old gate skipped the sweep
             // forever. Server docs decide; confirmed-clean ids are
             // remembered so this costs no query on later passes.
-            if (!archivedCleanRef.current.has(student.id)) {
+            // D16: a scoped pass naming this archived student (archive/
+            // delete trigger or its retry) re-verifies instead of
+            // trusting the clean cache — scoped passes may not have
+            // visited the student while they were briefly restored,
+            // which is what used to clear the cache entry.
+            if (!archivedCleanRef.current.has(student.id) || (scope && scope.has(student.id))) {
               let clean = false;
               if (getLocalParentPortalToken(student.id)) {
                 clean = await revokePortalAccessForArchivedStudent(student.id, uid);
@@ -258,6 +326,7 @@ export function useParentPortalSnapshotPublisher(): void {
                 if (serverTokensFailed) {
                   // Unreadable server list is not "clean": retry.
                   anyFailed = true;
+                  retryStudentIds.add(student.id);
                   noteRetryAt(Date.now() + 60 * 1000);
                   continue;
                 }
@@ -281,6 +350,7 @@ export function useParentPortalSnapshotPublisher(): void {
                 // the retry chain instead of waiting for the next
                 // unrelated save/cancel.
                 anyFailed = true;
+                retryStudentIds.add(student.id);
                 noteRetryAt(Date.now() + 60 * 1000);
               }
             }
@@ -305,6 +375,7 @@ export function useParentPortalSnapshotPublisher(): void {
             // Still inside the cooldown: skip the publish, but ARM a
             // retry at the cooldown expiry (F-P2-5) — without this the
             // student stayed unpublished until the next save/cancel.
+            retryStudentIds.add(student.id);
             noteRetryAt(retryAt);
             continue;
           }
@@ -351,6 +422,7 @@ export function useParentPortalSnapshotPublisher(): void {
             // not an interval — the retry chain only lives while something
             // is still dirty).
             anyFailed = true;
+            retryStudentIds.add(student.id);
             const failRetryAt = Date.now() + 60 * 1000;
             retryAfterRef.current.set(student.id, failRetryAt);
             noteRetryAt(failRetryAt);
@@ -361,15 +433,17 @@ export function useParentPortalSnapshotPublisher(): void {
         }
         // Nothing left to retry (e.g. a debounced pass healed the failed
         // student) — drop a stale retry timer instead of running a
-        // no-op pass when it fires.
-        if (retryAfterRef.current.size === 0) clearRetryTimer();
+        // no-op pass when it fires. D16: the retry SCOPE decides, not
+        // retryAfterRef — an archived-revoke failure has no cooldown
+        // entry but must keep its retry.
+        if (retryStudentIds.size === 0 && !retryAll) clearRetryTimer();
       } finally {
         passActive = false;
         if (cancelAfterPass) {
           cancelled = true;
-          passQueued = false;
-        } else if (passQueued && !cancelled) {
-          passQueued = false;
+        } else if (hasPending && !cancelled) {
+          // A request landed during the pass — one follow-up pass
+          // with exactly its scope.
           void runPublishPass();
         }
       }
@@ -415,7 +489,9 @@ export function useParentPortalSnapshotPublisher(): void {
 
     // Lesson saved or cancelled → debounced publish pass. Nothing else
     // triggers a pass: no mount publish, no interval, no data-change watch.
-    const onRepublishRequested = () => {
+    const onRepublishRequested = (event: Event) => {
+      // D16: carry the caller's dirty scope (if any) into the pass.
+      addPendingDetail((event as CustomEvent<PortalRepublishDetail>).detail);
       schedulePass(5000);
     };
     // Tab/app closing while a pass is pending → flush it (best effort:

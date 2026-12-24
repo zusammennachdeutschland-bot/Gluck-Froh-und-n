@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates } from '../../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../../utils/duePaymentCyclesSelector';
 import { computeStudentPaymentGains, resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { getAdvanceBadgeInfo, isDueCycleOverdue, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
@@ -257,7 +258,7 @@ export const FinanceStudentPayments: React.FC = () => {
   // CALCULATE DUE PAYMENT CYCLES (ONLY STUDENTS WHO REACHED END OF CYCLE)
   // --------------------------------------------------------------------------
   const dueCycles = useMemo(() => {
-    return calculateDuePaymentCycles(students, groups, lessons, payments);
+    return selectDuePaymentCycles(students, groups, lessons, payments);
   }, [students, groups, lessons, payments]);
 
   // Filtered Due Cycles based on search & group filter

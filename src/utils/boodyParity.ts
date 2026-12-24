@@ -54,10 +54,59 @@ export const PARITY_CATALOG_AR = `صلاحية كاملة زي المعلم نف
 const norm = (t: any) => String(t || '').toLowerCase()
   .replace(/[ً-ٰٟ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
 const arabicDigits = (t: string) => String(t || '').replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
-const amountInQuestion = (q: string, amount: any) => {
+// A number that is a grade / clock / lesson-count in the sentence
+// never grounds money: «جريد 9», «الساعة 9», «باقة 4 حصص», «9 الصبح»
+// are not amounts, however the model labels them.
+const numberOccurrences = (q: string, amount: any) => {
+  const n = Number(amount); if (!Number.isFinite(n)) return [];
+  const text = norm(arabicDigits(q || '')).replace(/,/g, '');
+  const re = new RegExp(`(?<![\\d.-])${String(n).replace('.', '\\.')}([.]0+)?(?![\\d])`, 'g');
+  return [...text.matchAll(re)].map(m => ({
+    before: text.slice(Math.max(0, (m.index || 0) - 40), m.index || 0),
+    after: text.slice((m.index || 0) + m[0].length, (m.index || 0) + m[0].length + 24),
+  }));
+};
+const disqualifiedNumber = (o: { before: string; after: string }) =>
+  /(جريد|grade|صف|الصف|الساعه|ساعه|يوم|تاريخ)\s*$/.test(o.before.trimEnd() + ' ')
+  || /^\s*(حصص|حصه|دقيقه|دقايق|الصبح|صباحا|مساء|بليل|ونص|وربع|الا\s|طلاب|طالب|ايام|يوم)(?=\s|$|[،,.])/.test(o.after);
+export const amountInQuestion = (q: string, amount: any) => {
   if (!q) return true;
   const n = Number(amount); if (!Number.isFinite(n)) return false;
-  return new RegExp(`(?<![\\d.])${String(n).replace('.', '\\.')}([.,]0+)?(?![\\d])`).test(arabicDigits(q).replace(/,/g, ''));
+  if (new RegExp(`(?:-|ناقص\\s*)${n}(?![\\d.])`).test(norm(arabicDigits(q)))) return false;
+  return numberOccurrences(q, amount).some(o => /^\s*(جنيه|ج\.|egp\b)/.test(o.after) || !disqualifiedNumber(o));
+};
+/** Price grounding: explicit price phrasing only — «سعر … N»,
+ * «N جنيه», «بـN» (not «بـ9 الصبح»), «خليه N»/«من X لـN» when a price
+ * word is present. A grade/time/count number never grounds a price. */
+export const priceInContext = (question: string, amount: any) => {
+  if (!question) return true;
+  const n = Number(amount); if (!Number.isFinite(n) || n < 0) return false;
+  if (n === 0) return /صفر|مجاني|ببلاش|(?<![\d٠-٩])0(?![\d٠-٩])/.test(arabicDigits(question))
+    && /(سعر|باقه|حصه|جنيه|خليه|خليها)/.test(norm(question));
+  const q = norm(arabicDigits(question));
+  if (new RegExp(`(?:-|ناقص\\s*)${n}(?![\\d.])`).test(q)) return false;
+  const priceWord = /(سعر|ثمن|تكلفه|باقه|price)/.test(q);
+  return numberOccurrences(question, amount).some(o => {
+    if (/^\s*(جنيه|ج\.|egp\b)/.test(o.after)
+      && !/(جريد|grade|صف|الساعه|ساعه)\s*$/.test(o.before.trimEnd() + ' ')) return true;
+    if (disqualifiedNumber(o)) return false;
+    // «بـ150» / «خليه بـ150»: attached بـ, never a clock («بـ9 الصبح»
+    // is disqualified above by the daypart after the number).
+    if (/(^|\s)بـ\s*$/.test(o.before) || /(^|\s)ب\s*$/.test(o.before.trimEnd() + ' ')) return true;
+    // «سعر (باقة/حصة/جروب …) N»: price word shortly before, with no
+    // other number and no grade/time/count word in between.
+    const priceAt = Math.max(o.before.lastIndexOf('سعر'), o.before.lastIndexOf('ثمن'), o.before.lastIndexOf('تكلفه'));
+    if (priceAt >= 0) {
+      const between = o.before.slice(priceAt);
+      if (!/\d/.test(between.replace(/^(سعر|ثمن|تكلفه)/, ''))
+        && !/(^|\s)(جريد|grade|صف|الساعه|ساعه|يوم|تاريخ|كل)(?=\s|$)/.test(between)) return true;
+    }
+    // «السعر كان 200 خليه 150» / «غير السعر من 200 لـ150»: the new
+    // price follows خليه/يبقى/لـ, and a price word anchors the request.
+    if (priceWord && /(خليه|خليها|يبقي|يبقى|يصبح|بقي|بقى)\s*(بـ?\s*)?$/.test(o.before.trimEnd() + ' ')) return true;
+    if (priceWord && /من\s*-?\d+(?:\.\d+)?\s*(لـ?|الى|إلى)\s*$/.test(o.before.trimEnd() + ' ')) return true;
+    return false;
+  });
 };
 const validDate = (d: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) && !Number.isNaN(Date.parse(String(d)));
 const validTime = (t: any) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(t || ''));
@@ -181,7 +230,7 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
       return (s.trash || []).length ? out : null;
     case 'add_quick_lesson':
       if (!text(a.name, 80) || !validDate(a.date) || a.date < s.today || !validTime(a.time)) return null;
-      if (a.amount !== undefined && !moneyOk(a.amount)) return null;
+      if (a.amount !== undefined && !(Number.isFinite(Number(a.amount)) && Number(a.amount) > 0 && priceInContext(question, a.amount))) return null;
       out.name = text(a.name, 80); keep('date', 'time', 'amount', 'grade'); return out;
     case 'convert_quick_lesson': case 'dismiss_lesson': case 'snooze_alarm': {
       const le = lessons.find((l: any) => l.id === a.lessonId);
@@ -209,7 +258,12 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
       const cyc = (s.dueCyclesDetail || []).find((c: any) => c.studentId === a.studentId);
       if (!cyc) return null;
       if (a.amount !== undefined && !moneyOk(a.amount)) return null;
-      out.cycleOp = a.cycleOp || a.status; keep('studentId', 'amount'); return out;
+      out.cycleOp = a.cycleOp || a.status; keep('studentId', 'amount');
+      // Pin the amount the executor would use, so the card shows it.
+      if (out.amount === undefined && a.cycleOp !== 'exempt' && a.status !== 'exempt'
+        && a.cycleOp !== 'not_yet' && a.status !== 'not_yet' && Number(cyc.amountDue) > 0)
+        out.amount = Number(cyc.amountDue);
+      return out;
     }
     case 'set_session_anchor':
       if (!lessons.some((l: any) => l.id === a.lessonId)
@@ -500,107 +554,215 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
   }
 }
 
-/** Card label from data — consequences named, never model prose. */
+/** Card label from data — name / amount / old→new named, never model
+ * prose. A dangerous card whose label cannot name its target is
+ * dropped by the caller (dangerousCardLabelOk in aiAssistant). */
 export function parityLabel(a: any, s: any): string {
   const st = (id: string) => (s.students || []).find((x: any) => x.id === id)?.name || '';
   const gr = (id: string) => (s.groups || []).find((x: any) => x.id === id)?.name || '';
+  const grp = (id: string) => (s.groups || []).find((x: any) => x.id === id);
+  const stu = (id: string) => (s.students || []).find((x: any) => x.id === id);
+  const le = (id: string) => [...(s.upcomingLessons || []), ...(s.recentLessons || [])].find((x: any) => x.id === id);
+  const lessonName = (id: string) => { const l = le(id); return l ? `حصة ${l.group || ''} ${l.date || ''} ${l.time || ''}`.trim() : ''; };
+  const names = (ids: any) => (Array.isArray(ids) ? ids.map((id: string) => st(id)).filter(Boolean) : []);
+  const nameList = (ids: any) => { const ns = names(ids); return ns.length ? `${ns.slice(0, 6).join('، ')}${ns.length > 6 ? ` و${ns.length - 6} كمان` : ''}` : ''; };
   const n = (ids: any) => Array.isArray(ids) ? ids.length : 0;
+  const payRec = (s.paymentRecords || []).find((x: any) => x.id === a.recordId);
+  const finTx = (s.financeTransactions || []).find((x: any) => x.id === a.transactionId);
+  const finAcc = (s.financeAccounts || []).find((x: any) => x.id === a.accountId);
+  const finCat = (s.financeCategories || []).find((x: any) => x.id === a.categoryId);
+  const finRec = (s.financeRecurring || []).find((x: any) => x.id === a.recurringId);
+  const finInst = (s.financeInstallments || []).find((x: any) => x.id === a.installmentId);
+  const cert = (s.certificates || []).find((x: any) => x.id === a.certificateId);
+  const hw = (s.homework || []).find((x: any) => x.id === a.assignmentId);
+  const hodC = (s.hodRecords?.complaints || []).find((x: any) => x.id === a.complaintId);
+  const hodP = (s.hodRecords?.actionPlans || []).find((x: any) => x.id === a.planId);
+  const hodV = (s.hodRecords?.visits || []).find((x: any) => x.id === a.visitId);
+  const hodS = (s.hodRecords?.students || []).find((x: any) => x.id === a.hodStudentId);
+  const insp = (s.inspirationMessages || []).find((x: any) => x.id === a.messageId);
+  const peer = (s.peers || []).find((x: any) => x.id === a.peerId);
+  const sched = (s.scheduledNotifications || []).find((x: any) => x.id === a.notificationId);
+  const trashItem = (s.trash || []).find((x: any) => x.itemId === a.itemId);
+  const cyc = (s.dueCyclesDetail || []).find((x: any) => x.studentId === a.studentId);
+  const oldNew = (label: string, oldV: any, newV: any) =>
+    newV !== undefined && newV !== null && newV !== '' ? `${label}: ${oldV ?? 'مش مسجل'} ← ${newV}` : '';
+  const bits = (...xs: any[]) => xs.filter(Boolean).join('، ');
+  const FREQ: any = { daily: 'كل يوم', weekly: 'كل أسبوع', monthly: 'كل شهر', yearly: 'كل سنة' };
   const L: Record<string, string> = {
-    create_homework: `إنشاء واجب أونلاين${a.groupId ? ' لمجموعة ' + gr(a.groupId) : ` لـ${n(a.studentIds)} طالب`}${a.dueDate ? ' — التسليم ' + a.dueDate : ''}`,
-    extend_homework: `تمديد واجب أونلاين لحد ${a.newDueDate}`,
-    create_set: `إنشاء مجموعة تعليمية ${a.name}`,
-    create_learning_set: `إنشاء مجموعة تعليمية ${a.name} (${(a.words || []).length} كلمة)`,
-    promote_students: `ترقية كل الطلاب صف لفوق (${(s.students || []).filter((x: any) => !x.archived).length - n(a.exceptStudentIds)} طالب)`,
-    block_date: `حظر يوم ${a.date}`,
-    update_payment_record: `تعديل سجل دفع${a.amount ? ' — ' + a.amount + ' جنيه' : ''}`,
-    delete_payment_record: 'حذف سجل دفع (حصصه هترجع غير مدفوعة)',
-    publish_portal_snapshot: a.all ? 'نشر بيانات البوابة لكل الطلاب' : `نشر بيانات بوابة ${st(a.studentId)}`,
-    prepare_parent_reports: 'تجهيز تقارير أولياء الأمور',
-    generate_certificate: `إصدار شهادة PDF لـ${st(a.studentId)}`,
-    bulk_move_students: `نقل ${n(a.studentIds)} طالب لمجموعة ${gr(a.groupId)}`,
+    create_homework: `إنشاء واجب أونلاين من مجموعة ${(s.sets || []).find((x: any) => x.id === a.setId)?.name || ''}${a.groupId ? ' لمجموعة ' + gr(a.groupId) : ` لـ${nameList(a.studentIds) || n(a.studentIds) + ' طالب'}`}${a.title ? ' — ' + a.title : ''}${a.dueDate ? ' — التسليم ' + a.dueDate : ''}`,
+    extend_homework: `تمديد واجب «${hw?.title || ''}»${hw?.group ? ' لمجموعة ' + hw.group : ''}: التسليم ${hw?.dueDate || 'مش مسجل'} ← ${a.newDueDate}`,
+    create_set: `إنشاء مجموعة تعليمية ${a.name}${a.lesson ? ' — درس ' + a.lesson : ''}${a.grade ? ' — ' + a.grade : ''}`,
+    create_learning_set: `إنشاء مجموعة تعليمية ${a.name} (${(a.words || []).length} كلمة${(a.words || []).length ? ': ' + a.words.slice(0, 5).map((w: any) => w.german).join('، ') : ''})`,
+    promote_students: (() => { const live = (s.students || []).filter((x: any) => !x.archived && !(a.exceptStudentIds || []).includes(x.id));
+      return `ترقية ${live.length} طالب صف لفوق: ${live.slice(0, 6).map((x: any) => `${x.name} (${x.grade || '؟'} ← الصف اللي بعده)`).join('، ')}${live.length > 6 ? ` و${live.length - 6} كمان` : ''}${a.exceptStudentIds?.length ? ` — مستثنى: ${nameList(a.exceptStudentIds)}` : ''}`; })(),
+    block_date: `حظر يوم ${a.date}${a.reason ? ' — ' + a.reason : ''} (حصص اليوم ده هتتأثر)`,
+    update_payment_record: `تعديل سجل دفع ${payRec?.student || ''}${payRec?.group ? ' (' + payRec.group + ')' : ''} — ${bits(
+      a.amount !== undefined && `المبلغ المدفوع: ${payRec?.paid ?? 'مش مسجل'} ← ${a.amount} جنيه`,
+      a.date && `التاريخ: ${payRec?.date || 'مش مسجل'} ← ${a.date}`)}`,
+    delete_payment_record: `حذف سجل دفع ${payRec?.student || ''}${payRec?.group ? ' (' + payRec.group + ')' : ''} — المدفوع ${payRec?.paid ?? '؟'} من ${payRec?.due ?? '؟'} جنيه${payRec?.date ? ' بتاريخ ' + payRec.date : ''} (حصصه هترجع غير مدفوعة)`,
+    publish_portal_snapshot: a.all ? `نشر بيانات البوابة لكل الطلاب (${(s.students || []).filter((x: any) => !x.archived).length} طالب)` : `نشر بيانات بوابة ${st(a.studentId)}`,
+    prepare_parent_reports: `تجهيز تقارير أولياء الأمور${a.groupId ? ' لمجموعة ' + gr(a.groupId) : ''}${a.date ? ' — ' + a.date : ''}`,
+    generate_certificate: `إصدار شهادة PDF لـ${st(a.studentId)}${a.language ? ' (' + a.language + ')' : ''}`,
+    bulk_move_students: `نقل ${nameList(a.studentIds)} ← مجموعة ${gr(a.groupId)}`,
     englishize_group_names: (() => {
-      // Same englishizeGroupNames the executor runs (collision «(2)»
-      // suffixes included), so the card names exactly what will save.
       const live = (s.groups || []).filter((g: any) => !g.archived);
       const { changes } = englishizeGroupNames(live, (s.students || []).filter((st: any) => !st.archived));
       if (!changes.length) return 'تحويل أسماء المجموعات للإنجليزي (مفيش أسماء عربية أصلًا — كلها إنجليزي)';
       const examples = changes.slice(0, 6).map((c: any) => `${c.from} ← ${c.to}`);
       return `تحويل أسماء ${changes.length} مجموعة من العربي للإنجليزي: ${examples.join('، ')}${changes.length > 6 ? ` و${changes.length - 6} كمان` : ''}`;
     })(),
-    bulk_delete_students: `حذف ${(a.studentIds||[]).map((id:string)=>st(id)).join('، ')} (يروحوا السلة)`,
-    cascade_delete_group: `حذف مجموعة ${gr(a.groupId)} بكل حصصها وطلابها نهائيًا من مكانها`,
-    delete_future_group_lessons: `حذف حصص مجموعة ${gr(a.groupId)} من ${a.date} وطالع`,
-    permanent_delete: `حذف نهائي من السلة: ${(s.trash||[]).find((x:any)=>x.itemId===a.itemId)?.name||a.itemId} (مش هيرجع)`,
-    clear_trash: `تفريغ السلة نهائيًا (${(s.trash || []).length} عنصر مش هيرجعوا)`,
-    add_quick_lesson: `حصة سريعة لـ${a.name} — ${a.date} ${a.time}${a.amount ? ' — ' + a.amount + ' جنيه' : ''}`,
-    convert_quick_lesson: 'تحويل الحصة السريعة لطالب مسجل',
-    toggle_student_payment: `تبديل حالة دفع ${st(a.studentId)}`,
-    update_lesson_payment: `حالة دفع حصة: ${a.status}${a.amount ? ' — ' + a.amount + ' جنيه' : ''}`,
-    cycle_payment: `${a.cycleOp === 'paid' ? 'تسجيل دفع دورة' : a.cycleOp === 'exempt' ? 'إعفاء دورة' : 'تأجيل دورة'} ${st(a.studentId)}${a.amount ? ' — ' + a.amount + ' جنيه' : ''}`,
-    set_session_anchor: `تصحيح رقم الحصة في الدورة إلى ${a.sessionNumber}`,
-    update_lesson: 'تعديل حصة',
-    generate_group_lessons: `توليد حصص مجموعة ${gr(a.groupId)} الجاية`,
-    update_finance_transaction: `تعديل معاملة مالية${a.amount ? ' — ' + a.amount + ' جنيه' : ''}`,
-    delete_finance_account: `حذف حساب مالي ${(s.financeAccounts||[]).find((x:any)=>x.id===a.accountId)?.name||''}`,
-    update_finance_category: 'تعديل تصنيف مالي',
-    delete_finance_category: `حذف تصنيف مالي ${(s.financeCategories||[]).find((x:any)=>x.id===a.categoryId)?.name||''}`,
-    update_finance_recurring: 'تعديل معاملة متكررة',
-    update_finance_installment: 'تعديل قسط',
-    finance_notifications_read: 'تعليم إشعارات المالية كمقروءة',
-    delete_finance_notification: 'حذف إشعار مالي',
-    update_certificate: 'تعديل شهادة',
-    bulk_certificates: `إصدار شهادات لـ${n(a.studentIds)} طالب`,
-    set_certificate_name: `اسم شهادة ${st(a.studentId)}: ${a.name}`,
-    update_profile: 'تعديل الملف الشخصي',
-    set_notification_settings: 'تعديل إعدادات الإشعارات',
-    set_inspiration_settings: 'تعديل إعدادات الإلهام',
-    update_inspiration: 'تعديل رسالة إلهام',
-    delete_inspiration: 'حذف رسالة إلهام',
-    favorite_inspiration: 'تبديل مفضلة رسالة إلهام',
-    restore_inspiration_defaults: 'استرجاع رسائل الإلهام الافتراضية',
-    set_auto_backup: 'تعديل النسخ الاحتياطي التلقائي',
-    set_bottom_nav: 'تعديل الشريط السفلي',
-    reset_bottom_nav: 'استرجاع ترتيب الشريط السفلي الافتراضي',
-    set_sidebar_nav: 'تعديل ترتيب القائمة الجانبية',
-    set_worship_settings: 'تعديل إعدادات العبادة',
+    bulk_delete_students: `حذف ${nameList(a.studentIds)} (يروحوا السلة وتقدر تسترجعهم)`,
+    cascade_delete_group: (() => { const g = grp(a.groupId);
+      const members = (s.students || []).filter((x: any) => !x.archived && x.group === g?.name);
+      const upcoming = (s.upcomingLessons || []).filter((x: any) => x.groupId === a.groupId && x.status !== 'cancelled');
+      return `حذف مجموعة ${gr(a.groupId)} بكل حصصها وطلابها نهائيًا من مكانها — ${members.length} طالب${members.length ? ` (${members.slice(0, 6).map((x: any) => x.name).join('، ')})` : ''} و${upcoming.length} حصة جاية`; })(),
+    delete_future_group_lessons: (() => { const upcoming = (s.upcomingLessons || []).filter((x: any) => x.groupId === a.groupId && x.date >= a.date && x.status !== 'cancelled');
+      return `حذف حصص مجموعة ${gr(a.groupId)} من ${a.date} وطالع — ${upcoming.length} حصة باينة في الجدول هتتحذف`; })(),
+    permanent_delete: `حذف نهائي من السلة: ${trashItem?.name || ''} (مش هيرجع)`,
+    clear_trash: `تفريغ السلة نهائيًا — ${(s.trash || []).length} عنصر مش هيرجعوا: ${(s.trash || []).slice(0, 6).map((x: any) => x.name).join('، ')}${(s.trash || []).length > 6 ? '…' : ''}`,
+    add_quick_lesson: `حصة سريعة لـ${a.name} — ${a.date} ${a.time}${a.amount ? ' — ' + a.amount + ' جنيه' : ' — من غير مبلغ (المستحق صفر)'}`,
+    convert_quick_lesson: `تحويل ${lessonName(a.lessonId)} لطالب مسجل`,
+    toggle_student_payment: `تبديل حالة دفع ${st(a.studentId)}${cyc ? ` — المستحق ${cyc.amountDue} جنيه` : ''} (مدفوع ↔ غير مدفوع)`,
+    update_lesson_payment: (() => { const l = le(a.lessonId);
+      return `حالة دفع ${lessonName(a.lessonId)}: ${l?.payment || 'مش مسجلة'} ← ${a.status}${a.amount !== undefined ? ` — المبلغ ${a.amount} جنيه` : l?.amountDue ? ` — المستحق ${l.amountDue} جنيه` : ''}`; })(),
+    cycle_payment: `${a.cycleOp === 'paid' ? 'تسجيل دفع دورة' : a.cycleOp === 'exempt' ? 'إعفاء دورة' : 'تأجيل دورة'} ${st(a.studentId)}${cyc?.group ? ' (' + cyc.group + ')' : ''}${a.amount !== undefined ? ' — ' + a.amount + ' جنيه' : cyc ? ` — المستحق ${cyc.amountDue} جنيه` : ''}`,
+    set_session_anchor: (() => { const l = le(a.lessonId);
+      return `تصحيح رقم ${lessonName(a.lessonId)} في الدورة: ${l?.session ?? 'مش مسجل'} ← ${a.sessionNumber}`; })(),
+    update_lesson: `تعديل ${lessonName(a.lessonId)} — ${bits(
+      oldNew('العنوان', le(a.lessonId)?.title || le(a.lessonId)?.group, a.title),
+      a.durationMinutes !== undefined && `المدة: ${le(a.lessonId)?.duration ?? 'مش مسجلة'} ← ${a.durationMinutes} دقيقة`,
+      oldNew('النوع', le(a.lessonId)?.type, a.lessonType))}`,
+    generate_group_lessons: `توليد حصص مجموعة ${gr(a.groupId)} الجاية — ${a.weeks || 52} أسبوع`,
+    update_finance_transaction: `تعديل معاملة مالية ${finTx ? `${finTx.type === 'income' ? 'دخل' : 'مصروف'} ${finTx.amount} جنيه ${finTx.date}${finTx.note ? ' (' + finTx.note + ')' : ''}${finTx.account ? ' حساب ' + finTx.account : ''}` : ''} — ${bits(
+      a.amount !== undefined && `المبلغ: ${finTx?.amount ?? 'مش مسجل'} ← ${a.amount} جنيه`,
+      a.date && `التاريخ: ${finTx?.date || 'مش مسجل'} ← ${a.date}`,
+      a.note && `الملحوظة ← ${a.note}`,
+      a.categoryId && `التصنيف ← ${(s.financeCategories || []).find((x: any) => x.id === a.categoryId)?.name || ''}`,
+      a.accountId && `الحساب ← ${(s.financeAccounts || []).find((x: any) => x.id === a.accountId)?.name || ''}`)}`,
+    delete_finance_account: `حذف حساب مالي ${finAcc?.name || ''} — رصيده ${finAcc?.balance ?? '؟'} جنيه`,
+    update_finance_category: `تعديل تصنيف مالي ${finCat?.name || ''} — ${bits(
+      oldNew('الاسم', finCat?.name, a.name),
+      oldNew('النوع', finCat?.type === 'income' ? 'دخل' : finCat?.type === 'expense' ? 'مصروف' : finCat?.type,
+        a.kind === 'income' ? 'دخل' : a.kind === 'expense' ? 'مصروف' : a.kind))}`,
+    delete_finance_category: `حذف تصنيف مالي ${finCat?.name || ''}${finCat?.type ? ' (' + (finCat.type === 'income' ? 'دخل' : 'مصروف') + ')' : ''}`,
+    update_finance_recurring: `تعديل معاملة متكررة ${finRec?.name || ''} — ${bits(
+      oldNew('الاسم', finRec?.name, a.name),
+      a.amount !== undefined && `المبلغ: ${finRec?.amount ?? 'مش مسجل'} ← ${a.amount} جنيه`,
+      a.frequency && `التكرار: ${FREQ[finRec?.frequency] || finRec?.frequency || 'مش مسجل'} ← ${FREQ[a.frequency] || a.frequency}`,
+      a.active !== undefined && `الحالة ← ${a.active ? 'شغالة' : 'موقوفة'}`)}`,
+    update_finance_installment: `تعديل قسط ${finInst?.name || ''} — ${bits(
+      a.amount !== undefined && `قيمة القسط: ${finInst?.amount ?? 'مش مسجلة'} ← ${a.amount} جنيه`,
+      a.date && `الميعاد: ${finInst?.dueDate || 'مش مسجل'} ← ${a.date}`,
+      oldNew('الحالة', finInst?.status, a.status),
+      finInst?.remaining !== undefined && `المتبقي ${finInst.remaining} جنيه`)}`,
+    finance_notifications_read: a.notificationId
+      ? `تعليم إشعار مالي كمقروء: ${(s.financeNotifications || []).find((x: any) => x.id === a.notificationId)?.title || ''}`
+      : `تعليم كل إشعارات المالية كمقروءة (${(s.financeNotifications || []).filter((x: any) => !x.read).length} إشعار)`,
+    delete_finance_notification: `حذف إشعار مالي: ${(s.financeNotifications || []).find((x: any) => x.id === a.notificationId)?.title || ''}`,
+    update_certificate: `تعديل شهادة ${cert?.student || ''}: العنوان ${cert?.title || 'مش مسجل'} ← ${a.title}`,
+    bulk_certificates: `إصدار شهادات «${a.title}» لـ${nameList(a.studentIds)}`,
+    set_certificate_name: `اسم شهادة ${st(a.studentId)}: ${stu(a.studentId)?.certificateName || st(a.studentId)} ← ${a.name}`,
+    update_profile: `تعديل الملف الشخصي — ${bits(
+      oldNew('الاسم', s.settingsSummary?.profileName, a.name || a.nameAr),
+      oldNew('الاسم بالإنجليزي', undefined, a.nameEn),
+      oldNew('المكان', undefined, a.location),
+      oldNew('العملة', s.settingsSummary?.currency, a.currency),
+      a.weeklyIncomeGoal !== undefined && `هدف الدخل الأسبوعي: ${s.settingsSummary?.weeklyIncomeGoal ?? 'مش مسجل'} ← ${a.weeklyIncomeGoal} جنيه`,
+      a.monthlyIncomeGoal !== undefined && `هدف الدخل الشهري: ${s.settingsSummary?.monthlyIncomeGoal ?? 'مش مسجل'} ← ${a.monthlyIncomeGoal} جنيه`)}`,
+    set_notification_settings: `تعديل إعدادات الإشعارات — ${bits(
+      a.enabled !== undefined && `الإشعارات ← ${a.enabled ? 'شغالة' : 'مقفولة'}`,
+      a.reminderMinutes !== undefined && `التذكير قبل الحصة: ${s.settingsSummary?.reminderMinutes ?? 'مش مسجل'} ← ${a.reminderMinutes} دقيقة`,
+      oldNew('ملخص اليوم', s.settingsSummary?.dailySummaryTime, a.dailySummaryTime),
+      a.alarmEnabled !== undefined && `المنبه ← ${a.alarmEnabled ? 'شغال' : 'مقفول'}`,
+      a.category && a.categoryEnabled !== undefined && `${a.category} ← ${a.categoryEnabled ? 'شغال' : 'مقفول'}`,
+      oldNew('نغمة المنبه', s.settingsSummary?.alarmTone, a.alarmTone))}`,
+    set_inspiration_settings: `تعديل إعدادات الإلهام — ${bits(oldNew('التكرار', s.settingsSummary?.inspiration?.frequency, a.frequency),
+      oldNew('العرض', s.settingsSummary?.inspiration?.displayMethod, a.displayMethod),
+      oldNew('المصدر', s.settingsSummary?.inspiration?.source, a.source))}`,
+    update_inspiration: `تعديل رسالة إلهام: «${insp?.text || ''}» ← «${a.text}»`,
+    delete_inspiration: `حذف رسالة إلهام: «${insp?.text || ''}»`,
+    favorite_inspiration: `تبديل مفضلة رسالة إلهام: «${insp?.text || ''}»`,
+    restore_inspiration_defaults: `استرجاع رسائل الإلهام الافتراضية (${(s.inspirationMessages || []).length} رسالة حالية هتتستبدل)`,
+    set_auto_backup: `تعديل النسخ الاحتياطي التلقائي — ${bits(
+      a.daily !== undefined && `يومي ← ${a.daily ? 'شغال' : 'مقفول'}`,
+      a.weekly !== undefined && `أسبوعي ← ${a.weekly ? 'شغال' : 'مقفول'}`,
+      a.monthly !== undefined && `شهري ← ${a.monthly ? 'شغال' : 'مقفول'}`,
+      a.retention !== undefined && `الاحتفاظ بـ${a.retention} نسخة`)}`,
+    set_bottom_nav: `تعديل الشريط السفلي — ${bits(a.order?.length && `الترتيب ← ${a.order.join('، ')}`,
+      a.count !== undefined && `عدد التبويبات: ${s.settingsSummary?.bottomNavTabCount ?? 'مش مسجل'} ← ${a.count}`)}`,
+    reset_bottom_nav: 'استرجاع ترتيب الشريط السفلي الافتراضي (الترتيب الحالي هيتستبدل)',
+    set_sidebar_nav: `تعديل ترتيب القائمة الجانبية ← ${(a.order || []).join('، ')}`,
+    set_worship_settings: `تعديل إعدادات العبادة — ${Object.entries(a).filter(([k]) => !['type', 'op', 'label'].includes(k))
+      .map(([k, v]) => `${k} ← ${v}`).join('، ')}`,
     worship_quiet: a.minutes ? `كتم الأذكار ${a.minutes} دقيقة` : 'إلغاء كتم الأذكار',
-    hod_add_complaint: `شكوى إشراف: ${a.name}`,
-    hod_update_complaint: 'تعديل شكوى إشراف',
-    hod_delete_complaint: 'حذف شكوى إشراف',
-    hod_add_action_plan: `خطة عمل إشراف: ${a.name}`,
-    hod_update_action_plan: 'تعديل خطة عمل إشراف',
-    hod_delete_action_plan: 'حذف خطة عمل إشراف',
-    hod_add_visit: `زيارة إشراف: ${a.teacherName} — ${a.className}`,
-    hod_update_visit: 'تعديل زيارة إشراف',
-    hod_delete_visit: 'حذف زيارة إشراف',
-    hod_add_student: `طالب إشراف: ${a.name}`,
-    hod_update_student: 'تعديل طالب إشراف',
-    hod_delete_student: 'حذف طالب إشراف',
-    rediscover_peers: 'إعادة اكتشاف الأجهزة المقترنة',
-    clear_sync_history: 'مسح سجل المزامنة',
-    dismiss_lesson: 'إخفاء حصة من الرئيسية',
-    snooze_alarm: `تأجيل منبه الحصة ${a.minutes || 5} دقايق`,
-    dismiss_alarm: 'إيقاف منبه الحصة',
-    worship_mark: `تعليم عبادة: ${a.item}${a.date ? ' — ' + a.date : ''}`,
-    tasbih: 'التسبيح',
-    set_school_settings: 'تعديل إعدادات المدرسة',
-    set_parent_template: 'تعديل قالب رسالة ولي أمر',
-    set_payment_destination: 'تغيير وسيلة استلام الدفع (راجع الرقم قبل التأكيد)',
+    hod_add_complaint: `شكوى إشراف: ${a.name}${a.gradeClass ? ' (' + a.gradeClass + ')' : ''} — ${a.reason}`,
+    hod_update_complaint: `تعديل شكوى إشراف ${hodC?.name || ''}${hodC?.gradeClass ? ' (' + hodC.gradeClass + ')' : ''} — ${bits(
+      a.reason && `السبب: ${hodC?.reason || 'مش مسجل'} ← ${a.reason}`,
+      a.actionTaken && `الإجراء ← ${a.actionTaken}`, a.notes && `ملحوظات ← ${a.notes}`)}`,
+    hod_delete_complaint: `حذف شكوى إشراف ${hodC?.name || ''}${hodC?.gradeClass ? ' (' + hodC.gradeClass + ')' : ''}${hodC?.reason ? ' — ' + hodC.reason : ''}`,
+    hod_add_action_plan: `خطة عمل إشراف: ${a.name}${a.gradeClass ? ' (' + a.gradeClass + ')' : ''}${a.weakness ? ' — ' + a.weakness : ''}`,
+    hod_update_action_plan: `تعديل خطة عمل إشراف ${hodP?.name || ''} — ${bits(
+      oldNew('الحالة', hodP?.status, a.status), a.weakness && `نقطة ضعف ← ${a.weakness}`, a.steps && `خطوات ← ${a.steps}`)}`,
+    hod_delete_action_plan: `حذف خطة عمل إشراف ${hodP?.name || ''}${hodP?.gradeClass ? ' (' + hodP.gradeClass + ')' : ''}`,
+    hod_add_visit: `زيارة إشراف: ${a.teacherName} — ${a.className}${a.date ? ' — ' + a.date : ''}${a.topic ? ' — ' + a.topic : ''}`,
+    hod_update_visit: `تعديل زيارة إشراف ${hodV?.teacher || ''} — ${hodV?.className || ''}${hodV?.date ? ' (' + hodV.date + ')' : ''} — ${bits(
+      a.topic && `الموضوع ← ${a.topic}`, a.notes && `ملحوظات ← ${a.notes}`, a.progress && `التقدم ← ${a.progress}`)}`,
+    hod_delete_visit: `حذف زيارة إشراف ${hodV?.teacher || ''} — ${hodV?.className || ''}${hodV?.date ? ' (' + hodV.date + ')' : ''}`,
+    hod_add_student: `طالب إشراف: ${a.name}${a.gradeClass ? ' (' + a.gradeClass + ')' : ''}`,
+    hod_update_student: `تعديل طالب إشراف ${hodS?.name || ''} — ${bits(
+      oldNew('الاسم', hodS?.name, a.name), oldNew('الفصل', hodS?.gradeClass, a.gradeClass),
+      oldNew('الحالة', hodS?.status, a.status))}`,
+    hod_delete_student: `حذف طالب إشراف ${hodS?.name || ''}${hodS?.gradeClass ? ' (' + hodS.gradeClass + ')' : ''}`,
+    rediscover_peers: `إعادة اكتشاف الأجهزة المقترنة (${(s.peers || []).length} جهاز معروف)`,
+    clear_sync_history: 'مسح سجل المزامنة كله (مش هيأثر على البيانات نفسها)',
+    dismiss_lesson: `إخفاء ${lessonName(a.lessonId)} من الرئيسية`,
+    snooze_alarm: `تأجيل منبه ${lessonName(a.lessonId) || 'الحصة'} ${a.minutes || 5} دقايق`,
+    dismiss_alarm: 'إيقاف منبه الحصة الشغال دلوقتي',
+    worship_mark: `تعليم عبادة: ${a.item}${a.date ? ' — ' + a.date : ''}${a.state ? ' ← ' + a.state : ''}`,
+    tasbih: `التسبيح — ${a.tasbihOp}${a.count ? ' ×' + a.count : ''}${a.target !== undefined ? ' هدف ' + a.target : ''}`,
+    set_school_settings: `تعديل إعدادات المدرسة — ${bits(
+      oldNew('المدرسة', s.settingsSummary?.school?.schoolName, a.schoolName),
+      oldNew('القسم', s.settingsSummary?.school?.departmentName, a.departmentName),
+      oldNew('السنة', s.settingsSummary?.school?.academicYear, a.academicYear),
+      oldNew('الترم', s.settingsSummary?.school?.currentTerm, a.currentTerm),
+      oldNew('المشرف', s.settingsSummary?.school?.hodName, a.hodName))}`,
+    set_parent_template: `تعديل قالب رسالة ولي أمر (${a.templateKey}) ← «${String(a.text || '').slice(0, 120)}»`,
+    set_payment_destination: `تغيير وسيلة استلام الدفع (${{ phone: 'رقم التليفون', instapay: 'إنستاباي', vodafone: 'فودافون كاش', bank: 'الحساب البنكي', paymentLink: 'رابط الدفع', whatsapp: 'رقم واتساب' }[a.field as string] || a.field}) ← ${a.value}`,
     set_zapfast: a.enabled ? 'فتح واتساب في ZapFast' : 'إيقاف فتح واتساب في ZapFast',
     set_grain_settings: a.enabled ? 'تشغيل تكامل Grain' : 'إيقاف تكامل Grain',
     test_grain: 'اختبار اتصال Grain',
-    set_mirror_provider: `مزود مرآة التسجيلات: ${a.provider}`,
-    set_zoom_settings: 'تعديل إعدادات Zoom والتقويم',
-    sync_op: 'عملية مزامنة',
-    update_op: 'عملية تحديث البرنامج',
-    cancel_scheduled_notifications: a.notificationId !== undefined ? 'إلغاء تنبيه مجدول' : 'إلغاء كل التنبيهات المجدولة',
+    set_mirror_provider: `مزود مرآة التسجيلات ← ${a.provider}`,
+    set_zoom_settings: `تعديل إعدادات Zoom والتقويم — ${bits(oldNew('المنطقة الزمنية', undefined, a.timezone),
+      a.includeOffline !== undefined && `الحصص الحضورية في التقويم ← ${a.includeOffline ? 'تتضاف' : 'متتضافش'}`)}`,
+    sync_op: ({ force: `مزامنة فورية مع جهاز ${peer?.name || ''}`,
+      hosting: 'بدء استضافة المزامنة على الجهاز ده',
+      regenerate_pin: 'تجديد كود الاقتران (الكود القديم هيقف)',
+      unpair: `إلغاء اقتران جهاز ${peer?.name || ''} (المزامنة معاه هتقف)`,
+      homework_flush: 'دفع مزامنة الواجب السحابية دلوقتي' } as any)[a.syncOp] || 'عملية مزامنة',
+    update_op: ({ wifi_only: `تحديث البرنامج على الواي فاي بس ← ${a.enabled ? 'شغال' : 'مقفول'}`,
+      check_online: 'فحص تحديث البرنامج أونلاين دلوقتي',
+      cancel_apk: 'إلغاء تحميل تحديث APK الشغال دلوقتي',
+      setup_wizard: 'فتح معالج الإعداد من الأول' } as any)[a.updateOp] || 'عملية تحديث البرنامج',
+    cancel_scheduled_notifications: a.notificationId !== undefined
+      ? `إلغاء تنبيه مجدول: ${sched?.title || ''}${sched?.at ? ' — ' + sched.at : ''}`
+      : `إلغاء كل التنبيهات المجدولة (${(s.scheduledNotifications || []).length} تنبيه)`,
     trigger_inspiration: 'إظهار رسالة إلهام دلوقتي',
-    cleanup_biweekly: 'تنضيف حصص أسبوعية غلط (هيتحذف اللي مش صالح)',
-    update_student_full: `تعديل طالب ${st(a.studentId)}`,
-    update_group_full: `تعديل مجموعة ${gr(a.groupId)}`,
-    update_lesson_grades: `درجات حصة لـ${st(a.studentId)}`,
-    adjust_finance_balance: `ضبط رصيد حساب على ${a.amount} جنيه`,
-    set_accent_preset: `لون البرنامج: ${a.preset}`,
+    cleanup_biweekly: 'تنضيف حصص أسبوعية غلط (هيتحذف اللي مش صالح بس)',
+    update_student_full: `تعديل طالب ${st(a.studentId)} — ${bits(
+      oldNew('المستوى', stu(a.studentId)?.level, a.level),
+      oldNew('اسم الشهادة', stu(a.studentId)?.certificateName || st(a.studentId), a.certificateName),
+      a.parentPhone && `رقم ولي الأمر ← بينتهي بـ${String(a.parentPhone).replace(/\D/g, '').slice(-2)}`)}`,
+    update_group_full: `تعديل مجموعة ${gr(a.groupId)} — ${bits(
+      oldNew('النوع', grp(a.groupId)?.type, a.groupType),
+      a.durationMinutes !== undefined && `مدة الحصة: ${grp(a.groupId)?.durationMinutes ?? 'مش مسجلة'} ← ${a.durationMinutes} دقيقة`,
+      oldNew('اللون', grp(a.groupId)?.color, a.color))}`,
+    update_lesson_grades: `درجات ${lessonName(a.lessonId)} لـ${st(a.studentId)} — ${bits(
+      a.dictation !== undefined && `إملاء ← ${a.dictation}`,
+      a.exam !== undefined && `امتحان ← ${a.exam}`,
+      a.homeworkGrade !== undefined && `درجة الواجب ← ${a.homeworkGrade}`,
+      a.homeworkDone !== undefined && `الواجب ← ${a.homeworkDone ? 'اتعمل' : 'ما اتعملش'}`)}`,
+    adjust_finance_balance: `ضبط رصيد حساب ${finAcc?.name || ''}: ${finAcc?.balance ?? 'مش مسجل'} ← ${a.amount} جنيه`,
+    set_accent_preset: `لون البرنامج ← ${a.preset}`,
   };
   return L[a.op] || 'تنفيذ';
 }
@@ -651,25 +813,60 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
         : 'مفيش أسماء مجموعات بالعربي أصلًا — كلها إنجليزي، ما اتغيرش حاجة');
       return;
     }
-    case 'bulk_move_students': mustOk(app.moveStudentsBulk(a.studentIds, a.groupId)); return;
-    case 'bulk_delete_students': app.deleteStudentsBulk(a.studentIds); return;
-    case 'cascade_delete_group': app.cascadeDeleteGroup(a.groupId); return;
-    case 'delete_future_group_lessons': await app.deleteFutureGroupLessons(a.groupId, a.date); return;
-    case 'permanent_delete': app.permanentlyDeleteItem(a.itemType, a.itemId); return;
-    case 'clear_trash': app.clearRecentlyDeleted(); return;
-    case 'add_quick_lesson':
-      app.addQuickLesson({ studentName: a.name, date: a.date, time: a.time, type: 'online', grade: a.grade,
+    case 'bulk_move_students': {
+      if (!(app.groups || []).some((g: any) => g.id === a.groupId && !g.deleted)) throw new Error('المجموعة دي مش موجودة دلوقتي');
+      mustOk(await app.moveStudentsBulk(a.studentIds, a.groupId)); return;
+    }
+    case 'bulk_delete_students': {
+      const live = (a.studentIds || []).filter((id: string) =>
+        (app.students || []).some((x: any) => x.id === id && !x.deleted));
+      if (live.length !== (a.studentIds || []).length) throw new Error('فيه طالب من دول مش موجود دلوقتي — ما اتحذفش حد');
+      await app.deleteStudentsBulk(a.studentIds); return;
+    }
+    case 'cascade_delete_group': {
+      const g = (app.groups || []).find((x: any) => x.id === a.groupId && !x.deleted);
+      if (!g) throw new Error('المجموعة دي مش موجودة دلوقتي — ما اتحذفش حاجة');
+      // Awaited: the success summary must never precede completion
+      // (cascade is async; a rejection must surface as failure).
+      await app.cascadeDeleteGroup(a.groupId);
+      notes.push(`اتحذفت مجموعة ${g.name} بكل حصصها وطلابها`);
+      return;
+    }
+    case 'delete_future_group_lessons': {
+      if (!(app.groups || []).some((g: any) => g.id === a.groupId && !g.deleted)) throw new Error('المجموعة دي مش موجودة دلوقتي');
+      const removed = await app.deleteFutureGroupLessons(a.groupId, a.date);
+      notes.push(`اتحذف ${Array.isArray(removed) ? removed.length : 0} حصة جاية`);
+      return;
+    }
+    case 'permanent_delete': {
+      const trash = app.recentlyDeleted || {};
+      const bucket = trash[{ student: 'students', group: 'groups', lesson: 'lessons', payment: 'payments', set: 'sets' }[a.itemType as string] || ''];
+      if (Array.isArray(bucket) && !bucket.some((x: any) => (x.item?.id || x.id) === a.itemId))
+        throw new Error('العنصر ده مش في السلة دلوقتي — ما اتحذفش حاجة');
+      await app.permanentlyDeleteItem(a.itemType, a.itemId); return;
+    }
+    case 'clear_trash': await app.clearRecentlyDeleted(); return;
+    case 'add_quick_lesson': {
+      const created = await app.addQuickLesson({ studentName: a.name, date: a.date, time: a.time, type: 'online', grade: a.grade,
         amountDue: a.amount || 0, amountPaid: 0, paymentStatus: a.amount ? 'pending' : undefined,
         durationMinutes: 60, status: 'scheduled', title: `⚡ Quick Lesson: ${a.name}` });
+      if (created === false) throw new Error('الحصة السريعة ما اتسجلتش');
       if (!a.amount) notes.push('الحصة السريعة اتسجلت من غير مبلغ — عدّله من الحصة لو فيه سعر');
       return;
+    }
     case 'convert_quick_lesson': {
       const st = app.convertQuickLessonToStudent(a.lessonId);
       if (!st) throw new Error('الحصة دي مش حصة سريعة أو اتحولت قبل كده');
       notes.push(`بقى طالب مسجل: ${st.name}`); return;
     }
-    case 'toggle_student_payment': app.toggleStudentPaymentStatus(a.studentId); return;
-    case 'update_lesson_payment': app.updateLessonPaymentStatus(a.lessonId, a.status, a.amount); return;
+    case 'toggle_student_payment': {
+      if (!(app.students || []).some((x: any) => x.id === a.studentId && !x.deleted)) throw new Error('الطالب ده مش موجود دلوقتي');
+      await app.toggleStudentPaymentStatus(a.studentId); return;
+    }
+    case 'update_lesson_payment': {
+      if (!(app.lessons || []).some((l: any) => l.id === a.lessonId && !l.deleted)) throw new Error('الحصة دي مش موجودة دلوقتي');
+      await app.updateLessonPaymentStatus(a.lessonId, a.status, a.amount); return;
+    }
     case 'cycle_payment': {
       // Recompute the due cycle from live data at execute time.
       const { calculateDuePaymentCycles } = await import('./paymentUtils');
@@ -686,8 +883,8 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
         if (!(amount > 0)) throw new Error('المبلغ المستحق صفر — مفيش دفع يتسجل');
         const r = await app.markCyclePaymentPaid({ ...base, amountDue: cyc.amountDue, amountPaid: amount });
         if (r && r.ok === false) throw new Error('تسجيل دفع الدورة فشل');
-      } else if (a.cycleOp === 'exempt') app.exemptCyclePayment(base);
-      else app.markCyclePaymentNotYet({ ...base, amountDue: cyc.amountDue });
+      } else if (a.cycleOp === 'exempt') await app.exemptCyclePayment(base);
+      else await app.markCyclePaymentNotYet({ ...base, amountDue: cyc.amountDue });
       return;
     }
     case 'set_session_anchor': {
@@ -711,7 +908,8 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
       return;
     }
     case 'update_finance_transaction':
-      app.updateFinanceTransaction(a.transactionId, { ...(a.amount !== undefined ? { amount: a.amount } : {}),
+      if (!(app.financeTransactions || []).some((x: any) => x.id === a.transactionId && !x.deleted)) throw new Error('المعاملة دي مش موجودة دلوقتي');
+      await app.updateFinanceTransaction(a.transactionId, { ...(a.amount !== undefined ? { amount: a.amount } : {}),
         ...(a.note ? { note: a.note } : {}), ...(a.date ? { date: a.date } : {}),
         ...(a.categoryId ? { categoryId: a.categoryId } : {}), ...(a.accountId ? { accountId: a.accountId } : {}) });
       return;
@@ -719,24 +917,32 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
       const acc = (app.financeAccounts || []).find((x: any) => x.id === a.accountId);
       if (acc && Math.abs(Number(acc.currentBalance ?? acc.balance ?? 0)) > 0)
         notes.push(`الحساب كان فيه رصيد ${acc.currentBalance ?? acc.balance} — اتحذف زي ما طلبت`);
-      app.deleteFinanceAccount(a.accountId); return;
+      if (!acc) throw new Error('الحساب ده مش موجود دلوقتي');
+      await app.deleteFinanceAccount(a.accountId); return;
     }
     case 'update_finance_category':
-      app.updateFinanceCategory(a.categoryId, { ...(a.name ? { name: a.name } : {}), ...(a.kind ? { type: a.kind } : {}) }); return;
-    case 'delete_finance_category': app.deleteFinanceCategory(a.categoryId); return;
+      if (!(app.financeCategories || []).some((x: any) => x.id === a.categoryId && !x.deleted)) throw new Error('التصنيف ده مش موجود دلوقتي');
+      await app.updateFinanceCategory(a.categoryId, { ...(a.name ? { name: a.name } : {}), ...(a.kind ? { type: a.kind } : {}) }); return;
+    case 'delete_finance_category':
+      if (!(app.financeCategories || []).some((x: any) => x.id === a.categoryId && !x.deleted)) throw new Error('التصنيف ده مش موجود دلوقتي');
+      await app.deleteFinanceCategory(a.categoryId); return;
     case 'update_finance_recurring':
-      app.updateFinanceRecurring(a.recurringId, { ...(a.name ? { name: a.name } : {}),
+      if (!(app.financeRecurring || []).some((x: any) => x.id === a.recurringId && !x.deleted)) throw new Error('المعاملة المتكررة دي مش موجودة دلوقتي');
+      await app.updateFinanceRecurring(a.recurringId, { ...(a.name ? { name: a.name } : {}),
         ...(a.amount !== undefined ? { amount: a.amount } : {}),
         ...(a.frequency ? { frequency: a.frequency } : {}),
         ...(a.active !== undefined ? { isActive: a.active } : {}) }); return;
     case 'update_finance_installment':
-      app.updateFinanceInstallment(a.installmentId, { ...(a.amount !== undefined ? { installmentAmount: a.amount } : {}),
+      if (!(app.financeInstallments || []).some((x: any) => x.id === a.installmentId && !x.deleted)) throw new Error('القسط ده مش موجود دلوقتي');
+      await app.updateFinanceInstallment(a.installmentId, { ...(a.amount !== undefined ? { installmentAmount: a.amount } : {}),
         ...(a.date ? { nextDueDate: a.date } : {}), ...(a.status ? { status: a.status } : {}) }); return;
     case 'finance_notifications_read':
       if (a.notificationId) app.markFinanceNotificationAsRead(a.notificationId);
       else app.markAllFinanceNotificationsAsRead(); return;
     case 'delete_finance_notification': app.deleteFinanceNotification(a.notificationId); return;
-    case 'update_certificate': app.updateCertificate(a.certificateId, { title: a.title }); return;
+    case 'update_certificate':
+      if (!(app.certificates || []).some((x: any) => x.id === a.certificateId && !x.deleted)) throw new Error('الشهادة دي مش موجودة دلوقتي');
+      await app.updateCertificate(a.certificateId, { title: a.title }); return;
     case 'bulk_certificates': {
       const certs = a.studentIds.map((id: string) => {
         const st = (app.students || []).find((x: any) => x.id === id);
@@ -744,9 +950,14 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
           groupId: st?.groupId, certificateType: 'achievement', language: 'ar', template: 'classic',
           title: a.title, description: a.title, issueDate: today };
       });
-      app.addCertificatesBulk(certs); return;
+      if (certs.some((c: any) => !c.studentName)) throw new Error('فيه طالب من دول مش موجود دلوقتي — ما اتعملتش شهادات');
+      const made = await app.addCertificatesBulk(certs);
+      if (Array.isArray(made) && made.length !== certs.length) throw new Error('الشهادات ما اتعملتش كلها');
+      return;
     }
-    case 'set_certificate_name': app.updateStudentCertificateName(a.studentId, a.name); return;
+    case 'set_certificate_name':
+      if (!(app.students || []).some((x: any) => x.id === a.studentId && !x.deleted)) throw new Error('الطالب ده مش موجود دلوقتي');
+      await app.updateStudentCertificateName(a.studentId, a.name); return;
     case 'update_profile':
       app.updateProfile({ ...(a.name ? { displayName: a.name, name: a.name } : {}),
         ...(a.nameAr ? { displayNameAr: a.nameAr, nameAr: a.nameAr } : {}),
@@ -919,7 +1130,7 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
       if (a.syncOp === 'force') await app.forceSyncPeer?.(a.peerId);
       else if (a.syncOp === 'hosting') await app.startHosting?.();
       else if (a.syncOp === 'regenerate_pin') { await app.regeneratePin?.(); notes.push('اتجدد كود الاقتران — شوفه من صفحة المزامنة'); }
-      else if (a.syncOp === 'unpair') app.unpairPeer?.(a.peerId);
+      else if (a.syncOp === 'unpair') { if (!app.unpairPeer) throw new Error('إلغاء الاقتران مش متاح دلوقتي'); await app.unpairPeer(a.peerId); }
       else notes.push('مزامنة الواجب السحابية بتتم تلقائيًا مع المزامنة');
       return;
     }

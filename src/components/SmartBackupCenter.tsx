@@ -66,7 +66,8 @@ import {
 // full-field restore point and the advanced restore's meeting_links /
 // schedule categories.
 import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords } from '../services/grainService';
-import { getPrunedLessonIds, setPrunedLessonIds, addPrunedLessonIds } from '../services/lessonCleanupService';
+import { getPrunedLessonIds, setPrunedLessonIds, addPrunedLessonIds, PRUNED_LESSONS_BACKUP_KEY } from '../services/lessonCleanupService';
+import { mergeArchivedLessons } from '../services/backupEmptyGuard';
 import { readMergedPickerNames, writeSyncedPickerNames } from '../utils/pickerNamesUtils';
 import { collectDispatchedSentState, restoreDispatchedSentState, isDispatchedSentKey } from '../utils/whatsappQueueUtils';
 import { 
@@ -908,6 +909,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (selectedCategories.includes('schedule')) {
             payloadData.lessons = (await storage.getItem<Lesson[]>('dl_lessons')) || lessons;
             payloadData.prunedLessonIds = Array.from(getPrunedLessonIds());
+            // D16-7: archived settled-lessons history (schedule).
+            payloadData.archivedLessons = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
             payloadData.activeLessonSessionState = {
               session: activeLessonSession || null,
               updatedAt: (await storage.getItem<number>('dl_active_lesson_session_updated_at')) || 0
@@ -1573,6 +1576,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let finalPickerNames: string[] | undefined;
         let finalDispatchedSentState: Record<string, string> | undefined;
         let finalPrunedLessonIds: string[] | undefined;
+        let finalArchivedLessons: Lesson[] | undefined;
         let finalActiveLessonSessionState: { session: any; updatedAt: number } | undefined;
 
         // Process Students
@@ -1619,6 +1623,19 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             finalPrunedLessonIds = restoreMode === 'replace'
               ? [...incomingPruned]
               : [...new Set([...getPrunedLessonIds(), ...incomingPruned])];
+          }
+          // D16-7: archived history union-merges in every restore
+          // mode (replace included) — a restore never deletes
+          // settled-lesson history, and purged lessons stay out.
+          if (hasBackupSection(parsed, 'archivedLessons') && Array.isArray((data as any).archivedLessons)) {
+            const purgedIds = new Set((activeRestorePurged || []).map((p: any) => p && p.id).filter(Boolean));
+            const existingArchived = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
+            finalArchivedLessons = mergeArchivedLessons(
+              Array.isArray(existingArchived) ? existingArchived : [],
+              ((data as any).archivedLessons as Lesson[]).filter(
+                (l: any) => l && typeof l.id === 'string' && !purgedIds.has(l.id)
+              )
+            );
           }
           if (hasBackupSection(parsed, 'activeLessonSessionState') && (data as any).activeLessonSessionState) {
             // The recency check happens at commit (same rule
@@ -2108,6 +2125,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               addPrunedLessonIds(finalPrunedLessonIds);
             }
             await storage.setItem('dl_pruned_lesson_ids', Array.from(getPrunedLessonIds()));
+          }
+          // D16-7: write the union-merged archive (never empty-over-
+          // non-empty: the union contains the existing archive).
+          if (finalArchivedLessons && finalArchivedLessons.length > 0) {
+            await storage.setItem(PRUNED_LESSONS_BACKUP_KEY, finalArchivedLessons);
           }
           if (finalActiveLessonSessionState) {
             // Same recency rule importBackupFile uses: only a NEWER

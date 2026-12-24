@@ -366,7 +366,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       // Creating the link alone left the parent with NO snapshot (empty
       // portal until the next lesson save) — publish immediately.
       const { ok } = await publishNow(studentId, token);
-      if (!ok) requestPortalRepublish();
+      if (!ok) requestPortalRepublish({ studentIds: [studentId] });
       toast(
         ok
           ? _t('تم إنشاء الرابط ونشر البيانات', 'Link created and data published', 'Link erstellt und Daten veröffentlicht')
@@ -377,7 +377,7 @@ export const ParentPortalManagementPage: React.FC = () => {
         // Review20 pass2 #15: the link IS live — publish it and warn
         // about the old duplicate instead of claiming creation failed.
         const { ok } = await publishNow(studentId, err.token);
-        if (!ok) requestPortalRepublish();
+        if (!ok) requestPortalRepublish({ studentIds: [studentId] });
         toast(err.message);
       } else {
         toast(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
@@ -395,7 +395,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       // Re-stamp the snapshot with the NEW token now (it still carries
       // the revoked one the rules bind it to).
       const { ok } = await publishNow(studentId, token);
-      if (!ok) requestPortalRepublish();
+      if (!ok) requestPortalRepublish({ studentIds: [studentId] });
       toast(_t('تم إنشاء رابط جديد — الرابط القديم توقف', 'New link created — old link stopped', 'Neuer Link erstellt'));
     } catch (err: any) {
       toast(err?.message || _t('تعذر إعادة التوليد', 'Could not regenerate', 'Regenerierung fehlgeschlagen'));
@@ -432,7 +432,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       // becomes "failed — <reason>".
       const { ok, failReason } = await publishNow(studentId);
       // R1-19: the toast promises an automatic retry — make it true.
-      if (!ok) requestPortalRepublish();
+      if (!ok) requestPortalRepublish({ studentIds: [studentId] });
       toast(
         ok
           ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')
@@ -492,7 +492,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       return !doc || doc.revoked;
     });
     let done = 0;
-    let publishFailed = false;
+    const publishFailedIds: string[] = [];
     for (const s of missing) {
       setBusyId(s.id);
       try {
@@ -501,20 +501,20 @@ export const ParentPortalManagementPage: React.FC = () => {
         // Same as handleCreate: a new link without a snapshot shows the
         // parent an empty portal — publish each one as it is created.
         const { ok } = await publishNow(s.id, token);
-        if (!ok) publishFailed = true;
+        if (!ok) publishFailedIds.push(s.id);
       } catch (err) {
         if (isParentPortalPartialError(err)) {
           // Link live, old duplicate still live too — count + publish.
           done += 1;
           const { ok } = await publishNow(s.id, err.token);
-          if (!ok) publishFailed = true;
+          if (!ok) publishFailedIds.push(s.id);
           console.warn('Parent portal: create-all partial for', s.id, err.message);
         } else {
           console.warn('Parent portal: create-all failed for', s.id, err);
         }
       }
     }
-    if (publishFailed) requestPortalRepublish();
+    if (publishFailedIds.length > 0) requestPortalRepublish({ studentIds: publishFailedIds });
     setBusyId(null);
     void refresh();
     toast(_t(`تم إنشاء ${done} رابط`, `Created ${done} links`, `${done} Links erstellt`));
@@ -569,7 +569,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     void refresh();
     // R1-19: the toast below promises the rest will retry automatically —
     // make it true (the hook runs a debounced pass with its own 60s retry).
-    if (result.failed > 0 || result.stoppedEarly) requestPortalRepublish();
+    if (result.failed > 0 || result.stoppedEarly) requestPortalRepublish({ studentIds: attemptable.map((s) => s.id) });
     // When nothing at all published, append the first real error message
     // (raw, language-neutral) so the teacher sees WHY it failed.
     const firstErrorSuffix =

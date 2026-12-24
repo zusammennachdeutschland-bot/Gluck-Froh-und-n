@@ -64,7 +64,7 @@ const DAYS_OF_WEEK = [
   { key: 5, labelAr: 'الجمعة', labelEn: 'Fri', labelDe: 'Fr' },
 ];
 
-export const SetupWizard: React.FC = () => {
+export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ initialOpenMode }) => {
   const { 
     profile, updateProfile, theme, toggleTheme, language: currentAppLang, setLanguage, 
     accentColor: currentAccent, setAccentColor, updateNotificationSettings,
@@ -74,11 +74,11 @@ export const SetupWizard: React.FC = () => {
 
   const currentSchoolData = getSchoolSettings(profile);
 
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(initialOpenMode === 'full');
   const [currentStep, setCurrentStep] = useState(0);
   // Q19: first run is a 2-step quick setup (language + teacher name) with Skip.
   // The full 7-step wizard stays reachable from Settings ("معالج الإعداد الكامل").
-  const [quickMode, setQuickMode] = useState(true);
+  const [quickMode, setQuickMode] = useState(initialOpenMode !== 'full');
   const [direction, setDirection] = useState<1 | -1>(1);
 
   // Step 0: Display & Preferences State

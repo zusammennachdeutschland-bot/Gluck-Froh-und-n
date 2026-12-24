@@ -1,4 +1,5 @@
 import { storage } from './storageService';
+import { isEmptyBackupPayload, shouldRefuseEmptyBackupOverwrite } from './backupEmptyGuard';
 
 /**
  * On-device automatic-backup snapshot storage (H1, review 2026-12-06).
@@ -228,6 +229,21 @@ export async function saveAutoBackupSnapshot(params: {
       throw new Error(
         'Auto-backup snapshot index is corrupt — refusing to overwrite it so existing snapshots are not orphaned. Free up storage and try again.'
       );
+    }
+    // D16-1: never let an empty snapshot (app mounted on failed/
+    // empty data) replace or prune away the last good backup. If
+    // the new payload holds no core records but an existing
+    // snapshot does, refuse BEFORE any write — index and data keys
+    // stay exactly as they were.
+    if (isEmptyBackupPayload(params.data) && existingMetas.length > 0) {
+      for (const meta of existingMetas) {
+        const existingData = await storage.getItem(autoBackupSnapshotKey(meta.date));
+        if (shouldRefuseEmptyBackupOverwrite(params.data, existingData)) {
+          throw new Error(
+            'Auto-backup refused: current data is empty but an existing backup holds real records — keeping the good backup untouched.'
+          );
+        }
+      }
     }
     const newMeta: AutoBackupSnapshotMeta = {
       date: params.date,

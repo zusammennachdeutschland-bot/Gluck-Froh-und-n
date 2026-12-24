@@ -1,5 +1,9 @@
 import { DEFAULT_FINANCE_CATEGORIES } from "../data/defaultFinanceCategories";
-import { DEFAULT_LERNSTUDIO_SETS } from "../data/defaultLernstudioSets";
+import {
+  loadDefaultLernstudioSets,
+  getLoadedDefaultLernstudioSets,
+  isBuiltinLernstudioSetId
+} from '../shared/defaultLernstudioSetsLoader';
 import { applyAccentToDocument } from '../utils/colorUtils';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { LernstudioSet, LernstudioGameResult } from '../types/lernstudio';
@@ -24,6 +28,8 @@ import {
 } from '../services/notificationService';
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
+import { shouldRefuseEmptyBackupOverwrite, mergeArchivedLessons } from '../services/backupEmptyGuard';
+import { registerResumeTask, notifyAppResume } from '../services/resumeCoordinator';
 import { captureWipePreservedBackups, restoreWipePreservedBackups, getSanitizeCorruptKeys } from '../services/dataSanitizer';
 import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
@@ -92,6 +98,7 @@ import {
   getCurrentHomeworkOwnerUid,
   getCurrentHomeworkOwnerEmail,
   canAccountClaimLegacyHomework,
+  revokeHomeworkStudentSecrets,
   sanitizeDocId
 } from '../shared/homeworkStorageSync';
 import { getAllAIBackgroundsIncludingDeleted } from '../utils/aiBackgroundUtils';
@@ -671,6 +678,8 @@ interface AppContextType {
 
   // Lernstudio Sets
   lernstudioSets: LernstudioSet[];
+  /** Lazy-load + merge bundled curriculum defaults on first need. */
+  ensureDefaultLernstudioSetsLoaded: () => Promise<void>;
   setLernstudioSets: React.Dispatch<React.SetStateAction<LernstudioSet[]>>;
   saveLernstudioSet: (set: LernstudioSet, opts?: { silent?: boolean }) => void;
   deleteLernstudioSet: (setId: string) => void;
@@ -2033,81 +2042,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // C3: set by the initializer below when the stored sets value is corrupt
   // (not an array) so a mount effect can quarantine it and warn the teacher.
   const corruptLernstudioSetsRef = useRef<{ raw: unknown } | null>(null);
+  // True when boot storage was corrupt: defaults merge in-memory only,
+  // never persisted over the corrupt key (C3).
+  const lernstudioSetsCorruptAtBootRef = useRef(false);
   const [lernstudioSets, setLernstudioSets] = useState<LernstudioSet[]>(() => {
     const saved = initialData['dl_lernstudio_sets'];
     let rawSets: LernstudioSet[] = [];
 
     if (Array.isArray(saved) && saved.length > 0) {
-      // Filter out old legacy sets ('set_def_') in favor of new massive 300-set children curriculum
+      // Stored list already carries the bundled defaults for existing
+      // installs. The curriculum data itself is NOT imported at boot
+      // (entry-bundle weight): missing/new defaults + enrichment merge
+      // in lazily on first Lernstudio need (ensureDefaultLernstudioSetsLoaded).
       const nonLegacySaved = saved.filter((s: any) => s && s.id && !String(s.id).startsWith('set_def_'));
-      const existingIds = new Set(nonLegacySaved.map((s: any) => s.id));
-      // R20-sync6/data5: a permanently deleted built-in (purge
-      // tombstone) must not be re-seeded pristine at boot.
-      const purgedSetIds = new Set(
-        ((initialData['dl_recently_deleted']?.purgedRecords || []) as any[])
-          .filter((p: any) => p && (p.type === 'lernstudioSet' || p.type === 'lernstudioSets'))
-          .map((p: any) => p.id)
-      );
-      const missingDefaults = DEFAULT_LERNSTUDIO_SETS.filter((ds) => !existingIds.has(ds.id) && !purgedSetIds.has(ds.id));
-
-      const enrichedSaved = nonLegacySaved.map((s: LernstudioSet) => {
-        const defaultMatch = DEFAULT_LERNSTUDIO_SETS.find((ds) => ds.id === s.id);
-        if (defaultMatch) {
-          return normalizeLernstudioSet({
-            ...defaultMatch,
-            ...s,
-            grade: s.grade || defaultMatch.grade,
-            setKind: s.setKind || defaultMatch.setKind,
-            contentOrigin: s.contentOrigin || defaultMatch.contentOrigin,
-            grammarContent: s.grammarContent || defaultMatch.grammarContent,
-            titleTranslations: s.titleTranslations || defaultMatch.titleTranslations,
-            topicTranslations: s.topicTranslations || defaultMatch.topicTranslations,
-            descriptionTranslations: s.descriptionTranslations || defaultMatch.descriptionTranslations
-          });
-        }
-        return normalizeLernstudioSet(s);
-      });
-
-      rawSets = [...enrichedSaved, ...missingDefaults.map((ds) => normalizeLernstudioSet(ds))];
+      rawSets = nonLegacySaved.map((s: LernstudioSet) => normalizeLernstudioSet(s));
     } else if (saved !== null && saved !== undefined) {
-      // C3: CORRUPT storage, not empty storage. storage.getItem returns the
-      // raw unparseable string when JSON.parse fails, so a non-array saved
-      // value means the teacher's sets are damaged — fall back to the
-      // defaults for this session WITHOUT overwriting the stored key, and
-      // let the mount effect below quarantine the corrupt value + warn.
+      // C3: CORRUPT storage, not empty storage. Defaults are restored
+      // for this session (lazy load below) WITHOUT overwriting the
+      // stored key; the mount effect quarantines + warns.
       corruptLernstudioSetsRef.current = { raw: saved };
-      rawSets = DEFAULT_LERNSTUDIO_SETS.map((ds) => normalizeLernstudioSet(ds));
-    } else {
-      const purgedSetIds = new Set(
-        ((initialData['dl_recently_deleted']?.purgedRecords || []) as any[])
-          .filter((p: any) => p && (p.type === 'lernstudioSet' || p.type === 'lernstudioSets'))
-          .map((p: any) => p.id)
-      );
-      rawSets = DEFAULT_LERNSTUDIO_SETS.filter((ds) => !purgedSetIds.has(ds.id)).map((ds) => normalizeLernstudioSet(ds));
+      lernstudioSetsCorruptAtBootRef.current = true;
+      rawSets = [];
     }
+    // saved == null: genuine first run or failed read (P0-3) — start
+    // empty; defaults merge on first need and persist on first edit.
 
-    // Deduplicate by stable ID only. Different teachers may intentionally create
-    // distinct shared sets with the same title, so title-based filtering loses valid sets.
     const seenIds = new Set<string>();
     const deduped: LernstudioSet[] = [];
-
     for (const set of rawSets) {
       if (!set || !set.id || seenIds.has(set.id)) continue;
       seenIds.add(set.id);
       deduped.push(set);
     }
 
-    // C3: never write the defaults over a corrupt stored value — the
-    // original key stays untouched so the data can still be recovered.
-    // P0-3: also never write when nothing was stored at all (saved == null):
-    // that is either a genuine first run (defaults live in state and are
-    // persisted on the first real set edit) or a failed storage read — and
-    // in the latter case writing defaults would wipe the teacher's real sets.
     if (!corruptLernstudioSetsRef.current && saved !== null && saved !== undefined) {
       persistUnlessCorrupt('dl_lernstudio_sets', deduped); // R20-sync1
     }
     return deduped;
   });
+
+  // Lazy curriculum merge: loads the bundled defaults chunk on first
+  // real need and merges missing defaults + enrichment into state.
+  // Existing records (edits, soft-deletes) always win; purged built-ins
+  // never re-seed. Idempotent; safe to call from any trigger.
+  const defaultSetsMergeStartedRef = useRef(false);
+  const ensureDefaultLernstudioSetsLoaded = useCallback(async (): Promise<void> => {
+    if (defaultSetsMergeStartedRef.current) return;
+    defaultSetsMergeStartedRef.current = true;
+    let defaults: LernstudioSet[];
+    try {
+      defaults = await loadDefaultLernstudioSets();
+    } catch {
+      defaultSetsMergeStartedRef.current = false;
+      return;
+    }
+    const purgedSetIds = new Set(
+      ((recentlyDeletedRef.current?.purgedRecords || []) as any[])
+        .filter((p: any) => p && (p.type === 'lernstudioSet' || p.type === 'lernstudioSets'))
+        .map((p: any) => p.id)
+    );
+    setLernstudioSets((prev) => {
+      const byId = new Map(defaults.map((ds) => [ds.id, ds]));
+      const enriched = prev.map((s) => {
+        const defaultMatch = byId.get(s.id);
+        if (!defaultMatch) return s;
+        return normalizeLernstudioSet({
+          ...defaultMatch,
+          ...s,
+          grade: s.grade || defaultMatch.grade,
+          setKind: s.setKind || defaultMatch.setKind,
+          contentOrigin: s.contentOrigin || defaultMatch.contentOrigin,
+          grammarContent: s.grammarContent || defaultMatch.grammarContent,
+          titleTranslations: s.titleTranslations || defaultMatch.titleTranslations,
+          topicTranslations: s.topicTranslations || defaultMatch.topicTranslations,
+          descriptionTranslations: s.descriptionTranslations || defaultMatch.descriptionTranslations
+        });
+      });
+      const existingIds = new Set(enriched.map((s) => s.id));
+      const missingDefaults = defaults.filter(
+        (ds) => !existingIds.has(ds.id) && !purgedSetIds.has(ds.id)
+      );
+      if (missingDefaults.length === 0 && enriched.every((s, i) => s === prev[i])) {
+        return prev;
+      }
+      const merged = [...enriched, ...missingDefaults.map((ds) => normalizeLernstudioSet(ds))];
+      if (!lernstudioSetsCorruptAtBootRef.current) {
+        storage.setItem('dl_lernstudio_sets', merged);
+      }
+      return merged;
+    });
+  }, []);
 
   const saveLernstudioSet = useCallback((newSet: LernstudioSet, opts?: { silent?: boolean }) => {
     const profileTeacherName = (
@@ -2118,11 +2142,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       profile?.nameEn?.trim() ||
       ''
     );
-    const isBuiltin =
-      Boolean(newSet?.id) &&
-      (newSet.id.startsWith('curric_') ||
-        newSet.id.startsWith('set_def_') ||
-        DEFAULT_LERNSTUDIO_SETS.some((ds) => ds.id === newSet.id));
+    const isBuiltin = isBuiltinLernstudioSetId(newSet?.id);
 
     setLernstudioSets(prev => {
       const existing = prev.find(s => s.id === newSet.id);
@@ -2438,7 +2458,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // payment write above already succeeded.
           if (!opts?.skipPortalRepublish) {
             try {
-              requestPortalRepublish();
+              // D16 dirty tracking: only students whose payment record
+              // actually changed (added / removed / replaced) rebuild
+              // their snapshot — not all ~71 on every payment save.
+              const prevById = new Map((full || []).filter(Boolean).map((pay: any) => [pay.id, pay]));
+              const nextIds = new Set<string>();
+              const dirtyStudentIds = new Set<string>();
+              let unattributableChange = false;
+              for (const pay of deduped as any[]) {
+                if (!pay?.id) continue;
+                nextIds.add(pay.id);
+                if (prevById.get(pay.id) !== pay) {
+                  if (pay.studentId) dirtyStudentIds.add(pay.studentId);
+                  else unattributableChange = true;
+                }
+              }
+              for (const pay of (full || []) as any[]) {
+                if (pay?.id && !nextIds.has(pay.id)) {
+                  if (pay.studentId) dirtyStudentIds.add(pay.studentId);
+                  else unattributableChange = true;
+                }
+              }
+              if (unattributableChange) {
+                // Changed payment with no student to scope to — full
+                // pass rather than risk a stale snapshot.
+                requestPortalRepublish();
+              } else if (dirtyStudentIds.size > 0) {
+                requestPortalRepublish({ studentIds: Array.from(dirtyStudentIds) });
+              }
             } catch {
               // Publishing must never break the payment flow.
             }
@@ -3864,34 +3911,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // and each used to trigger a full cancel+reschedule of lesson +
   // worship plans, every app switch / shade close / permission
   // return). Data-change rebuilds above stay unthrottled.
-  const lastForegroundRebuildRef = useRef(0);
+  // D16-16: foreground rebuilds run through the single resume
+  // coordinator — idle-staggered after the other resume work and
+  // burst-deduped (visibility + appState fire together), instead
+  // of a full cancel+reschedule in the first frame back. The 60s
+  // throttle is preserved as the task's min interval.
   useEffect(() => {
-    const foregroundRebuild = () => {
-      const now = Date.now();
-      if (now - lastForegroundRebuildRef.current < 60000) return;
-      lastForegroundRebuildRef.current = now;
-      rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language)
-        .then(() => getPendingScheduledNotifications().then(setPendingScheduledNotifications))
-        .catch(() => {});
-    };
-    const handleVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        foregroundRebuild();
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility);
-    }
+    const unregister = registerResumeTask(
+      'notification-rebuild',
+      async () => {
+        await rebuildAllNotificationSchedules(notificationSettings, lessons, groups, students, payments, profile, language);
+        setPendingScheduledNotifications(await getPendingScheduledNotifications());
+      },
+      { minIntervalMs: 60000 }
+    );
     let appListenerPromise: Promise<{ remove: () => Promise<void> }> | null = null;
     if (Capacitor.isNativePlatform()) {
       appListenerPromise = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) foregroundRebuild();
+        if (isActive) notifyAppResume('appState');
       });
     }
     return () => {
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility);
-      }
+      unregister();
       if (appListenerPromise) {
         appListenerPromise.then(h => h.remove()).catch(() => {});
       }
@@ -3970,6 +4011,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     );
   });
   const recentlyDeletedRef = useRef<RecentlyDeletedData>(recentlyDeleted);
+
+  // Curriculum defaults load on first real need only (no prefetch):
+  // Lernstudio/Settings/Assistant tabs, lesson-control homework picker,
+  // or corrupt-storage recovery at boot.
+  useEffect(() => {
+    if (
+      activeTab === 'lernstudio' ||
+      activeTab === 'settings' ||
+      activeTab === 'assistant' ||
+      isControlModalOpen ||
+      lernstudioSetsCorruptAtBootRef.current
+    ) {
+      void ensureDefaultLernstudioSetsLoaded();
+    }
+  }, [activeTab, isControlModalOpen, ensureDefaultLernstudioSetsLoaded]);
 
   useEffect(() => {
     recentlyDeletedRef.current = recentlyDeleted;
@@ -6356,7 +6412,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Portal auto-update (2026-12-04): a group edit (price / schedule /
     // sessionCount / cycle anchor) changes the snapshot's payment block
     // and next-lesson slot for every student in the group.
-    requestPortalRepublish();
+    requestPortalRepublish({ groupIds: [id] });
     // Review20 pass7: honest surfacing for the guards above (duration
     // kept, conflicting weeks skipped, recurrence followed/stranded)
     // — one toast naming everything, never a silent partial edit.
@@ -6524,7 +6580,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     archivedStudentIds.forEach(studentId => {
       void revokePortalAccessForArchivedStudent(studentId);
     });
-    if (archivedStudentIds.length > 0) requestPortalRepublish();
+    if (archivedStudentIds.length > 0) requestPortalRepublish({ studentIds: archivedStudentIds });
     // Review22 P2 (Grain/Calendar): remove the remote Calendar
     // series for the just-soft-deleted weekly sessions.
     void triggerAutoCalendarSync([id]);
@@ -6629,7 +6685,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     groupStudents.forEach(s => {
       void revokePortalAccessForArchivedStudent(s.id);
     });
-    if (groupStudents.length > 0) requestPortalRepublish();
+    if (groupStudents.length > 0) requestPortalRepublish({ studentIds: groupStudents.map(s => s.id) });
     await updateFullLessonsStorage(all => all.map(l => l.groupId === id ? wrapDeletion(l) : l));
     // H12 (2026-12-06): see the narrowed predicate above — archived
     // ex-members' payment history is NOT wiped.
@@ -6908,8 +6964,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // payment timing / group / name) feeds the snapshot's payment, level
     // and cycle blocks. Covers promote_students too (it calls
     // updateStudent per student — the hook's ~5s debounce collapses the
-    // batch into one pass, hash-dedupe writes only changed students).
-    requestPortalRepublish();
+    // batch into one scoped pass over exactly those students).
+    requestPortalRepublish({ studentIds: [id] });
     return true;
   }, [_t, groups, students, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
@@ -7007,7 +7063,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Review22 P2: a failed revoke was never retried — republish so
     // the publisher sweep retries it (and deletes the snapshot).
     void revokePortalAccessForArchivedStudent(id);
-    requestPortalRepublish();
+    requestPortalRepublish({ studentIds: [id] });
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
   const deleteStudentsBulk = useCallback((ids: string[]) => {
@@ -7058,7 +7114,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       liveIds.forEach((studentId) => {
         void revokePortalAccessForArchivedStudent(studentId);
       });
-      requestPortalRepublish();
+      requestPortalRepublish({ studentIds: liveIds });
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
@@ -7107,7 +7163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       studentsToDelete.forEach((s) => {
         void revokePortalAccessForArchivedStudent(s.id);
       });
-      requestPortalRepublish();
+      requestPortalRepublish({ studentIds: studentsToDelete.map(s => s.id) });
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
@@ -7167,7 +7223,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Portal auto-update (2026-12-04): a move changes the student's
     // group, cycle and pricing — the snapshot must follow.
-    requestPortalRepublish();
+    requestPortalRepublish({ studentIds: [studentId] });
     return true;
   }, [_t, groups, students, triggerToast, wrapMutation]);
 
@@ -7220,7 +7276,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
 
     // Portal auto-update (2026-12-04): same as moveStudent, for the bulk move.
-    requestPortalRepublish();
+    requestPortalRepublish({ studentIds });
     return true;
   }, [_t, groups, students, triggerToast, wrapMutation]);
 
@@ -7258,8 +7314,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Review22 P2: republish so a failed revoke is retried by the
     // publisher sweep instead of leaving the link live forever.
     void revokePortalAccessForArchivedStudent(id);
-    requestPortalRepublish();
+    requestPortalRepublish({ studentIds: [id] });
   }, [students, wrapMutation]);
+
+  // Archived/deleted student = homework link dead (same rule as portal):
+  // revoke their per-student homework secret on every local assignment
+  // and push to cloud so the server rejects submissions. One sweep over
+  // the roster covers every archive path (single, group, Boody/MCP,
+  // sync-merged) and boot; revokeHomeworkStudentSecrets is idempotent
+  // and only writes when a secret actually changes. Restoring the
+  // student does not revive the secret (new assignments mint fresh).
+  const archivedStudentIdsKey = students
+    .filter((s) => s && (s.deleted || s.status === 'archived'))
+    .map((s) => s.id)
+    .sort()
+    .join(',');
+  useEffect(() => {
+    if (!archivedStudentIdsKey) return;
+    for (const id of archivedStudentIdsKey.split(',')) {
+      try {
+        revokeHomeworkStudentSecrets(id);
+      } catch {}
+    }
+  }, [archivedStudentIdsKey]);
 
   // Student documents used to be stored as full uncapped base64 inside
   // dl_students, bloating every save/sync. Cap: 2 MB per document; images
@@ -8885,7 +8962,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
     // Portal auto-update (2026-12-04): a new lesson changes the
     // next-lesson slot (and the cycle numbering) for its student(s).
-    if (createdLessons.length > 0) requestPortalRepublish();
+    if (createdLessons.length > 0) requestPortalRepublish({ lessonIds: createdLessons.map(l => l.id) });
     return createdLessons;
   }, [
     _t,
@@ -8899,6 +8976,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   ]);
 
   const updateLesson = useCallback((id: string, updates: Partial<Lesson>, lessonSnapshot?: Lesson) => {
+    // D16: remember where the lesson lived BEFORE the edit so a move
+    // between groups/students republishes both sides' snapshots.
+    const prevLessonForPortal = (fullLessonsRef.current || []).find(l => l.id === id)
+      || lessons.find(l => l.id === id)
+      || (lessonSnapshot?.id === id ? lessonSnapshot : null);
     const normalizedStudentPaymentsUpdate = updates.studentPayments
       ? normalizeStudentPaymentsForLesson(updates.studentPayments as any, students)
       : undefined;
@@ -9074,7 +9156,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // group / student) changes the next-lesson slot and attendance. Also
     // covers late-arriving Grain recordings — the background Grain fetch
     // applies matches through updateLesson.
-    requestPortalRepublish();
+    requestPortalRepublish({
+      lessonIds: [id],
+      groupIds: [prevLessonForPortal?.groupId, updates.groupId].filter(Boolean) as string[],
+      studentIds: [prevLessonForPortal?.studentId, updates.studentId].filter(Boolean) as string[]
+    });
     return storagePromise;
   }, [groups, lessons, selectedLesson, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
@@ -9256,7 +9342,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('lessons', id);
     // Portal auto-update (2026-12-04): deleting a lesson changes the
     // next-lesson slot and the attendance counts.
-    requestPortalRepublish();
+    requestPortalRepublish(targetLesson
+      ? {
+          groupIds: targetLesson.groupId ? [targetLesson.groupId] : [],
+          studentIds: targetLesson.studentId ? [targetLesson.studentId] : []
+        }
+      : { lessonIds: [id] });
     return storagePromise;
   }, [
     _t,
@@ -9318,7 +9409,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('lessons', groupId);
     // Portal auto-update (2026-12-04): deleting a group's future lessons
     // changes the next-lesson slot for every student in the group.
-    requestPortalRepublish();
+    requestPortalRepublish({ groupIds: [groupId] });
     return storagePromise;
   }, [groups, selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
@@ -9373,7 +9464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     autoSyncEngine.notifyMutation('lessons', groupId);
     // Portal auto-update (2026-12-04): deleting all of a group's lessons
     // changes the next-lesson slot and attendance for its students.
-    requestPortalRepublish();
+    requestPortalRepublish({ groupIds: [groupId] });
     return storagePromise;
   }, [groups, selectedLesson, updateFullLessonsStorage, wrapDeletion]);
 
@@ -9446,7 +9537,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ids.add(id);
           }
           if (ids.size === 0) return;
-          if (await hasAnyRecordingMirror(Array.from(ids))) requestPortalRepublish();
+          if (await hasAnyRecordingMirror(Array.from(ids))) requestPortalRepublish({ lessonIds: matchedIds });
         } catch {
           // Best-effort only; the next save/cancel still republishes.
         }
@@ -10473,8 +10564,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Lesson saved: the parent portal snapshot is republished from here
     // (2026-11-30 P0 — snapshots publish ONLY on lesson save / cancel, no
-    // periodic pass). Debounced ~5s inside the publisher hook.
-    requestPortalRepublish();
+    // periodic pass). Debounced ~5s inside the publisher hook, scoped
+    // to this lesson's student(s) (D16 dirty tracking).
+    requestPortalRepublish({
+      lessonIds: [lessonId],
+      groupIds: targetLesson?.groupId ? [targetLesson.groupId] : [],
+      studentIds: targetLesson?.studentId ? [targetLesson.studentId] : []
+    });
 
     /* confetti removed */
     // OLD-17: memoized so the provider value holds its identity across
@@ -10800,7 +10896,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Lesson cancelled: republish the portal snapshot from here (2026-11-30
     // P0 — snapshots publish ONLY on lesson save / cancel). A cancelled
     // lesson changes attendance counts and the next-lesson slot.
-    requestPortalRepublish();
+    requestPortalRepublish({
+      lessonIds: [lessonId],
+      groupIds: cancelTarget?.groupId ? [cancelTarget.groupId] : [],
+      studentIds: cancelTarget?.studentId ? [cancelTarget.studentId] : []
+    });
     // OLD-17: memoized so the provider value holds its identity across
     // renders that do not touch this function's inputs.
   }, [
@@ -13221,6 +13321,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const notes = (await storage.getItem<SchoolNote[]>('dl_school_notes')) || [];
     const recDeleted = recentlyDeletedRef.current || (await storage.getItem<any>('dl_recently_deleted')) || recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] };
     const dismissedLessons = (await storage.getItem<string[]>('dl_dismissed_dashboard_lessons')) || dismissedDashboardLessonIds || [];
+    // D16-7: archived settled-lessons history rides every backup.
+    const archivedLessons = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
 
     const backupObj: BackupData & { prunedLessonIds?: string[] } = {
       timestamp: new Date().toISOString(),
@@ -13270,6 +13372,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // payment-reminder "sent" markers — without them a restore (or a
       // new device) re-offers every already-sent report as unsent.
       dispatchedSentState: collectDispatchedSentState(),
+      archivedLessons: Array.isArray(archivedLessons) ? archivedLessons : [],
       activeLessonSessionState: {
         session: activeLessonSession || null,
         updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
@@ -13278,6 +13381,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
 
     const jsonStr = JSON.stringify(backupObj);
+    // D16-1: never overwrite a good backup with an empty one (the
+    // app mounted on failed/empty data). Strict-read the existing
+    // backup: if it cannot be read, its contents are unknown and
+    // must not be clobbered either. Throws — daily-backup hook
+    // records the failure and keeps the old snapshot; manual
+    // callers surface the error instead of "backing up" emptiness.
+    const existingBackup = await storage.getItemStrict<string>('dl_local_backup_data');
+    if (shouldRefuseEmptyBackupOverwrite(jsonStr, existingBackup)) {
+      throw new Error(
+        'Backup refused: current data is empty but the existing backup holds real records — keeping the good backup untouched.'
+      );
+    }
     await storage.setItem('dl_local_backup_data', jsonStr);
     const now = new Date().toISOString();
     await storage.setItem('dl_last_backup_time', now);
@@ -14104,6 +14219,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           await writeAndTrack('dl_pruned_lesson_ids', Array.from(getPrunedLessonIds()));
         }
       }
+      // D16-7: archived settled-lessons history union-merges into
+      // the local archive (all restore modes — history is never
+      // deleted by a restore, and an empty section never shrinks
+      // it). Permanently purged lessons stay out. Tracked write:
+      // rollback restores the prior archive.
+      if (hasBackupSection(parsed, 'archivedLessons') && Array.isArray((data as any).archivedLessons)) {
+        const purgedIds = new Set((activePurged || []).map((p: any) => p && p.id).filter(Boolean));
+        const incomingArchived = ((data as any).archivedLessons as Lesson[])
+          .filter((l: any) => l && typeof l.id === 'string' && !purgedIds.has(l.id));
+        const existingArchived = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
+        const mergedArchived = mergeArchivedLessons(
+          Array.isArray(existingArchived) ? existingArchived : [],
+          incomingArchived
+        );
+        if (mergedArchived.length > 0) {
+          await writeAndTrack(PRUNED_LESSONS_BACKUP_KEY, mergedArchived);
+        }
+      }
       if (hasBackupSection(parsed, 'dismissedDashboardLessons') && Array.isArray(data.dismissedDashboardLessons)) {
         const currentDismissed = dismissedDashboardLessonIds || [];
         const mergedDismissed = mergeDismissedDashboardLessons(currentDismissed, data.dismissedDashboardLessons, isCloudDelta);
@@ -14120,8 +14253,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       if (hasBackupSection(parsed, 'lernstudioSets') && data.lernstudioSets) {
         // Enforce protection: built-in sets must never be wiped or overwritten.
-        // Merge incoming sets (custom + updates) with the bundled DEFAULT_LERNSTUDIO_SETS.
-        const isDefaultSet = (s: any) => s && s.id && DEFAULT_LERNSTUDIO_SETS.some((d) => d.id === s.id);
+        // Merge incoming sets (custom + updates) with the bundled
+        // defaults (lazy-loaded here — restore is a first real need).
+        const defaultSets = await loadDefaultLernstudioSets().catch(
+          () => getLoadedDefaultLernstudioSets() || []
+        );
+        const isDefaultSet = (s: any) => s && s.id && isBuiltinLernstudioSetId(s.id);
         const incomingCustomOnly = (data.lernstudioSets as any[]).filter((s: any) => s && s.id && !isDefaultSet(s));
         const localCustomOnly = (lernstudioSets as any[]).filter((s: any) => s && s.id && !isDefaultSet(s));
         const mergedCustom = mergeEntities(localCustomOnly, incomingCustomOnly, { entityTypeName: 'lernstudioSets', purgedRecords: activePurged }).merged;
@@ -14141,7 +14278,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const finalSets = [
           ...mergedCustom,
           ...builtinOverrides,
-          ...DEFAULT_LERNSTUDIO_SETS.filter((d) => !overrideIds.has(d.id) && !purgedSetIds.has(d.id) && !deletedBuiltinIds.has(d.id)),
+          ...defaultSets.filter((d) => !overrideIds.has(d.id) && !purgedSetIds.has(d.id) && !deletedBuiltinIds.has(d.id)),
         ];
 
         setLernstudioSets(finalSets as LernstudioSet[]);
@@ -14536,6 +14673,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const allPaymentsToExport = (fullPaymentsRef.current && fullPaymentsRef.current.length > 0)
       ? fullPaymentsRef.current
       : ((await storage.getItem<PaymentRecord[]>('dl_payments')) || payments);
+    // D16-7: archived settled-lessons history in the file export too.
+    const archivedLessonsToExport = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
 
     const backupObj: BackupData & { prunedLessonIds?: string[] } = {
       timestamp: new Date().toISOString(),
@@ -14596,6 +14735,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // payment-reminder "sent" markers — without them a file export
       // restored on a new device re-offers every sent report as unsent.
       dispatchedSentState: collectDispatchedSentState(),
+      archivedLessons: Array.isArray(archivedLessonsToExport) ? archivedLessonsToExport : [],
       syncQueue: [],
     };
     // R20P2-8 + pass4 core #1: never export a backup import would
@@ -15653,7 +15793,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         case 'customVerbGroups': {
           const incomingList = Array.isArray(data) ? data : [];
           const existingMap = new Map<string, LernstudioSet>();
-          for (const ds of DEFAULT_LERNSTUDIO_SETS) {
+          const defaultSets = await loadDefaultLernstudioSets().catch(
+            () => getLoadedDefaultLernstudioSets() || []
+          );
+          for (const ds of defaultSets) {
             existingMap.set(ds.id, ds);
           }
           // P2-N5: seed from durable storage directly, not localDataRef: the
@@ -16308,6 +16451,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         dismissInspirationCard,
         checkAndTriggerInspirationReminder,
         lernstudioSets: activeLernstudioSets,
+        ensureDefaultLernstudioSetsLoaded,
         setLernstudioSets,
         saveLernstudioSet,
         deleteLernstudioSet,

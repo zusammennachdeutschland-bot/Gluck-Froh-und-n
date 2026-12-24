@@ -109,7 +109,7 @@ assert.ok(nav.includes('bg-white dark:bg-black border'), 'dock surface fully opa
 assert.ok(nav.includes('dark:bg-black') && !nav.includes('dark:bg-black/85'), 'R20-visual12: dark dock fully opaque, no ghosting');
 assert.ok(!nav.includes('backdrop-blur'), 'no backdrop blur on dock');
 assert.ok(!nav.includes('BackdropFilter'), 'no WebkitBackdropFilter on dock');
-assert.ok(/useMemo\(\s*\(\) => calculateDuePaymentCycles/.test(nav), 'due cycles memoized');
+assert.ok(/useMemo\(\s*\(\) => selectDuePaymentCycles/.test(nav), 'due cycles memoized via shared selector (D16 #13)');
 assert.ok(!nav.includes('setDockCompact'), 'scroll never re-renders the dock');
 
 console.log('dockMorph20261212: all assertions passed');
