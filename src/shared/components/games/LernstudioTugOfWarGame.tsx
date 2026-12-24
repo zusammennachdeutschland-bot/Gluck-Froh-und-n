@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioItem, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedTeamName } from '../../../utils/lernstudioTranslations';
 import {
@@ -13,7 +13,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { buildTeamScoresMap, computeTemplateGameAccuracy, decideTemplateGameEnd, scheduleWhenGameUncovered, stripLeadingGermanArticle } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, decideTemplateGameEnd, scheduleWhenGameUncovered, stripLeadingGermanArticle } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -52,16 +52,12 @@ export function tugOfWarAnswerCountsTowardAccuracy(
   gameMode: 'teams' | 'vs_bot',
   answeringTeam: 1 | 2
 ): boolean {
-  // R23 R16: a junk mode counted the bot's answers; only explicit
-  // teams mode counts both sides, and only teams 1/2 exist.
-  if (answeringTeam !== 1 && answeringTeam !== 2) return false;
-  return gameMode === 'teams' || answeringTeam === 1;
+  return gameMode !== 'vs_bot' || answeringTeam === 1;
 }
 
 export function computeTugOfWarAccuracy(correct: number, total: number): number {
-  // R2-F: NaN correct stored NaN accuracy; delegate to the shared
-  // fail-closed helper (floor, clamp, non-finite -> 0).
-  return computeTemplateGameAccuracy(correct, total);
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((correct / total) * 100));
 }
 
 export const LernstudioTugOfWarGame: React.FC<Props> = ({
@@ -75,8 +71,8 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
   const isRtl = language === 'ar';
   const displayTitle = getLocalizedSetTitle(set, language);
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
-  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
-  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
+  const enableAudio = gameConfig?.enableAudio ?? true;
+  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
   const maxRounds = Math.max(6, gameConfig?.questionCount || 12);
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());

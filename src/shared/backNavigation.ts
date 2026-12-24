@@ -247,10 +247,7 @@ export function getTopmostDismissableOverlay(doc: Document): Element | null {
  */
 export function topVisibleOverlayOverPage(doc: Document): Element | null {
   try {
-    // Keep-alive tabs: a page inside a hidden (inert/aria-hidden)
-    // kept tab is not visible and must not claim Escape.
-    const pages = Array.from(doc.querySelectorAll('[data-drill-in-page]'))
-      .filter((el) => !overlayInHiddenBranch(el));
+    const pages = doc.querySelectorAll('[data-drill-in-page]');
     if (pages.length === 0) return null;
     const topPage = pages[pages.length - 1];
     const overlays = getDismissableOverlays(doc);

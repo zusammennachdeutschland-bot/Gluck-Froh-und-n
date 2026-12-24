@@ -16,13 +16,6 @@ export const APP_BUILD_NUMBER: string =
 export const APP_BUILD_TIME_ISO: string =
   typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : new Date().toISOString();
 
-/** Round16: junk native fields never surface as "[object Object]". */
-export function sanitizeAppBuildField(value: unknown, fallback: string): string {
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  if (typeof value === 'string' && value.trim()) return value.trim();
-  return fallback;
-}
-
 export interface AppBuildInfo {
   version: string;
   build: string;
@@ -39,8 +32,12 @@ export async function getRuntimeAppInfo(): Promise<AppBuildInfo> {
     if (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
       isNative = true;
       const info = await CapacitorApp.getInfo();
-      build = sanitizeAppBuildField(info?.build, build);
-      version = sanitizeAppBuildField(info?.version, version);
+      if (info?.build) {
+        build = String(info.build);
+      }
+      if (info?.version) {
+        version = String(info.version);
+      }
     }
   } catch {
     // Ignore native plugin failure in non-native or test environments
@@ -55,7 +52,6 @@ export async function getRuntimeAppInfo(): Promise<AppBuildInfo> {
 }
 
 export function formatAppBuildTimestamp(language: string = 'ar', timestampIso: string = APP_BUILD_TIME_ISO): string {
-  if (typeof timestampIso !== 'string' || !timestampIso.trim()) return '';
   try {
     const d = new Date(timestampIso);
     if (isNaN(d.getTime())) return timestampIso;
@@ -68,7 +64,7 @@ export function formatAppBuildTimestamp(language: string = 'ar', timestampIso: s
       minute: '2-digit'
     });
   } catch {
-    return typeof timestampIso === 'string' ? timestampIso : '';
+    return timestampIso;
   }
 }
 

@@ -44,37 +44,6 @@ export const APK_ASSET_NAME = 'app-release.apk';
 /** Android versionCode = VERSION_CODE_BASE + GitHub run number. */
 export const VERSION_CODE_BASE = 300;
 
-// R41: release shapes (Arabic/fullwidth tag digits, draft:'true',
-// padded asset name, Arabic size, epoch/{seconds} published_at) —
-// raw reads missed the update or offered a draft.
-const fold41 = (s: string): string => s.normalize('NFKC')
-  .replace(/[\u200b-\u200f\ufeff]/g, '')
-  .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
-const num41 = (v: unknown): number | null => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v !== 'string') return null;
-  const t = fold41(v.trim());
-  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
-};
-const bool41 = (v: unknown): boolean =>
-  v === true || v === 1 || (typeof v === 'string' &&
-    ['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(fold41(v.trim()).toLowerCase()));
-const stampIso41 = (v: unknown): string | null => {
-  const norm = (n: number): number | null => !Number.isFinite(n) || n <= 0 ? null
-    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
-  let ms = norm(num41(v) ?? NaN);
-  if (ms === null && typeof v === 'string' && v.trim() && v.length <= 64) {
-    const t = Date.parse(fold41(v.trim()));
-    ms = Number.isFinite(t) ? t : null;
-  }
-  if (ms === null && v && typeof v === 'object') {
-    const sec = num41((v as any).seconds) ?? num41((v as any)._seconds);
-    if (sec !== null && sec > 0) ms = norm(sec * 1000);
-  }
-  return ms !== null && ms > 0 ? new Date(ms).toISOString() : null;
-};
-
 export interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
@@ -86,7 +55,6 @@ export interface GitHubReleaseAsset {
 export interface GitHubRelease {
   tag_name: string;
   prerelease?: boolean;
-  draft?: boolean;
   published_at?: string;
   assets?: GitHubReleaseAsset[];
 }
@@ -116,14 +84,10 @@ export function parseAssetSha256(digest: unknown): string | null {
  * ("Android APK Latest (Build #447)"), so a renamed release cannot fool it.
  */
 export function parseApkReleaseNumber(tag: string): number | null {
-  const m = /^apk-(\d+)$/.exec(fold41(String(tag || '')).trim().toLowerCase()); // R41
+  const m = /^apk-(\d+)$/.exec((tag || '').trim());
   if (!m) return null;
   const n = Number(m[1]);
-  // Review23 round7: apk-9007199254740991 parsed "valid" and its
-  // versionCode (base + n) left safe-integer range — every later
-  // build compared equal to it. Android versionCode caps at
-  // 2_100_000_000; a run number past that is not a real release.
-  return Number.isSafeInteger(n) && n > 0 && VERSION_CODE_BASE + n <= 2_100_000_000 ? n : null;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 /**
@@ -135,15 +99,9 @@ export function parseApkReleaseNumber(tag: string): number | null {
 export function validateApkDownloadUrl(url: string): boolean {
   try {
     const u = new URL(url);
-    // Review23 round6: userinfo/query/fragment have no place in a
-    // release-asset URL (userinfo disguises the real host in logs/UI).
     return (
       u.protocol === 'https:' &&
       u.hostname === 'github.com' &&
-      // Round7: an explicit non-default port (github.com:8443) is not
-      // GitHub's release download endpoint; URL normalizes :443 away.
-      !u.port &&
-      !u.username && !u.password && !u.search && !u.hash &&
       u.pathname.startsWith(`/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/`) &&
       u.pathname.endsWith(`/${APK_ASSET_NAME}`)
     );
@@ -163,26 +121,14 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
   let best: ApkReleaseInfo | null = null;
   for (const r of releases as GitHubRelease[]) {
     if (!r || typeof r.tag_name !== 'string') continue;
-    // Integrator: draft releases are never offered, but prerelease MUST
-    // stay eligible — build-apk.yml publishes every apk-N release with
-    // prerelease:true (only apk-latest is prerelease:false, and its tag
-    // does not parse), so skipping prereleases finds no update ever.
-    if (bool41((r as any).draft)) continue; // R41
     const runNumber = parseApkReleaseNumber(r.tag_name);
     if (runNumber === null) continue;
     const assets = Array.isArray(r.assets) ? r.assets : [];
-    // Review23 round6: the asset URL must name THIS release's tag.
-    // A apk-999 release whose asset URL pointed at apk-1's file was
-    // offered as build 999 and installed the old APK (downgrade loop
-    // when GitHub reported no digest to catch the mismatch).
-    // Round13: pick the first asset row that is actually usable — a
-    // junk duplicate row first used to hide the real asset.
     const apk = assets.find(
-      (a) => a && fold41(String(a.name || '')).trim().toLowerCase() === APK_ASSET_NAME && typeof a.browser_download_url === 'string' // R41
-        && validateApkDownloadUrl(a.browser_download_url)
-        && a.browser_download_url.includes(`/releases/download/${fold41(r.tag_name).trim().toLowerCase()}/${APK_ASSET_NAME}`) // R41
+      (a) => a && a.name === APK_ASSET_NAME && typeof a.browser_download_url === 'string'
     );
     if (!apk) continue;
+    if (!validateApkDownloadUrl(apk.browser_download_url)) continue;
     const versionCode = VERSION_CODE_BASE + runNumber;
     if (!best || versionCode > best.versionCode) {
       best = {
@@ -190,13 +136,8 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
         versionCode,
         tag: r.tag_name,
         downloadUrl: apk.browser_download_url,
-        // Round7: an unparseable/unbounded published_at rode into the
-        // update UI verbatim; only a real timestamp is displayable.
-        publishedAt: stampIso41((r as any).published_at), // R41
-        // Review23 round6: Infinity (JSON 1e999) / fractional sizes
-        // poisoned progress + size binding; real assets are bytes.
-        sizeBytes: (num41(apk.size) ?? 0) > 0 && (num41(apk.size) ?? 0) <= 512 * 1024 * 1024 // R41
-          ? Math.floor(num41(apk.size) as number) : null,
+        publishedAt: typeof r.published_at === 'string' ? r.published_at : null,
+        sizeBytes: typeof apk.size === 'number' && apk.size > 0 ? apk.size : null,
         sha256: parseAssetSha256(apk.digest)
       };
     }
@@ -206,10 +147,7 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
 
 /** An update exists only when the newest release build is strictly newer. */
 export function isUpdateAvailable(currentBuildNumber: number, latestVersionCode: number): boolean {
-  // Round7: fractional/negative build numbers compared as real
-  // builds (999.5 "newer" than 999 offered a phantom update).
-  if (!Number.isSafeInteger(currentBuildNumber) || !Number.isSafeInteger(latestVersionCode)) return false;
-  if (currentBuildNumber < 0 || latestVersionCode <= 0) return false;
+  if (!Number.isFinite(currentBuildNumber) || !Number.isFinite(latestVersionCode)) return false;
   return latestVersionCode > currentBuildNumber;
 }
 
@@ -249,20 +187,12 @@ export async function checkForAppUpdate(
   fetchImpl: FetchLike = fetch,
   timeoutMs = 20000
 ): Promise<UpdateCheckResult> {
-  // Round13: a NaN/negative build number compared "not newer"
-  // against everything and the check reported up-to-date; a NaN
-  // timeout aborted every fetch instantly. Fail honestly, free.
-  if (!Number.isSafeInteger(currentBuildNumber) || currentBuildNumber < 0) {
-    return { status: 'error', message: 'bad-response' };
-  }
-  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? Math.min(timeoutMs, 120000) : 20000;
   let controller: AbortController | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     if (typeof AbortController !== 'undefined') {
       controller = new AbortController();
-      timer = setTimeout(() => controller!.abort(), safeTimeoutMs);
+      timer = setTimeout(() => controller!.abort(), timeoutMs);
     }
     const init = {
       headers: { Accept: 'application/vnd.github+json' },

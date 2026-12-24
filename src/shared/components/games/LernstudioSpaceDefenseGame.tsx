@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { buildTeamScoresMap, computeSpaceDefenseMaxScore, computeWholeDeckAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -62,8 +62,8 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
   const displayTitle = getLocalizedSetTitle(set, language);
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
   const damagePerHit = difficulty === 'easy' ? 15 : difficulty === 'hard' ? 35 : 25;
-  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
-  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
+  const enableAudio = gameConfig?.enableAudio ?? true;
+  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
   const items = useMemo(

@@ -11,8 +11,7 @@ import {
 } from '../grammarEngine';
 import { GrammarPageImagesPanel } from './GrammarPageImagesPanel';
 import { isSafePublicImageUrl } from '../shortLinkSanitizer';
-import { X, Volume2, Search, Gamepad2, BookOpen, Printer, Snail, GraduationCap, HelpCircle, CheckCircle2, Mic } from 'lucide-react';
-import { GermanDictationPractice } from './GermanDictationPractice';
+import { X, Volume2, Search, Gamepad2, BookOpen, Printer, Snail, GraduationCap, HelpCircle, CheckCircle2 } from 'lucide-react';
 
 interface Props {
   isOpen: boolean;
@@ -34,7 +33,6 @@ export const LernstudioWordsModal: React.FC<Props> = ({
   onStartWorksheet
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [showDictation, setShowDictation] = useState(false);
   const grammarAvailable = Boolean(set && hasGrammarContent(set));
   const itemsCount = set?.items?.length || 0;
   const [activeSection, setActiveSection] = useState<'vocab' | 'grammar'>(
@@ -47,17 +45,6 @@ export const LernstudioWordsModal: React.FC<Props> = ({
     const hasGrammar = hasGrammarContent(set);
     setActiveSection(!hasItems && hasGrammar ? 'grammar' : 'vocab');
     setSearchTerm('');
-    // Boody bridge: pending dictation for THIS set opens practice now.
-    let autoDictation = false;
-    try {
-      const raw = sessionStorage.getItem('gluck_pending_dictation');
-      const pend = raw ? JSON.parse(raw) : null;
-      if (pend?.setId === set.id && Date.now() - (pend.at || 0) <= 30000) {
-        autoDictation = true;
-        sessionStorage.removeItem('gluck_pending_dictation');
-      }
-    } catch { /* best-effort */ }
-    setShowDictation(autoDictation);
   }, [isOpen, set?.id]);
 
   const t = getLernstudioTranslations(language);
@@ -463,17 +450,6 @@ export const LernstudioWordsModal: React.FC<Props> = ({
               <span>{t.teachMode}</span>
             </button>
 
-            {items.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowDictation(true)}
-                className="py-2 px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors min-h-[44px]"
-              >
-                <Mic className="w-4 h-4 text-primary" />
-                <span>{isRtl ? 'نطق وإملاء' : language === 'de' ? 'Sprechen & Diktat' : 'Speak & Dictation'}</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onStartWorksheet}
@@ -493,14 +469,6 @@ export const LernstudioWordsModal: React.FC<Props> = ({
           </button>
         </div>
       </div>
-
-      <GermanDictationPractice
-        isOpen={showDictation}
-        onClose={() => setShowDictation(false)}
-        items={items}
-        language={language}
-        title={isRtl ? `نطق وإملاء — ${displayTitle}` : displayTitle}
-      />
     </div>
   );
 };

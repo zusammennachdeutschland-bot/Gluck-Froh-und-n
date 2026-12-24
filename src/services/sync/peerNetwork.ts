@@ -7,11 +7,6 @@ import {
 import { connectivityEngine } from './connectivityEngine';
 
 const DefaultPeerCtor = (PeerPkg as any).default || PeerPkg;
-// R44: ICE/connection state variants (' Failed ', fullwidth) reused
-// dead connections; candidate-pair 'Succeeded' missed.
-const peerState44 = (v: unknown): string => typeof v === 'string'
-  ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
-      .replace(/[\s-]+/g, '_') : '';
 
 export interface PeerLike {
   id: string;
@@ -56,26 +51,15 @@ export function isP2pErrorCode(err: unknown, code: P2pSyncErrorCode): boolean {
   return Boolean(err && typeof err === 'object' && (err as any).errorCode === code);
 }
 
-const KNOWN_P2P_ERROR_CODES = new Set<string>([
-  'PEER_OFFLINE', 'PIN_EXPIRED', 'PIN_INVALID', 'PIN_LOCKED', 'BROKER_DOWN',
-  'ICE_FAILED', 'ID_IN_USE', 'TIMEOUT', 'DEVICE_ID_MISSING',
-  'UNAUTHORIZED_DEVICE', 'PROTOCOL_VERSION_MISMATCH', 'INVALID_PAYLOAD',
-  'STORAGE_SAVE_FAILED',
-]);
-
 export function getP2pErrorCode(err: unknown, fallback: P2pSyncErrorCode = 'PEER_OFFLINE'): P2pSyncErrorCode {
-  // Review23 round12: an arbitrary errorCode string rode through the
-  // cast verbatim (diagnostics/UI switches never matched it), and
-  // msg.includes('ice') matched devICE/servICE — 'device id missing'
-  // classified ICE_FAILED and the DEVICE_ID_MISSING branch was dead.
-  if (err && typeof err === 'object' && KNOWN_P2P_ERROR_CODES.has((err as any).errorCode)) {
+  if (err && typeof err === 'object' && typeof (err as any).errorCode === 'string') {
     return (err as any).errorCode as P2pSyncErrorCode;
   }
   const msg = String((err as any)?.message || err || '').toLowerCase();
   if (msg.includes('expired')) return 'PIN_EXPIRED';
   if (msg.includes('invalid pin') || msg.includes('wrong pin')) return 'PIN_INVALID';
   if (msg.includes('timed out') || msg.includes('timeout')) return 'TIMEOUT';
-  if (/\bice\b/.test(msg)) return 'ICE_FAILED';
+  if (msg.includes('ice')) return 'ICE_FAILED';
   if (msg.includes('device id missing')) return 'DEVICE_ID_MISSING';
   if (msg.includes('unauthorized') || msg.includes('not paired') || msg.includes('revoked')) return 'UNAUTHORIZED_DEVICE';
   if (msg.includes('protocol')) return 'PROTOCOL_VERSION_MISMATCH';
@@ -845,7 +829,7 @@ class PeerNetwork {
         .getStats()
         .then((stats) => {
           stats.forEach((report: any) => {
-            if (peerState44(report?.type) === 'candidate_pair' && peerState44(report.state) === 'succeeded' && report.remoteCandidateId) { // R44
+            if (report?.type === 'candidate-pair' && report.state === 'succeeded' && report.remoteCandidateId) {
               const remote = stats.get(report.remoteCandidateId);
               const cType = remote?.candidateType || report?.candidateType;
               if (cType) {
@@ -865,8 +849,8 @@ class PeerNetwork {
   private isConnectionUsable(conn: DataConnection): boolean {
     if (!conn || !conn.open) return false;
     const pc: any = (conn as any).peerConnection;
-    const ice = peerState44(pc?.iceConnectionState); // R44
-    const cs = peerState44(pc?.connectionState);
+    const ice = pc?.iceConnectionState;
+    const cs = pc?.connectionState;
     if (ice === 'disconnected' || ice === 'failed' || ice === 'closed') return false;
     if (cs === 'disconnected' || cs === 'failed' || cs === 'closed') return false;
     return true;
@@ -924,9 +908,8 @@ class PeerNetwork {
     // S7-48: identity guards — a late close/error/ICE-failure from a
     // replaced connection must not evict the live connection registered
     // under the same target, nor settle another attempt's pending entry.
-    conn.on('iceStateChanged', (rawState44: string) => {
-      const state44 = peerState44(rawState44); // R44
-      if (state44 === 'disconnected' || state44 === 'closed') {
+    conn.on('iceStateChanged', (state: string) => {
+      if (state === 'disconnected' || state === 'closed') {
         // P2-28: dead-but-open — drop from the reuse map so the next
         // request reconnects instead of timing out on this connection.
         if (this.connections.get(targetId) === conn) {
@@ -936,7 +919,7 @@ class PeerNetwork {
           this.authenticatedConnections.delete(targetId);
         }
       }
-      if (state44 === 'failed') {
+      if (state === 'failed') {
         if (this.connections.get(targetId) === conn) {
           this.connections.delete(targetId);
         }
@@ -1275,7 +1258,7 @@ class PeerNetwork {
         });
 
         conn.on('iceStateChanged', (state: string) => {
-          if (peerState44(state) === 'failed') { // R44
+          if (state === 'failed') {
             clearTimeout(connectTimeout);
             this.removePendingConnect(targetId, pendingEntry);
             if (this.connections.get(targetId) === conn) {

@@ -3,7 +3,7 @@ import { LernstudioSet, LernstudioTheme, TeamScore, LernstudioGameCompletionPayl
 import { buildSentenceGameQuestions, SentenceGameQuestion } from '../../../utils/lernstudioQuestionAdapter';
 import { createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
 import { evaluateNormalizedGrammarAnswer } from '../../grammarEngine';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedTeamName } from '../../../utils/lernstudioTranslations';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
@@ -74,8 +74,8 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   const t = getLernstudioTranslations(language);
   const isRtl = language === 'ar';
   const { triggerSparkles, triggerFloatingText, triggerConfetti } = useGameEffects();
-  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
-  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
+  const enableAudio = gameConfig?.enableAudio ?? true;
+  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
 
   const defaultTeams: TeamScore[] = useMemo(() => {
     const fallbackNames = [
@@ -141,11 +141,6 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
 
   const correctRef = useRef(0);
   const totalRef = useRef(0);
-  // Team33 #5: synchronous locks — checkedState alone let a fast
-  // double-tap double-count (+15 twice); reportedRef stops a double
-  // Next at the end from storing two results.
-  const checkLockRef = useRef(false);
-  const reportedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
   const currentQ: SentenceGameQuestion | undefined = questions[currentIndex];
 
@@ -182,8 +177,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   };
 
   const handleCheck = () => {
-    if (!currentQ || checkedState !== 'idle' || checkLockRef.current) return;
-    checkLockRef.current = true;
+    if (!currentQ || checkedState !== 'idle') return;
     totalRef.current += 1;
 
     const constructedSentence = selectedWordIndices
@@ -226,9 +220,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   };
 
   const handleNext = () => {
-    if (isGameOver) return;
     if (currentIndex + 1 < questions.length) {
-      checkLockRef.current = false;
       setCurrentIndex((prev) => prev + 1);
       setSelectedWordIndices([]);
       setCheckedState('idle');
@@ -242,7 +234,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
       // Unreachable today (Next only renders after Check, which increments
       // totalRef) — but the default must never be a free pass if a future
       // path reaches the end with no answers. SortingGame already uses : 0.
-      const accuracy = totalRef.current > 0 ? Math.min(100, Math.floor((correctRef.current / totalRef.current) * 100)) : 0; // F2: floor, no rounding into >=60%
+      const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0;
       const end = decideTemplateGameEnd(accuracy);
       setGamePassed(end.passed);
       if (end.showVictory) {
@@ -255,8 +247,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
         playLernstudioSound('wrong');
         playGermanVoiceFeedback('noch_einmal');
       }
-      if (onGameComplete && !reportedRef.current) {
-        reportedRef.current = true;
+      if (onGameComplete) {
         const finalScore =
           gameMode === 'solo'
             ? soloScore
@@ -282,8 +273,6 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   const handleRestart = () => {
     correctRef.current = 0;
     totalRef.current = 0;
-    checkLockRef.current = false;
-    reportedRef.current = false;
     startedAtRef.current = Date.now();
     setSessionSeed(Date.now());
     setCurrentIndex(0);
@@ -305,8 +294,6 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
   // the same question order — GameRunner's A11 switch does the same.)
   const handleModeSwitch = (mode: 'solo' | 'team') => {
     resetSentenceGameAccuracyRefs({ correctRef, totalRef, startedAtRef });
-    checkLockRef.current = false;
-    reportedRef.current = false;
     setGameMode(mode);
     setCurrentIndex(0);
     setSelectedWordIndices([]);

@@ -11,7 +11,7 @@ import {
   getVocabPromptText,
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { buildTeamScoresMap, computeTemplateGameAccuracy, decideTemplateGameEnd, pickGameText, resolveTemplateTeamCount } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations } from '../../../utils/lernstudioTranslations';
@@ -96,7 +96,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
   }, [currentItem, allVocabPool, set.id, sessionNonce, currentIndex]);
 
   useEffect(() => {
-    if (isGameAudioEnabled(gameConfig?.enableAudio) && currentItem && !isVictory && !isGameOver) {
+    if (gameConfig?.enableAudio !== false && currentItem && !isVictory && !isGameOver) {
       const timer = setTimeout(() => {
         speakGermanText(currentItem.german);
       }, 300);
@@ -144,8 +144,8 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     if (choice.id === currentItem.id) {
       correctRef.current += 1;
       setIsCorrect(true);
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('correct');
-      if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('correct');
+      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('correct');
+      if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('correct');
       triggerSparkles(50, 45, '#f59e0b');
       triggerScorePopup(`+${awardPoints} 📦`, 50, 35, 'positive');
       const nextScores: number[] = [...teamScores];
@@ -158,12 +158,12 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
           const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, vocabItems.length));
           if (end.showVictory) {
             setIsVictory(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('victory');
-            if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
             triggerCelebration('انفتح الصندوق الذهبي! 📦', 'اكتملت المسابقة!');
           } else {
             setIsGameOver(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
           }
           reportFinish(nextScores);
         } else {
@@ -178,8 +178,8 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
       timeoutsRef.current.push(tid);
     } else {
       setIsCorrect(false);
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
-      if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('wrong');
+      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+      if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('wrong');
 
       const tid = setTimeout(() => {
         if (currentIndex + 1 >= vocabItems.length) {
@@ -188,11 +188,11 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
           const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, vocabItems.length));
           if (end.showVictory) {
             setIsVictory(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('victory');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
             triggerCelebration('انتهت المسابقة! 📦');
           } else {
             setIsGameOver(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
           }
           reportFinish(teamScores);
         } else {

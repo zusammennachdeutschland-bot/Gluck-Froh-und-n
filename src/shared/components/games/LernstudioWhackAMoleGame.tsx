@@ -5,7 +5,7 @@ import {
   LernstudioItem,
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import {
   computeStreakArcadeMaxScore,
   computeWholeDeckAccuracy,
@@ -220,11 +220,11 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
 
     if (isCorrect) {
       correctRef.current += 1;
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) {
+      if (gameConfig?.enableSoundFx !== false) {
         playLernstudioSound('whack');
         playLernstudioSound('combo_ding');
       }
-      if (isGameAudioEnabled(gameConfig?.enableAudio)) speakGermanText(hole.item.german);
+      if (gameConfig?.enableAudio !== false) speakGermanText(hole.item.german);
 
       advanceLockRef.current = true;
       const nextStreak = streakRef.current + 1;
@@ -242,10 +242,10 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
         if (end.showVictory) {
           setIsVictory(true);
           triggerVictory();
-          if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
+          if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
         } else {
           setIsGameOver(true);
-          if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
+          if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
         }
         reportFinishOnce(nextScore, end.passed);
       } else {
@@ -258,9 +258,9 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
       }
     } else {
       wrongRef.current += 1;
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
+      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
       triggerWrong();
-      if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('try_again');
+      if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('try_again');
       streakRef.current = 0;
       setStreak(0);
       setLives((l) => {
@@ -271,7 +271,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
           if (end.showVictory) {
             setIsVictory(true);
             triggerVictory();
-            if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
           } else {
             setIsGameOver(true);
           }

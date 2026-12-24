@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { isLiveActiveRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
 import { LernstudioSet, LernstudioTheme, LernstudioGameMode } from '../../types/lernstudio';
 import { Group, Student } from '../../types';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../utils/lernstudioTranslations';
@@ -10,10 +9,9 @@ import {
   getStudentsForGroup
 } from '../../utils/groupScheduleUtils';
 import { isArticleGameSupported } from '../lernstudioQuestionAdapter';
-import { homeworkFlagValue } from '../homeworkStorageSync';
 import { getGrammarLessonExercises, hasGrammarContent, isGrammarSet } from '../grammarEngine';
 import { getSetPlayableItems } from '../lernstudioVocabularyAdapter';
-import { BUILTIN_VERB_GROUPS, VERBS_BY_ID, isItemVerb } from '../verbEngine';
+import { BUILTIN_VERB_GROUPS, isItemVerb } from '../verbEngine';
 import { isVerbGroupSet } from '../verbGroupSync';
 import {
   ArrowLeft,
@@ -76,59 +74,21 @@ interface Props {
 // one exercise / one verb is already a genuine multi-choice question.
 export const MIN_PLAYABLE_ITEMS_FOR_GAME = 4;
 
-/**
- * Sandbox 2026-12-22: the pool guard counted RAW items
- * (max(total, playable)), so 4 rows that are blanks/tombstones or
- * the same word repeated passed the >=4 minimum and the game
- * opened with one real choice (auto-win / duplicate options).
- * Count DISTINCT playable word+meaning pairs instead.
- */
-export function countDistinctPlayableItems(
-  items: ReadonlyArray<{ german?: unknown; arabic?: unknown; english?: unknown }> | null | undefined,
-): number {
-  const seen = new Set<string>();
-  for (const item of Array.isArray(items) ? items : []) {
-    const german = typeof item?.german === 'string' ? item.german.trim().toLowerCase() : '';
-    if (!german) continue;
-    const meaningRaw = typeof item?.arabic === 'string' && item.arabic.trim()
-      ? item.arabic : item?.english;
-    const meaning = typeof meaningRaw === 'string' ? meaningRaw.trim().toLowerCase() : '';
-    seen.add(`${german}\u0000${meaning}`);
-  }
-  return seen.size;
-}
-
-// R23 R19: a padded/cased stored mode/type (' Race ', ' Grammar ')
-// resolved as an unknown vocab-only game — wrong pool, wrong minimum.
-const cleanGameModeId = (v: unknown): string => {
-  // R23 R38b: fullwidth/Arabic type spellings missed the 1-item
-  // grammar/mixed minimum and blocked a playable game.
-  const key = typeof v === 'string'
-    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
-        .replace(/[\s-]+/g, '_') : '';
-  return ({ 'قواعد': 'grammar', 'مختلط': 'mixed', 'أدوات': 'article',
-    'صوتي': 'audio' } as Record<string, string>)[key] ?? key;
-};
-
 // Minimum playable items before Start, by question type. `mixed` on a set
 // with grammar/verb content can draw self-contained questions, so it shares
 // the 1-item minimum; `mixed` on a pure vocab set needs the full 4.
 export function getMinPlayableItemsForGame(
   questionType: GameSetupConfig['questionType'],
-  hasSelfContainedContent: boolean | string | number
+  hasSelfContainedContent: boolean
 ): number {
-  const rawSelf: unknown = hasSelfContainedContent;
-  const hasSelf = rawSelf === true || rawSelf === 1
-    || (typeof rawSelf === 'string' && /^(نعم|yes|true|1|✓)$/i.test(rawSelf.trim()));
-  const cleanType = cleanGameModeId(questionType);
   if (
-    cleanType === 'grammar' ||
-    cleanType === 'verb_conjugation' ||
-    cleanType === 'verb_sentence'
+    questionType === 'grammar' ||
+    questionType === 'verb_conjugation' ||
+    questionType === 'verb_sentence'
   ) {
     return 1;
   }
-  if (cleanType === 'mixed' && hasSelf) return 1;
+  if (questionType === 'mixed' && hasSelfContainedContent) return 1;
   return MIN_PLAYABLE_ITEMS_FOR_GAME;
 }
 
@@ -144,7 +104,7 @@ export const QUESTION_TIMER_GAME_MODES: ReadonlySet<string> = new Set([
 ]);
 
 export function isQuestionTimerSupported(gameModeId: string): boolean {
-  return QUESTION_TIMER_GAME_MODES.has(cleanGameModeId(gameModeId));
+  return QUESTION_TIMER_GAME_MODES.has(gameModeId);
 }
 
 /**
@@ -170,12 +130,11 @@ const FULL_QUESTION_TYPE_GAME_MODES: ReadonlySet<string> = new Set([
 ]);
 
 export function getSupportedQuestionTypes(gameModeId: string): GameQuestionType[] {
-  const mode = cleanGameModeId(gameModeId);
-  if (FULL_QUESTION_TYPE_GAME_MODES.has(mode)) return [...ALL_GAME_QUESTION_TYPES];
-  if (mode === 'balloon_pop' || mode === 'basket_catch') {
+  if (FULL_QUESTION_TYPE_GAME_MODES.has(gameModeId)) return [...ALL_GAME_QUESTION_TYPES];
+  if (gameModeId === 'balloon_pop' || gameModeId === 'basket_catch') {
     return ['de_to_ar', 'article'];
   }
-  if (mode === 'tug_of_war') return ['mixed', 'de_to_ar', 'article'];
+  if (gameModeId === 'tug_of_war') return ['mixed', 'de_to_ar', 'article'];
   return [];
 }
 
@@ -192,13 +151,11 @@ export function resolveEffectiveQuestionType(
 ): GameQuestionType {
   const supported = getSupportedQuestionTypes(gameModeId);
   if (supported.length === 0) {
-    const mode = cleanGameModeId(gameModeId);
-    return mode === 'sentence_builder' || mode === 'solo_sentence'
+    return gameModeId === 'sentence_builder' || gameModeId === 'solo_sentence'
       ? 'mixed'
       : 'de_to_ar';
   }
-  const cleanChosen = cleanGameModeId(chosen) as GameQuestionType;
-  return supported.includes(cleanChosen) ? cleanChosen : supported[0];
+  return supported.includes(chosen) ? chosen : supported[0];
 }
 
 // X-P2-14 — the "Start game" button must be disabled when the set has too
@@ -208,11 +165,7 @@ export function isGameStartDisabled(
   playablePoolCount: number,
   minPlayable: number = MIN_PLAYABLE_ITEMS_FOR_GAME
 ): boolean {
-  // R23 R13: NaN pool compared false and enabled Start on an
-  // uncountable (empty) pool — fail closed.
-  if (!Number.isFinite(playablePoolCount)) return true;
-  const min = Number.isFinite(minPlayable) ? minPlayable : MIN_PLAYABLE_ITEMS_FOR_GAME;
-  return playablePoolCount < min;
+  return playablePoolCount < minPlayable;
 }
 
 /**
@@ -231,27 +184,22 @@ export function isQuestionTypePoolEmpty(
     isArticleSupported: boolean;
   }
 ): boolean {
-  // R23 R16: NaN/negative counts compared unequal to 0, so an empty
-  // pool looked playable; an unknown type must fail closed too.
-  const count = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
-  const itemCount = count(pools?.itemCount);
-  const grammarCount = count(pools?.grammarExerciseCount);
   switch (questionType) {
     case 'grammar':
-      return grammarCount === 0;
+      return pools.grammarExerciseCount === 0;
     case 'de_to_ar':
     case 'ar_to_de':
     case 'audio':
-      return itemCount === 0;
+      return pools.itemCount === 0;
     case 'article':
       return !pools.isArticleSupported;
     case 'verb_conjugation':
     case 'verb_sentence':
       return !pools.hasVerbContent;
     case 'mixed':
-      return itemCount === 0 && grammarCount === 0 && !pools.hasVerbContent;
+      return pools.itemCount === 0 && pools.grammarExerciseCount === 0 && !pools.hasVerbContent;
     default:
-      return true;
+      return false;
   }
 }
 
@@ -275,20 +223,10 @@ export function resolveGameSetupTeamNames(params: {
   teamNames: string[];
   activeTeamsCount: number;
 }): string[] {
-  if (params.rosterMode === 'individual') {
-    // R23 R16: blank student names became blank teams.
-    const names = (params.groupStudentNames || [])
-      .map((n) => (typeof n === 'string' ? n.trim() : ''))
-      .filter(Boolean);
-    if (names.length > 0) return names;
+  if (params.rosterMode === 'individual' && params.groupStudentNames.length > 0) {
+    return [...params.groupStudentNames];
   }
-  const teamNames = params.teamNames || [];
-  // R23 R16: NaN count sliced to zero teams; fractional/negative
-  // counts sliced from the end. Non-finite keeps every team.
-  const count = Number.isFinite(params.activeTeamsCount)
-    ? Math.max(0, Math.min(teamNames.length, Math.floor(params.activeTeamsCount)))
-    : teamNames.length;
-  return teamNames.slice(0, count);
+  return params.teamNames.slice(0, params.activeTeamsCount);
 }
 
 export const LernstudioGameSetupScreen: React.FC<Props> = ({
@@ -309,9 +247,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   const grammarExerciseCount = useMemo(() => getGrammarLessonExercises(set).length, [set]);
   const isPureGrammarSet = useMemo(() => isGrammarSet(set) && totalItemsCount === 0, [set, totalItemsCount]);
   const playablePoolCount = useMemo(() => {
-    const playable = countDistinctPlayableItems(getSetPlayableItems(set));
-    return isPureGrammarSet ? Math.max(grammarExerciseCount, playable) : playable;
-  }, [set, isPureGrammarSet, grammarExerciseCount]);
+    const playable = getSetPlayableItems(set).length;
+    return isPureGrammarSet ? Math.max(grammarExerciseCount, playable) : Math.max(totalItemsCount, playable);
+  }, [set, isPureGrammarSet, grammarExerciseCount, totalItemsCount]);
 
   const isArticleSupported = useMemo(() => isArticleGameSupported(set), [set]);
   const isPureVerbSet = useMemo(() => {
@@ -377,7 +315,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   // so its roster/team names load instead of generic teams.
   const [selectedGroupId, setSelectedGroupId] = useState<string>(() =>
     set.assignedGroupId &&
-    groups.some((g) => g.id === set.assignedGroupId && isLiveActiveRecord(g))
+    groups.some((g) => g.id === set.assignedGroupId && !g.deleted && g.status !== 'archived')
       ? set.assignedGroupId
       : ''
   );
@@ -395,14 +333,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   ]);
 
   const [timerSeconds, setTimerSeconds] = useState<number>(15);
-  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>(() => {
-    // R23 R38b: difficulty:'صعب'/'ＥＡＳＹ' reset to medium.
-    // R39: feminine/tatweel/German difficulty reset to medium.
-    const d = String((set as any).difficulty || '').normalize('NFKC')
-      .replace(/[\u0640\u064b-\u065f]/g, '').trim().toLowerCase();
-    return d === 'easy' || d === 'سهل' || d === 'سهلة' || d === 'leicht' ? 'easy'
-      : d === 'hard' || d === 'صعب' || d === 'صعبة' || d === 'schwer' ? 'hard' : 'medium';
-  });
+  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>(() =>
+    set.difficulty === 'easy' || set.difficulty === 'hard' ? set.difficulty : 'medium'
+  );
   const [enableAudio, setEnableAudio] = useState<boolean>(true);
   const [enableSoundFx, setEnableSoundFx] = useState<boolean>(true);
 
@@ -420,7 +353,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
 
   // Selected Group Obj & Students
   const selectedGroupObj = useMemo(() => {
-    return groups.find((g) => g.id === selectedGroupId && isLiveActiveRecord(g)); // R23 R10 stale selection
+    return groups.find((g) => g.id === selectedGroupId);
   }, [groups, selectedGroupId]);
 
   const groupStudents = useMemo(() => {
@@ -428,7 +361,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   }, [students, selectedGroupId]);
 
   const selectedStudentObj = useMemo(() => {
-    return students.find((s) => s.id === selectedStudentId && isLiveActiveRecord(s)); // R23 R10 stale selection
+    return students.find((s) => s.id === selectedStudentId);
   }, [students, selectedStudentId]);
 
   const activeTeamsCount =
@@ -539,7 +472,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   // pure-grammar set, verb types with no verbs, …) — the pool is
   // honestly empty now, no mixed leak, and games crash/open dead on it.
   const questionTypePoolEmpty = isQuestionTypePoolEmpty(effectiveQuestionType, {
-    itemCount: countDistinctPlayableItems(getSetPlayableItems(set)),
+    itemCount: totalItemsCount,
     grammarExerciseCount,
     hasVerbContent,
     isArticleSupported
@@ -791,8 +724,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                 )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto overscroll-contain pe-1 overscroll-contain">
-                {/* R23 R20: B1-only group is above the A2 cap — not offered (same rule as homework modal / library). */}
-                {BUILTIN_VERB_GROUPS.filter((vg) => vg.verbIds.some((id) => { const v = VERBS_BY_ID.get(id); return v && v.level !== 'B1'; })).map((vg) => {
+                {BUILTIN_VERB_GROUPS.map((vg) => {
                   const selected = extraVerbGroupIds.includes(vg.id);
                   return (
                     <button
@@ -867,7 +799,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {questionStyleOptions.map((item) => {
                 const isSelected = effectiveQuestionType === item.id;
-                const isDisabled = homeworkFlagValue((item as any).disabled) === true;
+                const isDisabled = Boolean(item.disabled);
                 return (
                   <button
                     key={item.id}

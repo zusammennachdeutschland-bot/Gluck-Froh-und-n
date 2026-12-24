@@ -77,45 +77,11 @@ export function findGermanVoice(
   voices: readonly SpeechSynthesisVoice[]
 ): SpeechSynthesisVoice | null {
   if (!Array.isArray(voices)) return null;
-  // Review23 R8: a null voice entry crashed the pronunciation path.
-  const usable = voices.filter(
-    (v) => v && typeof v === 'object' && typeof v.lang === 'string'
-  );
-  // R23 R17: lang boundary — 'den'/'deutsch' start with 'de' but are
-  // not German voices; padded ' de-DE ' was missed. 'de', 'de-*',
-  // 'de_*' and ISO-639-2 'deu' are German.
-  const langOf = (v: SpeechSynthesisVoice) => v.lang.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase(); // R23 R36 fullwidth lang
-  const isGerman = (v: SpeechSynthesisVoice) => /^(de|deu|ger)([-_]|$)/.test(langOf(v)); // R36 ISO-639-2/B 'ger'
   return (
-    usable.find((v) => langOf(v) === 'de-de' || langOf(v) === 'de_de') ||
-    usable.find(isGerman) ||
+    voices.find((v) => v.lang === 'de-DE' || v.lang === 'de_DE') ||
+    voices.find((v) => typeof v.lang === 'string' && v.lang.startsWith('de')) ||
     null
   );
-}
-
-/**
- * Team10 real 2026-12-22: textbook dictionary notation in the German
- * field was read aloud verbatim — 'der Hund, -e', 'Haus (Pl. Häuser)',
- * 'auf|stehen', 'gehen / ging / gegangen'. Strip the notation for
- * speech only (the stored/displayed word is untouched); real
- * sentences (with sentence punctuation) pass through unchanged.
- */
-export function cleanGermanSpeechText(text: string): string {
-  let clean = String(text ?? '').trim();
-  if (!clean) return clean;
-  // Separable-verb / syllable separators join back into the word.
-  clean = clean.replace(/[|·•‧]/g, '');
-  const hasNotation = /[/()]|,\s*-/.test(clean);
-  const isSentence = /[.!?…]\s*$/.test(clean)
-    || (clean.split(/\s+/).length > 4 && !hasNotation);
-  if (isSentence) return clean.replace(/\s+/g, ' ');
-  // Principal parts: speak the headword, not the whole paradigm.
-  clean = clean.split(/\s*[/–—]\s*/)[0].trim();
-  // Parenthetical plural/grammar notes are not pronounced.
-  clean = clean.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
-  // ', -e' / ', die Hunde' plural notation after the headword.
-  clean = clean.replace(/,\s*(?:-\S+|(?:der|die|das)(?:\s+\S+)?|[A-ZÄÖÜ]\S*)$/, '').trim();
-  return clean.replace(/\s+/g, ' ');
 }
 
 export interface WebSpeechVoiceDecision {
@@ -139,23 +105,10 @@ export function decideWebSpeechVoice(
   voices: readonly SpeechSynthesisVoice[],
   cachedVoice?: SpeechSynthesisVoice | null
 ): WebSpeechVoiceDecision {
-  // R8: only a genuinely German cached voice may speak — a stale
-  // non-German cache taught wrong pronunciation with no warning.
-  if (
-    cachedVoice &&
-    typeof cachedVoice.lang === 'string' &&
-    /^(de|deu|ger)([-_]|$)/.test(cachedVoice.lang.normalize('NFKC').trim().toLowerCase())
-  ) {
-    return { useWebSpeech: true, voice: cachedVoice, warnNoGermanVoice: false };
-  }
+  if (cachedVoice) return { useWebSpeech: true, voice: cachedVoice, warnNoGermanVoice: false };
   const voice = findGermanVoice(voices);
   if (voice) return { useWebSpeech: true, voice, warnNoGermanVoice: false };
-  // R23 R17: a list of only junk entries means voices have not really
-  // loaded — warning 'no German pack' then was a false alarm.
-  const usableCount = Array.isArray(voices)
-    ? voices.filter((v) => v && typeof v === 'object' && typeof v.lang === 'string' && v.lang.trim()).length
-    : 0;
-  if (!Array.isArray(voices) || usableCount === 0) {
+  if (!voices || voices.length === 0) {
     return { useWebSpeech: false, voice: null, warnNoGermanVoice: false };
   }
   return { useWebSpeech: false, voice: null, warnNoGermanVoice: true };
@@ -279,7 +232,7 @@ const claimSpeechGeneration = async (): Promise<number> => {
 export const speakGermanText = async (text: string, rate: number = 0.85) => {
   if (!text || typeof window === 'undefined') return;
 
-  const cleanText = cleanGermanSpeechText(text);
+  const cleanText = text.trim();
   if (!cleanText) return;
 
   // Prevent overlapping speech (generation claimed before the await)
@@ -373,7 +326,7 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
       return;
     }
 
-    const cleanText = cleanGermanSpeechText(text);
+    const cleanText = text.trim();
     if (!cleanText) {
       resolve();
       return;

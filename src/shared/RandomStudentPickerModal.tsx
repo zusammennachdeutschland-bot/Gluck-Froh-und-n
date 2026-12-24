@@ -2,27 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { Dices, X, RotateCcw, Award, CheckCircle2, Volume2, VolumeX, Sparkles } from 'lucide-react';
 import { Student, Group } from './types';
 
-// R23 R38b: archived read raw — status:' مؤرشف '/archived:'نعم'
-// resurfaced in the picker, deleted:'لا' excluded a live student.
-export function isRandomPickerCandidate(s: any): boolean {
-  if (!s || typeof s !== 'object') return false;
-  const name = typeof s.name === 'string'
-    ? s.name.replace(/[\u200b-\u200f\u2060\ufeff\u0640]/g, '').trim() : '';
-  if (!name) return false;
-  const key = (v: unknown) => typeof v === 'string'
-    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
-      .replace(/[\s-]+/g, '_') : '';
-  const flag = (v: unknown) => v === true || v === 1 ||
-    ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه', 'محذوف', 'مؤرشف'].includes(key(v));
-  const stamp = (v: unknown) => (typeof v === 'number' && v > 0) ||
-    (typeof v === 'string' && v.trim() !== '' &&
-      !['false', 'no', 'off', '0', 'null', 'undefined', 'لا'].includes(key(v)));
-  if (flag(s.archived) || flag(s.isArchived) || flag(s.deleted) || flag(s.isDeleted)) return false;
-  if (stamp(s.archivedAt) || stamp(s.deletedAt)) return false;
-  return !['archived', 'is_archived', 'deleted', 'is_deleted', 'inactive',
-    'مؤرشف', 'محذوف', 'archiviert', 'gelöscht'].includes(key(s.status));
-}
-
 interface RandomStudentPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -49,7 +28,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   const [customInput, setCustomInput] = useState('');
   const candidates = [
     ...(rosterHidden ? [] : students || [])
-      .filter((s) => isRandomPickerCandidate(s))
+      .filter((s) => s && s.status !== 'archived' && !(s as any).deleted && s.name?.trim())
       .map((s) => s.name),
     ...manualCandidates
   ];

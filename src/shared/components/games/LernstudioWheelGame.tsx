@@ -5,7 +5,7 @@ import {
   evaluateGameQuestionAnswer,
   GameQuestion
 } from '../../../utils/lernstudioQuestionAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import {
@@ -31,8 +31,7 @@ import {
   getLocalizedTeamName,
   WheelSegment
 } from '../../../utils/lernstudioTranslations';
-import { buildTeamScoresMap, computeWholeDeckAccuracy, createGameCoveredCache, decideTemplateGameEnd, gameCoveredIgnoringOwnOverlays, handleGameKeyActivate, resolveNonSpoilerSpeakText, scheduleWhenGameUncovered } from './useTemplateGameQuestions';
-import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
+import { buildTeamScoresMap, createGameCoveredCache, decideTemplateGameEnd, gameCoveredIgnoringOwnOverlays, handleGameKeyActivate, scheduleWhenGameUncovered } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -95,7 +94,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   // (mirrors totalRef as state) — the Finish button stays disabled until
   // the first answer, so an accidental tap can never report a result.
   const [answeredCount, setAnsweredCount] = useState(0);
-  const [soundEnabled, setSoundEnabled] = useState(isGameAudioEnabled(gameConfig?.enableSoundFx));
+  const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
   // Wheel state
@@ -135,12 +134,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   const correctRef = useRef(0);
   const totalRef = useRef(0);
   const reportedRef = useRef(false);
-  // Team33 #5: synchronous answer lock — answeredState alone let a fast
-  // double-tap count twice (refs/functional points) before React commits.
-  const answerLockRef = useRef(false);
-  // Team33 #1: bonus/steal turns are not questions; they shrink the
-  // whole-deck denominator so a full match is not over-penalised.
-  const nonQuestionTurnsRef = useRef(0);
   const startedAtRef = useRef(Date.now());
 
   useEffect(() => {
@@ -152,7 +145,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       timeoutsRef.current.forEach((cancel) => cancel());
       timeoutsRef.current = [];
-      void stopGermanSpeech();
     };
   }, []);
 
@@ -330,15 +322,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     // P1-1 (re-review 2026-12-01): 0 answered questions is 0%, never 100% —
     // the old `: 100` default let the always-enabled Finish button (and a
     // bonus/steal-only run) report a trophy + passed:true with no answers.
-    // Team33 #1: whole-deck denominator — a manual Finish after 1
-    // correct answer is 1/maxTurns, not 100%. Unplayed turns count as
-    // not correct (Review16 #24); bonus/steal turns already landed are
-    // not questions, so they leave the deck.
-    const accuracy = computeWholeDeckAccuracy(
-      correctRef.current,
-      totalRef.current,
-      Math.max(0, maxTurns - nonQuestionTurnsRef.current)
-    );
+    const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0;
     const end = decideTemplateGameEnd(accuracy);
     setWheelPassed(end.passed);
     if (end.showVictory) {
@@ -372,7 +356,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
 
   const handleLandedSegment = (seg: WheelSegment) => {
     if (seg.type === 'bonus') {
-      nonQuestionTurnsRef.current += 1;
       if (soundEnabled) playLernstudioSound('powerup_star');
       const bonusText = language === 'ar'
         ? `🎉 مكافأة حظ سعيدة! حصل ${activeTeam.name} على ${seg.value} نقطة مباشرة دون سؤال!`
@@ -385,7 +368,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       const tid = scheduleWhenGameUncovered(nextTeamTurn, 2200, { isCovered: gameCoveredIgnoringOwnOverlays });
       timeoutsRef.current.push(tid);
     } else if (seg.type === 'steal') {
-      nonQuestionTurnsRef.current += 1;
       if (soundEnabled) playLernstudioSound('powerup_steal');
       const otherTeam = teams.find((_, idx) => idx !== activeTeamIndex);
       if (otherTeam && otherTeam.score > 0) {
@@ -416,7 +398,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       timeoutsRef.current.push(tid);
     } else {
       const q = questionsPool[questionIndex % Math.max(1, questionsPool.length)] || questionsPool[0];
-      answerLockRef.current = false;
       setActiveQuestion(q);
       setSelectedAnswer(null);
       setAnsweredState(null);
@@ -447,8 +428,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   };
 
   const handleAnswerSubmit = (isCorrect: boolean) => {
-    if (answeredState || answerLockRef.current) return;
-    answerLockRef.current = true;
+    if (answeredState) return;
 
     setAnsweredState(isCorrect ? 'correct' : 'wrong');
     totalRef.current += 1;
@@ -491,8 +471,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     correctRef.current = 0;
     totalRef.current = 0;
     reportedRef.current = false;
-    answerLockRef.current = false;
-    nonQuestionTurnsRef.current = 0;
     startedAtRef.current = Date.now();
     setSessionSeed(Date.now());
     setTurnsCompleted(0);
@@ -521,8 +499,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     correctRef.current = 0;
     totalRef.current = 0;
     reportedRef.current = false;
-    answerLockRef.current = false;
-    nonQuestionTurnsRef.current = 0;
     setWheelPassed(false);
     setAnsweredCount(0);
     // P2-17 (review 2026-12-02): the toggle must restart the match like
@@ -772,18 +748,6 @@ export const LernstudioWheelGame: React.FC<Props> = ({
                 >
                   {activeQuestion.subPrompt}
                 </p>
-              )}
-              {/* Pronunciation (2026-12-21): non-spoiler text only —
-                  never the article/answer being asked. */}
-              {resolveNonSpoilerSpeakText(activeQuestion) && (
-                <button
-                  type="button"
-                  aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'}
-                  onClick={() => speakGermanText(resolveNonSpoilerSpeakText(activeQuestion))}
-                  className="mx-auto p-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-100 transition-colors cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center"
-                >
-                  <Volume2 className="w-5 h-5" />
-                </button>
               )}
             </div>
 

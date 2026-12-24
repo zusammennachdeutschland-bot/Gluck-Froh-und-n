@@ -341,34 +341,11 @@ export const AZKAR_BY_PERIOD: Record<AzkarPeriod, readonly Zikr[]> = {
 };
 
 export function getAzkar(period: AzkarPeriod): readonly Zikr[] {
-  // R23 R7: a junk period (Boody action / hand-edited state) made
-  // every azkar helper throw on undefined.find / for..of undefined.
-  // R23 R9: '__proto__'/'constructor' resolved through the prototype
-  // chain to a non-array and crashed every .find/for..of caller.
-  // R23 R16: padded period/id from stored state found nothing.
-  // R23 R29: Arabic period names (صباح/مساء, as Boody/stored state may
-  // carry them) found no azkar at all.
-  // R23 R40: tatweel/diacritic periods ('أذكار الصبـاح', 'أَذْكَار
-  // الصَّبَاح') and adverbial 'صباحاً'/'مساءً' found no azkar.
-  const rawKey = typeof period === 'string'
-    ? period.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-        .replace(/ـ/g, '').replace(/[\u064B-\u065F\u0670]/g, '')
-        .trim().toLowerCase().replace(/(صباح|مساء)ا$/, '$1') : period;
-  // R23 R35: hamza-less typing ('اذكار الصباح', 'أذكار صباح') found none.
-  const key = ['صباح', 'الصباح', 'أذكار الصباح', 'اذكار الصباح', 'أذكار صباح', 'اذكار صباح']
-      .includes(rawKey as string) ? 'morning'
-    : ['مساء', 'المساء', 'أذكار المساء', 'اذكار المساء', 'أذكار مساء', 'اذكار مساء']
-      .includes(rawKey as string) ? 'evening'
-    : rawKey;
-  return Object.prototype.hasOwnProperty.call(AZKAR_BY_PERIOD, key)
-    ? AZKAR_BY_PERIOD[key as AzkarPeriod]
-    : [];
+  return AZKAR_BY_PERIOD[period];
 }
 
 export function getZikr(period: AzkarPeriod, id: string): Zikr | undefined {
-  const cleanId = typeof id === 'string'
-    ? id.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : id;
-  return getAzkar(period).find((z) => z.id.toLowerCase() === cleanId);
+  return AZKAR_BY_PERIOD[period].find((z) => z.id === id);
 }
 
 // --- Hisn al-Muslim (حصن المسلم) -------------------------------------------
@@ -552,9 +529,5 @@ export const HISN_CATEGORIES: readonly HisnCategory[] = [
 ];
 
 export function getHisnCategory(id: string): HisnCategory | undefined {
-  // R18: getAzkar lowercases its period but Hisn lookup did not —
-  // ' Morning ' found nothing.
-  const cleanId = typeof id === 'string'
-    ? id.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : id;
-  return HISN_CATEGORIES.find((c) => c.id === cleanId);
+  return HISN_CATEGORIES.find((c) => c.id === id);
 }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LernstudioSet, LernstudioTheme, LernstudioItem, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLocalizedSetTitle, getItemTranslation } from '../../../utils/lernstudioTranslations';
 import {
@@ -87,17 +87,10 @@ export function decideUltimateTicTacToeMatchPassed(args: {
   opponentMode: OpponentMode;
   accuracy: number;
 }): boolean {
-  // R23 R19: padded/cased restored mode/winner (' PVP ', 'x') failed
-  // a won match.
-  const winner = typeof args?.matchWinner === 'string'
-    ? args.matchWinner.trim().toUpperCase()
-    : args?.matchWinner;
-  const mode = typeof args?.opponentMode === 'string'
-    ? args.opponentMode.trim().toLowerCase()
-    : args?.opponentMode;
   return (
-    decideTemplateGameEnd(args?.accuracy).passed &&
-    (winner === 'X' || (mode === 'pvp' && winner !== null && winner !== undefined))
+    decideTemplateGameEnd(args.accuracy).passed &&
+    (args.matchWinner === 'X' ||
+      (args.opponentMode === 'pvp' && args.matchWinner !== null))
   );
 }
 
@@ -114,12 +107,7 @@ export function evaluateGrid3x3(
       return { winner: valA, line };
     }
   }
-  // R23 R12: a short/junk grid (restored state) read as a draw —
-  // [].every(...) is true. Draw needs 9 filled valid cells.
-  if (
-    cells.length >= 9 &&
-    cells.slice(0, 9).every((cell) => cell === 'X' || cell === 'O' || cell === 'draw')
-  ) {
+  if (cells.every((cell) => cell !== null)) {
     return { winner: 'draw', line: null };
   }
   return { winner: null, line: null };
@@ -148,7 +136,7 @@ export function getLegalUltimateMoves(
   }
 
   for (const b of targetBoards) {
-    const sub = Array.isArray(subBoards[b]) ? subBoards[b] : [];
+    const sub = subBoards[b];
     for (let c = 0; c < 9; c++) {
       if (sub[c] === null) {
         moves.push({ boardIdx: b, cellIdx: c });
@@ -156,12 +144,6 @@ export function getLegalUltimateMoves(
     }
   }
 
-  // Inconsistent restored state: routed board is macro-open but
-  // already full — the game dead-locked with zero legal moves while
-  // other boards were open. Fall back to a free move.
-  if (moves.length === 0 && targetBoards.length === 1) {
-    return getLegalUltimateMoves(subBoards, macroBoard, null);
-  }
   return moves;
 }
 
@@ -181,34 +163,10 @@ export function simulateMove(
   subBoardWonByMove: Player | 'draw' | null;
   subBoardWinLine: [number, number, number] | null;
 } {
-  // R23 R19: null restored boards threw on .map; a move into an
-  // already-won macro board was applied (and could flip its winner).
-  const safeSubBoards = Array.isArray(subBoards) ? subBoards : [];
-  const safeMacroBoard = Array.isArray(macroBoard) ? macroBoard : [];
-  const nextSubBoards = safeSubBoards.map((row) => (Array.isArray(row) ? [...row] : row));
-  const moveValid =
-    Number.isInteger(move?.boardIdx) && move.boardIdx >= 0 && move.boardIdx < 9 &&
-    Number.isInteger(move?.cellIdx) && move.cellIdx >= 0 && move.cellIdx < 9 &&
-    Array.isArray(nextSubBoards[move.boardIdx]) &&
-    nextSubBoards[move.boardIdx][move.cellIdx] === null &&
-    (safeMacroBoard[move.boardIdx] === null ||
-      safeMacroBoard[move.boardIdx] === undefined) &&
-    (player === 'X' || player === 'O');
-  if (!moveValid) {
-    // Occupied/out-of-range moves overwrote cells (AI search and
-    // restored-state callers both feed simulateMove).
-    return {
-      nextSubBoards,
-      nextMacroBoard: [...safeMacroBoard],
-      nextActiveBoard: null,
-      macroOutcome: evaluateGrid3x3(safeMacroBoard),
-      subBoardWonByMove: null,
-      subBoardWinLine: null
-    };
-  }
+  const nextSubBoards = subBoards.map((row, idx) => (idx === move.boardIdx ? [...row] : row));
   nextSubBoards[move.boardIdx][move.cellIdx] = player;
 
-  const nextMacroBoard = [...safeMacroBoard];
+  const nextMacroBoard = [...macroBoard];
   const subEval = evaluateGrid3x3(nextSubBoards[move.boardIdx]);
   let subBoardWonByMove: Player | 'draw' | null = null;
   let subBoardWinLine: [number, number, number] | null = null;
@@ -571,8 +529,8 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>(gameConfig?.difficulty || 'medium');
   const [starterChoice, setStarterChoice] = useState<StarterChoice>('X');
   const [vocabGateEnabled, setVocabGateEnabled] = useState<boolean>(true);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(isGameAudioEnabled(gameConfig?.enableSoundFx));
-  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(gameConfig?.enableSoundFx ?? true);
+  const enableAudio = gameConfig?.enableAudio ?? true;
   const [showRulesModal, setShowRulesModal] = useState<boolean>(false);
 
   // Player Names
@@ -639,10 +597,6 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
   const moveCounterRef = useRef(0);
   const vocabCorrectRef = useRef(0);
   const vocabTotalRef = useRef(0);
-  // Team33 #5: synchronous locks — questionFeedback alone let a fast
-  // double-tap double-count and schedule executeMove twice.
-  const vocabAnswerLockRef = useRef(false);
-  const reportedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
 
   useEffect(() => {
@@ -756,7 +710,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         // accuracy, never 100% — a match won without answering any vocab
         // question must not report 100%.
         const attempts = Math.max(1, vocabTotalRef.current);
-        const acc = vocabTotalRef.current > 0 ? Math.floor((vocabCorrectRef.current / attempts) * 100) : 0; // F2: floor, no rounding into >=60%
+        const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 0;
         const matchPassed = decideUltimateTicTacToeMatchPassed({
           matchWinner: sim.macroOutcome.winner,
           opponentMode,
@@ -778,8 +732,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           setMatchScores((prev) => ({ ...prev, draws: prev.draws + 1 }));
           playGameSfx('powerup_swap');
         }
-        if (onGameComplete && !reportedRef.current) {
-          reportedRef.current = true;
+        if (onGameComplete) {
           onGameComplete({
             gameMode: 'ultimate_tictactoe',
             score: capUltimateTicTacToeScore((sim.macroOutcome.winner === 'X' ? 200 : sim.macroOutcome.winner === 'draw' ? 100 : 50) + vocabCorrectRef.current * 20),
@@ -809,8 +762,6 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
       moveCounterRef.current = 0;
       vocabCorrectRef.current = 0;
       vocabTotalRef.current = 0;
-      vocabAnswerLockRef.current = false;
-      reportedRef.current = false;
       startedAtRef.current = Date.now();
       setSessionSeed(Date.now());
 
@@ -922,7 +873,6 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
 
       const choices = seededShuffle([target, ...uniqueDistractors], rng);
 
-      vocabAnswerLockRef.current = false;
       setPendingMove({ boardIdx, cellIdx });
       setVocabQuestion({ targetItem: target, choices });
       setQuestionFeedback(null);
@@ -934,8 +884,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
 
   // Handle answering the Cell Vocabulary Challenge question
   const handleVocabAnswer = (chosen: LernstudioItem) => {
-    if (!vocabQuestion || !pendingMove || questionFeedback !== null || vocabAnswerLockRef.current) return;
-    vocabAnswerLockRef.current = true;
+    if (!vocabQuestion || !pendingMove || questionFeedback !== null) return;
     const isCorrect = chosen.id === vocabQuestion.targetItem.id;
     vocabTotalRef.current += 1;
 

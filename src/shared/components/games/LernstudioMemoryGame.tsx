@@ -2,8 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { generateMemoryCardsForSet, MemoryCard } from '../../../utils/lernstudioQuestionAdapter';
 import { createSeededRandom } from '../../../utils/lernstudioVocabularyAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
-import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
@@ -58,7 +57,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
   // OLD-12 (2026-12-01): victory is gated on accuracy >= 60% — matching
   // all pairs with too many wrong flips finishes the game, not a victory.
   const [gamePassed, setGamePassed] = useState(false);
-  const [soundEnabled] = useState(isGameAudioEnabled(gameConfig?.enableSoundFx));
+  const [soundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const { particles, popups, triggerCorrect, triggerWrong, triggerVictory } = useGameEffects();
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -73,7 +72,6 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     return () => {
       timeoutsRef.current.forEach(clearTimeout);
       timeoutsRef.current = [];
-      void stopGermanSpeech();
     };
   }, []);
 
@@ -100,7 +98,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
       setIsGameCompleted(true);
       setIsTimerRunning(false);
       const pairs = Math.max(1, cards.length / 2);
-      const accuracy = Math.min(100, Math.floor((pairs / Math.max(pairs, movesCount)) * 100)); // F2: floor, 59.5% must not round into a >=60% pass
+      const accuracy = Math.min(100, Math.round((pairs / Math.max(pairs, movesCount)) * 100));
       const end = decideTemplateGameEnd(accuracy);
       setGamePassed(end.passed);
       if (end.showVictory) {
@@ -139,11 +137,6 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     }
 
     if (soundEnabled) playLernstudioSound('card_flip');
-    // Pronunciation (2026-12-21): flipping a German word card speaks
-    // it; a meaning card is never read in the German voice.
-    if ((isGameAudioEnabled(gameConfig?.enableAudio)) && liveCard.type === 'word' && liveCard.content) {
-      speakGermanText(liveCard.content);
-    }
 
     const updatedCards = cardsRef.current.map((c) =>
       c.id === card.id ? { ...c, isFlipped: true } : c

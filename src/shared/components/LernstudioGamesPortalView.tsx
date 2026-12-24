@@ -1,5 +1,4 @@
 import React from 'react';
-import { homeworkFlagValue } from '../homeworkStorageSync';
 import { LernstudioSet, LernstudioTheme, LernstudioGameMode } from '../../types/lernstudio';
 import {
   isArticleGameSupported,
@@ -492,7 +491,7 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {soloGames.map((game) => {
               const compat = getGameCompatibilityForSet(game.id, set, language);
-              const isDisabled = !compat.isPlayable || (homeworkFlagValue((game as any).requiresArticles) === true && !isArticleSupported);
+              const isDisabled = !compat.isPlayable || Boolean(game.requiresArticles && !isArticleSupported);
 
               return (
                 <div

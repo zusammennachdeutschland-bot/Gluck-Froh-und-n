@@ -3,7 +3,6 @@ import {
   DEFAULT_CAPABILITIES,
   P2pSyncErrorCode,
   PairedPeer,
-  SyncCapability,
   SyncDeltaPayload
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
@@ -22,19 +21,6 @@ import {
   recordP2pDiagnosticAttempt
 } from './peerNetwork';
 import { isLegacyLanOnlyPeer } from './syncMigration';
-// R42: chunk index/total + auth ok round-trip as string/Arabic shapes.
-const chunkNum42 = (v: unknown): number | null => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v !== 'string') return null;
-  const t = v.normalize('NFKC').trim()
-    .replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) =>
-      String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
-  return /^\d+$/.test(t) ? Number(t) : null;
-};
-const okFlag42 = (v: unknown): boolean =>
-  v === true || v === 1 || (typeof v === 'string' &&
-    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
-      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
 import { generatePeerAuthNonce, verifyPeerAuthProof } from './peerAuth';
 import type { GrammarPageImageChunk } from '../../shared/lernstudioPageImageStore';
 import type { PageImageManifestEntry } from './syncOrchestrator';
@@ -92,7 +78,7 @@ export async function authenticateResponder(args: {
   }
   const ok =
     res &&
-    okFlag42(res.ok) && // R42 'true' auth reply rejected
+    res.ok === true &&
     String(res.deviceId || '') === targetDeviceId &&
     (await verifyPeerAuthProof({
       pairingToken,
@@ -222,13 +208,7 @@ export async function pairWithPeer(
   latencyMs?: number;
 }> {
   const cleanTargetId = String(targetDeviceId || '').trim();
-  // Review23 round13: `.slice(0, 6)` silently turned a 7-digit entry
-  // into a DIFFERENT valid PIN (burning lockout attempts / pairing
-  // with whoever held that PIN), and letters were stripped away.
-  // Grouped digits (`123 456`) are fine; anything else is invalid.
-  const rawPin = String(pin || '').trim();
-  const pinDigits = rawPin.replace(/\D/g, '');
-  const cleanPin = /^[\d\s-]+$/.test(rawPin) && pinDigits.length === 6 ? pinDigits : '';
+  const cleanPin = String(pin || '').replace(/\D/g, '').slice(0, 6);
 
   if (!localDevice?.deviceId) {
     return {
@@ -291,12 +271,10 @@ export async function pairWithPeer(
       // S7-46: when the expected device is known, the responder must BE
       // that device — a different holder of the PIN must not be paired
       // under the expected identity.
-      const resDeviceId = typeof res?.deviceId === 'string' ? res.deviceId.trim() : '';
-      const resAuthToken = typeof res?.authToken === 'string' ? res.authToken.trim() : '';
       if (
-        res && res.ok && resDeviceId && resAuthToken &&
+        res && res.ok && res.deviceId && res.authToken &&
         cleanTargetId && cleanTargetId !== cleanPin &&
-        resDeviceId !== cleanTargetId
+        String(res.deviceId) !== cleanTargetId
       ) {
         recordP2pDiagnosticAttempt({
           operation: 'pair',
@@ -306,23 +284,22 @@ export async function pairWithPeer(
           message: 'Pairing responder device ID does not match the expected device.',
           latencyMs
         });
-        // Team7 (2026-12-22): do NOT retry. The responder already
-        // paired us and consumed the single-use PIN; a second
-        // attempt on it only fails PIN_EXPIRED, replacing the real
-        // reason (wrong device selected / code from another
-        // device) and leaving that device holding a paired record
-        // this side never stored. Name the one next step instead.
+        if (!isLast) {
+          lastErrorCode = 'UNAUTHORIZED_DEVICE';
+          lastErrorMessage = 'Pairing responder is not the expected device.';
+          continue;
+        }
         return {
           ok: false,
           errorCode: 'UNAUTHORIZED_DEVICE',
-          message: 'That code belongs to a different device than the one selected. Enter the new code shown on the selected device.',
+          message: 'Pairing responder is not the expected device.',
           latencyMs
         };
       }
 
       // R18-32: the responder claims to BE this device — refuse the
       // self-pairing record even with a valid-looking token.
-      if (res && res.ok && resDeviceId && resDeviceId === String(localDevice.deviceId).trim()) {
+      if (res && res.ok && String(res.deviceId || '') === String(localDevice.deviceId).trim()) {
         return {
           ok: false,
           errorCode: 'UNAUTHORIZED_DEVICE',
@@ -331,11 +308,7 @@ export async function pairWithPeer(
         };
       }
 
-      // Round13: a whitespace-only authToken/deviceId counted as a
-      // pairing — the stored peer could never authenticate again
-      // yet showed requiresRePairing:false.
-      if (!res || !res.ok || !resDeviceId || resDeviceId.length > 256
-        || !resAuthToken || resAuthToken.length > 1024) {
+      if (!res || !res.ok || !res.deviceId || !res.authToken) {
         recordP2pDiagnosticAttempt({
           operation: 'pair',
           targetPeerId: candidate.label,
@@ -354,12 +327,11 @@ export async function pairWithPeer(
 
       const now = Date.now();
       const peer: PairedPeer = {
-        deviceId: resDeviceId,
-        deviceName: String(res.deviceName || 'Companion Device')
-          .replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) || 'Companion Device',
+        deviceId: String(res.deviceId),
+        deviceName: String(res.deviceName || 'Companion Device'),
         lastKnownIp: 'P2P (WebRTC)',
         port: 0,
-        pairingToken: resAuthToken,
+        pairingToken: String(res.authToken),
         hasStoredAuthToken: true,
         requiresRePairing: false,
         // S8-34: pairing is not an exchange — no sync stamp yet.
@@ -367,19 +339,11 @@ export async function pairWithPeer(
         hasCompletedExchange: false,
         isOnline: true,
         lastHeartbeat: now,
-        protocolVersion:
-          Number.isSafeInteger(res.protocolVersion) && res.protocolVersion > 0
-            ? res.protocolVersion
-            : CURRENT_SYNC_PROTOCOL_VERSION,
-        capabilities: (() => {
-          const known = new Set<string>([...DEFAULT_CAPABILITIES, 'binary_compression']);
-          const caps: SyncCapability[] = Array.isArray(res.capabilities)
-            ? Array.from(new Set(res.capabilities.filter(
-              (c: unknown): c is SyncCapability =>
-                typeof c === 'string' && known.has(c))))
-            : [];
-          return caps.length > 0 ? caps : DEFAULT_CAPABILITIES;
-        })(),
+        protocolVersion: Number(res.protocolVersion) || CURRENT_SYNC_PROTOCOL_VERSION,
+        capabilities:
+          Array.isArray(res.capabilities) && res.capabilities.length > 0
+            ? res.capabilities
+            : DEFAULT_CAPABILITIES,
         iceCandidateType: peerNetwork.lastIceCandidateType || undefined
       };
 
@@ -425,20 +389,7 @@ export async function pairWithPeer(
   };
 }
 
-// Hang hunt 2026-12-24 (resume burst): on visibility return the
-// presence pulse, the rediscovery probe and their overdue interval
-// ticks all heartbeat the same peer at once — each is an
-// authenticateResponder + WebRTC fetch with 5s timeouts. Coalesce
-// in-flight heartbeats per device+token so concurrent callers share
-// one probe and one result.
-const inFlightHeartbeats = new Map<string, Promise<{
-  ok: boolean;
-  latencyMs?: number;
-  errorCode?: P2pSyncErrorCode;
-  message?: string;
-}>>();
-
-export function sendHeartbeat(
+export async function sendHeartbeat(
   peer: PairedPeer
 ): Promise<{
   ok: boolean;
@@ -446,34 +397,7 @@ export function sendHeartbeat(
   errorCode?: P2pSyncErrorCode;
   message?: string;
 }> {
-  if (peer && typeof peer.deviceId === 'string' && peer.deviceId.trim()) {
-    const key = `${peer.deviceId.trim()}\u0000${peer.pairingToken || ''}`;
-    const existing = inFlightHeartbeats.get(key);
-    if (existing) return existing;
-    const probe = sendHeartbeatOnce(peer);
-    inFlightHeartbeats.set(key, probe);
-    const cleanup = () => {
-      if (inFlightHeartbeats.get(key) === probe) inFlightHeartbeats.delete(key);
-    };
-    void probe.then(cleanup, cleanup);
-    return probe;
-  }
-  return sendHeartbeatOnce(peer);
-}
-
-async function sendHeartbeatOnce(
-  peer: PairedPeer
-): Promise<{
-  ok: boolean;
-  latencyMs?: number;
-  errorCode?: P2pSyncErrorCode;
-  message?: string;
-}> {
-  // Round13: a null peer / non-string deviceId crashed on
-  // formatDevicePeerId's .trim() before the try — callers got a
-  // throw instead of the documented { ok: false } result.
-  if (!peer || typeof peer.deviceId !== 'string' || !peer.deviceId.trim()
-    || isLegacyLanOnlyPeer(peer)) {
+  if (!peer || isLegacyLanOnlyPeer(peer)) {
     return {
       ok: false,
       errorCode: 'UNAUTHORIZED_DEVICE',
@@ -482,7 +406,7 @@ async function sendHeartbeatOnce(
   }
 
   const startedAt = Date.now();
-  const targetPeerId = formatDevicePeerId(peer.deviceId.trim());
+  const targetPeerId = formatDevicePeerId(peer.deviceId);
   try {
     await authenticateResponder({
       targetDeviceId: peer.deviceId,
@@ -642,8 +566,7 @@ async function fetchRemainingResponseSlices(
     };
   }
   const total = initial.total;
-  const fetched = new Set(responses.map(r => chunkNum42(r.chunk?.index))
-    .filter((i): i is number => i !== null)); // R42
+  const fetched = new Set(responses.map(r => r.chunk?.index).filter(i => typeof i === 'number'));
   for (let idx = 0; idx < total; idx++) {
     if (fetched.has(idx)) continue;
     const emptyDelta: SyncDeltaPayload = {
@@ -660,7 +583,7 @@ async function fetchRemainingResponseSlices(
     // count as fetched while its records never arrived.
     const isWantedSlice = (r: ExchangeDeltasResult): boolean =>
       Boolean(r.ok && r.delta && r.delta.chunk
-        && chunkNum42(r.delta.chunk.index) === idx && chunkNum42(r.delta.chunk.total) === total // R42
+        && r.delta.chunk.index === idx && r.delta.chunk.total === total
         // R19-17: the slice must belong to THIS exchange. A slice
         // stamped with another exchange's id is a different
         // exchange's records, however well the index lines up.
@@ -714,15 +637,7 @@ export async function exchangeDeltas(
   const isForeignDelta = (d?: SyncDeltaPayload): boolean =>
     Boolean(d?.exchangeId && d.exchangeId !== exchangeId);
   const startedAt = Date.now();
-  if (!peer || typeof peer.deviceId !== 'string' || !peer.deviceId.trim()) {
-    return {
-      ok: false,
-      errorCode: 'UNAUTHORIZED_DEVICE',
-      message: 'Paired device is missing its device ID.',
-      latencyMs: 0
-    };
-  }
-  const targetPeerId = formatDevicePeerId(peer.deviceId.trim());
+  const targetPeerId = formatDevicePeerId(peer.deviceId);
   // F24 (fourth pass): a force-full sync is a single unchunked request
   // with a 25 s budget and no resume — a large dataset may never
   // complete it. Above the record threshold the delta is paginated by

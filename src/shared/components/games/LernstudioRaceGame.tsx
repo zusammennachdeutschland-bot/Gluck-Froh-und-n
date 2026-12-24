@@ -5,11 +5,10 @@ import {
   evaluateGameQuestionAnswer,
   GameQuestion
 } from '../../../utils/lernstudioQuestionAdapter';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { buildTeamScoresMap, decideTemplateGameEnd, resolveNonSpoilerSpeakText } from './useTemplateGameQuestions';
-import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
+import { buildTeamScoresMap, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import {
   ArrowRight,
   Users,
@@ -92,7 +91,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   // 60% quiz accuracy — the champion banner and `passed` are gated.
   const [racePassed, setRacePassed] = useState(false);
   const [finalAccuracy, setFinalAccuracy] = useState(0);
-  const [soundEnabled, setSoundEnabled] = useState(isGameAudioEnabled(gameConfig?.enableSoundFx));
+  const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
 
   // Questions
@@ -118,17 +117,12 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const correctRef = useRef(0);
   const totalRef = useRef(0);
-  // Team33 #5: synchronous locks — answeredState/winnerTeam alone let a
-  // fast double-tap double-count and double-report the finish.
-  const answerLockRef = useRef(false);
-  const reportedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
 
   useEffect(() => {
     return () => {
       timeoutsRef.current.forEach(clearTimeout);
       timeoutsRef.current = [];
-      void stopGermanSpeech();
     };
   }, []);
 
@@ -155,8 +149,6 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     // computed on answers from the abandoned match.
     correctRef.current = 0;
     totalRef.current = 0;
-    answerLockRef.current = false;
-    reportedRef.current = false;
     // P2-17 (review 2026-12-02): the toggle must restart the match like
     // handleRestart does — question index, clock and pool seed too —
     // otherwise the "new" match starts mid-list (questions repeat via the
@@ -174,8 +166,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
   };
 
   const handleAnswer = (isCorrect: boolean) => {
-    if (answeredState || winnerTeam || answerLockRef.current) return;
-    answerLockRef.current = true;
+    if (answeredState || winnerTeam) return;
 
     setAnsweredState(isCorrect ? 'correct' : 'wrong');
     totalRef.current += 1;
@@ -208,7 +199,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
       setTeams(nextTeams);
 
       if (newDistance >= targetDistance) {
-        const accuracy = Math.min(100, Math.floor((correctRef.current / Math.max(1, totalRef.current)) * 100)); // F2: floor, no rounding into >=60%
+        const accuracy = Math.min(100, Math.round((correctRef.current / Math.max(1, totalRef.current)) * 100));
         const end = decideTemplateGameEnd(accuracy);
         setRacePassed(end.passed);
         setFinalAccuracy(accuracy);
@@ -229,8 +220,7 @@ export const LernstudioRaceGame: React.FC<Props> = ({
           playGermanVoiceFeedback('wrong');
         }
         setWinnerTeam(updatedTeam);
-        if (onGameComplete && !reportedRef.current) {
-          reportedRef.current = true;
+        if (onGameComplete) {
           // Army24 #5: duplicate names must not overwrite each other.
           const teamScores = buildTeamScoresMap(nextTeams.map((tm) => tm.name), nextTeams.map((tm) => tm.score));
           onGameComplete({
@@ -258,7 +248,6 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     }
 
     const tid = setTimeout(() => {
-      answerLockRef.current = false;
       setAnsweredState(null);
       setSelectedOpt(null);
       setBoostApplied(false);
@@ -273,8 +262,6 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     timeoutsRef.current = [];
     correctRef.current = 0;
     totalRef.current = 0;
-    answerLockRef.current = false;
-    reportedRef.current = false;
     startedAtRef.current = Date.now();
     setSessionSeed(Date.now());
     setTeams((prev) =>
@@ -477,18 +464,6 @@ export const LernstudioRaceGame: React.FC<Props> = ({
                 <p className="text-xs sm:text-sm text-amber-300 font-bold" dir="auto">
                   {currentQuestion.subPrompt}
                 </p>
-              )}
-              {/* Pronunciation (2026-12-21): non-spoiler text only —
-                  never the article/answer being asked. */}
-              {resolveNonSpoilerSpeakText(currentQuestion) && (
-                <button
-                  type="button"
-                  aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'}
-                  onClick={() => speakGermanText(resolveNonSpoilerSpeakText(currentQuestion))}
-                  className="mx-auto p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center"
-                >
-                  <Volume2 className="w-5 h-5" />
-                </button>
               )}
             </div>
 

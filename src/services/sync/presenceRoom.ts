@@ -178,19 +178,12 @@ function buildPresenceAnnounceCanonical(device: {
   permanentPeerId: string;
   platform?: string;
 }, ts: number): string {
-  // Review23 round8: fields joined by '\n' were ambiguous — a
-  // signature for name "X\nY" + peerId "Z" also verified name "X" +
-  // peerId "Y\nZ", transplanting the proof onto a different dial
-  // target. No field may carry the delimiter into the canonical
-  // form (legit names/ids never contain newlines, so existing
-  // signatures for them are unchanged).
-  const field = (v: string) => String(v || '').replace(/[\r\n]+/g, ' ');
   return [
     PRESENCE_ANNOUNCE_SIGN_DOMAIN,
-    field(device.deviceId),
-    field(device.deviceName),
-    field(device.permanentPeerId),
-    field(device.platform || ''),
+    device.deviceId,
+    device.deviceName,
+    device.permanentPeerId,
+    device.platform || '',
     String(ts)
   ].join('\n');
 }
@@ -233,21 +226,13 @@ function getPinnedPresenceKey(deviceId: string): string | null {
   return pinnedKeysMemoryFallback.get(deviceId) || null;
 }
 
-/** Round8: deviceId '__proto__' assigned onto a plain object hit
- * the prototype setter and was silently dropped from the persisted
- * pin map — after a restart the pin was gone and TOFU re-pinned
- * whoever announced first. Define it as a real own property. */
-function setPresenceMapEntry(map: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
-}
-
 function pinPresenceKey(deviceId: string, pub: string): void {
   pinnedKeysMemoryFallback.set(deviceId, pub);
   try {
     const raw = readPresenceStoredString(PRESENCE_PINNED_KEYS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    setPresenceMapEntry(next, deviceId, pub);
+    const next = parsed && typeof parsed === 'object' ? parsed : {};
+    next[deviceId] = pub;
     writePresenceStoredString(PRESENCE_PINNED_KEYS_STORAGE_KEY, JSON.stringify(next));
   } catch {}
   touchPinSeen(deviceId);
@@ -259,8 +244,8 @@ function touchPinSeen(deviceId: string): void {
   try {
     const raw = readPresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    setPresenceMapEntry(next, deviceId, now);
+    const next = parsed && typeof parsed === 'object' ? parsed : {};
+    next[deviceId] = now;
     writePresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY, JSON.stringify(next));
   } catch {}
 }
@@ -270,9 +255,7 @@ function getPinLastSeen(deviceId: string): number | null {
     const raw = readPresenceStoredString(PRESENCE_PIN_SEEN_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      // R42: pin stamp string/Arabic/ISO/{seconds} ignored.
-      const pinMs42 = parsePresenceLastSeen34(parsed?.[deviceId]);
-      if (pinMs42 > 0) return pinMs42;
+      if (parsed && typeof parsed[deviceId] === 'number') return parsed[deviceId];
     }
   } catch {}
   return pinSeenMemoryFallback.get(deviceId) ?? null;
@@ -308,25 +291,14 @@ export function unpinPresenceKey(deviceId: string): void {
  * Returns false for stale, unsigned-but-pinned, wrong-key, or bad-signature
  * announces — the holder drops those silently.
  */
-// R43: proof ts transported as string/Arabic digits, pub/sig padded,
-// platform variant — signature is over canonical ms + 'android'.
-const proofTs43 = (v: unknown): number => {
-  if (typeof v === 'number') return Number.isSafeInteger(v) && v > 0 ? v : 0;
-  if (typeof v !== 'string') return 0;
-  const t = v.normalize('NFKC').trim()
-    .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
-  return /^\d+$/.test(t) && Number.isSafeInteger(Number(t)) ? Number(t) : 0;
-};
-const proofText43 = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
 async function verifyPresenceAnnounce(msg: any, device: any): Promise<boolean> {
   const deviceId = String(device?.deviceId || '').trim();
   if (!deviceId) return false;
   const pinned = getPinnedPresenceKey(deviceId);
-  const ts = proofTs43(msg?.ts);
-  const pub = proofText43(msg?.pub);
-  const sig = proofText43(msg?.sig);
-  if (!ts || !pub || !sig) {
+  const ts = msg?.ts;
+  const pub = msg?.pub;
+  const sig = msg?.sig;
+  if (typeof ts !== 'number' || typeof pub !== 'string' || typeof sig !== 'string' || !pub || !sig) {
     return pinned ? false : true;
   }
   // R19-44: NaN/Infinity ts slipped the age check (NaN comparisons
@@ -360,7 +332,7 @@ async function verifyPresenceAnnounce(msg: any, device: any): Promise<boolean> {
       deviceId,
       deviceName: String(device?.deviceName || '').trim(),
       permanentPeerId: String(device?.permanentPeerId || formatDevicePeerId(deviceId)).trim(),
-      platform: ((): 'android' | 'web' | undefined => { const t = typeof device?.platform === 'string' ? device.platform.normalize('NFKC').trim().toLowerCase() : ''; return t === 'android' || t === 'web' ? t : undefined; })() // R43
+      platform: device?.platform === 'android' || device?.platform === 'web' ? device.platform : undefined
     };
     const ok = await subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' },
@@ -495,7 +467,7 @@ export function isValidPresenceMessage(msg: any): boolean {
     }
   }
   // Signature envelope fields, when present, must have the right shape.
-  if ('ts' in msg && !proofTs43(msg.ts)) return false; // R43
+  if ('ts' in msg && typeof msg.ts !== 'number') return false;
   if ('pub' in msg && typeof msg.pub !== 'string') return false;
   if ('sig' in msg && typeof msg.sig !== 'string') return false;
   const t = msg.type;
@@ -546,66 +518,35 @@ export function clampPresenceLastSeen(seenMs: number, nowMs: number = Date.now()
   return Math.min(seenMs, nowMs);
 }
 
-/** Round34: lastSeen shapes parity — ISO / epoch-seconds / Arabic-digit /
- * Firestore {seconds} stamps read NaN/1970 via Number(), so the stale
- * check passed and clampPresenceLastSeen stamped the ghost fresh NOW. */
-const parsePresenceLastSeen34 = (v: unknown): number => {
-  const fold = (t: string) => t.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d) => {
-    const c = d.charCodeAt(0);
-    return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
-  });
-  const num = (x: unknown): number | undefined => {
-    if (typeof x === 'number') return Number.isFinite(x) ? x : undefined;
-    if (typeof x === 'string' && /^\d+(\.\d+)?$/.test(fold(x.trim()))) return Number(fold(x.trim()));
-    return undefined;
-  };
-  const n = num(v);
-  if (n !== undefined && n > 0) return n < 1e11 ? n * 1000 : n;
-  if (typeof v === 'string' && v.trim()) {
-    const parsed = Date.parse(fold(v.trim()));
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  if (v && typeof v === 'object') {
-    const sec = num((v as any).seconds ?? (v as any)._seconds);
-    if (sec !== undefined && sec > 0) return sec * 1000;
-  }
-  return 0;
-};
-
 export async function filterVerifiedPresenceMembers(
   rawDevices: any[],
   selfDeviceId: string
 ): Promise<DiscoveredRoomDevice[]> {
   const out: DiscoveredRoomDevice[] = [];
   const nowMs = Date.now();
-  // Round8: a holder listing one deviceId twice (self or verified)
-  // inflated the discovered count and dialed the same peer twice.
-  const seenDeviceIds = new Set<string>();
   for (const rawDev of (Array.isArray(rawDevices) ? rawDevices : []).slice(0, PRESENCE_ROOM_MAX_MEMBERS)) {
     if (!rawDev?.deviceId || typeof rawDev.deviceId !== 'string') continue;
     const deviceId = rawDev.deviceId.trim();
-    if (!deviceId || deviceId.length > 128 || seenDeviceIds.has(deviceId)) continue;
-    const seenMs = parsePresenceLastSeen34(rawDev.lastSeen);
-    if (seenMs > 0 && nowMs - seenMs > ROOM_STALE_TIMEOUT_MS && deviceId !== String(selfDeviceId || '').trim()) continue;
+    if (!deviceId || deviceId.length > 128) continue;
+    const seenMs = Number(rawDev.lastSeen) || 0;
+    if (seenMs > 0 && nowMs - seenMs > ROOM_STALE_TIMEOUT_MS && deviceId !== selfDeviceId) continue;
     const clean: DiscoveredRoomDevice = {
       deviceId,
       deviceName: String(rawDev.deviceName || 'Companion Device').trim().slice(0, 80),
       permanentPeerId: String(rawDev.permanentPeerId || formatDevicePeerId(deviceId)).trim().slice(0, 160),
       lastSeen: clampPresenceLastSeen(seenMs, nowMs),
-      platform: ((): 'android' | 'web' | undefined => { const t = typeof rawDev.platform === 'string' ? rawDev.platform.normalize('NFKC').trim().toLowerCase() : ''; return t === 'android' || t === 'web' ? t : undefined; })() // R42 fullwidth
+      platform: rawDev.platform === 'android' || rawDev.platform === 'web' ? rawDev.platform : undefined
     };
-    if (deviceId === String(selfDeviceId || '').trim()) {
-      seenDeviceIds.add(deviceId);
+    if (deviceId === selfDeviceId) {
       out.push(clean);
       continue;
     }
     const hasProof =
-      proofTs43(rawDev.ts) > 0 && // R43
-      typeof rawDev.pub === 'string' && rawDev.pub.trim() &&
-      typeof rawDev.sig === 'string' && rawDev.sig.trim();
+      typeof rawDev.ts === 'number' &&
+      typeof rawDev.pub === 'string' && rawDev.pub &&
+      typeof rawDev.sig === 'string' && rawDev.sig;
     if (!hasProof) continue;
     if (!(await verifyPresenceAnnounce(rawDev, clean))) continue;
-    seenDeviceIds.add(deviceId);
     out.push(clean);
   }
   return out;
@@ -1005,7 +946,7 @@ class PresenceRoomService {
           deviceName: String(dev.deviceName || 'Companion Device').trim().slice(0, 80),
           permanentPeerId: String(dev.permanentPeerId || formatDevicePeerId(dev.deviceId)).trim().slice(0, 160),
           lastSeen: Date.now(),
-          platform: ((): 'android' | 'web' | undefined => { const t = typeof dev.platform === 'string' ? dev.platform.normalize('NFKC').trim().toLowerCase() : ''; return t === 'android' || t === 'web' ? t : undefined; })() // R42
+          platform: dev.platform === 'android' || dev.platform === 'web' ? dev.platform : undefined
         };
         if (!cleanDev.deviceId || cleanDev.deviceId.length > 128) return;
         // R15-31: cap ghost members — a NEW deviceId beyond the cap
@@ -1016,8 +957,8 @@ class PresenceRoomService {
           if (this.membersMap.size >= PRESENCE_ROOM_MAX_MEMBERS) return;
         }
         // R18-9: keep the announce proof for rebroadcast.
-        if (proofTs43(msg.ts) > 0 && proofText43(msg.pub) && proofText43(msg.sig)) { // R43
-          this.memberProofs.set(cleanDev.deviceId, { ts: proofTs43(msg.ts), pub: proofText43(msg.pub), sig: proofText43(msg.sig) });
+        if (typeof msg.ts === 'number' && typeof msg.pub === 'string' && typeof msg.sig === 'string') {
+          this.memberProofs.set(cleanDev.deviceId, { ts: msg.ts, pub: msg.pub, sig: msg.sig });
         } else {
           this.memberProofs.delete(cleanDev.deviceId);
         }

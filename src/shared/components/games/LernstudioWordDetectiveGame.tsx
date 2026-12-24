@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -45,28 +45,13 @@ export interface WordDetectiveLetterTally {
   totalGuesses: number;
 }
 
-// R23 R17: a corrupt tally (null/negative/NaN from a restored
-// session) crashed the guess handler or poisoned accuracy forever.
-function cleanTally(tally: WordDetectiveLetterTally): WordDetectiveLetterTally {
-  const clean = (v: unknown) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-  };
-  const totalGuesses = clean(tally?.totalGuesses);
-  return {
-    correctGuesses: Math.min(totalGuesses, clean(tally?.correctGuesses)),
-    totalGuesses
-  };
-}
-
 export function recordWordDetectiveLetterGuess(
   tally: WordDetectiveLetterTally,
   isCorrectLetter: boolean
 ): WordDetectiveLetterTally {
-  const clean = cleanTally(tally);
   return {
-    correctGuesses: clean.correctGuesses + (isCorrectLetter ? 1 : 0),
-    totalGuesses: clean.totalGuesses + 1
+    correctGuesses: tally.correctGuesses + (isCorrectLetter ? 1 : 0),
+    totalGuesses: tally.totalGuesses + 1
   };
 }
 
@@ -80,10 +65,9 @@ export function recordWordDetectiveLetterGuess(
 export function recordWordDetectiveHint(
   tally: WordDetectiveLetterTally
 ): WordDetectiveLetterTally {
-  const clean = cleanTally(tally);
   return {
-    correctGuesses: clean.correctGuesses,
-    totalGuesses: clean.totalGuesses + 1
+    correctGuesses: tally.correctGuesses,
+    totalGuesses: tally.totalGuesses + 1
   };
 }
 
@@ -96,21 +80,13 @@ export function recordWordDetectiveHint(
  * everywhere — required set, keyboard, hint, and slot reveal.
  */
 export function normalizeWordDetectiveChar(char: string): string {
-  // R23 R17: junk/multi-char input returned multi-char 'letters' that
-  // could never match a keyboard key or a slot.
-  const first = String(char || '').normalize('NFC').charAt(0);
-  if (!first) return '';
-  if (first === 'ß' || first === 'ẞ') return 'ß';
-  return first.toUpperCase();
+  if (char === 'ß' || char === 'ẞ') return 'ß';
+  return char.toUpperCase();
 }
 
 /** The guessable letters of a target word, ß preserved as one letter. */
 export function wordDetectiveRequiredChars(targetWord: string): string[] {
-  // R23 R13: NFC first — an imported NFD word (a + combining
-  // diaeresis) required plain A, so the Ä key counted wrong and the
-  // umlaut slot never revealed as Ä.
   return String(targetWord || '')
-    .normalize('NFC')
     .split('')
     .map(normalizeWordDetectiveChar)
     .filter((char) => /[A-ZÄÖÜß]/.test(char));
@@ -118,8 +94,7 @@ export function wordDetectiveRequiredChars(targetWord: string): string[] {
 
 /** First-attempt letter accuracy (0–100) — the 60% gate input. 0 guesses is 0%. */
 export function computeWordDetectiveAccuracy(tally: WordDetectiveLetterTally): number {
-  const clean = cleanTally(tally);
-  return computeTemplateGameAccuracy(clean.correctGuesses, clean.totalGuesses);
+  return computeTemplateGameAccuracy(tally.correctGuesses, tally.totalGuesses);
 }
 
 export const LernstudioWordDetectiveGame: React.FC<Props> = ({
@@ -134,8 +109,8 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
   const displayTitle = getLocalizedSetTitle(set, language);
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
   const maxMistakes = difficulty === 'easy' ? 8 : difficulty === 'hard' ? 4 : 6;
-  const enableAudio = isGameAudioEnabled(gameConfig?.enableAudio);
-  const enableSoundFx = isGameAudioEnabled(gameConfig?.enableSoundFx);
+  const enableAudio = gameConfig?.enableAudio ?? true;
+  const enableSoundFx = gameConfig?.enableSoundFx ?? true;
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
   const items = useMemo(
@@ -188,7 +163,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
   );
 
   const currentItem: AdaptedVocabItem | undefined = items[currentIndex % Math.max(1, items.length)];
-  const targetWord = (currentItem?.german || '').trim().normalize('NFC');
+  const targetWord = (currentItem?.german || '').trim();
 
   // Normalize target characters (ignoring spaces and punctuation in guess requirements)
   const requiredChars = useMemo(() => wordDetectiveRequiredChars(targetWord), [targetWord]);

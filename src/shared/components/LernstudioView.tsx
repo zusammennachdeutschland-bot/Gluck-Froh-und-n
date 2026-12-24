@@ -1,5 +1,4 @@
 import React, { useState, useMemo } from 'react';
-import { isLiveActiveRecord } from '../../utils/studentGroupGuards'; // R23 R36 variant gone spellings
 import { useLocalToast } from '../useLocalToast';
 import { LernstudioSet, LernstudioThemeId, LernstudioLevel, LernstudioGameMode, LernstudioSetKind } from '../../types/lernstudio';
 import { Group } from '../../types';
@@ -48,7 +47,7 @@ import { LernstudioTeachPage } from './LernstudioTeachPage';
 import { LernstudioWordsModal } from './LernstudioWordsModal';
 import { LernstudioHomeworkModal } from './LernstudioHomeworkModal';
 import { GameEffectsProvider } from './effects/GameEffectsOverlay';
-import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic, getLocalizedGrade, getLocalizedSetDescription, PROGRAM_GRADES, matchesGradeFilter, isLiveLernstudioSet } from '../../utils/lernstudioTranslations';
+import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic, getLocalizedGrade, getLocalizedSetDescription, PROGRAM_GRADES, matchesGradeFilter } from '../../utils/lernstudioTranslations';
 import { DEFAULT_LERNSTUDIO_SETS } from '../../data/defaultLernstudioSets';
 import {
   SERIES_LIST,
@@ -85,18 +84,6 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
   // FIX165 #9: fingerprint ALL item content — sets differing only in
   // plural/conjugation/examples/english/article/difficulty inputs are
   // different sets, not duplicates (the hidden one was uneditable).
-  // R23 R13: imageUrl can be a multi-MB data URL — hash it (FNV-1a)
-  // instead of embedding it in every dedup key.
-  const imageHash = (v: unknown): string => {
-    const s = String(v || '');
-    if (!s) return '';
-    let h = 0x811c9dc5;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-    return `img:${s.length}:${(h >>> 0).toString(36)}`;
-  };
   const wordParts = (set.items || [])
     .map((it: any) =>
       [
@@ -106,17 +93,9 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
         it.conjugation
           ? [it.conjugation.ich, it.conjugation.du, it.conjugation.er_sie_es, it.conjugation.wir, it.conjugation.ihr, it.conjugation.sie_Sie].join(',')
           : '',
-        (it.classifications || []).join(','),
-        // R23 R13: the remaining content-bearing item fields — sets
-        // differing only in syllables/image/emoji/mask/sentence/example
-        // collapsed into one card and the other was uneditable.
-        it.example, it.emoji, it.missingLetterWord,
-        (it.syllables || []).join(','),
-        (it.sentence4Elements || []).join(','),
-        imageHash(it.imageUrl)
+        (it.classifications || []).join(',')
       ]
-        // NFC: an NFD re-import of the same set is the same set.
-        .map((v) => String(v || '').normalize('NFC').trim().toLowerCase())
+        .map((v) => String(v || '').trim().toLowerCase())
         .join('␞')
     )
     .filter((p) => p.replaceAll('␞', '') !== '')
@@ -129,7 +108,7 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
   // (or explanations / custom exercises) are DIFFERENT sets — fingerprint
   // the actual content, not just topic/title metadata.
   const gc: any = set.grammarContent || {};
-  const norm = (v: unknown) => String(v || '').normalize('NFC').trim().toLowerCase();
+  const norm = (v: unknown) => String(v || '').trim().toLowerCase();
   // Review20 pass2 #12: fingerprint ALL content-bearing fields — rule
   // table/tip/summaries, exercise type/tokens/accepted answers/
   // explanation. Two sets differing only there are different sets.
@@ -155,34 +134,14 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
 // fingerprint, so a same-title set with different words is a different set.
 // A set with no content at all (empty import) falls back to its id, so two
 // distinct empty sets with the same title both stay visible.
-const normMeta = (v: unknown): string => String(v || '').normalize('NFC').trim().toLowerCase();
+const normMeta = (v: unknown): string => String(v || '').trim().toLowerCase();
 
-// Perf 2026-12-22: the dedup key fingerprints every word (and hashes
-// image data URLs) and was recomputed for all ~378 sets on every
-// search keystroke. Cache per set object identity + teacher (sets are
-// replaced immutably on edit, so a changed set is a new object).
-const libraryDedupKeyCache = new WeakMap<object, Map<string, string>>();
 export function getLibraryDedupKey(
   set: Partial<LernstudioSet> | null | undefined,
   effectiveTeacher: string
 ): string {
-  if (set && typeof set === 'object') {
-    let byTeacher = libraryDedupKeyCache.get(set);
-    const hit = byTeacher?.get(effectiveTeacher || '');
-    if (hit !== undefined) return hit;
-    const out = getLibraryDedupKeyRaw(set, effectiveTeacher);
-    if (!byTeacher) { byTeacher = new Map(); libraryDedupKeyCache.set(set, byTeacher); }
-    byTeacher.set(effectiveTeacher || '', out);
-    return out;
-  }
-  return getLibraryDedupKeyRaw(set, effectiveTeacher);
-}
-function getLibraryDedupKeyRaw(
-  set: Partial<LernstudioSet> | null | undefined,
-  effectiveTeacher: string
-): string {
   if (!set) return '';
-  const cleanTitleBase = (set.title || '').normalize('NFC').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
+  const cleanTitleBase = (set.title || '').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
   if (!cleanTitleBase) return '';
   const fingerprint = getSetContentFingerprint(set);
   // Review20 #9: built-ins dedupe by title + content too — two built-in
@@ -194,8 +153,8 @@ function getLibraryDedupKeyRaw(
     // the id fallback below: distinct teacher empties stay visible.)
     return fingerprint ? `${cleanTitleBase}::builtin::${fingerprint}` : `${cleanTitleBase}::builtin::empty`;
   }
-  const teacherPart = (effectiveTeacher || '').normalize('NFC').trim().toLowerCase() || set.id || '';
-  const metaPart = `${normMeta(set.level)}::${normMeta(set.grade)}::${normMeta(set.topic)}::${normMeta((set as any).series)}::${normMeta((set as any).edition)}::${normMeta((set as any).setKind)}::${normMeta((set as any).difficulty)}::${normMeta((set as any).assignedGroupId)}::${normMeta((set as any).description)}::${normMeta((set as any).category)}`;
+  const teacherPart = (effectiveTeacher || '').toLowerCase() || set.id || '';
+  const metaPart = `${(set.level || '').toString().toLowerCase()}::${(set.grade || '').trim().toLowerCase()}::${(set.topic || '').trim().toLowerCase()}::${normMeta((set as any).series)}::${normMeta((set as any).edition)}::${normMeta((set as any).setKind)}::${normMeta((set as any).difficulty)}::${normMeta((set as any).assignedGroupId)}::${normMeta((set as any).description)}::${normMeta((set as any).category)}`;
   return fingerprint
     ? `${cleanTitleBase}::${teacherPart}::${metaPart}::${fingerprint}`
     : `${cleanTitleBase}::${teacherPart}::${metaPart}::id:${set.id || ''}`;
@@ -211,7 +170,7 @@ export function dedupeLibrarySets<T extends Partial<LernstudioSet>>(
   const seenKeys = new Set<string>();
   const out: T[] = [];
   for (const set of sets) {
-    if (!set || !set.id || !isLiveLernstudioSet(set)) continue; // R23 R10 legacy/deleted
+    if (!set || !set.id || set.isArchived) continue;
     if (seenIds.has(set.id)) continue;
     const key = getLibraryDedupKey(set, getTeacherName(set));
     if (key && seenKeys.has(key)) continue;
@@ -244,22 +203,16 @@ export function folderCreationContext(input: {
   };
   if (input.folderViewMode === 'book') {
     if (!input.selectedSeriesFolder || input.selectedSeriesFolder === MINE_FOLDER_ID) return {};
-    // R23 R16: grade10 stage never matched the single-digit regex.
-    const stageGrade = input.selectedStageFolder?.match(/^grade(\d{1,2})$/);
+    const stageGrade = input.selectedStageFolder?.match(/^grade(\d)$/);
     return {
       initialSeries: input.selectedSeriesFolder,
       ...(input.selectedStageFolder ? { initialEdition: input.selectedStageFolder } : {}),
       ...(stageGrade ? { initialGrade: gradeLabel(`grade_${stageGrade[1]}`) } : {})
     };
   }
-  // R23 R16: the 'mine' folder is not a series in grade mode either.
-  const gradeBookFolder =
-    input.selectedGradeBookFolder && input.selectedGradeBookFolder !== MINE_FOLDER_ID
-      ? input.selectedGradeBookFolder
-      : null;
   return {
-    ...(gradeBookFolder ? { initialSeries: gradeBookFolder } : {}),
-    ...(gradeBookFolder && input.selectedStageFolder
+    ...(input.selectedGradeBookFolder ? { initialSeries: input.selectedGradeBookFolder } : {}),
+    ...(input.selectedGradeBookFolder && input.selectedStageFolder
       ? { initialEdition: input.selectedStageFolder }
       : {}),
     ...(gradeLabel(input.selectedGradeFolder)
@@ -269,10 +222,8 @@ export function folderCreationContext(input: {
 }
 
 export function clampLibraryPage(currentPage: number, totalPages: number): number {
-  // R23 R15: fractional/Infinity pages sliced the list at 2.5 / past end.
-  const safeTotal = Number.isFinite(totalPages) ? Math.max(1, Math.floor(totalPages)) : 1;
-  const safeCurrent = Number.isFinite(currentPage) ? Math.floor(currentPage) : 1;
-  return Math.min(Math.max(1, safeCurrent), safeTotal);
+  const safeTotal = Math.max(1, totalPages || 1);
+  return Math.min(Math.max(1, currentPage || 1), safeTotal);
 }
 
 // OLD-C3 — main-library search. The homework picker already searches inside
@@ -308,14 +259,12 @@ export function matchesLibrarySearchQuery(
   if (
     Array.isArray(set.items) &&
     set.items.some(
-      // R23 R16: a null item row crashed library search.
       (it: any) =>
-        it &&
-        (normalizeSearchText(it.german || '').includes(q) ||
-          normalizeSearchText(it.arabic || '').includes(q) ||
-          normalizeSearchText(it.english || '').includes(q) ||
-          normalizeSearchText(it.plural || '').includes(q) ||
-          normalizeSearchText(it.category || '').includes(q))
+        normalizeSearchText(it.german || '').includes(q) ||
+        normalizeSearchText(it.arabic || '').includes(q) ||
+        normalizeSearchText(it.english || '').includes(q) ||
+        normalizeSearchText(it.plural || '').includes(q) ||
+        normalizeSearchText(it.category || '').includes(q)
     )
   ) {
     return true;
@@ -331,12 +280,7 @@ export function sortSetsNewestFirst<T extends Partial<LernstudioSet>>(sets: read
   return [...sets].sort((a, b) => {
     const aTime = a?.createdAt ? Date.parse(a.createdAt) : NaN;
     const bTime = b?.createdAt ? Date.parse(b.createdAt) : NaN;
-    // R23 R15: invalid dates sink BELOW every real date (epoch-0
-    // fallback ranked them above pre-1970 sets).
-    if (Number.isNaN(aTime) && Number.isNaN(bTime)) return 0;
-    if (Number.isNaN(aTime)) return 1;
-    if (Number.isNaN(bTime)) return -1;
-    return bTime - aTime;
+    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
   });
 }
 
@@ -348,27 +292,10 @@ export function sortSetsNewestFirst<T extends Partial<LernstudioSet>>(sets: read
 export const RECENT_SETS_STORAGE_KEY = 'dl_lernstudio_recent_sets';
 export const MAX_RECENT_SETS = 6;
 
-// R23 R15: one cleaning rule for record/load/save — trimmed, deduped,
-// capped. Duplicates/whitespace ids survived every path before and
-// the row showed the same set twice (or never resolved a padded id).
-const cleanRecentSetIds = (ids: readonly unknown[]): string[] => {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of ids || []) {
-    if (typeof raw !== 'string') continue;
-    const id = raw.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-    if (out.length >= MAX_RECENT_SETS) break;
-  }
-  return out;
-};
-
 export function recordRecentSetId(prevIds: readonly string[], setId: string): string[] {
   const id = (setId || '').trim();
-  if (!id) return cleanRecentSetIds(prevIds);
-  return cleanRecentSetIds([id, ...(prevIds || [])]);
+  if (!id) return [...prevIds];
+  return [id, ...prevIds.filter((x) => x !== id)].slice(0, MAX_RECENT_SETS);
 }
 
 export function loadRecentSetIds(): string[] {
@@ -379,7 +306,7 @@ export function loadRecentSetIds(): string[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return cleanRecentSetIds(parsed);
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, MAX_RECENT_SETS);
   } catch {
     return [];
   }
@@ -389,7 +316,7 @@ export function saveRecentSetIds(ids: readonly string[]): void {
   try {
     const storage = (globalThis as any).localStorage as Storage | undefined;
     if (!storage) return;
-    storage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify(cleanRecentSetIds(ids)));
+    storage.setItem(RECENT_SETS_STORAGE_KEY, JSON.stringify([...ids].slice(0, MAX_RECENT_SETS)));
   } catch {
     // Local-only history is best-effort; a full/blocked storage must never
     // break opening a set.
@@ -400,15 +327,11 @@ export function resolveRecentSets<T extends { id: string }>(
   recentIds: readonly string[],
   sets: readonly T[]
 ): T[] {
-  // R23 R16: padded ids never resolved; null rows crashed the row.
-  const byId = new Map(
-    (sets || []).filter((s) => s && s.id).map((s) => [String(s.id).trim(), s])
-  );
+  const byId = new Map(sets.map((s) => [s.id, s]));
   const out: T[] = [];
   const seen = new Set<string>();
-  for (const rawId of recentIds || []) {
-    const id = typeof rawId === 'string' ? rawId.trim() : '';
-    if (!id || seen.has(id)) continue;
+  for (const id of recentIds) {
+    if (seen.has(id)) continue;
     seen.add(id);
     const set = byId.get(id);
     if (set) out.push(set);
@@ -423,8 +346,7 @@ import {
   subscribeTeacherAuth,
   getCurrentHomeworkOwnerUid,
   migrateLegacyHomeworkForAccount,
-  getHomeworkSummaryStats,
-  homeworkFlagValue
+  getHomeworkSummaryStats
 } from '../homeworkStorageSync';
 import { RandomStudentPickerModal } from '../RandomStudentPickerModal';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
@@ -591,7 +513,7 @@ export const LernstudioView: React.FC<Props> = ({
     if (!resolvedMyName) return;
 
     sets.forEach((s) => {
-      if (!s || !s.id || !isLiveLernstudioSet(s) || isBuiltinLernstudioSet(s)) return;
+      if (!s || !s.id || s.isArchived || isBuiltinLernstudioSet(s)) return;
       if (s.createdByTeacherName?.trim()) return;
       // Army-learning #9: only stamp sets provably mine (uid matches).
       // Unattributed shared/imported sets are never claimed, and the
@@ -677,7 +599,7 @@ export const LernstudioView: React.FC<Props> = ({
       // `sets`, so a stale hash for one of them simply leaves the list open.
       setTeachPageSet((cur) => {
         if (cur && cur.id === id) return cur;
-        const found = (setsRef.current || []).find((s) => s.id === id && isLiveLernstudioSet(s)); // R23 R10 dead set deep link
+        const found = (setsRef.current || []).find((s) => s.id === id);
         return found || cur;
       });
     };
@@ -721,26 +643,6 @@ export const LernstudioView: React.FC<Props> = ({
 
   const [isWordsModalOpen, setIsWordsModalOpen] = useState(false);
   const [selectedSetForWordsModal, setSelectedSetForWordsModal] = useState<LernstudioSet | null>(null);
-  // Boody open_dictation_practice bridge (2026-12-21): the executor
-  // stamps a pending set id (sessionStorage, 30s) and fires an event;
-  // we open that set's words modal, which auto-opens dictation.
-  React.useEffect(() => {
-    const openPending = () => {
-      try {
-        const raw = sessionStorage.getItem('gluck_pending_dictation');
-        if (!raw) return;
-        const pend = JSON.parse(raw);
-        if (!pend?.setId || Date.now() - (pend.at || 0) > 30000) return;
-        const found = (setsRef.current || []).find((s) => s.id === pend.setId && isLiveLernstudioSet(s)); // R23 R10
-        if (!found) return;
-        setSelectedSetForWordsModal(found);
-        setIsWordsModalOpen(true);
-      } catch { /* bridge is best-effort */ }
-    };
-    openPending();
-    window.addEventListener('gluck-open-dictation', openPending);
-    return () => window.removeEventListener('gluck-open-dictation', openPending);
-  }, []);
 
   const [isHomeworkModalOpen, setIsHomeworkModalOpen] = useState(false);
   const [selectedSetForHomework, setSelectedSetForHomework] = useState<LernstudioSet | null>(null);
@@ -1030,7 +932,7 @@ export const LernstudioView: React.FC<Props> = ({
     // to show in raw insertion order, burying the set just created.
     () =>
       sortSetsNewestFirst(
-        sets.filter((s) => s && s.id && isLiveLernstudioSet(s) && !isVerbGroupSet(s))
+        sets.filter((s) => s && s.id && !s.isArchived && !isVerbGroupSet(s))
       ),
     [sets]
   );
@@ -1120,7 +1022,7 @@ export const LernstudioView: React.FC<Props> = ({
     const seenTitles = new Set<string>();
 
     return vocabSets.filter((set) => {
-      if (!set || !set.id || !isLiveLernstudioSet(set)) return false;
+      if (!set || !set.id || set.isArchived) return false;
 
       // Deduplicate by ID
       if (seenIds.has(set.id)) return false;
@@ -1315,8 +1217,8 @@ export const LernstudioView: React.FC<Props> = ({
         : {}),
       level: cleanedSet.level || 'A1',
       difficulty: cleanedSet.difficulty || 'medium',
-      hasArticles: homeworkFlagValue((cleanedSet as any).hasArticles) !== false,
-      sentenceBuilderSupported: homeworkFlagValue((cleanedSet as any).sentenceBuilderSupported) !== false,
+      hasArticles: cleanedSet.hasArticles !== false,
+      sentenceBuilderSupported: cleanedSet.sentenceBuilderSupported !== false,
       setKind: inferSetKind(cleanedSet),
       ...(cleanedSet.contentOrigin ? { contentOrigin: cleanedSet.contentOrigin } : {}),
       ...(cleanedSet.verbIds ? { verbIds: cleanedSet.verbIds } : {}),
@@ -1466,9 +1368,6 @@ export const LernstudioView: React.FC<Props> = ({
       createdAt: new Date().toISOString(),
       updatedAt: Date.now()
     };
-    // R23 R10: legacy archive markers must not ride the fork either.
-    delete (forked as any).archived;
-    delete (forked as any).status;
     setSetToEdit(forked);
     setIsSetEditorOpen(true);
   };
@@ -2542,8 +2441,8 @@ export const LernstudioView: React.FC<Props> = ({
             )}
 
             {/* Compact Filters Bar */}
-            <div className="p-3 bg-surface border border-surface-border rounded-xl space-y-2 lg:space-y-0 lg:flex lg:flex-wrap lg:items-center lg:gap-2.5">
-              <div className="relative flex-1 w-full min-w-0 lg:w-auto lg:flex-[1_1_16rem]">
+            <div className="p-3 bg-surface border border-surface-border rounded-xl space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2.5">
+              <div className="relative flex-1 w-full min-w-0">
                 <Search className={`w-4 h-4 absolute top-1/2 -translate-y-1/2 text-text-muted ${language === 'ar' ? 'right-3' : 'left-3'}`} />
                 <input
                   type="text"
@@ -2551,18 +2450,18 @@ export const LernstudioView: React.FC<Props> = ({
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder={t.searchPlaceholder}
                   aria-label={t.searchPlaceholder}
-                  className={`w-full min-h-[44px] py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
+                  className={`w-full py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
                     language === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
                   }`}
                 />
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 w-full min-w-0 lg:w-auto lg:flex-[2_1_30rem]">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 w-full min-w-0">
                 <select
                   value={selectedSetKindFilter}
                   aria-label={language === 'ar' ? 'نوع المجموعة' : 'Set kind'}
                   onChange={(e) => setSelectedSetKindFilter(e.target.value as 'all' | LernstudioSetKind)}
-                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📚 {t.setKindAll}</option>
                   <option value="vocab">🔤 {t.setKindVocab}</option>
@@ -2575,7 +2474,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedTeacherFilter}
                   aria-label={language === 'ar' ? 'المعلم' : 'Teacher'}
                   onChange={(e) => setSelectedTeacherFilter(e.target.value)}
-                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">
                     👨‍🏫 {language === 'ar' ? 'المعلم: الكل' : language === 'de' ? 'Lehrer: Alle' : 'Teacher: All'}
@@ -2592,7 +2491,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedGradeFilter}
                   aria-label={language === 'ar' ? 'المرحلة' : 'Grade'}
                   onChange={(e) => setSelectedGradeFilter(e.target.value)}
-                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">🎓 {t.allEducationalLevels} ({dedupedVocabSets.length})</option>
                   {PROGRAM_GRADES.map((g) => (
@@ -2606,7 +2505,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedCategoryFilter}
                   aria-label={language === 'ar' ? 'الموضوع' : 'Topic'}
                   onChange={(e) => setSelectedCategoryFilter(e.target.value)}
-                  className="w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📁 {t.allTopicsAndCategories} ({availableCategories.length})</option>
                   {availableCategories.map((item) => (
@@ -2620,7 +2519,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedGroupFilter}
                   aria-label={language === 'ar' ? 'المجموعة' : 'Group'}
                   onChange={(e) => setSelectedGroupFilter(e.target.value)}
-                  className="col-span-2 lg:col-span-1 w-full max-w-full min-h-[44px] px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="col-span-2 lg:col-span-1 w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">👥 {t.allGroups}</option>
                   {groups.map((g) => (
@@ -2768,7 +2667,7 @@ export const LernstudioView: React.FC<Props> = ({
                 const hasGrammar = hasGrammarContent(set);
                 const rulesCount = set.grammarContent?.rules?.length || 0;
                 const grammarExCount = hasGrammar ? getGrammarLessonExercises(set).length : 0;
-                const assignedGroup = groups.find((g) => g.id === set.assignedGroupId && isLiveActiveRecord(g)); // R23 R10
+                const assignedGroup = groups.find((g) => g.id === set.assignedGroupId);
                 const isCustom = !isBuiltinLernstudioSet(set);
                 const creatorTeacher = getEffectiveSetTeacherName(set);
                 const isNonOwned = isCustom && Boolean(set.createdByUid && activeAuthUid && set.createdByUid !== activeAuthUid);

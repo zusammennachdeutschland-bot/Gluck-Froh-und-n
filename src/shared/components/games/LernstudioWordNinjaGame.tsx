@@ -5,7 +5,7 @@ import {
   LernstudioItem,
   LernstudioGameCompletionPayload
 } from '../../../types/lernstudio';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import {
   computeWholeDeckAccuracy,
   decideHeartsOutGameEnd,
@@ -308,7 +308,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
 
     if (fruit.isBomb) {
       wrongRef.current += 1;
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('powerup_boom');
+      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('powerup_boom');
       comboRef.current = 0;
       setCombo(0);
       setLives((prev) => {
@@ -318,8 +318,8 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
           const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current, items.length);
           if (end.showVictory) {
             setIsVictory(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('victory');
-            if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
           } else {
             setIsGameOver(true);
           }
@@ -334,10 +334,10 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
 
     if (fruit.isTarget) {
       correctRef.current += 1;
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('slice');
-      if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('correct');
+      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('slice');
+      if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('correct');
       triggerSparkles(fruit.x, fruit.y, '#10b981');
-      if (isGameAudioEnabled(gameConfig?.enableAudio) && fruit.item?.german) {
+      if (gameConfig?.enableAudio !== false && fruit.item?.german) {
         speakGermanText(fruit.item.german);
       }
 
@@ -359,12 +359,12 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
           const end = decideTemplateGameEnd(computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length));
           if (end.showVictory) {
             setIsVictory(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('victory');
-            if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('victory');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
+            if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('victory');
             triggerCelebration('نينجا الكلمات الأسطوري! 🥷✨', `النتيجة: ${nextScore} نقطة`);
           } else {
             setIsGameOver(true);
-            if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
+            if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
           }
           reportResultOnce(nextScore, end.passed);
         }, 600);
@@ -376,8 +376,8 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
       }
     } else {
       wrongRef.current += 1;
-      if (isGameAudioEnabled(gameConfig?.enableSoundFx)) playLernstudioSound('wrong');
-      if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback('wrong');
+      if (gameConfig?.enableSoundFx !== false) playLernstudioSound('wrong');
+      if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('wrong');
       comboRef.current = 0;
       setCombo(0);
     }

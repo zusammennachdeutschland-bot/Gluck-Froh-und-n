@@ -7,7 +7,7 @@ import {
   LernstudioGameCompletionPayload
 } from '../../types/lernstudio';
 import { CheckCircle2, XCircle, RotateCcw, ArrowRight, Award, Trophy, HelpCircle, ThumbsUp, Volume2 } from 'lucide-react';
-import { playLernstudioSound, playGermanVoiceFeedback, isGameAudioEnabled } from '../../utils/lernstudioAudioUtils';
+import { playLernstudioSound, playGermanVoiceFeedback } from '../../utils/lernstudioAudioUtils';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../utils/lernstudioTranslations';
 import { GameStageBanner, SharedVictoryTrophyArt } from './GameArtAssets';
@@ -47,23 +47,15 @@ import { decideTemplateGameEnd } from './games/useTemplateGameQuestions';
  * sentence4Elements when length === 4 — a stored 3- or 5-element array
  * with no example rendered an unanswerable empty question. */
 export function hasSentenceBuilderMaterial(item: LernstudioItem): boolean {
-  // R23 R15: distinct real words only — 'Ja ja ja.' / '... --- !!!' /
-  // ['Ich','Ich','Ich',''] passed as material and rendered a builder
-  // question with nothing to order.
-  const distinctWords = (parts: unknown[]): number => new Set(
-    parts
-      .map((x) => String(x ?? '').normalize('NFC').trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''))
-      .filter(Boolean)
-  ).size;
   if (
-    Array.isArray(item.sentence4Elements) &&
+    item.sentence4Elements &&
     item.sentence4Elements.length === 4 &&
-    distinctWords(item.sentence4Elements) >= 3
+    item.sentence4Elements.filter((x) => x.trim()).length >= 3
   ) {
     return true;
   }
   const words = String(item.exampleSentenceGerman || '').trim().split(/\s+/).filter(Boolean);
-  return distinctWords(words) >= 3;
+  return words.length >= 3;
 }
 
 /**
@@ -82,27 +74,20 @@ export function topUpMcDistractors(
   fallbackPool: Array<{ german: string; arabic: string }>,
   wanted: number = 3
 ): string[] {
-  const norm = (v: string) => String(v ?? '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  const norm = (v: string) => (v || '').trim().toLowerCase().replace(/\s+/g, ' ');
   const stripArticle = (v: string) => norm(v).replace(/^(der|die|das)\s+/, '');
   const seen = new Set<string>([norm(correct), stripArticle(correct)]);
-  // R23 R15: existing entries that ARE the correct answer, empty, or
-  // duplicates of each other counted toward `wanted`, so the question
-  // shipped with duplicate/blank options and no real top-up.
-  const out: string[] = [];
-  for (const d of existing || []) {
-    const clean = String(d ?? '').trim();
-    if (!clean || seen.has(norm(clean)) || seen.has(stripArticle(clean))) continue;
-    seen.add(norm(clean));
-    seen.add(stripArticle(clean));
-    out.push(clean);
+  const out = [...existing];
+  for (const d of out) {
+    seen.add(norm(d));
+    seen.add(stripArticle(d));
   }
   const targetMeaning = norm(targetArabic || '');
-  const wantedCount = Number.isFinite(wanted) ? Math.max(0, Math.floor(wanted)) : 3;
   for (const cand of fallbackPool || []) {
-    if (out.length >= wantedCount) break;
-    const g = String(cand?.german ?? '').trim();
+    if (out.length >= wanted) break;
+    const g = (cand.german || '').trim();
     if (!g || seen.has(norm(g)) || seen.has(stripArticle(g))) continue;
-    if (targetMeaning && norm(cand?.arabic ?? '') === targetMeaning) continue;
+    if (targetMeaning && norm(cand.arabic) === targetMeaning) continue;
     seen.add(norm(g));
     seen.add(stripArticle(g));
     out.push(g);
@@ -151,12 +136,12 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     pendingTimeoutRef.current = setTimeout(fn, ms);
   };
 
-  const soundFxEnabled = isGameAudioEnabled(gameConfig?.enableSoundFx);
+  const soundFxEnabled = gameConfig?.enableSoundFx !== false;
   const playSfx = (sound: Parameters<typeof playLernstudioSound>[0]) => {
     if (soundFxEnabled) playLernstudioSound(sound);
   };
   const playVoice = (feedbackKey: Parameters<typeof playGermanVoiceFeedback>[0]) => {
-    if (isGameAudioEnabled(gameConfig?.enableAudio)) playGermanVoiceFeedback(feedbackKey);
+    if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback(feedbackKey);
   };
 
   // A5: a stable per-device id (created once in localStorage) so two
@@ -419,8 +404,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
 
   const verbSentenceExercise = useMemo(() => {
     if (selectedGameType !== 'verb_sentence' || !currentVerbEntry) return null;
-    // R23 R20: kids cap A2 — distractor pool never B1.
-    return buildVerbSentenceGapExercise(currentVerbEntry, ALL_VERBS.filter((v) => v.level !== 'B1'));
+    return buildVerbSentenceGapExercise(currentVerbEntry, ALL_VERBS);
   }, [selectedGameType, currentVerbEntry]);
 
   const grammarScrambledTokens = useMemo(() => {
@@ -494,7 +478,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       // a failed run (< 60% accuracy) shows the completion screen without
       // the fanfare, the "gewonnen" voice, or confetti.
       const attempts = Math.max(1, attemptCountRef.current);
-      const accuracy = Math.min(100, Math.floor((correctCountRef.current / attempts) * 100)); // F2: floor, 59.5% must not round into a >=60% pass
+      const accuracy = Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
       const end = decideTemplateGameEnd(accuracy);
       setFinalResult({ accuracy, passed: end.passed });
       if (end.showVictory) {

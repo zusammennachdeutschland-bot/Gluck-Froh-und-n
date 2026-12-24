@@ -20,19 +20,6 @@ export interface WorshipNativePlugin {
   openFullScreenIntentSettings(): Promise<{ opened?: boolean }>;
 }
 
-// R23 R39: variant native flags (opened:'لا' claimed settings opened,
-// exactAllowed/granted:'نعم' read inexact/unknown) — one reader.
-// null = flag absent (old APK), callers keep their unknown handling.
-const nativeFlag = (v: unknown): boolean | null =>
-  v === true || v === 1 ? true
-  : v === false || v === 0 ? false
-  : typeof v === 'string'
-    ? (['true', '1', '١', 'yes', 'on', 'نعم', 'أيوه', 'ايوه']
-        .includes(v.normalize('NFKC').trim().toLowerCase()) ? true
-      : ['false', '0', '٠', 'no', 'off', 'لا']
-        .includes(v.normalize('NFKC').trim().toLowerCase()) ? false : null)
-    : null;
-
 const WorshipNative = registerPlugin<WorshipNativePlugin>('Worship', {
   web: {
     scheduleAdhanAlarms: async () => ({ scheduled: 0, exactAllowed: false }),
@@ -78,18 +65,15 @@ export function rememberNativeAlarmSchedule(
   fingerprint: string, scheduled: number,
 ): void {
   nativeAlarmFingerprint = fingerprint;
-  nativeAlarmScheduledCount =
-    Number.isFinite(scheduled) && scheduled > 0 ? Math.floor(scheduled) : 0;
+  nativeAlarmScheduledCount = scheduled;
 }
 
 /** True only when this exact alarm list is still natively scheduled. */
 export function nativeAlarmScheduleCovers(
   fingerprint: string, wanted: number,
 ): boolean {
-  // R23 R12: wanted 0/negative was trivially "covered" by any count.
   return fingerprint !== ''
     && fingerprint === nativeAlarmFingerprint
-    && Number.isFinite(wanted) && wanted > 0
     && nativeAlarmScheduledCount >= wanted;
 }
 
@@ -114,7 +98,7 @@ export async function scheduleFullAdhanAlarms(
     const scheduled = res?.scheduled ?? 0;
     // Old APKs (pre-exactAllowed) scheduled inexact fallbacks; treat
     // a missing flag as not-exact so the Capacitor adhan is kept.
-    const exactAllowed = nativeFlag(res?.exactAllowed) === true;
+    const exactAllowed = res?.exactAllowed === true;
     if (generation !== nativeAlarmGeneration) {
       // A cancel landed while scheduling: the cancel is the latest
       // intent. Undo whatever just landed and report nothing
@@ -139,7 +123,7 @@ export async function checkExactAdhanPermission(): Promise<boolean | null> {
   if (!Capacitor.isNativePlatform()) return true;
   try {
     const res = await WorshipNative.canScheduleExactAlarms();
-    return nativeFlag(res?.granted);
+    return typeof res?.granted === 'boolean' ? res.granted : null;
   } catch {
     return null;
   }
@@ -149,7 +133,7 @@ export async function openExactAdhanSettings(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return true;
   try {
     const res = await WorshipNative.openExactAlarmSettings();
-    return nativeFlag(res?.opened) !== false;
+    return res?.opened !== false;
   } catch { return false; }
 }
 
@@ -165,7 +149,7 @@ export async function checkFullScreenAdhanPermission(): Promise<boolean | null> 
   if (!Capacitor.isNativePlatform()) return true;
   try {
     const res = await WorshipNative.canUseFullScreenIntent();
-    return nativeFlag(res?.granted);
+    return typeof res?.granted === 'boolean' ? res.granted : null;
   } catch {
     return null;
   }
@@ -175,7 +159,7 @@ export async function openFullScreenAdhanSettings(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return true;
   try {
     const res = await WorshipNative.openFullScreenIntentSettings();
-    return nativeFlag(res?.opened) !== false;
+    return res?.opened !== false;
   } catch { return false; }
 }
 

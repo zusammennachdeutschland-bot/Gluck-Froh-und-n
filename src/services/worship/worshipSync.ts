@@ -48,34 +48,13 @@ export const FULL_ADHAN_HORIZON_DAYS = 7;
 // for an immediate, storage-independent signal.
 let masterOverride: boolean | null = null;
 
-// R23 R29: masterEnabled persisted/synced as 'false'/'off'/0 read as
-// ON (only literal false counted), resurrecting every worship alert
-// after the master switch was turned off.
-const masterFlag = (v: unknown): boolean | null => {
-  if (v === true || v === 1) return true;
-  if (v === false || v === 0) return false;
-  if (typeof v === 'string') {
-    const t = v.trim().toLowerCase()
-      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10));
-    if (['true', 'yes', 'on', '1'].includes(t)) return true;
-    if (['false', 'no', 'off', '0'].includes(t)) return false;
-  }
-  return null;
-};
-
-// R23 R30: accepts the raw persisted/synced value (boolean | 'false' |
-// 'off' | 0 | undefined) — callers must not pre-coerce with `!== false`.
-export function setWorshipMasterEnabled(enabled: unknown): void {
-  const parsed: boolean | null =
-    enabled === null || enabled === undefined
-      ? null
-      : masterFlag(enabled) ?? Boolean(enabled);
+export function setWorshipMasterEnabled(enabled: boolean | null): void {
   // Pass2 P3: App calls this on mount with the current value while
   // initWorshipSync also syncs — a no-change signal must not trigger
   // a second full cancel+schedule.
   const effectiveBefore = isWorshipMasterEnabled();
-  masterOverride = parsed;
-  if (parsed === null || parsed !== effectiveBefore) {
+  masterOverride = enabled;
+  if (enabled === null || enabled !== effectiveBefore) {
     void syncWorshipSchedules();
   }
 }
@@ -87,7 +66,7 @@ export function isWorshipMasterEnabled(): boolean {
     const raw = localStorage.getItem('dl_notification_settings');
     if (!raw) return true;
     const parsed = JSON.parse(raw);
-    return masterFlag(parsed?.masterEnabled) ?? true;
+    return parsed?.masterEnabled !== false;
   } catch {
     return true;
   }
@@ -98,15 +77,9 @@ export function isWorshipMasterEnabled(): boolean {
  * city / freeze the countdown. */
 export function buildPrayerWidgetData(
   settings: WorshipSettings = getWorshipSettings(),
-  nowArg: Date = new Date(),
+  now: Date = new Date(),
 ): PrayerWidgetData {
-  // Review23 R8: null settings crashed; an invalid `now` produced a
-  // widget with an empty upcoming list (every `at > NaN` is false).
-  const safeSettings =
-    settings && typeof settings === 'object' ? settings : getWorshipSettings();
-  const now =
-    nowArg instanceof Date && Number.isFinite(nowArg.getTime()) ? nowArg : new Date();
-  const opts = { cityId: safeSettings.cityId, asrMethod: safeSettings.asrMethod };
+  const opts = { cityId: settings.cityId, asrMethod: settings.asrMethod };
   const next = getNextPrayer(now, { ...opts, includeSunrise: false });
   const upcoming: Array<{ name: string; time: string; at: number }> = [];
   const today = cairoDateStr(now);
@@ -127,7 +100,7 @@ export function buildPrayerWidgetData(
     nextName: next.labelAr,
     nextTime: formatPrayerTimeAr(next.time),
     countdown: `بعد ${formatCountdown(next.msUntil, true)}`,
-    city: getCityById(safeSettings.cityId).nameAr,
+    city: getCityById(settings.cityId).nameAr,
     hijri: getHijriDate(now).formattedAr,
     nextAt: next.time.getTime(),
     upcoming,
@@ -148,13 +121,10 @@ let retryAttempt = 0;
 export function worshipRetryDelayMs(
   error: string | undefined, attempt: number,
 ): number | null {
-  if (!error || typeof error !== 'string') return null;
+  if (!error) return null;
   if (/not enabled|permission|denied|not authorized/i.test(error)) return null;
   const delays = [60000, 300000, 900000];
-  // R8: negative/fractional attempts returned undefined, which the
-  // caller read as a real delay.
-  const idx = Number.isFinite(attempt) ? Math.floor(attempt) : delays.length;
-  return idx >= 0 && idx < delays.length ? delays[idx] : null;
+  return attempt < delays.length ? delays[attempt] : null;
 }
 
 // Pass3 P2-6: identical native alarm list + exact grant still held

@@ -12,41 +12,10 @@
  * Storage is tiny/device-local: last 120 days of small records.
  */
 import {
-  ADHAN_PRAYERS, computePrayerTimes, normalizeDateStr,
-  type PrayerTimesOptions,
+  ADHAN_PRAYERS, computePrayerTimes, type PrayerTimesOptions,
 } from './prayerTimes';
 
 export const RACE_BOARD_URL = 'https://er4-race.er4-mgr.workers.dev/';
-/**
- * Review21 partial closed: the board name is FORCED to Abdo's exact
- * er4 row name «بودا». An editable name let a typo / second device
- * create a duplicate board row and split the race. Empty still means
- * "not joined / exited"; any non-empty name coerces to RACE_NAME at
- * every boundary (load, save, fetch, merge, push), so no caller —
- * UI, prayer card, Boody — can put another name on the board. A
- * legacy stored different name is queued as an owed `prev` cleanup
- * on load, so its old row is deleted by the next landed push.
- */
-export const RACE_NAME = 'بودا';
-// R23 R30: padded / ZWJ / bidi-control twins of a name hashed to a
-// different pid and survived as distinct prev-name cleanups, so the
-// board kept a duplicate row the cleanup never matched.
-const canonicalRaceName = (v: unknown): string =>
-  typeof v === 'string'
-    ? Array.from(v.normalize('NFC')
-        // R23 R38b: tatweel/diacritic twin 'بـُودا' never matched
-        // forceRaceName 'بودا' — board row did not merge, prev dup.
-        .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u0640\u064B-\u065F\u0670]/g, '')
-        .replace(/\s+/g, ' ').trim()).slice(0, 40).join('')
-    : '';
-export function forceRaceName(name: string): string {
-  // R23 R32: an invisible-only name (ZWSP/tatweel/diacritics) still
-  // created a «بودا» board row — strip invisible marks first.
-  const visible = String(name || '')
-    .replace(/[\u200b-\u200f\u2060\ufeff\u0640\u064b-\u065f\u0670]/g, '')
-    .replace(/\s+/g, ' ').trim();
-  return visible ? RACE_NAME : '';
-}
 export const RACE_TRACK_KEY = 'gluck.worship.raceTrack.v1';
 export const RACE_NAME_KEY = 'gluck.worship.raceName.v1';
 export const RACE_PID_KEY = 'gluck.worship.racePid.v1';
@@ -78,10 +47,8 @@ export type RaceStore = Record<string, RaceDay>;
 
 export const emptyRaceDay = (): RaceDay => ({ p: [0, 0, 0, 0, 0], a: 0, q: 0, t: 0, k: 0, f: 0 });
 
-/** Cairo calendar day `YYYY-MM-DD` (board days are Cairo days in er4).
- * Team36: an invalid Date threw RangeError here (render crash). */
+/** Cairo calendar day `YYYY-MM-DD` (board days are Cairo days in er4). */
 export function cairoDateKey(now: Date = new Date()): string {
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(now);
@@ -90,72 +57,21 @@ export function cairoDateKey(now: Date = new Date()): string {
 }
 
 export function shiftDateKey(key: string, days: number): string {
-  // Team36: junk key / NaN days threw RangeError; an impossible
-  // date (2026-02-31) silently rolled into March.
-  const base = normalizeDateStr(key) ?? cairoDateKey();
-  // Review23 R6: a huge finite shift overflowed Date and
-  // toISOString() threw RangeError. ±100 years is beyond any caller.
-  // R23 R31: Arabic-digit day counts ('٣') shifted by 0.
-  const rawDays: unknown = days;
-  const numDays = typeof rawDays === 'string' && rawDays.trim()
-    ? Number(rawDays.trim()
-      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)))
-    : rawDays;
-  const n = typeof numDays === 'number' && Number.isFinite(numDays)
-    ? Math.max(-36600, Math.min(36600, Math.trunc(numDays))) : 0;
-  const d = new Date(`${base}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
+  const d = new Date(`${key}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
 
-export const isFridayKey = (key: string): boolean => {
-  // Review23 R6: an impossible key rolled into another month and
-  // could score as a Friday (Kahf point / max 10 on a phantom day).
-  // R23 R27: a padded/Arabic-digit Friday key scored max 9.
-  const clean = normalizeDateStr(key);
-  return !!clean && new Date(`${clean}T12:00:00Z`).getUTCDay() === 5;
-};
-
-// R23 R26: sanitizeDay accepts 1/'1'/true bits, but score/mask only
-// counted exact 1/2 — a synced day scored less than it stored.
-const raceBit = (v: unknown): boolean => v === 1 || v === true
-  || (typeof v === 'string' && ['1', '١', 'true', 'yes', 'on', 'نعم']
-    .includes(v.normalize('NFKC').trim().toLowerCase()));
-const racePrayerDone = (v: unknown): boolean => raceBit(v) || v === 2
-  || (typeof v === 'string' && ['2', '٢'].includes(v.trim()));
-// R23 R31: a synced day with p as a digit string ('11111' /
-// '١١٠٠٠') or Arabic azkar count ('٣') scored/stored as zero —
-// the prayers the teacher marked vanished from the race.
-const racePrayersOf = (p: unknown): unknown[] => {
-  if (Array.isArray(p)) return p;
-  if (typeof p === 'string') {
-    return p.trim()
-      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-      .split('');
-  }
-  return [];
-};
-const raceAzkarOf = (v: unknown): number => {
-  const raw = typeof v === 'string' && v.trim()
-    ? Number(v.trim()
-      .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)))
-    : Number(v);
-  return Number.isInteger(raw) && raw > 0 ? raw : 0;
-};
+export const isFridayKey = (key: string): boolean =>
+  new Date(`${key}T12:00:00Z`).getUTCDay() === 5;
 
 export function raceDayScore(day: RaceDay | undefined, key?: string): number {
   if (!day) return 0;
-  // Team36: a corrupt in-memory day (p not an array, a NaN) threw
-  // here and in raceMask — score/mask must never crash a render.
-  const prayers = racePrayersOf(day.p);
-  // R23 R19: a corrupt a=-1 set both azkar bits; string q/t ('false')
-  // counted as done.
-  const azkar = raceAzkarOf(day.a);
-  let score = prayers.slice(0, 5).filter(racePrayerDone).length
-    + (azkar & 1 ? 1 : 0) + (azkar & 2 ? 1 : 0)
-    + (raceBit(day.q) ? 1 : 0) + (raceBit(day.t) ? 1 : 0);
+  let score = day.p.slice(0, 5).filter((x) => x > 0).length
+    + (day.a & 1 ? 1 : 0) + (day.a & 2 ? 1 : 0)
+    + (day.q ? 1 : 0) + (day.t ? 1 : 0);
   // Kahf counts only on Friday (er4 deducts it on other days).
-  if (raceBit(day.k) && key && isFridayKey(key)) score += 1;
+  if (day.k && key && isFridayKey(key)) score += 1;
   return Math.min(score, key && isFridayKey(key) ? 10 : 9);
 }
 
@@ -165,13 +81,11 @@ export const raceDayMax = (key: string): number => (isFridayKey(key) ? 10 : 9);
 export function raceMask(day: RaceDay | undefined): number {
   if (!day) return 0;
   let m = 0;
-  const prayers = racePrayersOf(day.p);
-  const azkar = raceAzkarOf(day.a);
-  prayers.slice(0, 5).forEach((v, i) => { if (racePrayerDone(v)) m |= 1 << i; });
-  if (azkar & 1) m |= 1 << 5;
-  if (azkar & 2) m |= 1 << 6;
-  if (raceBit(day.q)) m |= 1 << 7;
-  if (raceBit(day.t)) m |= 1 << 8;
+  day.p.slice(0, 5).forEach((v, i) => { if (v > 0) m |= 1 << i; });
+  if (day.a & 1) m |= 1 << 5;
+  if (day.a & 2) m |= 1 << 6;
+  if (day.q) m |= 1 << 7;
+  if (day.t) m |= 1 << 8;
   return m;
 }
 
@@ -179,31 +93,13 @@ function sanitizeDay(raw: unknown): RaceDay {
   const d = emptyRaceDay();
   if (!raw || typeof raw !== 'object') return d;
   const r = raw as Partial<RaceDay>;
-  const rawPrayers = racePrayersOf(r.p);
-  if (rawPrayers.length) d.p = [0, 1, 2, 3, 4].map((i) => {
-    const cell: unknown = rawPrayers[i];
-    // R23 R38: 'نعم'/'true'/fullwidth cells scored via raceBit but
-    // sanitised to 0 — the stored day lost prayers the score counted.
-    if (racePrayerDone(cell) && !raceBit(cell)) return 2;
-    if (raceBit(cell)) return 1;
-    const v = Math.floor(Number(typeof cell === 'string'
-      ? cell.trim().replace(/[٠-٩۰-۹]/g,
-        (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-      : cell) || 0);
+  if (Array.isArray(r.p)) d.p = [0, 1, 2, 3, 4].map((i) => {
+    const v = Math.floor(Number(r.p?.[i]) || 0);
     return v === 1 || v === 2 ? v : 0;
   });
-  // Review23 R22: a=-1 & 3 set BOTH azkar bits and q/t/k/f:'false'
-  // (truthy string) sanitised to done — corrupt storage scored 5
-  // points nobody earned. Only exact 1/'1'/true count, like the
-  // score/mask readers already require.
-  const bit = (v: unknown): number => raceBit(v) ? 1 : 0;
-  d.a = raceAzkarOf(r.a) & 3;
-  d.q = bit(r.q); d.t = bit(r.t); d.k = bit(r.k); d.f = bit(r.f);
-  const suppressedRaw = raceAzkarOf(r.s);
-  const suppressed =
-    Number.isInteger(suppressedRaw) && suppressedRaw > 0
-      ? suppressedRaw & 0b1111111111
-      : 0;
+  d.a = (Number(r.a) || 0) & 3;
+  d.q = r.q ? 1 : 0; d.t = r.t ? 1 : 0; d.k = r.k ? 1 : 0; d.f = r.f ? 1 : 0;
+  const suppressed = (Number(r.s) || 0) & 0b1111111111;
   if (suppressed) d.s = suppressed; // absent when zero (stored shape unchanged)
   return d;
 }
@@ -212,12 +108,7 @@ export function normalizeRaceStore(raw: unknown): RaceStore {
   if (!raw || typeof raw !== 'object') return {};
   const out: RaceStore = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    // Review23: real calendar dates only — 2026-02-31 sorted into the
-    // 120-day window and could evict a real day / score as a phantom.
-    // R23 R26: a padded day key was dropped with the whole day.
-    const cleanKey = normalizeDateStr(key);
-    if (!cleanKey) continue;
-    out[cleanKey] = sanitizeDay(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(key)) out[key] = sanitizeDay(value);
   }
   const keep = Object.keys(out).sort().slice(-120);
   const trimmed: RaceStore = {};
@@ -227,19 +118,7 @@ export function normalizeRaceStore(raw: unknown): RaceStore {
 
 /** Pure patch of one day (keeps 120-day trim). */
 export function patchRaceDay(store: RaceStore, key: string, fn: (d: RaceDay) => RaceDay): RaceStore {
-  // Team36: an impossible/junk key was silently dropped by
-  // normalize while callers reported success. No-op, same ref, so
-  // callers can tell nothing landed.
-  // R23 R27: normalizeRaceStore accepted a padded key (R26) but
-  // patch/toggle/can-mark rejected it — the mark silently vanished.
-  const cleanKey = normalizeDateStr(key);
-  if (!cleanKey) return store;
-  const cur = store[cleanKey] ?? store[key];
-  const base: RaceDay = {
-    ...(cur ?? emptyRaceDay()),
-    p: Array.isArray(cur?.p) ? [...cur.p] : [0, 0, 0, 0, 0],
-  };
-  return normalizeRaceStore({ ...store, [cleanKey]: fn(base) });
+  return normalizeRaceStore({ ...store, [key]: fn({ ...(store[key] ?? emptyRaceDay()), p: [...(store[key]?.p ?? [0, 0, 0, 0, 0])] }) });
 }
 
 /**
@@ -264,18 +143,12 @@ export function canMarkRacePrayer(
   now: Date = new Date(),
   options: PrayerTimesOptions = {},
 ): boolean {
-  // F3: index/date validity first — a past day used to accept index 5
-  // (the sunrise slot) and impossible dates like 2026-02-31, so a
-  // stray caller could mark a non-prayer / phantom day.
-  if (!Number.isInteger(prayerIndex) || prayerIndex < 0
-    || prayerIndex >= ADHAN_PRAYERS.length) return false;
-  const cleanDay = normalizeDateStr(dayKey);
-  if (!cleanDay) return false;
   const todayKey = cairoDateKey(now);
-  if (cleanDay < todayKey) return true;
-  if (cleanDay > todayKey) return false;
+  if (dayKey < todayKey) return true;
+  if (dayKey > todayKey) return false;
   const name = ADHAN_PRAYERS[prayerIndex];
-  return computePrayerTimes(cleanDay, options).times[name].getTime()
+  if (!name) return false;
+  return computePrayerTimes(dayKey, options).times[name].getTime()
     <= now.getTime();
 }
 
@@ -292,27 +165,13 @@ export function toggleRacePrayer(
   store: RaceStore, key: string, prayerName: string,
   guard?: { now: Date; options?: PrayerTimesOptions },
 ): RaceStore | null {
-  // R23 R19: a padded/cased prayer name (' Fajr ') marked nothing.
-  const cleanName = typeof prayerName === 'string'
-    ? prayerName.trim().toLowerCase()
-    : '';
-  const i = Object.prototype.hasOwnProperty.call(RACE_PRAYER_INDEX, cleanName)
-    ? RACE_PRAYER_INDEX[cleanName]
-    : undefined;
+  const i = RACE_PRAYER_INDEX[prayerName];
   if (i === undefined) return null;
-  // Team36: junk/impossible key returned a store with nothing
-  // marked (fake success); a future day could be marked by any
-  // caller that forgot the guard. Unmarking a legacy future mark
-  // stays allowed.
-  const cleanKey = normalizeDateStr(key);
-  if (!cleanKey) return null;
-  const marked = (Array.isArray(store[cleanKey]?.p) ? store[cleanKey].p[i] : 0) ?? 0;
-  if (marked === 0 && cleanKey > cairoDateKey(guard?.now)) return null;
-  if (guard && marked === 0
-    && !canMarkRacePrayer(cleanKey, i, guard.now, guard.options)) {
+  if (guard && (store[key]?.p[i] ?? 0) === 0
+    && !canMarkRacePrayer(key, i, guard.now, guard.options)) {
     return null;
   }
-  return patchRaceDay(store, cleanKey, (d) => {
+  return patchRaceDay(store, key, (d) => {
     const p = [...d.p];
     const unmarking = (p[i] ?? 0) > 0;
     p[i] = unmarking ? 0 : 1;
@@ -325,7 +184,6 @@ export function toggleRacePrayer(
 
 /** Last 8 Cairo days of scores, the exact window er4 pushes. */
 export function raceBoardDays(store: RaceStore, todayKey: string = cairoDateKey()): Record<string, number> {
-  todayKey = normalizeDateStr(todayKey) ?? cairoDateKey();
   const days: Record<string, number> = {};
   for (let i = 0; i < 8; i++) {
     const key = shiftDateKey(todayKey, -i);
@@ -403,11 +261,7 @@ export function loadRaceStore(storage: RaceStorageLike | null = defaultStorage()
   } catch { cachedStore = {}; }
   return cachedStore;
 }
-export function saveRaceStore(storeInput: RaceStore, storage: RaceStorageLike | null = defaultStorage()): boolean {
-  // Review23: normalize on save too — an unsanitized store (Boody /
-  // board merge) used to persist junk days/values that load then
-  // served from cache verbatim until an external write.
-  const store = normalizeRaceStore(storeInput);
+export function saveRaceStore(store: RaceStore, storage: RaceStorageLike | null = defaultStorage()): boolean {
   cacheStorage = storage;
   cachedStore = store;
   if (!storage) { storeHealthy = false; return false; }
@@ -436,31 +290,11 @@ export function loadRaceName(storage: RaceStorageLike | null = defaultStorage())
   const raw = rawOf(storage, RACE_NAME_KEY);
   if (cachedName !== null && raw === lastSeenNameRaw) return cachedName;
   lastSeenNameRaw = raw;
-  // Team36: slice(0,20) truncated a longer legacy name, so the
-  // owed prev-deletion named a row that never existed and the real
-  // old row stayed on the board forever. Keep up to the board cap.
-  const stored = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 40);
-  cachedName = forceRaceName(stored);
-  if (stored && stored !== RACE_NAME) {
-    // Legacy different name: owe the board a prev-deletion of that
-    // row (persisted, survives restart) and heal the stored value.
-    // Best-effort: quota failure keeps the coerced cache authoritative
-    // for this session (raw === lastSeenNameRaw above).
-    const prevs = loadRacePrevNames(storage);
-    if (!prevs.includes(stored)) {
-      saveRacePrevNames([...prevs, stored], storage);
-    }
-    try {
-      storage?.setItem(RACE_NAME_KEY, RACE_NAME);
-      lastSeenNameRaw = RACE_NAME;
-    } catch { /* coerced cache wins until an external write */ }
-  }
+  cachedName = (raw || '').trim().slice(0, 20);
   return cachedName;
 }
 export function saveRaceName(name: string, storage: RaceStorageLike | null = defaultStorage()): string {
-  // Forced «بودا» (see RACE_NAME): joining under any typed name lands
-  // on the one board row; clearing still exits.
-  const clean = forceRaceName(name);
+  const clean = name.replace(/\s+/g, ' ').trim().slice(0, 20);
   cacheStorage = storage;
   cachedName = clean;
   if (!storage) {
@@ -486,7 +320,6 @@ let cachedPidStorage: RaceStorageLike | null | undefined;
  * quota, a per-session random pid made a NEW board row every restart
  * (review20 P2-8). Name-derived is identical across restarts. */
 export function deterministicRacePid(name: string): string {
-  name = canonicalRaceName(name);
   let h1 = 0x811c9dc5; let h2 = 0x01000193;
   for (let i = 0; i < name.length; i++) {
     h1 = Math.imul(h1 ^ name.charCodeAt(i), 0x01000193) >>> 0;
@@ -537,26 +370,16 @@ export function racePid(storage: RaceStorageLike | null = defaultStorage()): str
 // prevName lived only in RaceSection memory: closing the app (or the
 // section) before the rename push landed orphaned the old-name row
 // forever. Persist the owed prevs; clear only after a landed push.
-/** Team36: one sanitizer for owed prevs — dedupe, drop blanks,
- * junk. («بودا» itself round-trips; RaceSection sync clears a
- * prev equal to the current name — Review23.) */
-export function sanitizeRacePrevNames(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  for (const x of raw) {
-    if (typeof x !== 'string') continue;
-    const name = canonicalRaceName(x);
-    if (name && !out.includes(name)) out.push(name);
-    if (out.length >= 5) break;
-  }
-  return out;
-}
 export function loadRacePrevNames(
   storage: RaceStorageLike | null = defaultStorage(),
 ): string[] {
   try {
     const raw = storage?.getItem(RACE_PREV_NAMES_KEY);
-    return sanitizeRacePrevNames(raw ? JSON.parse(raw) : []);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && !!x.trim())
+        .map((x) => x.trim().slice(0, 20)).slice(0, 5)
+      : [];
   } catch { return []; }
 }
 export function saveRacePrevNames(
@@ -565,8 +388,7 @@ export function saveRacePrevNames(
 ): boolean {
   if (!storage) { prevNamesHealthy = false; return false; }
   try {
-    storage.setItem(
-      RACE_PREV_NAMES_KEY, JSON.stringify(sanitizeRacePrevNames(prevs)));
+    storage.setItem(RACE_PREV_NAMES_KEY, JSON.stringify(prevs.slice(0, 5)));
     prevNamesHealthy = true;
     return true;
   } catch { prevNamesHealthy = false; return false; }
@@ -588,32 +410,19 @@ export interface BoardResponse { players: BoardPlayer[]; show: boolean; me?: str
  * mask lit phantom items. Sanitize/clamp/dedupe everything; drop
  * entries without a usable pid+name.
  */
-// R23 R33: board scores as Arabic/fullwidth digit strings read 0
-// via Number(), so merge imported nothing and the next push
-// lowered the board. Booleans are not scores.
-const raceNumber = (v: unknown): number => {
-  if (typeof v === 'number') return v;
-  if (typeof v !== 'string' || !v.trim()) return NaN;
-  return Number(v.trim().normalize('NFKC')
-    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10)));
-};
 export function validateBoardResponse(raw: unknown): BoardResponse {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const clamp = (v: unknown, max: number): number => {
-    const n = Math.floor(raceNumber(v) || 0);
+    const n = Math.floor(Number(v) || 0);
     return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
   };
   const byPid = new Map<string, BoardPlayer>();
-  // Team36: slice(0,200) in board order could drop MY row (or the
-  // leaders) on a crowded public board, so merge missed my scores
-  // and the next push overwrote them. Scan wider (still capped),
-  // dedupe, then keep the top 200 by total plus my row.
-  const list = Array.isArray(data.players) ? data.players.slice(0, 5000) : [];
+  const list = Array.isArray(data.players) ? data.players.slice(0, 200) : [];
   for (const entry of list) {
     if (!entry || typeof entry !== 'object') continue;
     const r = entry as Record<string, unknown>;
     const pid = typeof r.pid === 'string' ? r.pid.trim().slice(0, 80) : '';
-    const name = canonicalRaceName(r.name);
+    const name = typeof r.name === 'string' ? r.name.trim().slice(0, 40) : '';
     if (!pid || !name) continue;
     const days: Record<string, number> = {};
     if (r.days && typeof r.days === 'object') {
@@ -623,17 +432,9 @@ export function validateBoardResponse(raw: unknown): BoardResponse {
       // date keys can matter (push window is 8).
       const valid: Array<[string, number]> = [];
       let scanned = 0;
-      // Review23 R6: future day keys (2099-…) sorted newest and
-      // evicted every real day from the 16 kept, so merge imported
-      // nothing and the next push lowered the board. Board days are
-      // Cairo days; allow one day of clock skew, drop the rest.
-      // The scan cap also let 128 junk keys placed first hide the
-      // real days behind them — scan wider, still bounded.
-      const maxKey = shiftDateKey(cairoDateKey(), 1);
       for (const [k, v] of Object.entries(r.days as Record<string, unknown>)) {
-        if (++scanned > 4096) break;
-        const cleanK = normalizeDateStr(k);
-        if (cleanK && cleanK <= maxKey) valid.push([cleanK, clamp(v, 10)]);
+        if (++scanned > 128) break;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(k)) valid.push([k, clamp(v, 10)]);
       }
       valid.sort((a, b) => (a[0] < b[0] ? 1 : -1));
       for (const [k, v] of valid.slice(0, 16)) days[k] = v;
@@ -641,7 +442,7 @@ export function validateBoardResponse(raw: unknown): BoardResponse {
     // Fix165 K (team16 P3): seen was the one unclamped field — a
     // finite-but-huge value (1e20) made new Date(seen) invalid and
     // cairoDateKey threw RangeError during RaceSection render.
-    const seenRaw = Math.floor(raceNumber(r.seen)); // R39: Arabic-digit seen dropped
+    const seenRaw = Math.floor(Number(r.seen));
     const seen = Number.isFinite(seenRaw) && seenRaw > 0
       && seenRaw <= Date.now() + 15 * 60 * 1000 ? seenRaw : 0;
     const player: BoardPlayer = {
@@ -650,53 +451,18 @@ export function validateBoardResponse(raw: unknown): BoardResponse {
       week: clamp(r.week, 80),
       total: clamp(r.total, 100000),
       seen,
-      // R22: mask:-1 & 511 lit every item; a negative/fractional
-      // mask is corrupt, not a full day.
-      mask: Number.isInteger(raceNumber(r.mask))
-        ? Math.max(0, raceNumber(r.mask)) & 0b111111111 : undefined,
+      mask: typeof r.mask === 'number' && Number.isFinite(r.mask)
+        ? Math.floor(r.mask) & 0b111111111 : undefined,
       ...(Object.keys(days).length ? { days } : {}),
     };
     const prev = byPid.get(pid);
-    if (!prev) { byPid.set(pid, player); continue; }
-    // Team36: duplicate pid rows — keep the best of BOTH. The old
-    // higher-total-wins rule dropped the other row's mask/days,
-    // so merge lost today's marks and pushed the loss back.
-    const daysMerged: Record<string, number> = { ...(prev.days ?? {}) };
-    for (const [k, v] of Object.entries(player.days ?? {})) {
-      daysMerged[k] = Math.max(daysMerged[k] ?? 0, v);
-    }
-    byPid.set(pid, {
-      pid,
-      name: player.total >= prev.total ? player.name : prev.name,
-      today: Math.max(prev.today, player.today),
-      week: Math.max(prev.week, player.week),
-      total: Math.max(prev.total, player.total),
-      seen: Math.max(prev.seen, player.seen),
-      mask: prev.mask === undefined ? player.mask
-        : player.mask === undefined ? prev.mask
-        : prev.mask | player.mask,
-      ...(Object.keys(daysMerged).length ? { days: daysMerged } : {}),
-    });
-  }
-  const me = typeof data.me === 'string' ? data.me.trim().slice(0, 80) || undefined : undefined;
-  let players = [...byPid.values()];
-  if (players.length > 200) {
-    players.sort((a, b) => b.total - a.total);
-    const kept = players.slice(0, 200);
-    const mine = me ? byPid.get(me) : undefined;
-    if (mine && !kept.includes(mine)) kept.push(mine);
-    players = kept;
+    if (!prev || player.total >= prev.total) byPid.set(pid, player);
   }
   return {
-    players,
-    // R37: board show/isOwner as 'نعم'/'true' hid the board / owner row.
-    // Army: garbage 'yes'/'on' from the unauthenticated board must not
-    // flip visibility/ownership — only the server's own spellings count.
-    show: data.show === true || data.show === 1
-      || (typeof data.show === 'string' && ['1', 'true', 'نعم'].includes(data.show.trim().toLowerCase())),
-    me,
-    isOwner: data.isOwner === true || data.isOwner === 1
-      || (typeof data.isOwner === 'string' && ['1', 'true', 'نعم'].includes(data.isOwner.trim().toLowerCase())),
+    players: [...byPid.values()],
+    show: data.show === true,
+    me: typeof data.me === 'string' ? data.me.slice(0, 80) : undefined,
+    isOwner: data.isOwner === true,
   };
 }
 
@@ -716,31 +482,15 @@ export function mergeRaceBoardIntoStore(
   board: BoardResponse,
   name: string,
   todayKey: string = cairoDateKey(),
-  options: { now?: Date } = {},
 ): RaceStore {
-  // Team36: exited/not-joined (empty name) must merge NOTHING —
-  // an unvalidated empty-name row matched forceRaceName('') and
-  // imported a stranger's day into the local store.
-  if (!forceRaceName(name)) return store;
-  todayKey = normalizeDateStr(todayKey) ?? cairoDateKey(options.now);
-  // NOTE (team36, checked): today's mask/score import can show a
-  // not-yet-due prayer checked when the board score came from
-  // another device — that is the F3 score-preservation invariant
-  // (never lower the board on push); UI marking stays guarded.
-  // F3: my own pid row first — name-only matching merged a same-name
-  // stranger's row (anyone can join as «بودا») into the local store
-  // and then pushed it as mine. Name match stays the fallback for
-  // boards that do not report `me`.
-  const mePid = typeof board.me === 'string' ? board.me.trim() : '';
-  const mine = board.players.find((p) => mePid
-      && typeof p.pid === 'string' && p.pid.trim() === mePid)
-    ?? board.players.find((p) => canonicalRaceName(p.name) === forceRaceName(name));
+  const mine = board.players.find((p) => p.name === name)
+    ?? board.players.find((p) => board.me && p.pid === board.me);
   if (!mine) return store;
   let next = store;
   const fillDayToScore = (key: string, target: number) => {
     const cur = next[key] ?? emptyRaceDay();
     if (raceDayScore(cur, key) >= target) return;
-    const d: RaceDay = { ...cur, p: Array.isArray(cur.p) ? [...cur.p] : [0, 0, 0, 0, 0] };
+    const d: RaceDay = { ...cur, p: [...cur.p] };
     // CrossC P2-2: never refill a tombstoned (manually unchecked)
     // bit from a stale board score — past-day unmarks resurrected.
     const suppressed = cur.s ?? 0;
@@ -757,45 +507,26 @@ export function mergeRaceBoardIntoStore(
     next = patchRaceDay(next, key, () => d);
   };
   if (mine.days) {
-    // F3: only the last-8-days board window may import — older keys
-    // (stale worker data) created phantom history and could evict a
-    // real day from the 120-day store trim.
-    const windowStart = shiftDateKey(todayKey, -7);
-    for (const [rawKey, rawScore] of Object.entries(mine.days)) {
-      // R23 R33: variant keys (Arabic/padded/slash/fullwidth)
-      // string-compared outside the window and were dropped.
-      const key = normalizeDateStr(rawKey);
-      const score = raceNumber(rawScore);
-      if (key && Number.isFinite(score) && key >= windowStart && key <= todayKey) {
-        fillDayToScore(key, Math.max(0, Math.min(10, Math.floor(score))));
-      }
+    for (const [key, score] of Object.entries(mine.days)) {
+      if (key <= todayKey) fillDayToScore(key, score);
     }
   }
-  const boardMaskRaw = raceNumber(mine.mask);
-  const boardToday = raceNumber(mine.today);
-  if (Number.isInteger(boardMaskRaw)) {
-    const mask = Math.max(0, boardMaskRaw) & 0b111111111;
+  if (typeof mine.mask === 'number') {
     const cur = next[todayKey] ?? emptyRaceDay();
     const suppressed = cur.s ?? 0;
-    const d: RaceDay = { ...cur, p: Array.isArray(cur.p) ? [...cur.p] : [0, 0, 0, 0, 0] };
+    const d: RaceDay = { ...cur, p: [...cur.p] };
     for (let i = 0; i < 5; i++) {
-      if ((mask >> i) & 1 && !d.p[i] && !(suppressed & (1 << i))) d.p[i] = 1;
+      if ((mine.mask >> i) & 1 && !d.p[i] && !(suppressed & (1 << i))) d.p[i] = 1;
     }
-    if ((mask >> 5) & 1 && !(suppressed & (1 << 5))) d.a |= 1;
-    if ((mask >> 6) & 1 && !(suppressed & (1 << 6))) d.a |= 2;
-    if ((mask >> 7) & 1 && !(suppressed & (1 << 7))) d.q = 1;
-    if ((mask >> 8) & 1 && !(suppressed & (1 << 8))) d.t = 1;
+    if ((mine.mask >> 5) & 1 && !(suppressed & (1 << 5))) d.a |= 1;
+    if ((mine.mask >> 6) & 1 && !(suppressed & (1 << 6))) d.a |= 2;
+    if ((mine.mask >> 7) & 1 && !(suppressed & (1 << 7))) d.q = 1;
+    if ((mine.mask >> 8) & 1 && !(suppressed & (1 << 8))) d.t = 1;
     if (raceMask(d) !== raceMask(cur)) {
       next = patchRaceDay(next, todayKey, () => d);
     }
-    // F3: the mask has no Kahf bit, so a Friday Kahf-only day (or any
-    // board today score above the mask) was dropped here and the
-    // next push lowered the board. Top up to the board score too.
-    if (boardToday > raceDayScore(next[todayKey], todayKey)) {
-      fillDayToScore(todayKey, Math.min(10, Math.floor(boardToday)));
-    }
-  } else if (boardToday > raceDayScore(next[todayKey], todayKey)) {
-    fillDayToScore(todayKey, Math.min(10, Math.floor(boardToday)));
+  } else if (mine.today > raceDayScore(next[todayKey], todayKey)) {
+    fillDayToScore(todayKey, mine.today);
   }
   return next;
 }
@@ -814,14 +545,7 @@ export const RACE_RESEND_AFTER_MS = 5 * 60 * 1000;
 export function shouldSendRaceBody(
   body: string, lastBody: string, lastAt: number, now: number,
 ): boolean {
-  if (body !== lastBody) return true;
-  // R39: Arabic/fullwidth stamps read NaN and forced a resend.
-  const last = typeof lastAt === 'string' ? raceNumber(lastAt) : lastAt;
-  const at = typeof now === 'string' ? raceNumber(now) : now;
-  // R23 R30: NaN/future last-send stamps wedged the periodic resend
-  // off forever (now - NaN and now - future are never >= interval).
-  if (!Number.isFinite(last) || !Number.isFinite(at) || last > at) return true;
-  return at - last >= RACE_RESEND_AFTER_MS;
+  return body !== lastBody || now - lastAt >= RACE_RESEND_AFTER_MS;
 }
 
 /** Run `work` under a hard deadline: aborts AND rejects even if the
@@ -878,19 +602,16 @@ type PushArgs = [RaceStore, string, string[], typeof fetch];
 export function mergeRacePrevNames(
   existing: string[], incoming: string[], name: string,
 ): string[] {
-  // R23 R30: raw merge kept padded/junk prevs and resurrected the
-  // current name as its own cleanup (deleting the live row).
-  const current = canonicalRaceName(name);
-  return sanitizeRacePrevNames([
-    ...(Array.isArray(existing) ? existing : []),
-    ...(Array.isArray(incoming) ? incoming : []),
-  ]).filter((prev) => prev !== current);
+  const merged: string[] = [];
+  for (const prev of [...existing, ...incoming]) {
+    if (prev && prev !== name && !merged.includes(prev)) merged.push(prev);
+  }
+  return merged;
 }
 
 async function runRacePush(
-  store: RaceStore, rawName: string, prevNames: string[], fetchFn: typeof fetch,
+  store: RaceStore, name: string, prevNames: string[], fetchFn: typeof fetch,
 ): Promise<boolean> {
-  const name = forceRaceName(rawName);
   if (!name) return false;
   const todayKey = cairoDateKey();
   const base = {
@@ -932,11 +653,10 @@ let pushTrailingResolve: ((ok: boolean) => void) | null = null;
  * last leave the board stale). Returns true when the board has it. */
 export function pushRaceBoard(
   store: RaceStore,
-  rawName: string,
+  name: string,
   prevName = '',
   fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
-  const name = forceRaceName(rawName);
   const args: PushArgs = [
     store, name, mergeRacePrevNames([], [prevName], name), fetchFn,
   ];
@@ -991,11 +711,10 @@ export function pushRaceBoard(
 }
 
 export async function fetchRaceBoard(
-  rawName: string,
+  name: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs: number = RACE_FETCH_TIMEOUT_MS,
 ): Promise<BoardResponse> {
-  const name = forceRaceName(rawName);
   // Pass4 P3-4: fetch AND body read inside the one deadline.
   const data = await raceWithDeadline(async (signal) => {
     const r = await fetchFn(
@@ -1023,14 +742,13 @@ export async function fetchRaceBoard(
  */
 export async function pushRaceBoardMerged(
   getStore: () => RaceStore,
-  rawName: string,
+  name: string,
   options: {
     prevName?: string;
     fetchFn?: typeof fetch;
     onMerged?: (merged: RaceStore) => void;
   } = {},
 ): Promise<boolean> {
-  const name = forceRaceName(rawName);
   if (!name) return false;
   const fetchFn = options.fetchFn ?? fetch;
   let board: BoardResponse;

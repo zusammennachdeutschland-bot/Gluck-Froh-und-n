@@ -114,25 +114,6 @@ export function isMatchingClass(classA?: string, classB?: string): boolean {
 }
 
 /**
- * F3: does a custom timed session occupy a period? Start-only
- * matching missed sessions spanning into later periods — a teacher
- * (or the HOD) in a 08:10–09:40 session looked free/teaching-less
- * in P2. Overlap counts, with the existing 10-minute early-start
- * tolerance; an end at/before start falls back to start-only.
- */
-function customSessionOverlapsPeriod(
-  cs: { startTime?: string; endTime?: string },
-  period: { startTime: string; endTime: string }
-): boolean {
-  const start = parseTimeToMinutes(cs.startTime || '');
-  const end = parseTimeToMinutes(cs.endTime || '');
-  const pStart = parseTimeToMinutes(period.startTime);
-  const pEnd = parseTimeToMinutes(period.endTime);
-  if (start >= pStart - 10 && start < pEnd) return true;
-  return end > start && start < pEnd && end > pStart;
-}
-
-/**
  * Main Deterministic Term Visit Schedule Generator & Reconciler
  */
 export function generateTermVisitPlan(
@@ -155,18 +136,8 @@ export function generateTermVisitPlan(
     ...((schoolSettingsRaw as any)?.hodVisits || (schoolSettings as any)?.hodVisits || [])
   ];
   const visitMap = new Map<string, any>();
-  const seenVisitSlots = new Set<string>();
   rawVisits.forEach(v => {
     if (v && typeof v === 'object') {
-      // Team35: the same visit mirrored in visitRecords AND hodVisits
-      // under different ids double-counted as two completed visits.
-      // Same teacher+class+date+period is one observation.
-      const period = String(v.periodNumber ?? '').trim();
-      const slotKey = period
-        ? `${v.teacherId || v.teacherName || ''}|${normalizeClassCode(String(v.className || v.gradeClass || v.class || '')).toLowerCase()}|${String(v.visitedDate || v.date || v.visitedAt || '').split('T')[0]}|${period}`
-        : '';
-      if (slotKey && seenVisitSlots.has(slotKey)) return;
-      if (slotKey) seenVisitSlots.add(slotKey);
       const key = v.id || `${v.teacherId || v.teacherName}_${v.className || v.gradeClass}_${v.visitedDate || v.date || v.visitedAt}`;
       visitMap.set(key, v);
     }
@@ -459,8 +430,11 @@ export function generateTermVisitPlan(
     // Custom timed sessions for HOD
     customTimedSessions.forEach(cs => {
       if (cs.dayKey === dayKey && (!cs.teacherId || cs.teacherId === 'hod')) {
+        const startMin = parseTimeToMinutes(cs.startTime);
         periodTimings.forEach(p => {
-          if (customSessionOverlapsPeriod(cs, p)) {
+          const pStart = parseTimeToMinutes(p.startTime);
+          const pEnd = parseTimeToMinutes(p.endTime);
+          if (startMin >= pStart - 10 && startMin < pEnd) {
             hodBusySlots.add(`${dateStr}_${p.periodNumber}`);
           }
         });
@@ -497,8 +471,11 @@ export function generateTermVisitPlan(
   // Add custom timed sessions for teachers
   customTimedSessions.forEach(cs => {
     if (cs.teacherId && cs.className) {
+      const startMin = parseTimeToMinutes(cs.startTime);
       periodTimings.forEach(p => {
-        if (customSessionOverlapsPeriod(cs, p)) {
+        const pStart = parseTimeToMinutes(p.startTime);
+        const pEnd = parseTimeToMinutes(p.endTime);
+        if (startMin >= pStart - 10 && startMin < pEnd) {
           const k = `${cs.teacherId}_${cs.dayKey}_${p.periodNumber}`;
           teacherTeachingMap.set(k, [...(teacherTeachingMap.get(k) || []), cs.className.trim()]);
         }
@@ -668,8 +645,7 @@ export function generateTermVisitPlan(
     visitsPerTeacherPerClass,
     plannedVisits,
     requirements: Array.from(requirementsMap.values()),
-    // Team35: generation time is now, not the first-ever generation.
-    lastGeneratedAt: new Date().toISOString()
+    lastGeneratedAt: existingSettings?.lastGeneratedAt || new Date().toISOString()
   };
 
   return {
@@ -687,47 +663,4 @@ export function generateTermVisitPlan(
     },
     conflicts
   };
-}
-
-/**
- * Team35: a rescheduled visit must land where the teacher actually
- * teaches that class and the HOD is not teaching. The reschedule
- * dialog accepted any date/period, producing visits to empty rooms
- * or double-booked against the HOD's own lesson.
- */
-export function validateRescheduleSlot(
-  schoolSettingsRaw: SchoolSettings,
-  visit: { teacherId: string; gradeClass: string },
-  date: string,
-  periodNumber: number
-): { ok: boolean; reason?: 'teacher_not_teaching' | 'hod_busy' } {
-  const dayObj = parseLocalDate(date);
-  if (isNaN(dayObj.getTime())) return { ok: false, reason: 'teacher_not_teaching' };
-  const dayKey = dayObj.getDay().toString();
-  const settings: any = schoolSettingsRaw || {};
-  const teacherDay = settings.teacherSchedules?.[visit.teacherId]?.[dayKey] || [];
-  const teaches = teacherDay.some((r: any) =>
-    Number(r.periodNumber) === Number(periodNumber)
-    && r.className && isMatchingClass(r.className, visit.gradeClass));
-  const timings = calculatePeriodsTimings(getSchoolSettings({ schoolSettings: settings } as any).periodSettings);
-  const period = timings.find(p => p.periodNumber === Number(periodNumber));
-  const customTeaches = !!period && (settings.customTimedSessions || []).some((cs: any) =>
-    cs.teacherId === visit.teacherId && cs.dayKey === dayKey
-    && isMatchingClass(cs.className, visit.gradeClass)
-    && customSessionOverlapsPeriod(cs, period));
-  if (!teaches && !customTeaches) return { ok: false, reason: 'teacher_not_teaching' };
-  const hodDay = settings.schedule?.[dayKey] || [];
-  const hodBusy = hodDay.some((r: any) =>
-    Number(r.periodNumber) === Number(periodNumber) && (r.subjectName || r.className))
-    // F3: the HOD's own custom timed sessions (and their period-0
-    // mirrors in the master schedule) also block the slot — a
-    // reschedule could land inside the HOD's custom lesson.
-    || (!!period && (settings.customTimedSessions || []).some((cs: any) =>
-      cs.dayKey === dayKey && (!cs.teacherId || cs.teacherId === 'hod')
-      && customSessionOverlapsPeriod(cs, period)))
-    || (!!period && hodDay.some((r: any) =>
-      Number(r.periodNumber) === 0 && r.startTime
-      && customSessionOverlapsPeriod(r, period)));
-  if (hodBusy) return { ok: false, reason: 'hod_busy' };
-  return { ok: true };
 }

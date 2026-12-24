@@ -75,19 +75,10 @@ export function computeExtractionImageSize(
   height: number,
   maxDimension: number = MAX_EXTRACTION_IMAGE_DIMENSION
 ): { width: number; height: number } {
-  // R23 R15: NaN/Infinity dimensions (corrupt header probe) produced
-  // NaN canvas sizes; a junk cap fell back to the default bound.
-  const cap = Number.isFinite(maxDimension) && maxDimension > 0
-    ? maxDimension : MAX_EXTRACTION_IMAGE_DIMENSION;
-  const safeDim = (v: number) => (Number.isFinite(v) && v > 0 ? v : 1);
-  // An infinite edge dominates the aspect: it takes the cap and the
-  // other edge collapses to the 1px floor.
-  const w = width === Infinity ? cap : height === Infinity ? 1 : safeDim(width);
-  const h = height === Infinity ? cap : width === Infinity ? 1 : safeDim(height);
-  const scale = Math.min(1, cap / Math.max(1, w, h));
+  const scale = Math.min(1, maxDimension / Math.max(1, width, height));
   return {
-    width: Math.max(1, Math.round(w * scale)),
-    height: Math.max(1, Math.round(h * scale))
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale))
   };
 }
 
@@ -98,13 +89,10 @@ export function computeExtractionImageSize(
  * HEIC and friends stay rejected by name.
  */
 export function isAcceptedExtractionImageFile(file: { name?: string; type?: string }): boolean {
-  // R23 R15: some galleries append parameters ('image/jpeg; ...');
-  // a padded filename ('photo.JPG ') was rejected, a bare '.jpg'
-  // dotfile accepted.
-  const type = String(file?.type || '').trim().toLowerCase().split(';')[0].trim();
+  const type = String(file.type || '').trim().toLowerCase();
   if (type === 'image/jpg') return true;
   if (EXTRACTION_IMAGE_ACCEPT.split(',').includes(type)) return true;
-  if (!type) return /[^.\s]\.((jpe?g|png|webp))$/i.test(String(file?.name || '').trim());
+  if (!type) return /\.(jpe?g|png|webp)$/i.test(String(file.name || ''));
   return false;
 }
 
@@ -489,23 +477,12 @@ export const LernstudioAiModal: React.FC<Props> = ({
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
     const remainingSlots = Math.max(0, 6 - uploadedPages.length);
-    const allFiles = Array.from(fileList);
-    const chosen = allFiles.slice(0, remainingSlots);
+    const chosen = Array.from(fileList).slice(0, remainingSlots);
     e.target.value = '';
-    // Team10 real 2026-12-22: selecting 8 page photos kept 6 and
-    // silently dropped 2 (and selecting more at 6/6 did nothing at
-    // all) — extraction then missed pages the teacher thought were in.
-    const droppedFiles = allFiles.length - chosen.length;
-    const droppedMsg = droppedFiles > 0
-      ? (isRtl
-          ? `الاستخراج بياخد 6 صور بالكتير — ${droppedFiles} صورة من اللي اخترتها ما اتضافتش. اعملها في مجموعة تانية لو محتاجها.`
-          : `Extraction takes at most 6 page photos — ${droppedFiles} of the selected photos were not added. Put them in a second set if you need them.`)
-      : '';
-    if (droppedMsg) setExtractionError(droppedMsg);
     if (chosen.length === 0) return;
 
     setIsPreparingImages(true);
-    if (!droppedMsg) setExtractionError(null);
+    setExtractionError(null);
     try {
       const { inputs, errors } = await preparePageImagesForExtraction(chosen, uploadedPages.length + 1);
       if (inputs.length > 0) {
@@ -514,10 +491,8 @@ export const LernstudioAiModal: React.FC<Props> = ({
         );
       }
       // Partial success is shown, not hidden: good pages are kept and
-      // the rejected ones are named (kept alongside the >6 drop note).
-      if (errors.length > 0) {
-        setExtractionError([droppedMsg, ...errors].filter(Boolean).join(' '));
-      }
+      // the rejected ones are named.
+      if (errors.length > 0) setExtractionError(errors.join(' '));
     } catch (err: any) {
       setExtractionError(
         err?.message ||
