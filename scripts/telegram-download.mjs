@@ -23,36 +23,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { downloadRecording, fetchGrainRecordingDetails, sanitizeLogText } from './grainMirrorCommon.mjs';
 
-// Review23 round20: a flag was accepted as another flag's value
-// (--grain-id --out --out x downloaded id "--out"), duplicate flags
-// silently last-won, unknown args were ignored, and an unvalidated id
-// (newline/control) was interpolated raw into the stderr log line —
-// log forgery in public Actions logs. Strict parse + id charset, and
-// the id is never echoed back on a parse failure.
-const GRAIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
-    if (flag !== '--grain-id' && flag !== '--out') return null;
-    const key = flag === '--grain-id' ? 'grainId' : 'out';
-    const value = argv[i + 1];
-    if (out[key] !== undefined) return null; // duplicate flag
-    if (!value || value.startsWith('--')) return null; // missing / flag-as-value
-    out[key] = value;
-    i++;
+    if (argv[i] === '--grain-id' && argv[i + 1]) out.grainId = argv[++i];
+    else if (argv[i] === '--out' && argv[i + 1]) out.out = argv[++i];
   }
-  if (!out.grainId || !out.out || !GRAIN_ID_RE.test(out.grainId)) return null;
   return out;
 }
 
-const parsed = parseArgs(process.argv.slice(2));
-if (!parsed) {
+const { grainId, out } = parseArgs(process.argv.slice(2));
+if (!grainId || !out) {
   console.error('Usage: node scripts/telegram-download.mjs --grain-id <id> --out <path>');
   process.exit(1);
 }
-const { grainId, out } = parsed;
 const token = (process.env.GRAIN_API_TOKEN || '').trim();
 if (!token) {
   console.error('Missing GRAIN_API_TOKEN');
@@ -67,6 +51,6 @@ try {
   const bytes = await downloadRecording(token, grainId, out);
   console.log(JSON.stringify({ grainId, bytes, path: out }));
 } catch (err) {
-  console.error(`telegram-download failed for ${sanitizeLogText(grainId)}: ${sanitizeLogText(err?.message || String(err))}`);
+  console.error(`telegram-download failed for ${grainId}: ${sanitizeLogText(err?.message || String(err))}`);
   process.exit(1);
 }

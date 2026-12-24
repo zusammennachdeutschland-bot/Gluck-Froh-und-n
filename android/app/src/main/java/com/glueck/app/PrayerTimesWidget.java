@@ -28,16 +28,8 @@ import org.json.JSONObject;
  * "next" for up to half an hour — update() now arms a one-shot
  * refresh alarm at the next prayer instant (+1s) so the widget
  * rolls over on time even if the app is never opened.
- * Review22/21 partial (code side; APK + device check still owed):
- * the countdown text itself also froze between 30-min renders
- * ("بعد ساعتين و٣٠ دقيقة" for half an hour), so the one-shot alarm
- * is capped at 15 minutes — each render re-arms it, the countdown
- * stays honest, and the prayer rollover still fires on time.
- * Corrupt/far-future payload instants are rejected (the web layer
- * only ever sends the next ~8 prayers, under 48h) instead of
- * rendering a countdown of thousands of hours.
- * Tap opens ags19://action/worship (App.tsx routes it to the
- * worship tab).
+ * Tap opens ags19://action/worship (App.tsx must route it — see
+ * review20 fix report; widget side already sends it).
  */
 public class PrayerTimesWidget extends AppWidgetProvider {
     private static final int ROLLOVER_REQUEST_CODE = 990602;
@@ -102,33 +94,28 @@ public class PrayerTimesWidget extends AppWidgetProvider {
         long now = System.currentTimeMillis();
         try {
             JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
-            String city = cap(obj.optString("city", ""));
+            String city = obj.optString("city", "");
             // Army29 widget Hijri: the stored string froze at the
             // last app open (wrong date for days). Compute today's
             // Cairo Hijri at render; stored value is only a fallback
             // for runtimes without IslamicCalendar.
             String hijri = cairoHijriToday();
-            if (hijri.isEmpty()) hijri = cap(obj.optString("hijri", ""));
+            if (hijri.isEmpty()) hijri = obj.optString("hijri", "");
             views.setTextViewText(R.id.prayer_city_hijri,
                     city.isEmpty() ? hijri : (hijri.isEmpty() ? city : city + " · " + hijri));
 
             String name = null;
             String time = null;
             long at = 0;
-            // Plausibility bound: buildPrayerWidgetData sends the next
-            // 8 prayers (<48h). Anything further is corrupt/clock-skew
-            // data — showing it would render an absurd countdown and
-            // arm the rollover alarm days out.
-            long horizon = now + 48L * 60 * 60 * 1000;
             JSONArray upcoming = obj.optJSONArray("upcoming");
             if (upcoming != null) {
                 for (int i = 0; i < upcoming.length(); i++) {
                     JSONObject item = upcoming.optJSONObject(i);
                     if (item == null) continue;
                     long itemAt = item.optLong("at", 0);
-                    if (itemAt > now && itemAt <= horizon) {
-                        name = cap(item.optString("name", ""));
-                        time = cap(item.optString("time", ""));
+                    if (itemAt > now) {
+                        name = item.optString("name", "");
+                        time = item.optString("time", "");
                         at = itemAt;
                         break;
                     }
@@ -138,16 +125,14 @@ public class PrayerTimesWidget extends AppWidgetProvider {
                 // Legacy payload without upcoming: honour nextAt.
                 long nextAt = obj.optLong("nextAt", 0);
                 long updatedAt = obj.optLong("updatedAt", 0);
-                if (nextAt > now && nextAt <= horizon) {
-                    name = cap(obj.optString("nextName", "الصلاة الجاية"));
-                    time = cap(obj.optString("nextTime", ""));
+                if (nextAt > now) {
+                    name = obj.optString("nextName", "الصلاة الجاية");
+                    time = obj.optString("nextTime", "");
                     at = nextAt;
                 } else if (nextAt == 0 && updatedAt > 0
                         && now - updatedAt <= 36L * 60 * 60 * 1000) {
-                    name = cap(obj.optString("nextName", "الصلاة الجاية"));
-                    time = cap(obj.optString("nextTime", ""));
-                    // at stays 0: no stored countdown is shown for
-                    // this branch (it froze at write time).
+                    name = obj.optString("nextName", "الصلاة الجاية");
+                    time = obj.optString("nextTime", "");
                 }
             }
             if (name == null || name.isEmpty()) {
@@ -158,14 +143,12 @@ public class PrayerTimesWidget extends AppWidgetProvider {
                 views.setTextViewText(R.id.prayer_next_name, name);
                 views.setTextViewText(R.id.prayer_next_time, time == null ? "" : time);
                 views.setTextViewText(R.id.prayer_countdown,
-                        at > now ? "بعد " + formatCountdown(at - now) : "");
+                        at > now ? "بعد " + formatCountdown(at - now)
+                                : obj.optString("countdown", ""));
             }
-            // Review21 rollover + countdown freshness: refresh just
-            // after this prayer so it stops being "next" on time,
-            // and at least every 15 min so the countdown text never
-            // sits frozen for the 30-min periodic window.
-            scheduleRollover(context, at > now
-                    ? Math.min(at + 1000, now + 15L * 60 * 1000) : 0);
+            // Review21 rollover: refresh just after this prayer so
+            // it stops being "next" on time (see class comment).
+            scheduleRollover(context, at > now ? at + 1000 : 0);
         } catch (Exception e) {
             views.setTextViewText(R.id.prayer_next_name, "مواقيت الصلاة");
             views.setTextViewText(R.id.prayer_next_time, "افتح البرنامج للتحديث");
@@ -213,28 +196,13 @@ public class PrayerTimesWidget extends AppWidgetProvider {
         return out.toString();
     }
 
-    /** Payload strings are app-written, but cap them anyway: a corrupt
-     * prefs value must not push a kilobyte into RemoteViews. */
-    private static String cap(String s) {
-        if (s == null) return "";
-        String t = s.trim();
-        return t.length() > 40 ? t.substring(0, 40) : t;
-    }
-
     private static String formatCountdown(long ms) {
         long totalMinutes = Math.max(0, ms / 60000L);
         long hours = totalMinutes / 60;
         long minutes = totalMinutes % 60;
-        // Arabic count agreement: ساعة/ساعتين/ساعات, دقيقة/دقيقتين/دقائق.
-        String h = hours == 1 ? "ساعة"
-                : hours == 2 ? "ساعتين"
-                : hours + (hours <= 10 ? " ساعات" : " ساعة");
-        String m = minutes == 1 ? "دقيقة"
-                : minutes == 2 ? "دقيقتين"
-                : minutes + (minutes <= 10 ? " دقائق" : " دقيقة");
-        if (hours > 0 && minutes > 0) return h + " و" + m;
-        if (hours > 0) return h;
-        if (minutes > 0) return m;
+        if (hours > 0 && minutes > 0) return hours + " ساعة و" + minutes + " دقيقة";
+        if (hours > 0) return hours + " ساعة";
+        if (minutes > 0) return minutes + " دقيقة";
         return "أقل من دقيقة";
     }
 }

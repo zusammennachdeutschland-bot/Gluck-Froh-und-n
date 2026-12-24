@@ -44,7 +44,7 @@ import {
   isSafeFirestoreDocId,
   resetAdminFirestoreForTesting
 } from '../server/firebaseAdmin.js';
-import { extractBearerToken, registerGrainServerRoutes } from '../server/grainServerProxy.js';
+import { registerGrainServerRoutes } from '../server/grainServerProxy.js';
 import { registerZoomServerRoutes } from '../server/zoomServerProxy.js';
 import { handleMcpRequest } from './mcpServer.js';
 import {
@@ -59,14 +59,12 @@ import {
   getCompleteProviderUrls,
   getProviderMirror,
   isRecordingHostUrl,
-  isZoomJoinUrl,
   loadRecordingMirrorStates,
   stripRemovedRecordingEntry,
   resolveRecordingUrlWithMirror
 } from '../shared/recordingMirrorCore.js';
 import { parseMirrorSettings } from '../shared/mirrorSettingsCore.js';
-import { normalizeRecordingStartDatetime } from '../shared/recordingStartTime.js';
-import { isHomeworkClosedByDate, parseHomeworkDateMs } from '../shared/homeworkDeadline.js';
+import { isHomeworkClosedByDate } from '../shared/homeworkDeadline.js';
 import { isSafePublicImageUrl } from '../shared/shortLinkSanitizer.js';
 
 const app = express();
@@ -160,15 +158,6 @@ const LARGE_BODY_PATHS = [
   '/api/teacher/assignments',
   '/api/homework/sets'
 ];
-// Review23 R21: Express routing is case-insensitive and trailing-slash
-// tolerant, but every gate below compared req.path case-sensitively —
-// POST /API/PARENT/RESOLVE (or /api/tts/) reached the handler with NO
-// pre-parse rate limit, and /API/HOMEWORK/SETS skipped the Bearer
-// pre-gate. Gates must classify the same path the router will match.
-export function normalizeGatePath(rawPath: unknown): string {
-  const lower = String(rawPath || '').toLowerCase().replace(/\/+$/, '');
-  return lower || '/';
-}
 const smallJsonParser = express.json({ limit: '2mb' });
 const largeJsonParser = express.json({ limit: '25mb' });
 app.use((req, res, next) => {
@@ -181,7 +170,6 @@ app.use((req, res, next) => {
   // flood of huge bodies is rejected without parsing them first.
   // (Bucket maps/functions are declared below; handlers run after
   // module init, so referencing them here is safe.)
-  const gatePath = normalizeGatePath(req.path);
   try {
     const ip = getHomeworkClientIp(req);
     // Review15 #7: EVERY large/expensive route gets a per-IP ceiling
@@ -193,28 +181,28 @@ app.use((req, res, next) => {
     // caps so legitimate teacher traffic (sync bursts, two devices
     // behind one NAT, game TTS) never trips them.
     const limited = req.method === 'OPTIONS' ? null :
-      gatePath.startsWith('/api/homework')
+      req.path.startsWith('/api/homework')
         ? checkHomeworkRateLimit(ip)
-        : gatePath.startsWith('/api/parent')
+        : req.path.startsWith('/api/parent')
           ? checkParentPortalRateLimit(ip)
-          : gatePath.startsWith('/api/teacher')
+          : req.path.startsWith('/api/teacher')
             ? checkSlidingWindowLimit(teacherRateLimitBuckets, ip, teacherRateLimitMaxRequests)
-            : gatePath === '/api/workspace/delta' || gatePath.startsWith('/api/workspace/')
+            : req.path === '/api/workspace/delta' || req.path.startsWith('/api/workspace/')
               ? checkEarlyIpRateLimit('workspace', ip, 240)
-              : gatePath.startsWith('/api/grain')
+              : req.path.startsWith('/api/grain')
                 ? checkEarlyIpRateLimit('grain', ip, 300)
-                : gatePath.startsWith('/api/zoom')
+                : req.path.startsWith('/api/zoom')
                   ? checkEarlyIpRateLimit('zoom', ip, 300)
-                  : gatePath.startsWith('/api/mcp')
+                  : req.path.startsWith('/api/mcp')
                     // 600/min pre-parse flood bound; the MCP handler's
                     // own 60/min/IP stays the authoritative limit (an
                     // early 60 would double-count the same bucket).
                     ? checkEarlyIpRateLimit('mcp', ip, 600)
-                    : gatePath === '/api/tts'
+                    : req.path === '/api/tts'
                       ? checkEarlyIpRateLimit('tts', ip, 480)
-                      : gatePath === '/api/boody/groq'
+                      : req.path === '/api/boody/groq'
                         ? checkEarlyIpRateLimit('boody-groq', ip, 60)
-                        : gatePath === '/api/boody/transcribe'
+                        : req.path === '/api/boody/transcribe'
                           ? checkEarlyIpRateLimit('boody-transcribe', ip, 60)
                         : null;
     if (limited && !limited.allowed) {
@@ -225,18 +213,18 @@ app.use((req, res, next) => {
     console.warn('Early rate limit check failed (failing open):', err);
   }
   if (
-    (gatePath === '/api/workspace/delta' ||
-      gatePath === '/api/teacher/assignments' ||
-      gatePath === '/api/homework/sets') &&
+    (req.path === '/api/workspace/delta' ||
+      req.path === '/api/teacher/assignments' ||
+      req.path === '/api/homework/sets') &&
     req.method !== 'GET' &&
     req.method !== 'HEAD' &&
     req.method !== 'OPTIONS' &&
-    !extractBearerToken(req.headers.authorization)
+    !String(req.headers.authorization || '').startsWith('Bearer ')
   ) {
     return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required' });
   }
   const large = LARGE_BODY_PATHS.some(
-    (path) => gatePath === path || gatePath.startsWith(`${path}/`)
+    (path) => req.path === path || req.path.startsWith(`${path}/`)
   );
   (large ? largeJsonParser : smallJsonParser)(req, res, next);
 });
@@ -253,14 +241,7 @@ app.use((err: any, _req: any, res: any, next: any) => {
   return next(err);
 });
 
-const allowedAppOrigins = new Set<string>([
-  'https://localhost', 'capacitor://localhost', 'ionic://localhost',
-  // Review23 R22: the pinned production domain is always its own
-  // allowed origin — relying on VERCEL_PROJECT_PRODUCTION_URL being
-  // exposed to the function meant an env change 403'd every POST
-  // from the PC web app (browsers send Origin on same-origin POSTs).
-  'https://gluck-froh-und-n-br5l.vercel.app'
-]);
+const allowedAppOrigins = new Set<string>(['https://localhost', 'capacitor://localhost', 'ionic://localhost']);
 
 const addConfiguredOrigin = (value?: string) => {
   const raw = String(value || '').trim();
@@ -317,8 +298,7 @@ app.use((req, res, next) => {
   // every other route keeps rejecting it. Credentials are not echoed
   // for 'null': ACAO 'null' + credentials would be both invalid and
   // broader than needed.
-  const gatePath = normalizeGatePath(req.path);
-  const isBoodyProxyPath = gatePath === '/api/boody/groq' || gatePath === '/api/boody/transcribe';
+  const isBoodyProxyPath = req.path === '/api/boody/groq' || req.path === '/api/boody/transcribe';
   const isNullOriginBoody = origin === 'null' && isBoodyProxyPath;
 
   if (origin && !isAllowedOrigin && !isNullOriginBoody) {
@@ -714,7 +694,7 @@ async function readBoundedTtsAudio(response: any): Promise<Buffer | null> {
 // 3. TTS Proxy Endpoint
 app.get('/api/tts', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required for TTS' });
   }
@@ -808,59 +788,14 @@ app.get('/api/tts', async (req, res) => {
 // falls back to free Gemini, so shipping this before the secret is set
 // changes nothing for the teacher.
 const boodyGroqRateLimitBuckets = new Map<string, number[]>();
-/**
- * Review23: Groq replies were read with upstream.json() — unbounded
- * buffering of a third-party body inside the serverless function
- * (the TTS route already caps its upstream read). A chat reply is
- * capped at 3072 completion tokens and a transcript is short text,
- * so 1MB is generous; oversize/malformed reads as null and the
- * caller answers its existing sanitized 502 (Gemini fallback).
- */
-export const BOODY_GROQ_UPSTREAM_MAX_BYTES = 1024 * 1024;
-export async function readBoundedUpstreamJson(response: any): Promise<any | null> {
-  try {
-    const declared = Number(
-      typeof response?.headers?.get === 'function'
-        ? response.headers.get('content-length')
-        : response?.headers?.['content-length']
-    );
-    if (Number.isFinite(declared) && declared > BOODY_GROQ_UPSTREAM_MAX_BYTES) return null;
-    const reader = response?.body?.getReader?.();
-    let text: string;
-    if (reader) {
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          total += value.byteLength;
-          if (total > BOODY_GROQ_UPSTREAM_MAX_BYTES) {
-            try { await reader.cancel(); } catch {}
-            return null;
-          }
-          chunks.push(value);
-        }
-      }
-      text = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
-    } else {
-      text = await response.text();
-      if (Buffer.byteLength(text, 'utf8') > BOODY_GROQ_UPSTREAM_MAX_BYTES) return null;
-    }
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
 const BOODY_GROQ_MODEL = 'openai/gpt-oss-120b';
 // Matches the client's GROQ_MAX_PROMPT_CHARS and the prompt builder's
 // own <60k bound: at 48k a legitimate full-data prompt was 413'd
 // before Groq ever saw it, so the heavy brain silently never ran.
 const BOODY_GROQ_MAX_PROMPT_CHARS = 64_000;
 app.post('/api/boody/groq', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store'); // Team20: prompt reply never cached
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required' });
   }
@@ -919,29 +854,19 @@ app.post('/api/boody/groq', async (req, res) => {
         max_completion_tokens: 3072,
       }),
       signal: controller.signal,
-      redirect: 'error', // Team20: a redirect must never carry the key onward
     });
     if (!upstream.ok) {
       // Sanitized: status only, never the upstream body or the key.
-      // Team20: release the unread body instead of holding the socket.
-      try { await upstream.body?.cancel(); } catch {}
       return res.status(upstream.status === 429 ? 429 : 502).json({
         error: upstream.status === 429 ? 'groq-quota' : 'groq-upstream-failed',
       });
     }
-    const data: any = await readBoundedUpstreamJson(upstream);
+    const data: any = await upstream.json().catch(() => null);
     // A length-truncated reply is unparseable JSON downstream and
     // would NOT fall back to Gemini (the router only falls back on
     // failure) — surface it as a failure so Gemini answers instead.
     if (data?.choices?.[0]?.finish_reason === 'length') {
       return res.status(502).json({ error: 'groq-truncated' });
-    }
-    // Team20: any other non-'stop' finish (content_filter, tool_calls,
-    // ...) is likewise an incomplete reply the router would NOT fall
-    // back from — surface it as a failure so Gemini answers instead.
-    const finishReason = data?.choices?.[0]?.finish_reason;
-    if (finishReason != null && finishReason !== 'stop') {
-      return res.status(502).json({ error: 'groq-incomplete' });
     }
     const text = String(data?.choices?.[0]?.message?.content || '').trim();
     if (!text) {
@@ -981,9 +906,8 @@ const BOODY_AUDIO_MIME_EXT: Record<string, string> = {
 };
 const BOODY_AUDIO_MAX_BASE64_CHARS = 1_500_000; // ~1.1MB decoded
 app.post('/api/boody/transcribe', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store'); // Team20: transcript never cached
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required' });
   }
@@ -1057,16 +981,14 @@ app.post('/api/boody/transcribe', async (req, res) => {
       headers: { Authorization: `Bearer ${apiKey}` },
       body: form,
       signal: controller.signal,
-      redirect: 'error', // Team20: a redirect must never carry the key/audio onward
     });
     if (!upstream.ok) {
       // Sanitized: status only, never the upstream body or the key.
-      try { await upstream.body?.cancel(); } catch {}
       return res.status(upstream.status === 429 ? 429 : 502).json({
         error: upstream.status === 429 ? 'groq-quota' : 'groq-upstream-failed',
       });
     }
-    const data: any = await readBoundedUpstreamJson(upstream);
+    const data: any = await upstream.json().catch(() => null);
     const text = String(data?.text || '').trim();
     if (!text) {
       return res.status(502).json({ error: 'transcribe-empty' });
@@ -1083,15 +1005,12 @@ app.post('/api/boody/transcribe', async (req, res) => {
   }
 });
 
-// Round27: variant audience spellings downgraded group homework to
-// open (roster stripped, anyone submits) / upgraded open to group.
-const normAudienceTok27 = (v: unknown): string => typeof v === 'string' ? v.trim().toLowerCase() : '';
 function resolveServerAudienceMode(hw: any): 'open' | 'group' {
   if (!hw) return 'open';
-  if (normAudienceTok27(hw.audienceMode) === 'open') return 'open';
-  if (normAudienceTok27(hw.audienceMode) === 'group') return 'group';
+  if (hw.audienceMode === 'open') return 'open';
+  if (hw.audienceMode === 'group') return 'group';
   const gid = String(hw.groupId || '').trim();
-  if (gid && normAudienceTok27(gid) !== 'all') return 'group';
+  if (gid && gid !== 'all') return 'group';
   return 'open';
 }
 
@@ -1129,7 +1048,7 @@ function normalizeServerAssignment(hw: any): any {
   const grouped = {
     ...hw,
     audienceMode: 'group',
-    groupId: targetGroupId && normAudienceTok27(targetGroupId) !== 'all' ? targetGroupId : undefined,
+    groupId: targetGroupId && targetGroupId !== 'all' ? targetGroupId : undefined,
     groupName: hw.groupName ? String(hw.groupName).trim() : undefined,
     assignedStudents: Array.from(byId.values())
   };
@@ -1138,37 +1057,11 @@ function normalizeServerAssignment(hw: any): any {
   return grouped;
 }
 
-// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
-// classify like the canonical token, as lessons-domain normToken does.
-// Round30: separator spellings ('needs-update', 'in progress') and US
-// 'canceled' canonicalize like backupEngine does for imported rows.
-const normStatusTok = (v: unknown): string => {
-  // R38: fullwidth/ZW spellings ('Ｃｌｏｓｅｄ') slipped the raw fold.
-  const t = typeof v === 'string'
-    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-        .trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
-    : '';
-  return t === 'canceled' ? 'cancelled' : t;
-};
-
-// Round33: variant flags (deleted:'true', revoked:'yes',
-// isActive:'false') kept deleted/revoked homework open to parents.
-// R38: Arabic-digit/Arabic/fullwidth spellings parity with
-// firebaseAdmin srvFlag (R37) — deleted:'١'/'أيوه' stayed open here.
-const boolishServerFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  ['true', 'yes', 'on', 'y', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(normStatusTok(v));
-const isFalseServerFlag = (v: unknown): boolean =>
-  v === false || v === 0 ||
-  ['false', 'no', 'off', 'n', '0', '٠', 'لا'].includes(normStatusTok(v));
-
 function isServerAssignmentOpen(hw: any): boolean {
   if (!hw || !hw.id) return false;
-  if (boolishServerFlag(hw.deleted) || boolishServerFlag(hw.isDeleted) || boolishServerFlag(hw.revoked)
-    || boolishServerFlag(hw.archived) || boolishServerFlag(hw.isArchived)) return false;
-  if (isFalseServerFlag(hw.isActive)) return false;
-  if (['closed', 'is_closed', 'deleted', 'is_deleted', 'revoked', 'archived', 'is_archived',
-    'مغلق', 'محذوف', 'مؤرشف', 'geschlossen', 'gelöscht', 'archiviert'].includes(normStatusTok(hw.status))) return false;
+  if (hw.deleted === true || hw.revoked === true) return false;
+  if (hw.isActive === false) return false;
+  if (hw.status === 'closed' || hw.status === 'deleted') return false;
   // S7-34: shared rule — deadline is a hard close at Africa/Cairo
   // end-of-day; dueDate keeps its 14-day grace. Client uses the same helper.
   if (isHomeworkClosedByDate(hw)) return false;
@@ -1186,20 +1079,6 @@ function isServerAssignmentOpen(hw: any): boolean {
  * anyone who had learned the assignmentId. Only an assignment with
  * neither credential stays open by id (nothing to revoke).
  */
-/**
- * Review23 (MCP/security/server): link credentials (shortId/shareToken)
- * were compared with ===, leaking prefix length through response
- * timing to anyone probing the public homework routes. Hash both
- * sides and compare in constant time, same shape as the MCP token
- * compare. Exported for the regression test.
- */
-export function credentialEquals(presented: string, expected: string): boolean {
-  if (!presented || !expected) return false;
-  const a = crypto.createHash('sha256').update(presented, 'utf8').digest();
-  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
 export function isHomeworkLinkAuthorized(
   hw: any,
   providedShortId: string,
@@ -1209,8 +1088,8 @@ export function isHomeworkLinkAuthorized(
     hw?.shareToken !== undefined && hw?.shareToken !== null ? String(hw.shareToken).trim() : '';
   const configuredShortId =
     hw?.shortId !== undefined && hw?.shortId !== null ? String(hw.shortId).trim() : '';
-  if (configuredShortId && providedShortId && credentialEquals(providedShortId, configuredShortId)) return true;
-  if (configuredShareToken) return Boolean(providedToken) && credentialEquals(providedToken, configuredShareToken);
+  if (configuredShortId && providedShortId && providedShortId === configuredShortId) return true;
+  if (configuredShareToken) return Boolean(providedToken) && providedToken === configuredShareToken;
   if (configuredShortId) return false;
   return true;
 }
@@ -1434,14 +1313,9 @@ export function toPublicAssignmentDto(hw: any): any {
     ...(normalized.flowMode ? { flowMode: String(normalized.flowMode) } : {}),
     ...(normalized.blooketMode ? { blooketMode: String(normalized.blooketMode) } : {}),
     maxAttempts: typeof normalized.maxAttempts === 'number' ? normalized.maxAttempts : undefined,
-    // R38: epoch/{seconds} deadline shapes were dropped from the DTO
-    // (player saw no close while the server closed it). Strings pass
-    // through; other shapes canonicalize to the same instant as ISO.
     ...(typeof normalized.deadline === 'string' && normalized.deadline.trim()
       ? { deadline: normalized.deadline.trim() }
-      : Number.isFinite(parseHomeworkDateMs(normalized.deadline))
-        ? { deadline: new Date(parseHomeworkDateMs(normalized.deadline)).toISOString() }
-        : {}),
+      : {}),
     // Review19 #13: the student player applies the SAME
     // isHomeworkClosedByDate rule to this DTO. Carrying `deadline`
     // without `dueDate`/`manualReopenedAt` made a manually reopened
@@ -1449,25 +1323,18 @@ export function toPublicAssignmentDto(hw: any): any {
     // open), and the player marked the link revoked locally.
     ...(typeof normalized.dueDate === 'string' && normalized.dueDate.trim()
       ? { dueDate: normalized.dueDate.trim() }
-      : Number.isFinite(parseHomeworkDateMs(normalized.dueDate))
-        ? { dueDate: new Date(parseHomeworkDateMs(normalized.dueDate)).toISOString() }
-        : {}),
-    // R38: string/{seconds}/seconds-epoch reopen stamps canonicalize
-    // to epoch ms; junk drops instead of riding raw.
-    ...(Number.isFinite(parseHomeworkDateMs(normalized.manualReopenedAt)) &&
-    parseHomeworkDateMs(normalized.manualReopenedAt) > 0
-      ? { manualReopenedAt: parseHomeworkDateMs(normalized.manualReopenedAt) }
+      : {}),
+    ...(typeof normalized.manualReopenedAt === 'number' &&
+    Number.isFinite(normalized.manualReopenedAt) &&
+    normalized.manualReopenedAt > 0
+      ? { manualReopenedAt: normalized.manualReopenedAt }
       : {}),
     ...(typeof normalized.timeLimitMinutes === 'number' &&
     Number.isFinite(normalized.timeLimitMinutes) &&
     normalized.timeLimitMinutes > 0
       ? { timeLimitMinutes: normalized.timeLimitMinutes }
       : {}),
-    // R38: allowReplay:'false'/'لا'/0 served true — replay reopened
-    // after the teacher turned it off. Variant-aware, default on.
-    allowReplay: boolishServerFlag(normalized.allowReplay)
-      ? true
-      : isFalseServerFlag(normalized.allowReplay) ? false : true,
+    allowReplay: typeof normalized.allowReplay === 'boolean' ? normalized.allowReplay : true,
     setSnapshot: sanitizePublicSetSnapshot(normalized.setSnapshot),
     ...(normalized.status ? { status: String(normalized.status) } : {})
   };
@@ -1546,7 +1413,7 @@ function validateServerSubmission(hw: any, body: any): {
 
   if (mode === 'group') {
     const targetGroupId = String(normalizedHw.groupId || '').trim();
-    if (!targetGroupId || normAudienceTok27(targetGroupId) === 'all') {
+    if (!targetGroupId || targetGroupId === 'all') {
       return {
         valid: false,
         status: 403,
@@ -1660,7 +1527,7 @@ export function sanitizeSetForRequester(set: any, requesterUid: string): any {
 app.all('/api/homework/sets', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
   if (!bearerToken) {
     return res.status(401).json({
@@ -1764,7 +1631,7 @@ app.all('/api/homework/sets', async (req, res) => {
 app.get('/api/homework/sets/:setId', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
   if (!bearerToken) {
     return res.status(401).json({
@@ -1801,7 +1668,7 @@ app.get('/api/homework/sets/:setId', async (req, res) => {
 
 app.all('/api/teacher/assignments', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
   if (!bearerToken) {
     return res.status(401).json({
@@ -1949,9 +1816,9 @@ app.all('/api/teacher/assignments', async (req, res) => {
       }
     }
 
-    if (normAudienceTok27(body.audienceMode) === 'group') {
+    if (body.audienceMode === 'group') {
       const gid = String(body.groupId || '').trim();
-      if (!gid || normAudienceTok27(gid) === 'all') {
+      if (!gid || gid === 'all') {
         return res.status(400).json({
           success: false,
           error: 'يجب تحديد مجموعة صالحة عند اختيار جروب معين.'
@@ -1979,8 +1846,8 @@ app.all('/api/teacher/assignments', async (req, res) => {
             normalized.setSnapshot.grammarContent.examples.length > 0))
     );
     const hasCallerSnapshot = Boolean(body.setSnapshot && typeof body.setSnapshot === 'object');
-    const isVerbOnlySource = normAudienceTok27(normalized.contentSource) === 'verb' || normAudienceTok27(normalized.contentSource) === 'verbs'; // Round27: homework stores 'verb' (homeworkTypes), 'verbs' is the set token
-    const isGrammarSource = normAudienceTok27(normalized.contentSource) === 'grammar';
+    const isVerbOnlySource = normalized.contentSource === 'verbs';
+    const isGrammarSource = normalized.contentSource === 'grammar';
     if (
       requestedSetId &&
       !hasInlineItems &&
@@ -2043,7 +1910,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
 app.all('/api/homework/submissions', async (req, res) => {
   if (req.method === 'GET') {
     const authHeader = String(req.headers.authorization || '');
-    const bearerToken = extractBearerToken(authHeader);
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
     if (!bearerToken) {
       return res.status(401).json({
@@ -2282,7 +2149,7 @@ app.all('/api/homework/submissions', async (req, res) => {
 app.delete('/api/homework/student-data', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({ success: false, error: 'Unauthorized: Firebase Bearer token is required' });
   }
@@ -2437,10 +2304,10 @@ app.get('/api/homework/info', async (req, res) => {
 const PARENT_PORTAL_NOT_FOUND = { error: 'الرابط غير موجود أو تم إيقافه.', status: 'not_found' };
 
 // Short in-memory cache for fully built parent portal DTOs, keyed by token
-// (45s TTL). Team30 #21: a cache hit still verifies the TOKEN DOC first
-// (one read) — revocation/archive/family-removal stops the link
-// immediately, not up to 45s later. The cache still saves the
-// snapshot + submissions reads and the DTO build. The 60/min/IP rate
+// (45s TTL, expiry only — no manual invalidation). A cache hit returns the
+// DTO with zero Firestore reads and absorbs repeated refreshes from the same
+// parent. 45s staleness is harmless for a read-only parent page; a revoked
+// token stops working at most 45s after revocation. The 60/min/IP rate
 // limiter (app.use('/api/parent')) still runs before this handler, so the
 // cache never bypasses rate limiting. DTOs are deep-copied in and out so a
 // caller can never mutate the cached entry.
@@ -2478,7 +2345,18 @@ app.post('/api/parent/resolve', async (req, res) => {
   // Optional second step: the parent picked one child of a family token.
   const requestedStudentId =
     typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+  // DTO cache hit: zero Firestore reads. The entry only exists because this
+  // exact token (+ student, for family tokens) resolved successfully within
+  // the TTL; unknown/revoked tokens never populate the cache.
   const cacheKey = requestedStudentId ? `${token}:${requestedStudentId}` : token;
+  const cachedDto = parentPortalDtoCache.get(cacheKey);
+  if (cachedDto) {
+    const ageMs = Date.now() - cachedDto.cachedAtMs;
+    if (ageMs >= 0 && ageMs < PARENT_PORTAL_DTO_CACHE_TTL_MS) {
+      return res.json(JSON.parse(JSON.stringify(cachedDto.dto)));
+    }
+    parentPortalDtoCache.delete(cacheKey);
+  }
   let resolved: Awaited<ReturnType<typeof getParentPortalToken>>;
   try {
     resolved = await getParentPortalToken(token);
@@ -2534,16 +2412,6 @@ app.post('/api/parent/resolve', async (req, res) => {
     }
   }
   const targetStudentId = requestedStudentId || familyIds[0];
-  // Team30 #21: token verified live + covering THIS student above;
-  // only now may the cached DTO be served.
-  const cachedDto = parentPortalDtoCache.get(cacheKey);
-  if (cachedDto) {
-    const ageMs = Date.now() - cachedDto.cachedAtMs;
-    if (ageMs >= 0 && ageMs < PARENT_PORTAL_DTO_CACHE_TTL_MS) {
-      return res.json(JSON.parse(JSON.stringify(cachedDto.dto)));
-    }
-    parentPortalDtoCache.delete(cacheKey);
-  }
   try {
     const dto = await buildParentPortalDto(targetStudentId, resolved.doc.ownerUid);
     evictStaleDtoCacheEntries();
@@ -2894,7 +2762,7 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
 app.get('/api/parent/payment-notices', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({
       error: 'Unauthorized: Firebase Bearer token is required',
@@ -2936,7 +2804,7 @@ app.get('/api/parent/payment-notices', async (req, res) => {
 app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({
       success: false,
@@ -3000,7 +2868,7 @@ app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
 app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const authHeader = String(req.headers.authorization || '');
-  const bearerToken = extractBearerToken(authHeader);
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   if (!bearerToken) {
     return res.status(401).json({
       success: false,
@@ -3038,9 +2906,8 @@ app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
     return res.status(400).json({ success: false, error: '`removed` must be a boolean' });
   }
   const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 512) : '';
-  // Round31: normalize any start shape; junk/secret-shaped text must
-  // not be stamped onto the mirror doc the runners/portal read.
-  const startDatetime = normalizeRecordingStartDatetime(req.body?.startDatetime);
+  const startDatetime =
+    typeof req.body?.startDatetime === 'string' ? req.body.startDatetime.trim().slice(0, 64) : '';
   try {
     const db = getAuthoritativeFirestore();
     const ref = db.collection('recording_mirrors').doc(grainId);
@@ -3107,29 +2974,15 @@ export function sanitizePortalLinkedRecording(raw: unknown): HomeworkLinkedRecor
   if (!raw || typeof raw !== 'object') return undefined;
   const rec = raw as Record<string, unknown>;
   const url = typeof rec.url === 'string' ? rec.url.trim() : '';
-  if (!/^https?:\/\//i.test(url) || /\s/.test(url)) return undefined;
-  // Round32: ANY https URL passed — a Zoom host-start link (zak= host
-  // token) or join link sitting in linkedRecording reached parents.
-  // zak never parents; a join link is not a recording.
-  if (isZoomJoinUrl(url)) return undefined;
-  try {
-    if (new URL(url).searchParams.has('zak')) return undefined;
-  } catch {
-    return undefined;
-  }
+  if (!/^https?:\/\//i.test(url)) return undefined;
   const out: HomeworkLinkedRecording = {
-    id: typeof rec.id === 'string' ? rec.id.trim().slice(0, 256) : '',
+    id: typeof rec.id === 'string' ? rec.id.trim() : '',
     url
   };
-  if (typeof rec.title === 'string' && rec.title.trim()) {
-    out.title = rec.title.trim().slice(0, 512);
-  }
-  // Round32: epoch/Firestore/Arabic recordedAt dropped or junk passed
-  // raw to the portal; normalize like every recording start (R31).
-  const recordedAt = normalizeRecordingStartDatetime(rec.recordedAt);
-  if (recordedAt) out.recordedAt = recordedAt;
+  if (typeof rec.title === 'string' && rec.title.trim()) out.title = rec.title.trim();
+  if (typeof rec.recordedAt === 'string' && rec.recordedAt.trim()) out.recordedAt = rec.recordedAt.trim();
   if (typeof rec.sourcePlatform === 'string' && rec.sourcePlatform.trim()) {
-    out.sourcePlatform = rec.sourcePlatform.trim().toLowerCase().slice(0, 64);
+    out.sourcePlatform = rec.sourcePlatform.trim();
   }
   return out;
 }
@@ -3153,7 +3006,7 @@ export function canParentConfirmPayment(
   if (!payment) return false;
   const amountDue = Number(payment.amountDue);
   if (!Number.isFinite(amountDue) || amountDue <= 0) return false;
-  const status = normStatusTok(payment.status) || 'pending';
+  const status = String(payment.status || 'pending');
   if (status === 'paid' || status === 'exempted') return false;
   if (payment.cycleDue !== false) return true;
   // Review20 fix3 (army18 P3-5): ONE contract with the presentation
@@ -3165,7 +3018,7 @@ export function canParentConfirmPayment(
   // (on-completion, still running, nothing paid yet), where the page
   // hides the button.
   if (status === 'partial') return true;
-  if (normStatusTok(payment.dueTiming) === 'upfront') return true;
+  if (payment.dueTiming === 'upfront') return true;
   if (!cycle) return true;
   const total = Number(cycle.total);
   const current = Number(cycle.current);
@@ -3185,13 +3038,6 @@ export function canParentConfirmPayment(
  * moved by the portal (different origin storage) — it stays under the
  * old profile; every visit from now on lands on this one stable key.
  */
-/** Minimum accepted PORTAL_COURSE_GUEST_SECRET length. A short
- * human-typed secret is brute-forceable offline against one known
- * guest key, which would be WORSE than legacy: it looks protected
- * and is not. Generate 32+ random bytes (64 hex chars). */
-export const PORTAL_COURSE_GUEST_SECRET_MIN_LENGTH = 32;
-let warnedWeakGuestSecret = false;
-
 export function derivePortalCourseGuestKey(
   ownerUid: string,
   studentId: string,
@@ -3207,37 +3053,10 @@ export function derivePortalCourseGuestKey(
   // progress is never orphaned silently: setting the secret is Abdo's
   // explicit call, and it rotates every guest key once (progress saved
   // under the old keys stays under the old profile).
-  // Code-ready (2026-12-21): the ONLY remaining step is manual —
-  // set PORTAL_COURSE_GUEST_SECRET (32+ random chars) as a Vercel
-  // Production secret and redeploy. Until then legacy keys keep
-  // working; the moment it is set, every key rotates once to HMAC.
-  const owner = String(ownerUid || '').trim();
-  const student = String(studentId || '').trim();
-  // No ids = no profile: never mint a shared empty-id guest key that
-  // unrelated children would collide on. '' lets the DTO/page fall
-  // back instead of opening someone else's course profile.
-  if (!owner || !student) return '';
-  const rawSecret = String(
+  const secret = String(
     secretOverride !== undefined ? secretOverride : process.env.PORTAL_COURSE_GUEST_SECRET || ''
   ).trim();
-  const secret = rawSecret.length >= PORTAL_COURSE_GUEST_SECRET_MIN_LENGTH ? rawSecret : '';
-  if (rawSecret && !secret && !warnedWeakGuestSecret) {
-    warnedWeakGuestSecret = true;
-    console.error(
-      `PORTAL_COURSE_GUEST_SECRET is set but shorter than ${PORTAL_COURSE_GUEST_SECRET_MIN_LENGTH} chars — ignoring it (legacy guest keys) until a strong secret is set.`
-    );
-  }
-  // Round2 (Team31 partial): colon-joined material collides across
-  // pairs when an id itself contains ':' (owner "a:b"+student "c" vs
-  // owner "a"+student "b:c"). Length-prefix ONLY colon-bearing ids:
-  // colon-free ids (every real Firebase uid / student id) keep the
-  // exact legacy material, so no existing course profile rotates,
-  // and the v2 material (many colons) can never equal a legacy one
-  // (exactly one colon, since neither legacy id contains one).
-  const material =
-    owner.includes(':') || student.includes(':')
-      ? `gluck-course-guest-v2:${owner.length}:${owner}:${student.length}:${student}`
-      : `gluck-course-guest-v1:${owner}:${student}`;
+  const material = `gluck-course-guest-v1:${String(ownerUid || '')}:${String(studentId || '')}`;
   const digest = secret
     ? crypto.createHmac('sha256', secret).update(`gluck-course-guest-v2:${material}`, 'utf8').digest('hex')
     : crypto.createHash('sha256').update(material, 'utf8').digest('hex');
@@ -3286,7 +3105,7 @@ export function isPortalHomeworkRowStillVisible(
   ownerUid: string,
   groupId: string
 ): boolean {
-  if (!a || boolishServerFlag(a.deleted) || boolishServerFlag(a.isDeleted) || boolishServerFlag(a.revoked) || isFalseServerFlag(a.isActive) || normStatusTok(a.status) === 'closed' || normStatusTok(a.status) === 'deleted' || normStatusTok(a.status) === 'revoked') return false;
+  if (!a || a.deleted === true || a.isActive === false || a.status === 'closed' || a.status === 'deleted') return false;
   if (ownerUid && String(a.ownerUid || '').trim() !== ownerUid) return false;
   if (!isLiveAssignmentVisibleToPortalStudent(a, studentId)) return false;
   const roster = Array.isArray(a.assignedStudents) ? a.assignedStudents : [];
@@ -3451,7 +3270,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
             date: String(e?.date || ''),
             ...(e?.title ? { title: String(e.title) } : {}),
             status:
-              normStatusTok(e?.status) === 'absent' || normStatusTok(e?.status) === 'late' ? normStatusTok(e?.status) : 'present'
+              e?.status === 'absent' || e?.status === 'late' ? e.status : 'present'
           }))
         : []
     };
@@ -3476,7 +3295,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     const dtoPaymentAmountDue =
       Number.isFinite(rawAmountDue) && rawAmountDue > 0 ? rawAmountDue : 0;
     const dtoPaymentDueTiming =
-      normStatusTok(snapshot.payment?.dueTiming) === 'upfront' ? 'upfront' : 'on_completion';
+      snapshot.payment?.dueTiming === 'upfront' ? 'upfront' : 'on_completion';
     const dtoPaymentCycleDue =
       typeof snapshot.payment?.cycleDue === 'boolean'
         ? snapshot.payment.cycleDue
@@ -3594,7 +3413,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       .map((p: any) => ({
         date: String(p?.date || ''),
         amount: Number(p?.amount),
-        ...(normStatusTok(p?.status) === 'partial' ? { status: 'partial' as const } : normStatusTok(p?.status) === 'paid' ? { status: 'paid' as const } : {})
+        ...(p?.status === 'partial' ? { status: 'partial' as const } : p?.status === 'paid' ? { status: 'paid' as const } : {})
       }))
       .filter((p: any) => p.date && Number.isFinite(p.amount) && p.amount >= 0);
     // A2/A4/A5 (sixth-pass 2026-12-07): certificates, teacher-note
@@ -3792,18 +3611,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   try {
     const tgStudentId = String(studentId || '');
     const tgGroupName = String(dto.student?.groupName || '');
-    // Review23 round20: mirror telegram-mirror.py slugify_group_key
-    // exactly — plain truncation missed the doc for >64-char slugs
-    // (hash suffix) and Arabic-only names ('unnamed-<hash>').
-    const tgRawSlug = tgGroupName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    const tgHash = crypto.createHash('sha256').update(tgGroupName, 'utf8').digest('hex').slice(0, 8);
-    const tgSlug = !tgGroupName.trim()
-      ? ''
-      : tgRawSlug && tgRawSlug.length <= 64
-        ? tgRawSlug
-        : tgRawSlug
-          ? `${tgRawSlug.slice(0, 55).replace(/-+$/, '')}-${tgHash}`
-          : `unnamed-${tgHash}`;
+    const tgSlug = tgGroupName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
     const tgKeys = groupId ? [groupId, `name:${tgSlug}`] : [`name:${tgSlug}`];
     for (const tgKey of tgKeys) {
       if (!tgKey || tgKey === 'name:' || !isSafeFirestoreDocId(tgKey)) continue; // #31
@@ -4297,12 +4105,7 @@ function deriveMissingLetterAcceptedAnswers(
       ? r.missingIndices.filter((i: any) => Number.isInteger(i) && i >= 0 && i < wordOnly.length)
       : [];
     const letters = indices.map((i: number) => wordOnly[i]).join('');
-    // Team31: no valid indices = unverifiable, exactly like
-    // missing_letter. The old code still accepted the full word as
-    // server-verified, so deleting the indices bypassed the
-    // index-less claimed-correct cap (Review18 #6) via missing_two.
-    if (!german || indices.length === 0) return { verifiable: false, accepted: [] };
-    return { verifiable: true, accepted: [letters, german, wordOnly].filter(Boolean).map(norm) };
+    return { verifiable: Boolean(german), accepted: [letters, german, wordOnly].filter(Boolean).map(norm) };
   }
   const idx = r?.missingIndex;
   if (Number.isInteger(idx) && idx >= 0 && idx < wordOnly.length) {
@@ -4399,12 +4202,6 @@ export function clampClientTimestampToAssignment(
 export function pickClientSubmissionFields(body: any, isInProgress: boolean, targetHw?: any): Record<string, any> {
   const nowIso = new Date().toISOString();
   const gamification = sanitizeGamificationSnapshot(body?.gamification);
-  const startedAt = body?.startedAt ? clampClientTimestampToAssignment(body.startedAt, targetHw?.createdAt) : nowIso;
-  const completedAt = isInProgress ? '' : body?.completedAt ? clampClientTimestampToAssignment(body.completedAt, targetHw?.createdAt) : nowIso;
-  // Team31: each timestamp was clamped independently, so a future
-  // startedAt + past completedAt stored start AFTER completion.
-  const orderedStartedAt =
-    completedAt && Date.parse(startedAt) > Date.parse(completedAt) ? completedAt : startedAt;
   return {
     ...(typeof body?.id === 'string' && body.id.trim() ? { id: body.id.trim().slice(0, 200) } : {}),
     ...(typeof body?.assignmentId === 'string' ? { assignmentId: body.assignmentId.slice(0, 200) } : {}),
@@ -4413,8 +4210,8 @@ export function pickClientSubmissionFields(body: any, isInProgress: boolean, tar
     ...(typeof body?.attemptSecret === 'string' && body.attemptSecret.trim()
       ? { attemptSecret: body.attemptSecret.trim().slice(0, 120) }
       : {}),
-    startedAt: orderedStartedAt,
-    completedAt,
+    startedAt: body?.startedAt ? clampClientTimestampToAssignment(body.startedAt, targetHw?.createdAt) : nowIso,
+    completedAt: isInProgress ? '' : body?.completedAt ? clampClientTimestampToAssignment(body.completedAt, targetHw?.createdAt) : nowIso,
     updatedAt: nowIso,
     timeSpentSeconds: Number.isFinite(body?.timeSpentSeconds)
       ? Math.max(0, Math.min(14400, Math.round(Number(body.timeSpentSeconds))))
@@ -4630,7 +4427,7 @@ async function gradeServerHomeworkResponses(
   // Review17 #8: canonical question key WITHOUT the answer, per kept
   // response — the correct-count cap below uses it so different
   // accepted forms of the same answer cannot each count.
-  const canonicalQuestionKeyByResponse = new WeakMap<object, { questionKey: string; base: string; category: string }>();
+  const canonicalQuestionKeyByResponse = new WeakMap<object, { questionKey: string; base: string }>();
   const dedupedResponses = (Array.isArray(responses) ? responses : []).filter((r: any) => {
     if (!r || typeof r !== 'object') return true;
     // Same client questionId twice is the same question (S7-31, first
@@ -4699,7 +4496,7 @@ async function gradeServerHomeworkResponses(
     if (!identity.replace(/[:]/g, '').replace(/^(ex|verb|item|raw|german)+/, '')) return true;
     if (seenCanonicalIdentities.has(identity)) return false;
     seenCanonicalIdentities.add(identity);
-    canonicalQuestionKeyByResponse.set(r, { questionKey, base, category: exercise ? '' : category });
+    canonicalQuestionKeyByResponse.set(r, { questionKey, base });
     return true;
   });
   const stageCount = Array.isArray(targetHw?.questionTypes) && targetHw.questionTypes.length > 0
@@ -4999,33 +4796,26 @@ async function gradeServerHomeworkResponses(
     verifiedResponses.push({ ...sanitizeHomeworkResponse(r), serverVerified: false });
   }
 
-  // Review17 #8: cap CORRECT answers per canonical question. The
-  // dedupe identity includes the answer text, so every accepted FORM
-  // of one known answer counted as an independent question (exercise
-  // acceptedAnswers variants; missing-two letters/full-word/word-only;
-  // syllables german/word-only/joined) — one known word could fill
-  // the grade.
-  // Round2 (Team31 partial, now fixed): this cap used to switch OFF
-  // whenever questionTypeCounts carried ANY value >= 0 — a partial
-  // counts map ({choice_2: 0}) left every undeclared stage unbounded
-  // and one word counted 8x. The cap now always applies; the
-  // per-question allowance is the number of LISTED stages mapping to
-  // the question's answer category (missing_letter + missing_two both
-  // legitimately ask the same word once; choice_2 + full_word both
-  // derive the german answer), because stage counts are clamped to
-  // the word count at creation (resolveStageQuestionCount), so one
-  // canonical question legitimately earns at most one correct per
-  // listed stage in its category. Unlisted/legacy: allowance 1.
+  // Review17 #8: without declared per-stage counts, cap CORRECT
+  // answers per canonical question. The dedupe identity includes the
+  // answer text, so every accepted FORM of one known answer counted
+  // as an independent question (exercise acceptedAnswers variants;
+  // missing-two letters/full-word/word-only; syllables german/
+  // word-only/joined) — one known word could fill the grade. With
+  // questionTypeCounts the per-type cap below already bounds this.
+  // (A repeat-heavy legacy assignment without counts can therefore
+  // under-count genuine repeats of the same canonical question; that
+  // is indistinguishable from the forgery, and assignments carrying
+  // stage counts are unaffected.)
   // verifiedResponses[i] is the graded copy of cappedResponses[i]
   // (the loop above pushes exactly one entry per response).
-  {
-    const categoryAllowance = new Map<string, number>();
-    if (Array.isArray(targetHw?.questionTypes)) {
-      for (const t of new Set(targetHw.questionTypes.map((x: any) => String(x).trim().toLowerCase()).filter(Boolean))) {
-        const cat = answerCategoryOf({ questionType: t, type: t });
-        categoryAllowance.set(cat, (categoryAllowance.get(cat) || 0) + 1);
-      }
-    }
+  const hasDeclaredStageCounts =
+    targetHw?.questionTypeCounts &&
+    typeof targetHw.questionTypeCounts === 'object' &&
+    Object.values(targetHw.questionTypeCounts).some(
+      (v: any) => Number.isFinite(Number(v)) && Number(v) >= 0
+    );
+  if (!hasDeclaredStageCounts) {
     const perQuestionCap = 1;
     const correctByQuestionKey = new Map<string, number>();
     const correctByBase = new Map<string, number>();
@@ -5049,8 +4839,7 @@ async function gradeServerHomeworkResponses(
       const baseCap = identity.base.startsWith('verb:')
         ? perQuestionCap * 7
         : perBaseCap;
-      const keyCap = Math.max(perQuestionCap, categoryAllowance.get(identity.category) || 0);
-      if (usedKey >= keyCap || usedBase >= baseCap) {
+      if (usedKey >= perQuestionCap || usedBase >= baseCap) {
         r.clientIsCorrect = true;
         r.isCorrect = false;
       } else {
@@ -5428,15 +5217,7 @@ app.post('/api/homework/check-answer', async (req, res) => {
     targetHw?.verbSnapshot,
     knownExerciseIds
   );
-  // Team31: bucket category must use GRADING's type precedence —
-  // verb branch reads questionType first, vocab grading reads type
-  // first. questionType='article_quiz' + type='full_word' graded the
-  // german word but drained the article bucket (fresh probes).
-  const rawProbeQuestionType = String(body.questionType || '').trim().toLowerCase();
-  const probeType =
-    rawProbeQuestionType === 'verb_sentence' || rawProbeQuestionType === 'verb_conjugation'
-      ? rawProbeQuestionType
-      : String(body.type || body.questionType || '').trim().toLowerCase();
+  const probeType = String(body.questionType || body.type || '').trim().toLowerCase();
   // Review18 #5/#30: grading ignores expectedField for canonical
   // vocab types, so the bucket category must too — full_word probes
   // with expectedField=article graded the german word but drained a
@@ -5712,15 +5493,9 @@ app.post('/api/homework/submit', async (req, res) => {
     : hasExplicitCompletedAt
       ? clampClientTimestampToAssignment(body.completedAt, targetHw?.createdAt)
       : nowIso;
-  const rawStartMs = hasExplicitStartedAt
+  const startMs = hasExplicitStartedAt
     ? Date.parse(clampClientTimestampToAssignment(body.startedAt, targetHw?.createdAt))
     : Date.now() - totalQ * 4000;
-  // Team31: never store startedAt after completedAt (independent
-  // clamping allowed it); the window then also stays usable for time.
-  const startMs =
-    !isInProgress && effectiveCompletedAt
-      ? Math.min(rawStartMs, Date.parse(effectiveCompletedAt))
-      : rawStartMs;
   const endMs = !isInProgress && hasExplicitCompletedAt ? new Date(effectiveCompletedAt).getTime() : Date.now();
   // N9-F14: never trust the client's timeSpentSeconds on its own — see
   // computeServerSubmissionTimeSpent (window-bounded, 4h-capped).
@@ -5753,7 +5528,7 @@ app.post('/api/homework/submit', async (req, res) => {
     attemptNumber: Math.max(1, Math.min(1000, Math.floor(Number(body.attemptNumber) || 1))),
     status: isInProgress ? 'in_progress' : 'completed',
     startedAt: hasExplicitStartedAt
-      ? new Date(startMs).toISOString()
+      ? clampClientTimestampToAssignment(body.startedAt, targetHw?.createdAt)
       : nowIso,
     completedAt: effectiveCompletedAt,
     // Review16 #39: server-clock receipt stamp (see clamp helper).
@@ -6182,7 +5957,7 @@ app.all('/api/workspace/delta', async (req, res) => {
 
   // 1. Extract Bearer token from Authorization header
   const authHeader = req.headers.authorization || '';
-  const token = extractBearerToken(authHeader);
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
   if (!token) {
     return res.status(401).json({

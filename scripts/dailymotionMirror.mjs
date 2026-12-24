@@ -121,13 +121,7 @@ import {
   writeMirror,
   isRemovedMirrorDoc,
   isStandardizedMirrorTitle,
-  initFirestore,
-  normStatusToken,
-  isRemovedFlag as boolishFlag38,
-  normalizeRecordingStartDatetime,
-  numShape,
-  positivePartShape,
-  durationShape
+  initFirestore
 } from './grainMirrorCommon.mjs';
 
 // ---------------------------------------------------------------------------
@@ -170,11 +164,11 @@ export function resolveMirrorProvider(settingsDoc, { dmEnvPresent = false } = {}
   // claimed by another account (or ownerless with a provider — the
   // runner only ever merges playerId/telegramEnabled, never provider)
   // is ignored and the missing-doc default applies.
-  const owned = settingsDoc && String(settingsDoc.ownerUid ?? '').trim() === OWNER_UID;
+  const owned = settingsDoc && settingsDoc.ownerUid === OWNER_UID;
   const raw = owned && typeof settingsDoc.provider === 'string'
-    ? settingsDoc.provider.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() // R45
+    ? settingsDoc.provider.trim().toLowerCase()
     : '';
-  if (!raw) return (dmEnvPresent === true || dmEnvPresent === 1 || (typeof dmEnvPresent === 'string' && ['true','yes','on','1','نعم'].includes(dmEnvPresent.trim().toLowerCase()))) ? 'dailymotion' : 'youtube';
+  if (!raw) return dmEnvPresent ? 'dailymotion' : 'youtube';
   if (raw === 'youtube' || raw === 'dailymotion' || raw === 'both') return raw;
   throw new Error(
     `Unknown mirror provider in mirror_settings/provider: "${settingsDoc.provider}" (expected "youtube", "dailymotion" or "both")`
@@ -184,44 +178,32 @@ export function resolveMirrorProvider(settingsDoc, { dmEnvPresent = false } = {}
 /** Remaining budget for today under BOTH caps (never negative). */
 export function dmBudgetRemaining({ usedCount, usedSeconds, countBudget = DM_DAILY_VIDEO_BUDGET, secondsBudget = DM_DAILY_SECONDS_BUDGET }) {
   // Review21: negative/NaN used values inflated the remaining budget.
-  // Round18: junk caps themselves (NaN/negative) fall back to defaults
-  // instead of producing NaN remaining that comparisons read as fits.
-  const capC = numShape(countBudget) !== undefined && numShape(countBudget) >= 0 ? numShape(countBudget) : DM_DAILY_VIDEO_BUDGET;
-  const capS = numShape(secondsBudget) !== undefined && numShape(secondsBudget) >= 0 ? numShape(secondsBudget) : DM_DAILY_SECONDS_BUDGET;
-  const usedC = numShape(usedCount) !== undefined ? Math.max(0, numShape(usedCount)) : capC;
-  const usedS = numShape(usedSeconds) !== undefined ? Math.max(0, numShape(usedSeconds)) : capS;
+  const usedC = Number.isFinite(usedCount) ? Math.max(0, usedCount) : countBudget;
+  const usedS = Number.isFinite(usedSeconds) ? Math.max(0, usedSeconds) : secondsBudget;
   return {
-    remainingCount: Math.max(0, capC - usedC),
-    remainingSeconds: Math.max(0, capS - usedS)
+    remainingCount: Math.max(0, countBudget - usedC),
+    remainingSeconds: Math.max(0, secondsBudget - usedS)
   };
 }
 
 /** True when one more recording of `durationSeconds` still fits BOTH caps. */
 export function dmBudgetFits({ usedCount, usedSeconds, durationSeconds, countBudget = DM_DAILY_VIDEO_BUDGET, secondsBudget = DM_DAILY_SECONDS_BUDGET }) {
   const { remainingCount, remainingSeconds } = dmBudgetRemaining({ usedCount, usedSeconds, countBudget, secondsBudget });
-  // Round18: unknown/non-positive duration cannot be proven to fit.
-  const dur = numShape(durationSeconds);
-  if (dur === undefined || dur <= 0) return false; // zero/unknown still defers
-  return remainingCount >= 1 && remainingSeconds >= dur;
+  return remainingCount >= 1 && remainingSeconds >= (Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0);
 }
-
-const foldDmDigits = (v) => String(v).replace(/[٠-٩۰-۹０-９]/g, (d) => {
-  const c = d.charCodeAt(0);
-  return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
-});
 
 export function parseDmDailyBudgets(rawCount, rawSeconds) {
   let count = DM_DAILY_VIDEO_BUDGET;
   let seconds = DM_DAILY_SECONDS_BUDGET;
   if (rawCount !== undefined && rawCount !== '') {
-    const n = /^\d+$/.test(foldDmDigits(rawCount).trim()) ? Number.parseInt(foldDmDigits(rawCount).trim(), 10) : Number.NaN;
+    const n = Number.parseInt(String(rawCount), 10);
     if (!Number.isFinite(n) || n < 1) {
       throw new Error(`Invalid DM_DAILY_VIDEO_BUDGET: "${rawCount}" (expected a positive integer)`);
     }
     count = n;
   }
   if (rawSeconds !== undefined && rawSeconds !== '') {
-    const n = /^\d+$/.test(foldDmDigits(rawSeconds).trim()) ? Number.parseInt(foldDmDigits(rawSeconds).trim(), 10) : Number.NaN;
+    const n = Number.parseInt(String(rawSeconds), 10);
     if (!Number.isFinite(n) || n < 1) {
       throw new Error(`Invalid DM_DAILY_SECONDS_BUDGET: "${rawSeconds}" (expected a positive integer)`);
     }
@@ -232,13 +214,11 @@ export function parseDmDailyBudgets(rawCount, rawSeconds) {
 
 export function parseDmProcessTimeoutMs(raw) {
   if (raw === undefined || raw === '') return DM_PROCESS_TIMEOUT_MS;
-  const text = foldDmDigits(raw).trim();
-  const n = /^\d+(?:\.\d+)?$/.test(text) ? Number.parseFloat(text) : Number.NaN;
-  const ms = Math.round(n * 60_000);
-  if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(ms) || ms < 1000) {
+  const n = Number.parseFloat(String(raw));
+  if (!Number.isFinite(n) || n <= 0) {
     throw new Error(`Invalid DM_PROCESS_TIMEOUT_MINUTES: "${raw}" (expected a positive number)`);
   }
-  return ms;
+  return Math.round(n * 60_000);
 }
 
 /**
@@ -247,19 +227,9 @@ export function parseDmProcessTimeoutMs(raw) {
  * does not carry one — the private id is what the portal embed uses.
  */
 export function parseDmPrivateId(videoUrl) {
-  // Round18: only a real https Dailymotion host carries a private id —
-  // a foreign/lookalike URL with /video/k... minted a trusted embed id.
-  let url;
-  try { url = new URL(String(videoUrl ?? '').trim()); } catch { return ''; }
-  if (url.protocol !== 'https:') return '';
-  const host = url.hostname.toLowerCase();
-  if (host !== 'dailymotion.com' && host !== 'www.dailymotion.com') return '';
-  const m = url.pathname.match(/^\/video\/(k[0-9a-z]+)(?:[-/].*)?$/i);
-  return m ? m[1].toLowerCase() : '';
+  const m = String(videoUrl ?? '').match(/\/video\/(k[0-9a-z]+)/i);
+  return m ? m[1] : '';
 }
-
-const DM_PRIVATE_ID_RE = /^k[0-9a-z]+$/i;
-const DM_PLAYER_ID_RE = /^[A-Za-z0-9_-]+$/;
 
 /**
  * Parse a create-video response: videoId is the x-id from `video_id`,
@@ -269,24 +239,20 @@ const DM_PLAYER_ID_RE = /^[A-Za-z0-9_-]+$/;
  */
 export function parseDmVideoResponse(body) {
   const b = body && typeof body === 'object' ? body : {};
-  const videoId = typeof b.video_id === 'string' ? b.video_id.trim() : '';
-  const rawUrl = typeof b.video_url === 'string' ? b.video_url.trim() : '';
-  const privateId = parseDmPrivateId(rawUrl);
-  // Round18: a foreign video_url is dropped entirely, never stored as
-  // the portal's trusted mirror URL.
-  return { videoId, videoUrl: privateId ? rawUrl : '', privateId };
+  const videoId = typeof b.video_id === 'string' ? b.video_id : '';
+  const videoUrl = typeof b.video_url === 'string' ? b.video_url : '';
+  return { videoId, videoUrl, privateId: parseDmPrivateId(videoUrl) };
 }
 
 /** Portal embed URL. Empty string when the player id or private id is missing. */
 export function buildDmEmbedUrl(playerId, privateId) {
-  if (!DM_PLAYER_ID_RE.test(String(playerId ?? '')) || !DM_PRIVATE_ID_RE.test(String(privateId ?? ''))) return '';
+  if (!playerId || !privateId) return '';
   return `https://geo.dailymotion.com/player/${playerId}.html?video=${privateId}`;
 }
 
 /** Public watch URL for a private video (k-id form). */
 export function buildDmVideoUrl(privateId) {
-  return DM_PRIVATE_ID_RE.test(String(privateId ?? ''))
-    ? `https://www.dailymotion.com/video/${privateId}` : '';
+  return privateId ? `https://www.dailymotion.com/video/${privateId}` : '';
 }
 
 /**
@@ -299,17 +265,14 @@ export function buildDmVideoUrl(privateId) {
 export function buildDmMirrorDoc({ ownerUid, recording, dmVideo, part, playlistTitle, status = 'complete', timestamps = undefined, processingAttempts = undefined }) {
   const now = new Date().toISOString();
   const url = dmVideo.videoUrl || buildDmVideoUrl(dmVideo.privateId);
-  // Round33: writer parity — part/duration/attempts/status shapes
-  // normalized like the R32 readers (boolean never invents).
-  const cleanPart = positivePartShape(part) ?? positivePartShape(recording.part) ?? 1;
   return {
     ownerUid,
     grainRecordingId: recording.id,
-    title: buildVideoTitle(recording, cleanPart),
+    title: buildVideoTitle(recording, part),
     grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
-    part: cleanPart,
-    startDatetime: normalizeRecordingStartDatetime(recording.startDatetime),
-    durationSeconds: durationShape(recording.durationSeconds),
+    part,
+    startDatetime: recording.startDatetime || '',
+    durationSeconds: recording.durationSeconds || 0,
     mediaType: recording.mediaType || 'video',
     providers: {
       dailymotion: {
@@ -317,10 +280,8 @@ export function buildDmMirrorDoc({ ownerUid, recording, dmVideo, part, playlistT
         url,
         privateId: dmVideo.privateId || '',
         playlistTitle: playlistTitle || '',
-        status: normStatusToken(status) || 'complete',
-        ...(numShape(processingAttempts) !== undefined
-          ? { processingAttempts: Math.max(0, Math.floor(numShape(processingAttempts))) }
-          : {}),
+        status,
+        ...(typeof processingAttempts === 'number' ? { processingAttempts } : {}),
         createdAt: timestamps?.createdAt ?? now,
         updatedAt: timestamps?.updatedAt ?? now
       }
@@ -335,12 +296,12 @@ export function buildDmUploadingMarker(recording, nowIso = new Date().toISOStrin
   return {
     ownerUid: OWNER_UID,
     grainRecordingId: recording.id,
-    title: buildVideoTitle(recording, positivePartShape(recording.part) ?? 1),
+    title: buildVideoTitle(recording, recording.part || 1),
     grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
-    part: positivePartShape(recording.part) ?? 1,
-    startDatetime: normalizeRecordingStartDatetime(recording.startDatetime),
-    endDatetime: normalizeRecordingStartDatetime(recording.endDatetime),
-    durationSeconds: durationShape(recording.durationSeconds),
+    part: recording.part || 1,
+    startDatetime: recording.startDatetime || '',
+    endDatetime: recording.endDatetime || '',
+    durationSeconds: recording.durationSeconds || 0,
     mediaType: recording.mediaType || 'video',
     providers: {
       dailymotion: {
@@ -379,11 +340,9 @@ export function isCompleteDmMirror(doc) {
   const p = doc?.providers?.dailymotion;
   return (
     !!p &&
-    normStatusToken(p.status) === 'complete' &&
+    p.status === 'complete' &&
     typeof p.url === 'string' &&
-    // Round18: complete means a real DM private-video URL, not any
-    // non-empty string (javascript:/foreign) stored in the doc.
-    parseDmPrivateId(p.url) !== ''
+    p.url.length > 0
   );
 }
 
@@ -393,8 +352,7 @@ export function isCompleteDmMirror(doc) {
 
 function dmErrorStatus(err) {
   const s = err?.status ?? err?.code ?? err?.response?.status;
-  const n = numShape(s); // Round33: '٤٢٩' status read NaN, 429 retried as failure
-  return n === undefined ? s : Math.floor(n);
+  return typeof s === 'string' ? Number.parseInt(s, 10) : s;
 }
 
 function collectDmErrorText(err) {
@@ -520,7 +478,7 @@ export async function getDmToken({ clientId, clientSecret, fetchImpl = globalThi
     throw new Error('Dailymotion token request returned no access_token');
   }
   if (cache) {
-    const expiresIn = (numShape(data.expires_in) ?? 0) > 0 ? numShape(data.expires_in) : 1800; // R43
+    const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 1800;
     cache.token = token;
     cache.expiresAtMs = Date.now() + Math.min(expiresIn, DM_TOKEN_CACHE_MS / 1000) * 1000;
   }
@@ -576,26 +534,13 @@ function dmErrorFromResponse(res, bodyText) {
  * Throws an Error with `.status` (and `.dmMessage` when the API gave one).
  */
 export async function dmFetch(client, url, options = {}) {
-  // Round18: the bearer token only ever goes to the DM API origin.
-  let parsed;
-  try { parsed = new URL(String(url)); } catch { throw new Error('Dailymotion API request refused: invalid URL'); }
-  if (parsed.origin !== DM_API_ORIGIN) {
-    throw new Error('Dailymotion API request refused: foreign origin');
-  }
-  let attempt = 0;
-  const doFetch = async (token) => {
-    attempt += 1;
-    // Round18: a caller signal that fired during attempt 1 must not
-    // instantly abort the 401 retry; retry gets a fresh deadline.
-    const signal = attempt === 1 && options.signal && !options.signal.aborted
-      ? options.signal
-      : AbortSignal.timeout(DM_API_TIMEOUT_MS);
-    return client.fetchImpl(url, {
+  const doFetch = async (token) =>
+    client.fetchImpl(url, {
       ...options,
-      signal,
+      // S8-131: fresh deadline per attempt (incl. the 401 retry).
+      signal: options.signal || AbortSignal.timeout(DM_API_TIMEOUT_MS),
       headers: { ...(options.headers || {}), 'User-Agent': 'Glueck-Recording-Mirror/1.0', Authorization: `Bearer ${token}` }
     });
-  };
   let res = await doFetch(await client.getToken());
   if (res.status === 401) {
     res = await doFetch(await client.getToken(true));
@@ -641,10 +586,8 @@ export async function createUploadSession(client) {
   const data = await res.json();
   const uploadUrl = data?.upload_url;
   const progressUrl = data?.progress_url;
-  let uploadOk = false;
-  try { uploadOk = typeof uploadUrl === 'string' && new URL(uploadUrl).protocol === 'https:'; } catch { uploadOk = false; }
-  if (!uploadOk) {
-    throw new Error('Dailymotion upload session returned no upload_url (valid https required)');
+  if (!uploadUrl || typeof uploadUrl !== 'string') {
+    throw new Error('Dailymotion upload session returned no upload_url');
   }
   return { uploadUrl, progressUrl: typeof progressUrl === 'string' ? progressUrl : '' };
 }
@@ -683,8 +626,8 @@ export async function getDmProfileId(client) {
   if (envId && typeof envId === 'string' && envId.trim()) return envId.trim();
   const res = await dmFetch(client, `${DM_API_ORIGIN}/v2/me?fields=id`, { method: 'GET' });
   const data = await res.json();
-  const id = typeof data?.id === 'string' || typeof data?.id === 'number' ? String(data.id).trim() : '';
-  if (!id) throw new Error('Dailymotion /v2/me returned no profile id'); // R45 numeric id
+  const id = data?.id;
+  if (!id || typeof id !== 'string') throw new Error('Dailymotion /v2/me returned no profile id');
   return id;
 }
 
@@ -745,9 +688,8 @@ export async function checkDmProcessingOnce(client, videoId) {
   }
   const data = await res.json();
   if (!data || typeof data !== 'object') return 'processing';
-  // R38: published 'true'/'نعم'/1, status ' Published '/fullwidth.
-  if (boolishFlag38(data.published) || normStatusToken(data.status) === 'published') return 'processed';
-  if (DM_FAILED_PROCESSING_STATUSES.includes(normStatusToken(data.status))) return 'failed';
+  if (data.published === true || data.status === 'published') return 'processed';
+  if (typeof data.status === 'string' && DM_FAILED_PROCESSING_STATUSES.includes(data.status.toLowerCase())) return 'failed';
   return 'processing';
 }
 
@@ -756,17 +698,14 @@ export async function checkDmProcessingOnce(client, videoId) {
  * 'uploaded'; the next run resumes instead of re-uploading).
  */
 export async function waitForDmProcessed(client, videoId, { intervalMs = DM_POLL_INTERVAL_MS, timeoutMs = DM_PROCESS_TIMEOUT_MS } = {}) {
-  // Round18: NaN interval busy-polled (1ms), NaN timeout never ended.
-  const interval = Number.isFinite(intervalMs) && intervalMs >= 1 ? intervalMs : DM_POLL_INTERVAL_MS;
-  const timeout = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : DM_PROCESS_TIMEOUT_MS;
-  const deadline = Date.now() + timeout;
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     const state = await checkDmProcessingOnce(client, videoId);
     if (state === 'processed') return true;
     if (state === 'failed') throw new Error('Dailymotion processing failed for the uploaded video');
     if (state === 'missing') throw new Error('Dailymotion video not found while waiting for processing');
     if (Date.now() >= deadline) return false;
-    await new Promise((r) => setTimeout(r, Math.min(interval, Math.max(0, deadline - Date.now()))));
+    await new Promise((r) => setTimeout(r, intervalMs));
   }
 }
 
@@ -786,10 +725,12 @@ export async function resolveDmPlaylistId(client, profileId, title, cache = new 
     });
     const data = await res.json();
     const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
-    const hit = items.find((p) => typeof p?.name === 'string' && p.name.normalize('NFKC').trim() === String(title).normalize('NFKC').trim()); // R43 padded name
-    const hitId45 = typeof hit?.id === 'string' || typeof hit?.id === 'number' ? String(hit.id).trim() : '';
-    if (hitId45) { cache.set(title, hitId45); return hitId45; }
-    const hasMore = boolishFlag38(data?.has_more) || (Array.isArray(data?.list) && data.list.length === 100);
+    const hit = items.find((p) => p?.name === title);
+    if (hit?.id) {
+      cache.set(title, hit.id);
+      return hit.id;
+    }
+    const hasMore = data?.has_more === true || (Array.isArray(data?.list) && data.list.length === 100);
     if (!hasMore) return null;
   }
   return null;
@@ -804,9 +745,8 @@ export async function createDmPlaylist(client, profileId, title, cache = new Map
     body: JSON.stringify({ name: title, private: true })
   });
   const data = await res.json();
-  const rawId45 = data?.id || data?.playlist_id;
-  const id = typeof rawId45 === 'string' || typeof rawId45 === 'number' ? String(rawId45).trim() : '';
-  if (!id) throw new Error('Dailymotion playlist creation returned no id');
+  const id = data?.id || data?.playlist_id;
+  if (!id || typeof id !== 'string') throw new Error('Dailymotion playlist creation returned no id');
   cache.set(title, id);
   return id;
 }
@@ -820,7 +760,7 @@ export async function isDmVideoInPlaylist(client, playlistId, videoId) {
     const data = await res.json();
     const items = Array.isArray(data?.list) ? data.list : Array.isArray(data) ? data : [];
     if (items.some((v) => v?.id === videoId)) return true;
-    const hasMore = boolishFlag38(data?.has_more) || (Array.isArray(data?.list) && data.list.length === 100);
+    const hasMore = data?.has_more === true || (Array.isArray(data?.list) && data.list.length === 100);
     if (!hasMore) return false;
   }
   return false;
@@ -897,15 +837,13 @@ export async function readMirrorSettings(db) {
  * save creates the doc; the next run merges the player id into it.
  */
 export async function writeMirrorSettingsPlayerId(db, playerId) {
-  // Round18: blank/junk never overwrites a good player id. (Set-merge
-  // kept: the wired mirror test pins that contract; a delete between
-  // read and write recreating the doc remains a named partial.)
-  const clean = typeof playerId === 'string' ? playerId.trim() : '';
-  if (!DM_PLAYER_ID_RE.test(clean)) return false;
   const ref = db.collection(MIRROR_SETTINGS_COLLECTION).doc(MIRROR_SETTINGS_DOC);
   const snap = await ref.get();
   if (!snap.exists) return false;
-  await ref.set({ dailymotionPlayerId: clean, updatedAt: new Date().toISOString() }, { merge: true });
+  await ref.set(
+    { dailymotionPlayerId: playerId, updatedAt: new Date().toISOString() },
+    { merge: true }
+  );
   return true;
 }
 
@@ -916,8 +854,8 @@ export async function readDmDailyUploadState(db) {
   const d = snap.data() || {};
   return {
     cairoDate: typeof d.cairoDate === 'string' ? d.cairoDate : '',
-    uploadedCount: numShape(d.uploadedCount) !== undefined ? Math.max(0, Math.floor(numShape(d.uploadedCount))) : 0,
-    uploadedSeconds: numShape(d.uploadedSeconds) !== undefined ? Math.max(0, numShape(d.uploadedSeconds)) : 0
+    uploadedCount: typeof d.uploadedCount === 'number' ? d.uploadedCount : 0,
+    uploadedSeconds: typeof d.uploadedSeconds === 'number' ? d.uploadedSeconds : 0
   };
 }
 
@@ -932,17 +870,15 @@ export async function incrementDmDailyUploadCount(db, FieldValue, todayCairo, du
     const snap = await tx.get(ref);
     const data = snap.exists ? snap.data() : {};
     const sameDay = data?.cairoDate === todayCairo;
-    // Round18: NaN/negative stored values or duration used to write
-    // NaN/negative budget state, minting extra uploads next run.
-    const prevCount = sameDay && numShape(data?.uploadedCount) !== undefined ? Math.max(0, Math.floor(numShape(data.uploadedCount))) : 0;
-    const prevSeconds = sameDay && numShape(data?.uploadedSeconds) !== undefined ? Math.max(0, numShape(data.uploadedSeconds)) : 0;
-    const addSeconds = numShape(durationSeconds) !== undefined && numShape(durationSeconds) > 0 ? numShape(durationSeconds) : 0;
     tx.set(
       ref,
       {
         cairoDate: todayCairo,
-        uploadedCount: prevCount + 1,
-        uploadedSeconds: prevSeconds + addSeconds,
+        uploadedCount: sameDay && typeof data?.uploadedCount === 'number' ? data.uploadedCount + 1 : 1,
+        uploadedSeconds:
+          sameDay && typeof data?.uploadedSeconds === 'number'
+            ? data.uploadedSeconds + (durationSeconds || 0)
+            : (durationSeconds || 0),
         updatedAt: FieldValue.serverTimestamp()
       },
       { merge: true }
@@ -992,7 +928,7 @@ export function resolveDmVideoIdFromMirror(mirror) {
 // ---------------------------------------------------------------------------
 
 function requireDmEnv(names) {
-  const missing = names.filter((n) => !String(process.env[n] ?? '').trim()); // R44 whitespace-only secret
+  const missing = names.filter((n) => !process.env[n]);
   if (missing.length) {
     throw new Error(`Missing required env var(s): ${missing.join(', ')}`);
   }
@@ -1151,7 +1087,7 @@ export async function runDailymotionFlow({
 
       let dmVideo = null;
       const existing = mirror?.providers?.dailymotion;
-      if (normStatusToken(existing?.status) === 'uploaded' && (typeof existing.videoId === 'string' ? existing.videoId.trim() : existing.videoId)) {
+      if (existing?.status === 'uploaded' && typeof existing.videoId === 'string' && existing.videoId) {
         // Resume: video exists, no re-upload (protects the daily cap).
         dmStep = 'resume/processing-check';
         const state = await checkDmProcessingOnce(client, existing.videoId);
@@ -1225,15 +1161,15 @@ export async function runDailymotionFlow({
           fileUrl
         });
         uploadedThisRun++;
-        uploadedSecondsThisRun += durationShape(rec.durationSeconds);
+        uploadedSecondsThisRun += rec.durationSeconds || 0;
         // Count the successful create toward today immediately, even if
         // processing later times out — the video exists and counts toward
         // the daily cap either way. Recompute the day first (midnight).
         await refreshBudgetDay();
         usedCount++;
-        usedSeconds += durationShape(rec.durationSeconds);
+        usedSeconds += rec.durationSeconds || 0;
         try {
-          await incrementDmDailyUploadCount(db, FieldValue, budgetDay, durationShape(rec.durationSeconds));
+          await incrementDmDailyUploadCount(db, FieldValue, budgetDay, rec.durationSeconds || 0);
         } catch (err) {
           log(`WARNING: could not update DM daily upload state (${sanitizeLogText(err.message)})`);
         }

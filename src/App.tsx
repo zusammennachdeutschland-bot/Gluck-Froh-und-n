@@ -15,24 +15,20 @@ import { QuickTodoWidget } from './components/QuickTodoWidget';
 import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
 import { PrayerHomeCard } from './components/PrayerHomeCard';
-import { initWorshipSync, isWorshipMasterEnabled, setWorshipMasterEnabled } from './services/worship/worshipSync';
-const ScheduleView = React.lazy(() => import('./components/ScheduleView').then(m => ({ default: m.ScheduleView })));
-const StudentsView = React.lazy(() => import('./components/StudentsView').then(m => ({ default: m.StudentsView })));
-// Bundle D (2026-12-23): desktop chrome only renders at desktop
-// widths — lazy it so phones never parse it (DesktopTopBar alone
-// carried a 32 KB status-token table).
-const DesktopSidebar = React.lazy(() => import('./components/desktop/DesktopSidebar').then(m => ({ default: m.DesktopSidebar })));
-const DesktopTopBar = React.lazy(() => import('./components/desktop/DesktopTopBar').then(m => ({ default: m.DesktopTopBar })));
-const DesktopDashboard = React.lazy(() => import('./components/desktop/DesktopDashboard').then(m => ({ default: m.DesktopDashboard })));
+import { initWorshipSync, setWorshipMasterEnabled } from './services/worship/worshipSync';
+import { ScheduleView } from './components/ScheduleView';
+import { StudentsView } from './components/StudentsView';
+import { DesktopSidebar } from './components/desktop/DesktopSidebar';
+import { DesktopTopBar } from './components/desktop/DesktopTopBar';
+import { DesktopDashboard } from './components/desktop/DesktopDashboard';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { useParentPortalSnapshotPublisher } from './hooks/useParentPortalSnapshotPublisher';
-// Bundle D: MCP inbox host lazy-loads after first paint (see
-// TeacherCommandHost) instead of sitting in the entry chunk.
-const TeacherCommandHost = React.lazy(() => import('./components/TeacherCommandHost').then(m => ({ default: m.TeacherCommandHost })));
+import { useTeacherCommands } from './services/teacherCommandListener';
+import { TeacherCommandConfirmModal } from './components/TeacherCommandConfirmModal';
 import type { TeacherCommandContext } from './shared/teacherCommands';
-const ParentPortalManagementPage = React.lazy(() => import('./pages/ParentPortalManagementPage').then(m => ({ default: m.ParentPortalManagementPage })));
+import { ParentPortalManagementPage } from './pages/ParentPortalManagementPage';
 
-const FinanceView = React.lazy(() => import('./components/finance/FinanceView').then(m => ({ default: m.FinanceView })));
+import { FinanceView } from './components/finance/FinanceView';
 // Code-split heavy screens out of the first bundle: they load on demand
 // behind the existing <React.Suspense> boundaries below.
 const ReportsView = React.lazy(() => import('./components/ReportsView').then(m => ({ default: m.ReportsView })));
@@ -42,26 +38,27 @@ const GrainRecordingsLibraryView = React.lazy(() => import('./components/GrainRe
 const WorshipView = React.lazy(() => import('./components/WorshipView').then(m => ({ default: m.WorshipView })));
 const AiAssistantView = React.lazy(() => import('./components/AiAssistantView').then(m => ({ default: m.AiAssistantView })));
 const NotificationsModal = React.lazy(() => import('./components/NotificationsModal').then(m => ({ default: m.NotificationsModal })));
-const SessionHistoryView = React.lazy(() => import('./components/SessionHistoryView').then(m => ({ default: m.SessionHistoryView })));
-const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
-const FreeTimeSlotsView = React.lazy(() => import('./components/FreeTimeSlotsView').then(m => ({ default: m.FreeTimeSlotsView })));
-const CertificateCenter = React.lazy(() => import('./components/certificates/CertificateCenter').then(m => ({ default: m.CertificateCenter })));
-const SchoolScheduleView = React.lazy(() => import('./components/SchoolScheduleView').then(m => ({ default: m.SchoolScheduleView })));
-const BackupModal = React.lazy(() => import('./components/BackupModal').then(m => ({ default: m.BackupModal })));
-const AddFinanceTransactionModal = React.lazy(() => import('./components/finance/modals/AddFinanceTransactionModal').then(m => ({ default: m.AddFinanceTransactionModal })));
+import { SessionHistoryView } from './components/SessionHistoryView';
+import { SettingsView } from './components/SettingsView';
+import { FreeTimeSlotsView } from './components/FreeTimeSlotsView';
+import { CertificateCenter } from './components/certificates/CertificateCenter';
+import { SchoolScheduleView } from './components/SchoolScheduleView';
+import { BackupModal } from './components/BackupModal';
+import { AddFinanceTransactionModal } from './components/finance/modals/AddFinanceTransactionModal';
 
-import { MotionConfig } from 'motion/react';
+import { motion, MotionConfig } from 'motion/react';
+import { fadeRise } from './utils/motionPresets';
 import { BottomNav, UiMountBoundary } from './components/BottomNav';
-const LessonControlModal = React.lazy(() => import('./components/LessonControlModal').then(m => ({ default: m.LessonControlModal })));
-const AddLessonModal = React.lazy(() => import('./components/AddLessonModal').then(m => ({ default: m.AddLessonModal })));
-const AddQuickLessonModal = React.lazy(() => import('./components/AddQuickLessonModal').then(m => ({ default: m.AddQuickLessonModal })));
-const AddStudentModal = React.lazy(() => import('./components/AddStudentModal').then(m => ({ default: m.AddStudentModal })));
-const AddGroupModal = React.lazy(() => import('./components/AddGroupModal').then(m => ({ default: m.AddGroupModal })));
-const StartLessonNowModal = React.lazy(() => import('./components/StartLessonNowModal').then(m => ({ default: m.StartLessonNowModal })));
-const GlobalSearchModal = React.lazy(() => import('./components/GlobalSearchModal').then(m => ({ default: m.GlobalSearchModal })));
-const RecentlyDeletedModal = React.lazy(() => import('./components/RecentlyDeletedModal').then(m => ({ default: m.RecentlyDeletedModal })));
-const SetupWizard = React.lazy(() => import('./components/SetupWizard').then(m => ({ default: m.SetupWizard })));
-const FloatingNetworkMonitor = React.lazy(() => import('./components/FloatingNetworkMonitor').then(m => ({ default: m.FloatingNetworkMonitor })));
+import { LessonControlModal } from './components/LessonControlModal';
+import { AddLessonModal } from './components/AddLessonModal';
+import { AddQuickLessonModal } from './components/AddQuickLessonModal';
+import { AddStudentModal } from './components/AddStudentModal';
+import { AddGroupModal } from './components/AddGroupModal';
+import { StartLessonNowModal } from './components/StartLessonNowModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { RecentlyDeletedModal } from './components/RecentlyDeletedModal';
+import { SetupWizard } from './components/SetupWizard';
+import { FloatingNetworkMonitor } from './components/FloatingNetworkMonitor';
 import { LoadingScreen } from './components/LoadingScreen';
 
 import { useLessonReminders } from './hooks/useLessonReminders';
@@ -75,16 +72,13 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { Toast } from '@capacitor/toast';
-// Bundle team E: calendarSyncService loads on demand (OAuth redirect
-// check / deep-link callback / native auth restore), not in entry.
-import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
-import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay, overlayInHiddenBranch } from './shared/backNavigation';
 import {
-  initialKeptAliveTabs,
-  updateKeptAliveTabs,
-  silenceHiddenTabMedia,
-  restoreShownTabMedia,
-} from './shared/tabKeepAlive';
+  handleCalendarOAuthDeepLinkCallback,
+  processPendingWebCalendarRedirectResult,
+  verifyOrSilentlyReauthorizeGoogleCalendar
+} from './services/calendarSyncService';
+import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
+import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
 import {
   deferUntilPagesClosed,
   holdDeferredSingleton,
@@ -92,12 +86,8 @@ import {
   goToTabWhenPagesClosed as deferTabSwitch,
 } from './shared/deferredTabSwitch';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
-// Bundle D: the banner was the ONLY static importer of otaUpdate
-// (259 KB source incl. a 142 KB regex line); main.tsx already
-// dynamic-imports otaUpdate for init. Lazy banner = otaUpdate leaves
-// the entry chunk and loads with the same async chunk as init.
-const OtaApprovalBanner = React.lazy(() => import('./components/OtaApprovalBanner').then(m => ({ default: m.OtaApprovalBanner })));
-// Bundle D: checkForAppUpdate dynamic-imported in runCheck below (appUpdate leaves entry).
+import { OtaApprovalBanner } from './components/OtaApprovalBanner';
+import { checkForAppUpdate } from './shared/appUpdate';
 import { getRuntimeAppInfo } from './shared/appVersion';
 import {
   fireAppUpdateNotification,
@@ -110,14 +100,6 @@ import {
 } from './shared/appUpdateAlert';
 import { inAppConfirm } from './shared/inAppDialog';
 import { LocalNotifications } from '@capacitor/local-notifications';
-
-/** Tabs App.tsx can render (keep-alive candidates). Legacy
- * 'finance'/'assistant' activeTab values render nothing, as before. */
-const KNOWN_TAB_IDS: readonly string[] = [
-  'home', 'schedule', 'students', 'parentPortal', 'history', 'payments',
-  'reports', 'settings', 'worship', 'freeTime', 'certificates',
-  'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings',
-];
 
 function MainApp() {
   // S8-15: mount ONE layout tree chosen by matchMedia — both trees used
@@ -133,52 +115,13 @@ function MainApp() {
     const mq = window.matchMedia('(min-width: 768px)');
     const onChange = (e: MediaQueryListEvent) => setIsDesktopLayout(e.matches);
     setIsDesktopLayout(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
   useLessonReminders();
   useAutomatedDailyBackup();
   useDesktopShortcuts();
   useParentPortalSnapshotPublisher();
-  // Hang hunt 2026-12-22: Boody's chunk is ~1.6 MB (aiAssistant +
-  // GSAP). Mounting it in the first commit made the WebView parse it
-  // while Abdo's first taps queued behind it. Mount on idle (3 s
-  // cap) instead: the peek appears moments after boot, first taps
-  // stay responsive, background checks/badge start then as before.
-  // Home-overlap hunt 2026-12-23: idle can fire in the first gap
-  // right after the home commit — i.e. mid tab-switch entrance,
-  // while the whole scroll content is one transformed layer — and
-  // the chunk parse then stalls that layer's repaint (first video
-  // frame: stats/monthly cards painted over the prayer-card area,
-  // settling once the layer repaints / on scroll). Hold a 700 ms
-  // floor so the entrance and first paint finish before Boody's
-  // chunk is even requested; idle still decides after that.
-  const [boodyMounted, setBoodyMounted] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    const mount = () => { if (!cancelled) setBoodyMounted(true); };
-    const ric = (window as any).requestIdleCallback as
-      | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
-    let idleId: number | undefined;
-    let timer: number | undefined;
-    // Home long-task fix 2026-12-23 + hang hunt 2026-12-24: the old
-    // 3 s idle cap FORCED Boody's ~1.25 MB chunk parse+mount at
-    // ~3.7 s even mid-navigation (idle callbacks only wait while
-    // busy — exactly when a parse hurts). Hang raised the cap to
-    // 10 s; shrink raised it further: wait for real idle, 30 s cap
-    // only so the peek/badge eventually appear on a busy page. When
-    // idle he mounts immediately as before.
-    timer = window.setTimeout(() => {
-      if (cancelled) return;
-      if (typeof ric === 'function') idleId = ric(mount, { timeout: 30000 });
-      else timer = window.setTimeout(mount, 500);
-    }, 700);
-    return () => {
-      cancelled = true;
-      if (idleId !== undefined) (window as any).cancelIdleCallback?.(idleId);
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, []);
 
   const { 
     activeTab, setActiveTab, 
@@ -208,8 +151,7 @@ function MainApp() {
     profile,
     triggerToast,
     todos,
-    updateTodo,
-    activeLessonSession
+    updateTodo
   } = useApp();
 
   // Teacher command inbox (MCP write path): subscribes to the teacher's
@@ -240,9 +182,14 @@ function MainApp() {
     markCyclePaymentPaid: appContextValue.markCyclePaymentPaid,
     updateFullPaymentsStorage: appContextValue.updateFullPaymentsStorage,
     addCertificate: appContextValue.addCertificate,
-    setLessonSessionNumberAnchor: appContextValue.setLessonSessionNumberAnchor,
     app: appContextValue,
   }), [appContextValue]);
+  const {
+    pending: pendingTeacherCommand,
+    approve: approveTeacherCommand,
+    reject: rejectTeacherCommand,
+    queueCount: teacherCommandQueueCount,
+  } = useTeacherCommands(teacherCommandContext);
 
   // Review20 pass2 P3 + pass4 P2-2/P3-3: a notification/widget tap
   // must not switch the tab UNDER an open drill-in page. Shared
@@ -264,41 +211,6 @@ function MainApp() {
     prevActiveTabRef.current = activeTab;
     scrollMainToTop();
   }, [activeTab]);
-
-  // Tab keep-alive (2026-12-23, Abdo: every page loads separately
-  // long every entry): visited tabs stay mounted under
-  // <Activity mode="hidden"> instead of unmounting on switch, so
-  // re-entry reuses state + memoised dues/projections/lists instead
-  // of remounting and recomputing the whole page. Bounded LRU with
-  // Home pinned — see src/shared/tabKeepAlive.ts. Adjust-state-
-  // during-render so a first-visited tab mounts in the same commit
-  // that shows it (no blank frame, no extra render pass visible).
-  const [keptAliveTabs, setKeptAliveTabs] = useState(() =>
-    initialKeptAliveTabs(KNOWN_TAB_IDS.includes(activeTab) ? activeTab : 'home'));
-  const nextKeptAliveTabs = updateKeptAliveTabs(keptAliveTabs, activeTab, KNOWN_TAB_IDS);
-  if (nextKeptAliveTabs !== keptAliveTabs) setKeptAliveTabs(nextKeptAliveTabs);
-
-  // display:none does not pause media: silence <video>/<audio> and
-  // blank embed iframes (Grain YouTube player) in hidden kept tabs,
-  // restore the embed when its tab shows again. Parity with the old
-  // unmount, which killed both.
-  const prevMediaTabRef = useRef<string | null>(null);
-  useEffect(() => {
-    try {
-      // Hang hunt 2026-12-24: this scanned EVERY kept-alive tree
-      // (up to 5 full pages) with querySelectorAll('video, audio') +
-      // ('iframe') on every tab switch. Only the tab that just hid
-      // and the tab that just showed can change media state.
-      const prev = prevMediaTabRef.current;
-      prevMediaTabRef.current = activeTab;
-      if (prev && prev !== activeTab) {
-        const prevEl = document.querySelector(`[data-kept-alive-tab="${prev}"]`);
-        if (prevEl) silenceHiddenTabMedia(prevEl);
-      }
-      const activeEl = document.querySelector(`[data-kept-alive-tab="${activeTab}"]`);
-      if (activeEl) restoreShownTabMedia(activeEl);
-    } catch { /* best-effort: never break a tab switch */ }
-  }, [activeTab, keptAliveTabs]);
 
   // Review20 pass8 P2-1: an EXTERNAL open (lesson notification tap,
   // widget glueck://lesson/… / active_lesson / quick_*, add-*
@@ -358,7 +270,6 @@ function MainApp() {
         const currentBuild = Number.parseInt(info.build, 10);
         if (!Number.isFinite(currentBuild)) return;
         if (!shouldRunUpdateCheck()) return;
-        const { checkForAppUpdate } = await import('./shared/appUpdate');
         const result = await checkForAppUpdate(currentBuild);
         if (cancelled) return;
         if (result.status === 'update-available') {
@@ -441,12 +352,9 @@ function MainApp() {
   useEffect(() => { initWorshipSync(); }, []);
 
   // Master notification switch governs worship too: give worshipSync the
-  // immediate, storage-independent signal on every toggle. R23 R30: pass
-  // the RAW value — `!== false` coerced a persisted/synced 'false'/'off'/0
-  // to true before worshipSync's parser ever saw it, resurrecting adhan/
-  // azkar alerts; undefined becomes null so the stored value decides.
+  // immediate, storage-independent signal on every toggle.
   useEffect(() => {
-    setWorshipMasterEnabled(notificationSettings?.masterEnabled ?? null);
+    setWorshipMasterEnabled(notificationSettings?.masterEnabled !== false);
   }, [notificationSettings?.masterEnabled]);
 
   // Ensure notification channels and system permissions are properly configured for outside-the-app alerts
@@ -456,9 +364,7 @@ function MainApp() {
         try {
           await initNotificationChannels(notificationSettings);
           const perm = await getNotificationPermission();
-          // R23 R31: `!== false` read a persisted 'false'/'off'/0
-          // master switch as ON and requested permission anyway.
-          if (isWorshipMasterEnabled() && (perm === 'prompt' || perm === 'default')) {
+          if (notificationSettings?.masterEnabled !== false && (perm === 'prompt' || perm === 'default')) {
             await requestNotificationPermission();
           }
         } catch (err) {
@@ -500,8 +406,7 @@ function MainApp() {
   // and recover gracefully if Android recreated the process while native Google consent was open.
   useEffect(() => {
     let active = true;
-    import('./services/calendarSyncService')
-      .then((m) => m.processPendingWebCalendarRedirectResult())
+    processPendingWebCalendarRedirectResult()
       .then((res) => {
         if (!active || !res.handled) return;
         if (res.shouldOpenIntegrations) {
@@ -517,8 +422,7 @@ function MainApp() {
       if (!active) return;
       openSettingsIntegrations();
       if (evt.status === 'approved') {
-        import('./services/calendarSyncService')
-          .then((m) => m.verifyOrSilentlyReauthorizeGoogleCalendar({ forceSilentCheck: true }))
+        verifyOrSilentlyReauthorizeGoogleCalendar({ forceSilentCheck: true })
           .then((res) => {
             if (!active) return;
             triggerToast(
@@ -558,31 +462,16 @@ function MainApp() {
     console.log('Handling deep link route:', safeUrlForLog);
 
     // Handle Google Calendar OAuth callbacks and Integrations deep links first (single-shot)
-    // Bundle E: exact route pre-filter (mirrors calendarSyncService)
-    // so only calendar/integrations links load that chunk; every
-    // other deep link keeps its synchronous path below.
-    try {
-      const parsedDeepLink = new URL(url);
-      const scheme = parsedDeepLink.protocol.replace(/:$/, '').toLowerCase();
-      const normalizedRoute = `${parsedDeepLink.host}${parsedDeepLink.pathname}`.replace(/\/+$/, '').toLowerCase();
-      if ((scheme === 'glueck' || scheme === 'ags19')
-        && ['oauth/calendar/callback', 'oauth/google/callback', 'calendar/callback', 'integrations', 'settings/integrations'].includes(normalizedRoute)) {
-        void import('./services/calendarSyncService')
-          .then((m) => {
-            const calendarCallback = m.handleCalendarOAuthDeepLinkCallback(url);
-            if (calendarCallback.matched) {
-              if (calendarCallback.shouldOpenIntegrations) {
-                openSettingsIntegrations();
-              }
-              if (!calendarCallback.alreadyHandled && calendarCallback.message) {
-                triggerToast(calendarCallback.message);
-              }
-            }
-          })
-          .catch(() => undefined);
-        return;
+    const calendarCallback = handleCalendarOAuthDeepLinkCallback(url);
+    if (calendarCallback.matched) {
+      if (calendarCallback.shouldOpenIntegrations) {
+        openSettingsIntegrations();
       }
-    } catch { /* not a URL — fall through to the handlers below */ }
+      if (!calendarCallback.alreadyHandled && calendarCallback.message) {
+        triggerToast(calendarCallback.message);
+      }
+      return;
+    }
 
     // 0. Homework links only from real http(s) URLs, never embedded in
     // a foreign scheme's payload.
@@ -999,12 +888,7 @@ function MainApp() {
           // The one overlay that does NOT pre-empt the page is an ancestor
           // STAY modal containing it (AI import page inside Add Group):
           // the page steps back into that modal first.
-          // Keep-alive: a drill-in page inside a hidden kept tab is
-          // not the visible top layer — Back must not step it (its
-          // registration effect is already unmounted by <Activity>).
-          const drillInPages = Array.from(
-            document.querySelectorAll('[data-drill-in-page]'),
-          ).filter((el) => !overlayInHiddenBranch(el));
+          const drillInPages = document.querySelectorAll('[data-drill-in-page]');
           if (drillInPages.length > 0) {
             const topPage = drillInPages[drillInPages.length - 1];
             const soleOverlay = dismissableOverlays.length === 1 ? dismissableOverlays[0] : null;
@@ -1089,57 +973,6 @@ function MainApp() {
 
 
 
-  // One tab's content. Kept-alive tabs render through this once and
-  // then stay mounted hidden (see keptAliveTabs above); only the
-  // active tab is visible/interactive.
-  const renderTabContent = (tab: string): React.ReactNode => {
-    switch (tab) {
-      case 'home':
-        return isDesktopLayout ? <DesktopDashboard /> : (
-          <>
-            <UiMountBoundary label="prayer-card"><PrayerHomeCard /></UiMountBoundary>
-            <InspirationCardWidget />
-            <SchoolTodayCard />
-            <HomeworkFollowUpWidget />
-            <AppUpdateBanner />
-            <TodaysProgressTimeline />
-            <QuickTodoWidget />
-            <TomorrowsLessonsWidget />
-            <AvailableTodayWidget />
-            <DailyStats />
-            <PaymentAlertsCard />
-            <SmartDailySummaryWidget />
-          </>
-        );
-      case 'schedule': return <ScheduleView />;
-      case 'students': return <StudentsView />;
-      case 'parentPortal': return <ParentPortalManagementPage />;
-      case 'history': return <SessionHistoryView />;
-      case 'payments': return <FinanceView />;
-      case 'reports': return <ReportsView />;
-      case 'settings': return <SettingsView />;
-      case 'worship': return <WorshipView />;
-      case 'freeTime': return <FreeTimeSlotsView />;
-      case 'certificates': return <CertificateCenter />;
-      case 'schoolSchedule': return <SchoolScheduleView />;
-      case 'hod': return <HodHubView />;
-      case 'lernstudio':
-        return (
-          <LernstudioView
-            sets={lernstudioSets || []}
-            groups={groups || []}
-            schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
-            teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
-            onSaveSet={saveLernstudioSet}
-            onDeleteSet={deleteLernstudioSet}
-            language={language}
-          />
-        );
-      case 'grainRecordings': return <GrainRecordingsLibraryView />;
-      default: return null;
-    }
-  };
-
   return (
     <div className="min-h-[100dvh] bg-background text-text-main font-sans antialiased overflow-hidden">
       {/* ONE shell for both layouts: crossing the 768px breakpoint
@@ -1152,10 +985,10 @@ function MainApp() {
       <div className={isDesktopLayout
         ? 'flex h-[100dvh] w-full bg-background overflow-hidden'
         : 'max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border'}>
-        {isDesktopLayout ? <React.Suspense fallback={null}><DesktopSidebar /></React.Suspense> : <Header />}
+        {isDesktopLayout ? <DesktopSidebar /> : <Header />}
 
         <div className="flex-1 flex flex-col h-full min-w-0 min-h-0 overflow-hidden bg-background">
-          {isDesktopLayout ? <React.Suspense fallback={null}><DesktopTopBar /></React.Suspense> : null}
+          {isDesktopLayout ? <DesktopTopBar /> : null}
 
           <PullToRefresh
             disabled={isDesktopLayout || isControlModalOpen || isAddLessonModalOpen || isAddQuickLessonModalOpen || isStartLessonNowModalOpen || isAddStudentModalOpen || isAddGroupModalOpen || isBackupModalOpen || !!quickTransactionType}
@@ -1180,85 +1013,77 @@ function MainApp() {
             refreshingText={language === 'ar' ? 'جارٍ تحديث ومزامنة البيانات مع الأجهزة...' : language === 'de' ? 'Daten werden aktualisiert & synchronisiert...' : 'Refreshing & syncing all devices...'}
             className={isDesktopLayout
               ? 'flex-1 p-4 md:p-6 overflow-x-hidden bg-slate-50/40 dark:bg-background'
-              : 'flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(9rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden'}
+              : 'flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden'}
           >
-            {/* Home-overlap hunt 2026-12-23: this wrapper used to run
-                TWO transform+opacity entrances at once on the whole
-                (multi-thousand-px) scroll content — motion fadeRise
-                (JS spring, inline transform) AND .animate-tab-switch
-                (CSS keyframes). CSS animations override the inline
-                transform while they run, then end at 250 ms and hand
-                the layer back to the spring mid-flight; on a hung
-                main thread the spring stalls at hidden while the
-                compositor finishes the CSS pass, so the layer
-                repaints in pieces — first frame showed the
-                stats/monthly cards over the prayer-card area, then
-                it settled and scroll repainted it clean. ONE
-                entrance now: the CSS one (compositor-driven, ends
-                cleanly during a hang, reduced-motion kill-listed,
-                no forwards fill — see index.css). The fixed OTA
-                banner also moved OUT of this space-y wrapper: as a
-                first child mounting async it gave the prayer card a
-                space-y margin-top (10 px shift), and inside a
-                transformed ancestor its `fixed` box was relative
-                to the tall tab page during the entrance. */}
-            {/* Tab keep-alive (2026-12-23): visited tabs stay mounted
-                hidden under <Activity> (state + memoised computes
-                survive, effects stop while hidden) instead of the old
-                keyed remount-every-entry. The entrance class
-                is applied only to the tab becoming active, so the CSS
-                entrance replays on show without remounting anything.
-                Hidden wrappers are inert + aria-hidden, which also
-                makes overlayInHiddenBranch() exclude their modals /
-                drill-in pages from Back/Escape/deferred-switch logic.
-                Per-tab Suspense: a hidden tab still loading its chunk
-                can no longer blank the visible one. */}
-            <div className={isDesktopLayout ? 'max-w-[100rem] mx-auto w-full' : undefined}>
-              {keptAliveTabs.mounted.map((tab) => {
-                const isActiveTab = tab === activeTab;
-                return (
-                  <div
-                    key={tab}
-                    data-kept-alive-tab={tab}
-                    hidden={!isActiveTab}
-                    aria-hidden={!isActiveTab || undefined}
-                    inert={!isActiveTab}
-                    className={isActiveTab
-                      ? 'space-y-2.5 sm:space-y-3 animate-tab-switch'
-                      : 'space-y-2.5 sm:space-y-3'}
-                  >
-                    <React.Activity mode={isActiveTab ? 'visible' : 'hidden'}>
-                      <React.Suspense fallback={<LoadingScreen />}>
-                        {renderTabContent(tab)}
-                      </React.Suspense>
-                    </React.Activity>
-                  </div>
-                );
-              })}
-            </div>
+            <motion.div
+              key={activeTab}
+              variants={fadeRise}
+              initial="hidden"
+              animate="visible"
+              className={isDesktopLayout ? 'max-w-7xl mx-auto w-full space-y-2.5 sm:space-y-3' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
+            >
+              {/* OTA banner on BOTH layouts: wide native screens
+                  (tablet/landscape) never saw the pending update. */}
+              {activeTab === 'home' && <OtaApprovalBanner />}
+              <React.Suspense fallback={<LoadingScreen />}>
+                {activeTab === 'home' && (isDesktopLayout ? <DesktopDashboard /> : (
+                  <>
+                    <UiMountBoundary label="prayer-card"><PrayerHomeCard /></UiMountBoundary>
+                    <InspirationCardWidget />
+                    <SchoolTodayCard />
+                    <HomeworkFollowUpWidget />
+                    <AppUpdateBanner />
+                    <TodaysProgressTimeline />
+                    <QuickTodoWidget />
+                    <TomorrowsLessonsWidget />
+                    <AvailableTodayWidget />
+                    <DailyStats />
+                    <PaymentAlertsCard />
+                    <SmartDailySummaryWidget />
+                  </>
+                ))}
 
-            {/* Clearance spacer for the floating BottomNav (mobile) */}
-            <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-2 mt-2.5 sm:mt-3 w-full pointer-events-none shrink-0'} aria-hidden="true" />
+                
+                {activeTab === 'schedule' && <ScheduleView />}
+                {activeTab === 'students' && <StudentsView />}
+                {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
+                {activeTab === 'history' && <SessionHistoryView />}
+                {activeTab === 'payments' && <FinanceView />}
+                {activeTab === 'reports' && <ReportsView />}
+                {activeTab === 'settings' && <SettingsView />}
+                {activeTab === 'worship' && <WorshipView />}
+                {activeTab === 'freeTime' && <FreeTimeSlotsView />}
+                {activeTab === 'certificates' && <CertificateCenter />}
+                {activeTab === 'schoolSchedule' && <SchoolScheduleView />}
+                {activeTab === 'hod' && <HodHubView />}
+                {activeTab === 'lernstudio' && (
+                  <LernstudioView
+                    sets={lernstudioSets || []}
+                    groups={groups || []}
+                    schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
+                    teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
+                    onSaveSet={saveLernstudioSet}
+                    onDeleteSet={deleteLernstudioSet}
+                    language={language}
+                  />
+                )}
+                {activeTab === 'grainRecordings' && <GrainRecordingsLibraryView />}
+              </React.Suspense>
+
+              {/* Clearance spacer for the floating BottomNav (mobile) */}
+              <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-2 w-full pointer-events-none shrink-0'} aria-hidden="true" />
+            </motion.div>
           </PullToRefresh>
-          {/* OTA banner on BOTH layouts: wide native screens
-              (tablet/landscape) never saw the pending update.
-              Fixed — kept outside the animated space-y tab wrapper
-              (see home-overlap note above). */}
-          {activeTab === 'home' && <React.Suspense fallback={null}><OtaApprovalBanner /></React.Suspense>}
         </div>
 
-        {boodyMounted && <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>}
+        <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>
         {isNotificationsOpen && <UiMountBoundary label="notifications"><React.Suspense fallback={null}><NotificationsModal onClose={() => setIsNotificationsOpen(false)} /></React.Suspense></UiMountBoundary>}
         {isDesktopLayout ? null : <UiMountBoundary label="bottom-nav"><BottomNav /></UiMountBoundary>}
       </div>
 
       {/* ================= SHARED GLOBAL MODALS & DIALOGS ================= */}
       <React.Suspense fallback={null}>
-        {/* Hang hunt 2026-12-22: these lazy chunks parsed at boot
-            although closed/inactive (GlobalSearch ~574 KB). Mount
-            only when actually needed, like the other modals below;
-            first open pays the chunk load, startup taps do not. */}
-        {activeLessonSession && <FloatingNetworkMonitor />}
+        <FloatingNetworkMonitor />
         {isControlModalOpen && <LessonControlModal />}
         {isAddLessonModalOpen && <AddLessonModal onClose={() => setIsAddLessonModalOpen(false)} />}
         {isAddQuickLessonModalOpen && <AddQuickLessonModal onClose={() => setIsAddQuickLessonModalOpen(false)} />}
@@ -1266,9 +1091,15 @@ function MainApp() {
         {isAddStudentModalOpen && <AddStudentModal onClose={() => setIsAddStudentModalOpen(false)} />}
         {isAddGroupModalOpen && <AddGroupModal onClose={() => setIsAddGroupModalOpen(false)} />}
         {isBackupModalOpen && <BackupModal onClose={() => setIsBackupModalOpen(false)} />}
-        {isGlobalSearchOpen && <GlobalSearchModal />}
-        {isRecentlyDeletedModalOpen && <RecentlyDeletedModal />}
-        <TeacherCommandHost ctx={teacherCommandContext} />
+        <GlobalSearchModal />
+        <RecentlyDeletedModal />
+        <TeacherCommandConfirmModal
+          command={pendingTeacherCommand}
+          onApprove={() => void approveTeacherCommand()}
+          onReject={() => void rejectTeacherCommand()}
+          ctx={teacherCommandContext}
+          queueCount={teacherCommandQueueCount}
+        />
         <SetupWizard />
         {quickTransactionType && (
           <AddFinanceTransactionModal
@@ -1286,12 +1117,12 @@ function MainApp() {
 }
 
 
-// Bundle D: migrationService dynamic-imported at idle below.
+import { migrateFromLocalStorageToIndexedDB } from './services/migrationService';
 import { storage } from './services/storageService';
 import { sanitizeInitialData, clearAllLocalDataAndReset, saveEmergencyBackup, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
 import { mergeHodVisitMigration } from './utils/hodVisitMigration';
-const HomeworkPlayerPage = React.lazy(() => import('./pages/HomeworkPlayerPage').then(m => ({ default: m.HomeworkPlayerPage })));
-const ParentPortalPage = React.lazy(() => import('./pages/ParentPortalPage').then(m => ({ default: m.ParentPortalPage })));
+import { HomeworkPlayerPage } from './pages/HomeworkPlayerPage';
+import { ParentPortalPage } from './pages/ParentPortalPage';
 
 function isHomeworkLocation(): boolean {
   if (typeof window === 'undefined') return false;
@@ -1402,44 +1233,13 @@ export default function App() {
 
   const runDataLoader = useCallback(async (isMounted: boolean) => {
     try {
-      // Area 9 (2026-12-22): ErrorBoundary repair hand-off. The
-      // boundary already took an emergency backup; mount clean data
-      // ONCE (same as the load-error screen's repair) instead of
-      // re-loading the data that just crashed rendering. The flag
-      // is consumed before mounting so it can never become a
-      // permanent empty-data mode.
-      let repairOnce = false;
-      try {
-        repairOnce = sessionStorage.getItem('dl_repair_empty_once_v1') === '1';
-        if (repairOnce) sessionStorage.removeItem('dl_repair_empty_once_v1');
-      } catch { repairOnce = false; }
-      if (repairOnce) {
-        if (isMounted) {
-          setInitialData(sanitizeInitialData({}));
-          setLoadError(false);
-        }
-        return;
-      }
       // Boot-speed (2026-12-16): never hold the skeleton on migration.
       // storage.getItem falls back to the localStorage mirror, so the
       // data load below is correct before the copy finishes; migration
       // only moves copies into IndexedDB and runs in the background.
-      // Hang hunt 2026-12-22: "background" still started in the same
-      // tick as the 45-key boot load — its dynamic sent-marker scan
-      // (hundreds of keys, an IndexedDB read each) competed with
-      // hydration and Abdo's first taps. Run it on idle (5 s cap);
-      // nothing at boot depends on the copies landing sooner.
-      const runMigration = () => {
-        void import('./services/migrationService')
-          .then((m) => m.migrateFromLocalStorageToIndexedDB())
-          .catch((migErr) => {
-          console.warn('Migration non-fatal notice:', migErr);
-        });
-      };
-      const ric = (window as any).requestIdleCallback as
-        | ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
-      if (typeof ric === 'function') ric(runMigration, { timeout: 5000 });
-      else window.setTimeout(runMigration, 2500);
+      void migrateFromLocalStorageToIndexedDB().catch((migErr) => {
+        console.warn('Migration non-fatal notice:', migErr);
+      });
 
       const keys = [
         'dl_theme', 'dl_accent_color', 'dl_quick_todos', 'dl_language', 'dl_report_language', 'dl_profile',
@@ -1552,11 +1352,11 @@ export default function App() {
   }, [runDataLoader, isHwRoute, isPortalRoute]);
 
   if (isHwRoute) {
-    return <React.Suspense fallback={<LoadingScreen />}><HomeworkPlayerPage /></React.Suspense>;
+    return <HomeworkPlayerPage />;
   }
 
   if (isPortalRoute) {
-    return <React.Suspense fallback={<LoadingScreen />}><ParentPortalPage /></React.Suspense>;
+    return <ParentPortalPage />;
   }
 
   if (loadError) {
@@ -1614,10 +1414,7 @@ export default function App() {
           <button
             onClick={async () => {
               if (await inAppConfirm('هل تريد تصفير البيانات القديمة التالفة والبدء من جديد مع الاحتفاظ بنسخة طوارئ احتياطية؟')) {
-                const wipeRes = await clearAllLocalDataAndReset();
-                if (!wipeRes.wiped) {
-                  setErrorDetails('تعذّر حفظ نسخة الطوارئ الاحتياطية — تم إيقاف التصفير حتى لا تضيع البيانات. حرّر مساحة ثم حاول مرة أخرى.');
-                }
+                clearAllLocalDataAndReset();
               }
             }}
             className="w-full py-2.5 px-4 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 font-medium text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all"

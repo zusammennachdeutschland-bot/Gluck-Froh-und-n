@@ -124,63 +124,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300..900&family=Cairo:wght@400..900&display=swap" rel="stylesheet">
   </head>
   <body>
-    <div id="root"><div data-boot-fallback data-loading-screen="true" role="status" aria-live="polite" style="min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;text-align:center;font-family:'Cairo','Alexandria',system-ui,sans-serif;color:#0f172a;color:light-dark(#0f172a,#f8fafc);background:transparent"><div style="font-size:20px;font-weight:700;line-height:1.7">جارٍ تحميل البرنامج…</div><div style="font-size:14px;line-height:1.7;opacity:0.75">لحظة واحدة</div></div><noscript><div style="padding:24px;text-align:center;font-family:'Cairo','Alexandria',system-ui,sans-serif;font-size:16px;line-height:1.8">يحتاج البرنامج إلى تفعيل JavaScript ليعمل.</div></noscript></div>
-    <script>
-      // Boot watchdog (2026-12-22): main.tsx static imports evaluate
-      // before any handler/ErrorBoundary registers, so a pre-mount
-      // module failure (stale hashed chunk after OTA/deploy, partial
-      // download) used to leave a silent blank page. The static
-      // fallback above paints immediately; this classic script runs
-      // before the module entry and, ONLY while that fallback is
-      // still present (app not mounted yet), reloads once per session
-      // on an entry-script failure or an early vite:preloadError.
-      // sessionStorage throwing means the reload cannot be guarded
-      // against a loop, so it must not reload at all. If boot still
-      // has not finished after 20s, swap the fallback for a message
-      // plus a manual reload button — never auto-reload on timeout.
-      (function () {
-        var RELOAD_KEY = 'dl_boot_reload_once';
-        function bootFallback() {
-          try { return document.querySelector('[data-boot-fallback]'); }
-          catch (e) { return null; }
-        }
-        function reloadOnce() {
-          try {
-            if (window.sessionStorage.getItem(RELOAD_KEY)) return false;
-            window.sessionStorage.setItem(RELOAD_KEY, '1');
-          } catch (e) { return false; }
-          window.location.reload();
-          return true;
-        }
-        window.addEventListener('error', function (event) {
-          var target = event && event.target;
-          if (!target || target.tagName !== 'SCRIPT' || target.type !== 'module') return;
-          if (!bootFallback()) return;
-          reloadOnce();
-        }, true);
-        window.addEventListener('vite:preloadError', function (event) {
-          if (!bootFallback()) return;
-          if (reloadOnce() && event && typeof event.preventDefault === 'function') {
-            event.preventDefault();
-          }
-        });
-        window.setTimeout(function () {
-          var fallback = bootFallback();
-          if (!fallback) return;
-          var message = document.createElement('div');
-          message.textContent = 'تعذّر تحميل البرنامج. تحقق من الاتصال ثم حاول مرة أخرى.';
-          message.style.cssText = 'font-size:18px;font-weight:700;line-height:1.8;';
-          var button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = 'إعادة التحميل';
-          button.style.cssText = 'padding:10px 28px;border:2px solid currentColor;border-radius:999px;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;';
-          button.addEventListener('click', function () { window.location.reload(); });
-          fallback.textContent = '';
-          fallback.appendChild(message);
-          fallback.appendChild(button);
-        }, 20000);
-      })();
-    </script>
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

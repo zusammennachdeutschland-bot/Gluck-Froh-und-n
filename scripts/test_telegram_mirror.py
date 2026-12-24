@@ -16,7 +16,6 @@ import asyncio
 import importlib.util
 import io
 import sys
-import tempfile
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -24,9 +23,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
-# Honour $TMPDIR: /tmp may be a small/full tmpfs (parallel test runs fill
-# it), and hardcoded /tmp paths made uploads fail with ENOSPC (uploaded=0).
-TEST_TMP_ROOT = Path(tempfile.gettempdir())
 SPEC = importlib.util.spec_from_file_location("telegram_mirror", HERE / "telegram-mirror.py")
 tm = importlib.util.module_from_spec(SPEC)
 sys.modules["telegram_mirror"] = tm  # dataclasses resolve types via sys.modules
@@ -773,7 +769,7 @@ class TestTrigger(unittest.TestCase):
 class TestRunner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -782,7 +778,7 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
     def _runner(self, store, gateway, grain, dry_run=False, mirror_since=None,
                 repo_root=None):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, repo_root or TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, repo_root or Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10, mirror_since=mirror_since,
         )
 
@@ -1071,7 +1067,7 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
 class TestRetraction(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -1079,7 +1075,7 @@ class TestRetraction(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10, mirror_since=None,
         )
 
@@ -1251,16 +1247,16 @@ class TestRetraction(unittest.IsolatedAsyncioTestCase):
 class TestChannelPhoto(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
-        self.logo_root = make_logo_repo(TEST_TMP_ROOT / "telegram-mirror-test-logo")
+        self.logo_root = make_logo_repo("/tmp/telegram-mirror-test-logo")
 
     def tearDown(self):
         tm.download_recording = self.orig_download
 
     def _runner(self, store, gateway, grain, dry_run=False, repo_root=None):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, repo_root or TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, repo_root or Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -1312,7 +1308,7 @@ class TestChannelPhoto(unittest.IsolatedAsyncioTestCase):
         store = FakeStore(nour_snapshots())
         gateway = FakeGateway()
         counts = await self._runner(store, gateway, FakeGrain([self._nour_rec()]),
-                                    repo_root=TEST_TMP_ROOT).run()
+                                    repo_root=Path("/tmp")).run()
         self.assertEqual(counts["uploaded"], 1)
         self.assertEqual(gateway.photos, {})
         self.assertEqual(counts["photos_set"], 0)
@@ -1349,16 +1345,16 @@ class TestChannelPhoto(unittest.IsolatedAsyncioTestCase):
 class TestAccessHashRunner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
-        self.logo_root = make_logo_repo(TEST_TMP_ROOT / "telegram-mirror-test-logo")
+        self.logo_root = make_logo_repo("/tmp/telegram-mirror-test-logo")
 
     def tearDown(self):
         tm.download_recording = self.orig_download
 
     def _runner(self, store, gateway, grain, dry_run=False, repo_root=None):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, repo_root or TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, repo_root or Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -1535,7 +1531,7 @@ class TestLessonSummary(unittest.TestCase):
 class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -1543,7 +1539,7 @@ class TestLessonSummaryRunner(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -1806,7 +1802,7 @@ class TestSiblingKeyFix(unittest.TestCase):
 class TestPart2SiblingRunner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -1814,7 +1810,7 @@ class TestPart2SiblingRunner(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -1936,7 +1932,7 @@ def abdullah_snapshots():
 class TestPart2OwnStartTimeRunner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -1944,7 +1940,7 @@ class TestPart2OwnStartTimeRunner(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -2049,7 +2045,7 @@ class TestWeekdayFolders(unittest.TestCase):
 class TestWeekdayFoldersRunner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -2057,7 +2053,7 @@ class TestWeekdayFoldersRunner(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -2356,7 +2352,7 @@ class TestChannelAccessHash(unittest.IsolatedAsyncioTestCase):
     async def test_adopted_channel_photo_uses_input_channel(self):
         gateway, client = self._gateway()
         gateway.register_channel(self.CHANNEL_ID, self.ACCESS_HASH)
-        await gateway.set_channel_photo(self.CHANNEL_ID, str(TEST_TMP_ROOT / "fake-logo.png"))
+        await gateway.set_channel_photo(self.CHANNEL_ID, "/tmp/fake-logo.png")
         reqs = [r for r in client.requests
                 if type(r).__name__ == "EditPhotoRequest"]
         self.assertEqual(len(reqs), 1)
@@ -2605,7 +2601,7 @@ def dec4_parts():
 class TestSiblingConfirmationRealTitles(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -2613,36 +2609,25 @@ class TestSiblingConfirmationRealTitles(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
     async def test_bad_group_title_creates_no_channel(self):
-        # R129 (JS parity): a bare "الجزء الثاني" suffix (no dash
-        # separators) is now stripped, so this title parses as the
-        # standardized "Friday - 15:00 - Nour und Linda". It must
-        # still never create a channel on its own: with no sibling /
-        # slot proof (recorded 15:46 Cairo vs the 15:00 slot) it is
-        # held, not uploaded. A truly bare/nonstandard title stays
-        # terminally ignored.
+        # A title shape the parsers cannot strip (no dash separators
+        # around the part word) must still never create a channel.
         rec = make_recording("bad2", "Friday - 15:00 - Nour und Linda الجزء الثاني",
                              "2026-12-04T13:46:00Z", "2026-12-04T14:06:00Z", 1200)
-        bare = make_recording("bad3", "Nour und Linda الجزء الثاني",
-                              "2026-12-04T13:46:00Z", "2026-12-04T14:06:00Z", 1200)
         store = FakeStore(nour_snapshots())
         gateway = FakeGateway()
-        counts = await self._runner(store, gateway, FakeGrain([rec, bare])).run()
+        counts = await self._runner(store, gateway, FakeGrain([rec])).run()
         self.assertEqual(counts["ignored"], 1)
-        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["held"], 0)
         self.assertEqual(counts["uploaded"], 0)
         self.assertEqual(gateway.channels, {})
-        self.assertEqual(store.mirrors["bad2"]["providers"]["telegram"]["status"], "held")
+        self.assertEqual(store.mirrors["bad2"]["providers"]["telegram"]["status"], "ignored")
         self.assertEqual(
-            store.mirrors["bad2"]["providers"]["telegram"]["reason"],
-            "schedule-unconfirmed")
-        self.assertEqual(store.mirrors["bad3"]["providers"]["telegram"]["status"], "ignored")
-        self.assertEqual(
-            store.mirrors["bad3"]["providers"]["telegram"]["reason"], "nonstandard-title")
+            store.mirrors["bad2"]["providers"]["telegram"]["reason"], "nonstandard-title")
 
     async def test_dec4_part2s_confirm_via_sibling_path_a(self):
         # Live run #6 regression: all four Dec-4 part 2s stayed held
@@ -2756,7 +2741,7 @@ class TestSiblingConfirmationRealTitles(unittest.IsolatedAsyncioTestCase):
 class TestSeedFields(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -2764,7 +2749,7 @@ class TestSeedFields(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -2822,7 +2807,7 @@ class TestPhantomCleanup(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -2830,7 +2815,7 @@ class TestPhantomCleanup(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain, dry_run=False):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp,
+            store, gateway, grain, Path("/tmp"), self.tmp,
             dry_run=dry_run, limit=10,
         )
 
@@ -2935,7 +2920,7 @@ class TestUploadCrashWindows(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.orig_download = stub_download(tm)
-        self.tmp = TEST_TMP_ROOT / "telegram-mirror-test"
+        self.tmp = Path("/tmp/telegram-mirror-test")
         self.tmp.mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
@@ -2943,7 +2928,7 @@ class TestUploadCrashWindows(unittest.IsolatedAsyncioTestCase):
 
     def _runner(self, store, gateway, grain):
         return tm.TelegramMirrorRunner(
-            store, gateway, grain, TEST_TMP_ROOT, self.tmp, limit=10,
+            store, gateway, grain, Path("/tmp"), self.tmp, limit=10,
         )
 
     def _rec(self, rid="g1"):
@@ -3028,21 +3013,21 @@ class TestUploadCrashWindows(unittest.IsolatedAsyncioTestCase):
                     returncode=0, stdout='{"bytes": 0}', stderr="")
             tm.subprocess.run = fake_run
             with self.assertRaises(RuntimeError):
-                self.orig_download("g1", str(dest), TEST_TMP_ROOT)
+                self.orig_download("g1", str(dest), Path("/tmp"))
             def fake_run_missing(cmd, **kwargs):
                 return SimpleNamespace(
                     returncode=0, stdout='{"bytes": 123}', stderr="")
             tm.subprocess.run = fake_run_missing
             dest.unlink(missing_ok=True)
             with self.assertRaises(RuntimeError):
-                self.orig_download("g1", str(dest), TEST_TMP_ROOT)
+                self.orig_download("g1", str(dest), Path("/tmp"))
             def fake_run_ok(cmd, **kwargs):
                 Path(cmd[cmd.index("--out") + 1]).write_bytes(b"12345")
                 return SimpleNamespace(
                     returncode=0, stdout='{"bytes": 999}', stderr="")
             tm.subprocess.run = fake_run_ok
             # Actual file size wins over the driver's report.
-            self.assertEqual(self.orig_download("g1", str(dest), TEST_TMP_ROOT), 5)
+            self.assertEqual(self.orig_download("g1", str(dest), Path("/tmp")), 5)
         finally:
             tm.subprocess.run = orig_run
             dest.unlink(missing_ok=True)
@@ -3223,439 +3208,6 @@ class Review21TelegramTests(unittest.TestCase):
         )
         self.assertLessEqual(len(tm.slugify_group_key(base + " one")), 64)
 
-
-class Team27TelegramTests(unittest.TestCase):
-    def test_sanitize_strips_grain_token_and_access_links(self):
-        dirty = (
-            "tok grain_pat_abc123SECRET Bearer xyzSECRET "
-            "https://telegram.me/+inviteSECRET https://grain.com/share/abc "
-            "https://zoom.us/s/123?zak=HOSTSECRET"
-        )
-        clean = tm.sanitize_log_text(dirty)
-        for leak in ("abc123SECRET", "xyzSECRET", "inviteSECRET", "grain.com/share", "HOSTSECRET"):
-            self.assertNotIn(leak, clean)
-
-    def test_slot_matches_cross_midnight_and_rejects_bad_time(self):
-        self.assertTrue(tm.slot_matches("Saturday", "00:05", {("Friday", "23:55")}))
-        self.assertTrue(tm.slot_matches("Friday", "23:55", {("Saturday", "00:05")}))
-        self.assertFalse(tm.slot_matches("Friday", "23:55", {("Saturday", "01:00")}))
-        self.assertIsNone(tm._minutes_since_midnight("25:99"))
-
-    def test_standardized_title_rejects_punctuation_group(self):
-        self.assertFalse(tm.is_standardized_title("Friday - 07:30 - -"))
-        self.assertTrue(tm.is_standardized_title("Friday - 07:30 - Group A"))
-
-    def test_session_ended_seeded_no_duration_and_bad_end(self):
-        from datetime import datetime, timedelta, timezone
-        now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
-        seeded = tm.Recording(id="a", title="Friday - 07:30 - G",
-                              start_datetime="2026-12-21T09:00:00+00:00")
-        self.assertTrue(tm.session_ended(seeded, now))
-        bad_end = tm.Recording(id="b", title="Friday - 07:30 - G",
-                               start_datetime="2026-12-21T09:00:00+00:00",
-                               end_datetime="garbage", duration_seconds=2400)
-        self.assertTrue(tm.session_ended(bad_end, now))
-        live = tm.Recording(id="c", title="Friday - 07:30 - G",
-                            start_datetime="2026-12-21T11:30:00+00:00")
-        self.assertFalse(tm.session_ended(live, now))
-
-    def test_safe_duration_and_normalize_scalars(self):
-        self.assertEqual(tm._safe_duration_seconds("abc"), 0)
-        self.assertEqual(tm._safe_duration_seconds(float("nan")), 0)
-        self.assertEqual(tm._safe_duration_seconds("2400"), 2400)
-        rec = tm.normalize_recording({"id": {"x": 1}, "title": {"y": 2},
-                                      "duration_seconds": 10**12})
-        self.assertEqual(rec.id, "")
-        self.assertEqual(rec.title, "")
-        self.assertEqual(rec.duration_seconds, 48 * 3600)
-
-    def test_cluster_dedupes_duplicate_ids(self):
-        a = tm.Recording(id="a", title="Friday - 07:30 - G", start_datetime="2026-12-18T05:30:00+00:00")
-        b = tm.Recording(id="b", title="Friday - 07:30 - G", start_datetime="2026-12-18T06:15:00+00:00")
-        self.assertEqual(tm.detect_part(b, [a, a, b]), 2)
-
-
-class Review23Round39TelegramTests(unittest.TestCase):
-    """R39: blockedUntil/uploading stamp shapes (epoch/{seconds}/
-    fullwidth/Arabic) raised ValueError -> retry while blocked /
-    duplicate live upload."""
-
-    def test_mirror_stamp_ms_shapes(self):
-        now_ms = 1_767_225_600_000  # 2026-01-01T00:00:00Z-ish
-        sec = now_ms // 1000
-        for raw in (now_ms, sec, str(now_ms), str(sec), {"seconds": sec},
-                    {"_seconds": str(sec)}, "2026-01-01T00:00:00Z",
-                    "２０２６-０１-０１Ｔ００：００：００Ｚ"):
-            self.assertAlmostEqual(tm._mirror_stamp_ms(raw), now_ms, delta=1000, msg=repr(raw))
-        arabic = str(now_ms).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
-        self.assertEqual(tm._mirror_stamp_ms(arabic), now_ms)
-        for raw in (None, True, "junk", 0, -5, {"seconds": "x"}):
-            self.assertEqual(tm._mirror_stamp_ms(raw), 0.0, repr(raw))
-
-
-class Review23Round40TelegramTests(unittest.TestCase):
-    """R40: mirror-since Arabic/fullwidth/epoch floor; tg whitespace/
-    zero ids counted sent (never uploaded)."""
-
-    def test_mirror_since_shapes(self):
-        from datetime import datetime, timezone
-        expected = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        self.assertEqual(tm.parse_mirror_since("2026-01-01T00:00:00Z"), expected)
-        self.assertEqual(tm.parse_mirror_since("٢٠٢٦-٠١-٠١T٠٠:٠٠:٠٠Z"), expected)
-        self.assertEqual(tm.parse_mirror_since("２０２６-０１-０１Ｔ００：００：００Ｚ"), expected)
-        sec = int(expected.timestamp())
-        self.assertEqual(tm.parse_mirror_since(str(sec)), expected)
-        self.assertEqual(tm.parse_mirror_since(str(sec * 1000)), expected)
-        self.assertIsNone(tm.parse_mirror_since(""))
-        with self.assertRaises(ValueError):
-            tm.parse_mirror_since("garbage")
-
-    def test_tg_video_already_sent_id_shapes(self):
-        self.assertTrue(tm._tg_video_already_sent({"channelId": -100123, "messageId": 45}))
-        self.assertTrue(tm._tg_video_already_sent({"channelId": "-100123", "messageId": "٤٥"}))
-        for tg in ({"channelId": "  ", "messageId": 45},
-                   {"channelId": -100123, "messageId": "0"},
-                   {"channelId": "false", "messageId": 45},
-                   {"channelId": 0, "messageId": 45}, {}):
-            self.assertFalse(tm._tg_video_already_sent(tg), repr(tg))
-
-
-class Review23Round41TelegramTests(unittest.TestCase):
-    """R41: summary/channel id junk counted posted / crashed int();
-    part float/fullwidth; slot weekday/time variants held."""
-
-    def test_usable_tg_id_shapes(self):
-        self.assertEqual(tm._tg_id_int41("-100123"), -100123)
-        self.assertEqual(tm._tg_id_int41("−١٠٠١٢٣"), -100123)
-        self.assertEqual(tm._tg_id_int41(" ٤٥ "), 45)
-        self.assertEqual(tm._tg_id_int41(45.0), 45)
-        for raw in ("0", "false", "لا", "", "  ", True, 0, None, "junk", 4.5):
-            self.assertIsNone(tm._tg_id_int41(raw), repr(raw))
-            self.assertFalse(tm._usable_tg_id41(raw), repr(raw))
-
-    def test_positive_part_shapes(self):
-        self.assertEqual(tm._positive_part(2.0), 2)
-        self.assertEqual(tm._positive_part("２"), 2)
-        self.assertEqual(tm._positive_part("٢.٠"), 2)
-        self.assertIsNone(tm._positive_part(True))
-        self.assertIsNone(tm._positive_part(0))
-
-    def test_slot_weekday_time_variants(self):
-        self.assertTrue(tm.slot_matches(" monday ", "１８：００", {("Monday", "18:00")}))
-        self.assertTrue(tm.slot_matches("Mon", "18:00", {("الاثنين", "١٨:٠٠")}))
-        self.assertFalse(tm.slot_matches("Tuesday", "18:00", {("Monday", "18:00")}))
-
-
-class Review23Round42TelegramTests(unittest.TestCase):
-    """R42: accessHash bool/'false' bogus hash; dialog string id."""
-
-    def test_access_hash_shapes(self):
-        self.assertEqual(tm._access_hash42("٩٩٩٨٨٨٧٧٧"), 999888777)
-        self.assertEqual(tm._access_hash42("-12345"), -12345)
-        self.assertEqual(tm._access_hash42(12345.0), 12345)
-        for raw in (True, "false", "لا", "0", 0, None, "", "junk", 1.5):
-            self.assertIsNone(tm._access_hash42(raw), repr(raw))
-
-
-class Review23Round43TelegramTests(unittest.TestCase):
-    """R43: flood seconds shapes; t.me link variants; peer ids."""
-
-    def test_flood_seconds_shapes(self):
-        self.assertEqual(tm._flood_seconds43(3600), 3600)
-        self.assertEqual(tm._flood_seconds43("٣٦٠٠"), 3600)
-        self.assertEqual(tm._flood_seconds43(" 60 "), 60)
-        for raw in (True, False, 0, -5, "false", "", None, float("inf")):
-            self.assertIsNone(tm._flood_seconds43(raw), repr(raw))
-
-    def test_message_link_variants(self):
-        for url in ("https://t.me/c/123/45", "https://t.me/c/123/45/",
-                    "https://t.me/c/123/45?single", "http://T.ME/c/123/45",
-                    "https://www.t.me/c/١٢٣/٤٥", " https://t.me/c/123/45#x "):
-            self.assertTrue(tm.is_telegram_message_link(url), url)
-        for url in ("https://t.me/c/123", "https://evil.example/c/123/45",
-                    "https://t.me/c/abc/45", ""):
-            self.assertFalse(tm.is_telegram_message_link(url), url)
-
-    def test_peer_id_shapes(self):
-        self.assertEqual(tm._same_peer_id43("٥"), 5)
-        self.assertEqual(tm._same_peer_id43(5.0), 5)
-        for raw in (True, 0, "0", 4.5, "false", None):
-            self.assertIsNone(tm._same_peer_id43(raw), repr(raw))
-        a = type("P", (), {"channel_id": "١٢٣"})()
-        b = type("P", (), {"channel_id": 123})()
-        self.assertTrue(tm._same_peer(a, b))
-        c = type("P", (), {"channel_id": True})()
-        d = type("P", (), {"channel_id": 1})()
-        self.assertFalse(tm._same_peer(c, d))
-
-
-class Review23Round44TelegramTests(unittest.TestCase):
-    """R44: gateway/summary ids Arabic/string crashed int()."""
-
-    def test_gateway_id_shapes(self):
-        # The R44 sites route through _tg_id_int41; pin its contract
-        # for the exact shapes int() crashed on.
-        self.assertEqual(tm._tg_id_int41("٤٥"), 45)
-        self.assertEqual(tm._tg_id_int41(" 45 "), 45)
-        self.assertEqual(tm._tg_id_int41(45.0), 45)
-        for raw in (True, "false", "0", 0, None, "", 4.5):
-            self.assertIsNone(tm._tg_id_int41(raw), repr(raw))
-
-    def test_no_raw_int_id_sites(self):
-        import pathlib
-        src = pathlib.Path(tm.__file__).read_text(encoding="utf-8")
-        self.assertNotIn('tg["summaryMessageId"] = int(', src)
-        self.assertNotIn("return int(msg.id)", src)
-        self.assertNotIn('"id": int(channel.id)', src)
-
-
-class Review23Round45TelegramTests(unittest.TestCase):
-    """R45: slug digit collision, German/PM slot, caption shapes."""
-
-    def test_slug_arabic_digits_distinct(self):
-        self.assertNotEqual(tm.slugify_group_key("Grade ٨"),
-                            tm.slugify_group_key("Grade ٩"))
-        self.assertEqual(tm.slugify_group_key("Grade ٨"),
-                         tm.slugify_group_key("Grade 8"))
-        self.assertEqual(tm.normalize_name("Ｇｒａｄｅ\u200b ٨"), "grade 8")
-
-    def test_slot_german_pm_arabic(self):
-        self.assertTrue(tm.slot_matches("Montag", "7:00 PM", {("Monday", "19:00")}))
-        self.assertTrue(tm.slot_matches("Monday", "٧:٠٠ م", {("Monday", "19:00")}))
-        self.assertTrue(tm.slot_matches(1, "19:00:00", [( "Monday", "19:00")]))
-        self.assertFalse(tm.slot_matches(True, "19:00", {("Monday", "19:00")}))
-
-    def test_caption_and_part_shapes(self):
-        rec = tm.Recording(title="Monday - ١٩:٠٠ - G",
-                           start_datetime="2026-12-21T17:40:00Z",
-                           duration_seconds="٢٧٠٠", group_name="G")
-        caption = tm.build_caption(rec, "٢")
-        self.assertIn("Teil 2 von 2", caption)
-        self.assertIn("45 Min", caption)
-        self.assertEqual(tm.part_by_marker_or_offset(rec), 2)
-        self.assertEqual(tm._mirror_doc_part({"providers": [{"part": "٢"}]}), 2)
-        self.assertIsNone(tm._mirror_doc_part({"providers": "junk"}))
-
-    def test_sanitize_colon_json_secrets(self):
-        out = tm.sanitize_log_text(
-            'password: hunter2 api key: xyz123 {"token":"tok12345"} Bearer: bear12345')
-        for secret in ("hunter2", "xyz123", "tok12345", "bear12345"):
-            self.assertNotIn(secret, out)
-
-    def test_standardized_title_arabic_digits(self):
-        parsed = tm.parse_standardized_title("Monday - ١٩:٠٠ - Grade ٨")
-        self.assertEqual(parsed, ("Monday", "19:00", "Grade 8"))
-
-
-class Review23Round46TelegramTests(unittest.TestCase):
-    """R46: Basic sanitize, telegram.me link, Arabic weekday/part."""
-
-    def test_sanitize_basic_passcode(self):
-        out = tm.sanitize_log_text(
-            "Authorization: Basic dXNlcjpwYXNz passcode: 654321")
-        self.assertNotIn("dXNlcjpwYXNz", out)
-        self.assertNotIn("654321", out)
-
-    def test_telegram_me_arabic_link(self):
-        self.assertTrue(tm.is_telegram_message_link(
-            "https://telegram.me/c/١٢٣/٤٥٦"))
-        self.assertTrue(tm.is_telegram_message_link(
-            "https://telegram.dog/c/123/456"))
-
-    def test_weekday_folder_arabic_german(self):
-        self.assertEqual(tm.weekday_folder_title("الاثنين"),
-                         tm.weekday_folder_title("Monday"))
-        self.assertEqual(tm.weekday_folder_title(" montag "),
-                         tm.weekday_folder_title("Monday"))
-
-    def test_part_marker_arabic_digit(self):
-        self.assertEqual(tm.parse_part_marker("x — part ٢"), 2)
-        self.assertEqual(tm.parse_part_marker("x — الجزء ٢"), 2)
-
-
-class Review23Round47TelegramTests(unittest.TestCase):
-    """R47: Arabic-weekday/dash/dot-time titles, secret sanitize."""
-
-    def test_standardized_title_variants47(self):
-        self.assertEqual(tm.parse_standardized_title(
-            "الاثنين - 19:00 - Grade 8"), ("Monday", "19:00", "Grade 8"))
-        self.assertEqual(tm.parse_standardized_title(
-            "Monday – 19:00 – Grade 8"), ("Monday", "19:00", "Grade 8"))
-        self.assertEqual(tm.parse_standardized_title(
-            "Monday - 19.00 - Grade 8"), ("Monday", "19:00", "Grade 8"))
-        self.assertEqual(tm.parse_standardized_title(
-            "Monday - 19:00:30 - Grade 8"), ("Monday", "19:00", "Grade 8"))
-        self.assertIsNone(tm.parse_standardized_title(
-            "Monday - 19:00:99 - Grade 8"))
-
-    def test_sanitize_refresh_client_secrets47(self):
-        out = tm.sanitize_log_text(
-            "refresh_token=rrr111 client_secret=sss222 endmarker")
-        self.assertNotIn("rrr111", out)
-        self.assertNotIn("sss222", out)
-        self.assertIn("endmarker", out)
-
-    def test_sanitize_zak_colon48(self):
-        out = tm.sanitize_log_text("zak: zzz333 endmarker")
-        self.assertNotIn("zzz333", out)
-        self.assertIn("endmarker", out)
-
-    def test_sanitize_host_key_passwort49(self):
-        out = tm.sanitize_log_text("host_key: hhh444 passwort: ppp555 endmarker")
-        self.assertNotIn("hhh444", out)
-        self.assertNotIn("ppp555", out)
-        self.assertIn("endmarker", out)
-
-    def test_sanitize_meeting_host_labels58(self):
-        out = tm.sanitize_log_text(
-            "Host ID: hhh581 Meeting key: mmm582 "
-            "Sitzungskenncode: sss583 Besprechungskennwort: bbb584 "
-            "Besprechungscode: bbb585 Gastgebercode: ggg586 "
-            "Hostcode: hhh587 Besprechungslink: bbb588 "
-            "Gastgeberlink: ggg589 Moderatorpasswort: mmm590 endmarker")
-        for secret in ("hhh581", "mmm582", "sss583", "bbb584", "bbb585",
-                       "ggg586", "hhh587", "bbb588", "ggg589", "mmm590"):
-            self.assertNotIn(secret, out)
-        self.assertIn("endmarker", out)
-
-    def test_mirror_suffix58(self):
-        for suffix in ("[Part 2]", "(Teil 2)", "| Part 2", ": Part 2",
-                       "· Part 2", "Video Part 2", "Recording Part 2",
-                       "Session Part 2", "first part", "second part",
-                       "third part", "تسجيل 2", "مقطع 2", "قسم 2",
-                       "فيديو 2", "حلقة 2", "جلسة 2"):
-            parsed = tm.parse_standardized_title(
-                "Friday - 19:00 - Gruppe A - " + suffix)
-            self.assertIsNotNone(parsed, suffix)
-            self.assertEqual(parsed[2], "Gruppe A", suffix)
-        self.assertIsNone(tm.parse_standardized_title(
-            "Friday - 19:00 - Gruppe A (Part 2)"))
-
-    def test_weekday_folder_abbrev47(self):
-        self.assertEqual(tm.weekday_folder_title("Mon"),
-                         tm.weekday_folder_title("Monday"))
-        self.assertEqual(tm.weekday_folder_title("do"),
-                         tm.weekday_folder_title("Thursday"))
-
-
-class Review23Round61TelegramTests(unittest.TestCase):
-    """R61: Zoom-link/Teilnehmercode sanitize, mirror suffix parity."""
-
-    def test_sanitize_zoom_link_labels61(self):
-        out = tm.sanitize_log_text(
-            "Zoom link: zzz611 Join URL: jjj612 "
-            "Teilnehmercode: ttt613 كلمة مرور الزوم: kkk614 endmarker")
-        for secret in ("zzz611", "jjj612", "ttt613", "kkk614"):
-            self.assertNotIn(secret, out)
-        self.assertIn("endmarker", out)
-
-    def test_mirror_suffix61(self):
-        for suffix in ("Part 2.", "Part 2!", "Part 2?", "Part 2…",
-                       "Part 2)", "(Part 2", "Part 2]", "Part2"):
-            parsed = tm.parse_standardized_title(
-                "Friday - 19:00 - Gruppe A - " + suffix)
-            self.assertIsNotNone(parsed, suffix)
-            self.assertEqual(parsed[2], "Gruppe A", suffix)
-        self.assertIsNone(tm.parse_standardized_title(
-            "Friday - 19:00 - Gruppe A (Part 2)"))
-
-
-
-class Review23Round62TelegramTests(unittest.TestCase):
-    """R62: Teilnehmerpasswort/Arabic-label sanitize, mirror suffix parity."""
-
-    def test_sanitize_labels62(self):
-        out = tm.sanitize_log_text(
-            "Teilnehmerpasswort: zzz621 Gastpasswort: jjj622 "
-            "Passwort des Meetings: ttt623 كلمة مرور اللقاء: kkk624 "
-            "رابط المشاركة: mmm625 كود الزوم: nnn626 endmarker")
-        for secret in ("zzz621", "jjj622", "ttt623", "kkk624",
-                       "mmm625", "nnn626"):
-            self.assertNotIn(secret, out)
-        self.assertIn("endmarker", out)
-
-    def test_mirror_suffix62(self):
-        for suffix in ("Part 2:", "Part-2", "Part_2"):
-            parsed = tm.parse_standardized_title(
-                "Friday - 19:00 - Gruppe A - " + suffix)
-            self.assertIsNotNone(parsed, suffix)
-            self.assertEqual(parsed[2], "Gruppe A", suffix)
-        self.assertIsNone(tm.parse_standardized_title(
-            "Friday - 19:00 - Gruppe A (Part 2)"))
-
-
-class Review23Round65TelegramTests(unittest.TestCase):
-    """R65: room/meeting-passwort sanitize, mirror suffix parity."""
-
-    def test_sanitize_labels65(self):
-        out = tm.sanitize_log_text(
-            "Zugangspasswort: zzz651 Raumpasswort: jjj652 "
-            "Meetingpasswort: ttt653 كلمة دخول الاجتماع: kkk654 "
-            "كلمة سر الغرفة: mmm655 كود الغرفة: nnn656 endmarker")
-        for secret in ("zzz651", "jjj652", "ttt653", "kkk654",
-                       "mmm655", "nnn656"):
-            self.assertNotIn(secret, out)
-        self.assertIn("endmarker", out)
-
-    def test_mirror_suffix65(self):
-        for suffix in ("Part~2", "Part|2", "Part/2", "Teil/2",
-                       "Part+2", "Part:2/2", "الجزء-2", "الجزء: 2"):
-            parsed = tm.parse_standardized_title(
-                "Friday - 19:00 - Gruppe A - " + suffix)
-            self.assertIsNotNone(parsed, suffix)
-            self.assertEqual(parsed[2], "Gruppe A", suffix)
-        self.assertIsNone(tm.parse_standardized_title(
-            "Friday - 19:00 - Gruppe A (Part-2)"))
-
-class Review23Round70TelegramTests(unittest.TestCase):
-    """R70: Lektion/Kurs-label sanitize, mirror suffix parity."""
-
-    def test_sanitize_labels70(self):
-        out = tm.sanitize_log_text(
-            "Kennwort für die Lektion: zzz701 Passwort für den Kurs: jjj702 "
-            "كلمة سر الكورس: ttt703 رمز دخول الكورس: kkk704 "
-            "كود دخول الكورس: mmm705 كلمة مرور الكورس: nnn706 endmarker")
-        for secret in ("zzz701", "jjj702", "ttt703", "kkk704",
-                       "mmm705", "nnn706"):
-            self.assertNotIn(secret, out)
-        self.assertIn("endmarker", out)
-
-    def test_mirror_suffix70(self):
-        for suffix in ("Part«2", "Part»2", "Part‹2", "Part›2",
-                       "Part“2", "Part”2", "Part‘2", "Part’2",
-                       "Part„2", "Part؛2", "Part،2", "Teil«2"):
-            parsed = tm.parse_standardized_title(
-                "Friday - 19:00 - Gruppe A - " + suffix)
-            self.assertIsNotNone(parsed, suffix)
-            self.assertEqual(parsed[2], "Gruppe A", suffix)
-        self.assertIsNone(tm.parse_standardized_title(
-            "Friday - 19:00 - Gruppe A (Part-2)"))
-
-class Review23Round71TelegramTests(unittest.TestCase):
-    """R71: Klasse/Fصل-label sanitize, mirror suffix parity."""
-
-    def test_sanitize_labels71(self):
-        out = tm.sanitize_log_text(
-            "Kennwort für die Klasse: zzz711 Passwort für die Klasse: jjj712 "
-            "Kennwort für die Schulklasse: ttt713 "
-            "Passwort für die Schulklasse: kkk714 "
-            "كلمة سر الفصل: mmm715 رمز دخول الفصل: nnn716 "
-            "كود دخول الفصل: ppp717 كلمة مرور الفصل: qqq718 endmarker")
-        for secret in ("zzz711", "jjj712", "ttt713", "kkk714",
-                       "mmm715", "nnn716", "ppp717", "qqq718"):
-            self.assertNotIn(secret, out)
-        self.assertIn("endmarker", out)
-
-    def test_mirror_suffix71(self):
-        for suffix in ("Part•2", "Part·2", "Part◦2", "Part●2",
-                       "Part○2", "Part▪2", "Part▫2", "Part‣2",
-                       "Part⁃2", "Part–2", "Part—2", "Teil•2"):
-            parsed = tm.parse_standardized_title(
-                "Friday - 19:00 - Gruppe A - " + suffix)
-            self.assertIsNotNone(parsed, suffix)
-            self.assertEqual(parsed[2], "Gruppe A", suffix)
-        self.assertIsNone(tm.parse_standardized_title(
-            "Friday - 19:00 - Gruppe A (Part-2)"))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -92,11 +92,7 @@ import {
   GrainReviewResolveSheet
 } from './GrainRecordingActionSheets';
 import { GrainRecordingDetailsSheet } from './GrainRecordingDetailsSheet';
-// Hang hunt team 5 (2026-12-24): GroupProfileModal (284 KB chunk +
-// StudentProfileModal chain) is tap-opened only; lazy so first entry
-// into this tab does not parse it.
-const GroupProfileModal = React.lazy(() =>
-  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
+import { GroupProfileModal } from './GroupProfileModal';
 import { Pagination } from './common/Pagination';
 import { RecordingSkeletonList } from './Skeleton';
 
@@ -2256,12 +2252,10 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
       {/* Linked Group Profile Modal */}
       {viewingGroup && (
-        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={viewingGroup}
           onClose={() => setViewingGroup(null)}
         />
-        </React.Suspense>
       )}
     </div>
   );

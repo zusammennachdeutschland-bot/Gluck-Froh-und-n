@@ -26,17 +26,15 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
-  repairFailed: string | null;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
   state: State = {
     hasError: false,
-    error: null,
-    repairFailed: null
+    error: null
   };
 
-  static getDerivedStateFromError(error: Error): Partial<State> {
+  static getDerivedStateFromError(error: Error): State {
     return { hasError: true, error };
   }
 
@@ -58,30 +56,6 @@ export class ErrorBoundary extends React.Component<Props, State> {
     window.location.reload();
   };
 
-  // Area 9 (2026-12-22): this screen's only escapes were Reload/Home
-  // (the same reload — a deterministic render crash loops straight
-  // back here) and erase-all-data. The App load-error screen already
-  // had a repair path; the render-crash screen (the 2026-12-20
-  // class) did not, despite its text promising one. Repair mirrors
-  // it: emergency backup FIRST (refused without one, so stored data
-  // is never overwritten unrecoverably), then a one-shot session
-  // flag tells the loader to mount clean data once. Stored data is
-  // not deleted; the backup restores from the Backup Center.
-  handleRepair = async (): Promise<void> => {
-    const backup = await saveEmergencyBackup();
-    if (!backup.saved) {
-      this.setState({ repairFailed: eb('تعذّر حفظ نسخة الطوارئ الاحتياطية — تم إيقاف الإصلاح حتى لا تضيع البيانات. حرّر مساحة ثم حاول مرة أخرى.', 'The emergency backup could not be saved — repair stopped so no data is lost. Free some space and try again.', 'Notfall-Backup konnte nicht gespeichert werden — Reparatur gestoppt, damit keine Daten verloren gehen. Speicher freigeben und erneut versuchen.') });
-      return;
-    }
-    try {
-      sessionStorage.setItem('dl_repair_empty_once_v1', '1');
-    } catch {
-      this.setState({ repairFailed: eb('تعذّر بدء الإصلاح على هذا الجهاز. جرّب إعادة التحميل.', 'Repair could not start on this device. Try reloading.', 'Reparatur konnte auf diesem Gerät nicht starten. Bitte neu laden.') });
-      return;
-    }
-    window.location.reload();
-  };
-
   handleClearData = async (): Promise<void> => {
     // H5 (review 2026-12-06): the old confirm promised an emergency backup
     // "سيتم حفظ نسخة طوارئ احتياطية تلقائياً" that usually never got written
@@ -92,7 +66,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
       ? eb('هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تم حفظ نسخة طوارئ — يمكن استعادتها من مركز النسخ الاحتياطي)', 'Clear the old damaged data and restart clean? (An emergency backup was saved — restore it from the Backup Center)', 'Alte beschädigte Daten löschen und sauber neu starten? (Notfall-Backup gespeichert — im Backup-Center wiederherstellbar)')
       : eb('هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تعذّر حفظ نسخة الطوارئ — سيتم مسح البيانات نهائياً بلا نسخة)', 'Clear the old damaged data and restart clean? (The emergency backup could NOT be saved — data will be erased with no copy)', 'Alte beschädigte Daten löschen und sauber neu starten? (Notfall-Backup konnte NICHT gespeichert werden — Daten werden ohne Kopie gelöscht)');
     if (await inAppConfirm(message)) {
-      clearAllLocalDataAndReset({ allowWithoutBackup: true }); // user was told if no backup could be saved
+      clearAllLocalDataAndReset();
     }
   };
 
@@ -151,18 +125,6 @@ export class ErrorBoundary extends React.Component<Props, State> {
                 <span>{eb('إعادة التحميل', 'Reload', 'Neu laden')}</span>
               </button>
             </div>
-
-            <button
-              onClick={this.handleRepair}
-              className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 shadow-md"
-            >
-              <Wrench className="w-4 h-4" />
-              <span>{eb('إصلاح وترميم البيانات والمتابعة', 'Repair data & continue', 'Daten reparieren & weiter')}</span>
-            </button>
-
-            {this.state.repairFailed && (
-              <p className="text-xs text-rose-300 leading-relaxed">{this.state.repairFailed}</p>
-            )}
 
             <button
               onClick={this.handleClearData}

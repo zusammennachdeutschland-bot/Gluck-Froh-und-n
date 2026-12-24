@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { 
@@ -6,11 +6,8 @@ import {
   History, Clock, Award, BookOpen, Layers, 
   Gamepad2, Video, ShieldCheck, MoonStar, Sparkles
 } from 'lucide-react';
-import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
-import { parseHumanNumber } from '../utils/timeUtils'; // R37 due money
-// Bundle D (2026-12-23): long-press-only modal lazy-loads on first
-// open and stays mounted after, so its exit animation is unchanged.
-const ReorderBottomNavModal = React.lazy(() => import('./ReorderBottomNavModal').then(m => ({ default: m.ReorderBottomNavModal })));
+import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
@@ -30,41 +27,11 @@ export class UiMountBoundary extends React.Component<
   { failed: boolean }
 > {
   state = { failed: false };
-  // Area 9 (2026-12-22): a transient mount failure (data not yet
-  // synced in, a chunk that loads on the second try) used to kill
-  // the dock/Boody/prayer card for the WHOLE session — only a full
-  // reload brought it back. Retry a bounded number of times with
-  // backoff; a deterministically crashing child just stays hidden
-  // after the last attempt, exactly as before.
-  private retryAttempts = 0;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
   }
   componentDidCatch(error: Error): void {
     console.error(`[UiMountBoundary:${this.props.label}]`, error);
-    if (this.retryAttempts >= 3) return;
-    this.retryAttempts += 1;
-    const delayMs = this.retryAttempts * 10000;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      this.setState({ failed: false });
-    }, delayMs);
-  }
-  componentDidUpdate(): void {
-    // A child that recovered and stayed up earns its retry budget
-    // back, so three transient failures spread over a long session
-    // do not permanently disable recovery.
-    if (!this.state.failed && this.retryAttempts > 0 && this.retryTimer === null) {
-      this.retryTimer = setTimeout(() => {
-        this.retryTimer = null;
-        this.retryAttempts = 0;
-      }, 60000);
-    }
-  }
-  componentWillUnmount(): void {
-    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
   }
   render(): React.ReactNode {
     return this.state.failed ? null : this.props.children;
@@ -92,18 +59,14 @@ export const BottomNav: React.FC = () => {
   // a count baseline hid a genuinely new cycle whenever the count
   // dropped (one paid) and rose again (new cycle due) back to/below it.
   const [seenDueIds, setSeenDueIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [reorderModalMounted, setReorderModalMounted] = useState(false);
-  useEffect(() => { if (isReorderBottomNavOpen) setReorderModalMounted(true); }, [isReorderBottomNavOpen]);
 
   // Cached once (+ live updates) instead of matchMedia on every render.
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(
     () => typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
   const reducedMotionRef = useRef(prefersReducedMotion);
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onChange = () => {
       reducedMotionRef.current = mq.matches;
@@ -125,43 +88,10 @@ export const BottomNav: React.FC = () => {
   const morphRafRef = useRef(0);
   const scrollElRef = useRef<HTMLElement | null>(null);
   const ignoreScrollUntilRef = useRef(0);
-  // Hang hunt 2026-12-24 (navigation/resume): applyDockProgress ran
-  // on every morph rAF frame AND after every BottomNav re-render,
-  // each time reading offsetHeight/offsetWidth (forced synchronous
-  // layout — on a tab switch, of the whole incoming page) and
-  // writing three CSS vars on <html> (style invalidation across a
-  // DOM that now holds up to 5 kept-alive page trees). Dock size
-  // only changes on resize / tab-count change, so cache it, and
-  // skip var writes whose rounded value did not change.
-  const dockSizeRef = useRef<{ h: number; w: number; rtl: boolean } | null>(null);
-  const dockVarsRef = useRef<Record<string, string>>({});
-  useEffect(() => {
-    const invalidate = () => { dockSizeRef.current = null; };
-    window.addEventListener('resize', invalidate);
-    window.addEventListener('orientationchange', invalidate);
-    return () => {
-      window.removeEventListener('resize', invalidate);
-      window.removeEventListener('orientationchange', invalidate);
-    };
-  }, []);
-  // Tab count changes the dock's width: re-measure next apply.
-  useEffect(() => { dockSizeRef.current = null; }, [bottomNavTabCount, language]);
 
   const applyDockProgress = (progress: number) => {
     const dock = dockElRef.current;
     if (dock) {
-      if (!dockSizeRef.current) {
-        dockSizeRef.current = {
-          h: dock.offsetHeight,
-          w: dock.offsetWidth,
-          rtl: document.documentElement.getAttribute('dir') === 'rtl',
-        };
-      }
-      const setDockVar = (name: string, value: string) => {
-        if (dockVarsRef.current[name] === value) return;
-        dockVarsRef.current[name] = value;
-        document.documentElement.style.setProperty(name, value);
-      };
       // Uniform scale (device bug 2026-12-18): scaleX alone shrank
       // only the width — height stayed full, so the pill/icons sat
       // in a tall distorted bar. One scale factor for both axes
@@ -175,17 +105,20 @@ export const BottomNav: React.FC = () => {
       // bottom-anchored scale) so the static character translates by
       // exactly that — moving only while the dock shrinks/expands.
       const topOffset = progress * DOCK_COMPACT_DROP_PX
-        + dockSizeRef.current.h * (1 - dockScaleForProgress(progress));
-      setDockVar('--gluck-dock-top-offset', `${topOffset.toFixed(2)}px`);
+        + dock.offsetHeight * (1 - dockScaleForProgress(progress));
+      document.documentElement.style.setProperty(
+        '--gluck-dock-top-offset', `${topOffset.toFixed(2)}px`);
       // Boody peeks from behind the dock's end edge, hands on top
       // (Abdo 2026-12-19): as the dock shrinks toward the centre its
       // end edge also moves inward — publish that (signed for RTL,
       // where Boody peeks from the left) plus raw progress for his
       // lean, so his hands stay glued to the edge while it drops.
-      const edgeIn = dockSizeRef.current.w * (1 - dockScaleForProgress(progress)) / 2;
-      const rtl = dockSizeRef.current.rtl;
-      setDockVar('--gluck-dock-edge-x', `${(rtl ? edgeIn : -edgeIn).toFixed(2)}px`);
-      setDockVar('--gluck-dock-progress', progress.toFixed(4));
+      const edgeIn = dock.offsetWidth * (1 - dockScaleForProgress(progress)) / 2;
+      const rtl = document.documentElement.getAttribute('dir') === 'rtl';
+      document.documentElement.style.setProperty(
+        '--gluck-dock-edge-x', `${(rtl ? edgeIn : -edgeIn).toFixed(2)}px`);
+      document.documentElement.style.setProperty(
+        '--gluck-dock-progress', progress.toFixed(4));
     }
   };
 
@@ -294,16 +227,14 @@ export const BottomNav: React.FC = () => {
   // the Settings tab so he sees it without opening About & Version.
   const pendingUpdate = usePendingUpdateAlert();
 
-  // Memoized (lag fix 2026-12-17) + deferred (hang hunt
-  // 2026-12-24): the full finance due-cycle derivation no longer
-  // runs inside the tab-tap commit on a data-identity change; the
-  // badge paints with the previous count and updates on idle with
-  // the exact same values (useDuePaymentCycles).
-  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
-  // Review23 round9: a 0-amount cycle (unresolved price) is not
-  // collectable — DesktopSidebar/FinanceView filter it, the dock
-  // badged it forever.
-  const dueIdsKey = [...new Set(dueCycles.filter((c) => parseHumanNumber(c.amountDue) > 0).map((c) => String(c.id ?? '').trim()).filter(Boolean))].join('|'); // R37
+  // Memoized (lag fix 2026-12-17): this is the full finance due-cycle
+  // computation; running it on every AppContext render made the dock
+  // (and tab taps) stutter. It only depends on these four arrays.
+  const dueCycles = useMemo(
+    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    [students, groups, lessons, payments]
+  );
+  const dueIdsKey = dueCycles.map((c) => c.id).join('|');
 
   useEffect(() => {
     const ids = dueIdsKey ? dueIdsKey.split('|') : [];
@@ -325,7 +256,7 @@ export const BottomNav: React.FC = () => {
 
   const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
     ? 0
-    : [...new Set(dueCycles.filter((c) => parseHumanNumber(c.amountDue) > 0).map((c) => String(c.id ?? '').trim()).filter(Boolean))].filter((id) => !seenDueIds.has(id)).length; // R37 dup ids
+    : dueCycles.filter((c) => !seenDueIds.has(c.id)).length;
 
   // Tab definitions dictionary with clean dynamic translation according to active language
   const allTabDefs: Record<string, { label: string; icon: any; badge?: number | null }> = {
@@ -439,11 +370,6 @@ export const BottomNav: React.FC = () => {
   const remainingTabs = (bottomNavOrder || Object.keys(allTabDefs))
     .filter((id) => !dockTabIds.includes(id) && allTabDefs[id])
     .map((id) => ({ id, ...allTabDefs[id] }));
-  // Sandbox 2026-12-22: when Finance (or Settings) sits in the
-  // long-press overflow, its badge was invisible everywhere. The
-  // last dock button (the overflow opener) carries the hidden total.
-  const hiddenBadgeTotal = remainingTabs.reduce(
-    (sum, tab) => sum + (Number((tab as any).badge) || 0), 0);
   const [dockMenuOpen, setDockMenuOpen] = useState(false);
   const [dockMenuHighlight, setDockMenuHighlight] = useState<string | null>(null);
   const longPressTimerRef = useRef(0);
@@ -525,14 +451,7 @@ export const BottomNav: React.FC = () => {
             'linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--background) 45%, transparent) 45%, color-mix(in srgb, var(--background) 88%, transparent) 78%, var(--background) 100%)',
         }}
       />
-      {/* data-stale-tap-exempt: the dock is fixed chrome with the same
-          tabs on every screen, so a tap queued through a main-thread
-          stall still lands on the tab Abdo aimed at — the stale-tap
-          guard must never discard it (2026-12-23: dock dead while
-          countdown froze and scroll worked; the dock is the escape
-          hatch off a stalled screen). Covers nav + overflow menu;
-          the reorder modal below is outside and stays guarded. */}
-      <div data-stale-tap-exempt className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
+      <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
           {dockMenuOpen && remainingTabs.length > 0 && (
             <>
@@ -552,12 +471,7 @@ export const BottomNav: React.FC = () => {
                       className={`w-full min-h-[44px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
                     >
                       <IconComponent className={`w-4 h-4 shrink-0 ${highlighted ? 'text-primary-fg' : 'text-primary'}`} />
-                      <span className="truncate flex-1">{tab.label}</span>
-                      {(tab as any).badge ? (
-                        <span aria-hidden="true" className="text-[10px] font-bold px-1.5 min-w-[18px] h-[18px] rounded-full flex items-center justify-center bg-primary text-primary-fg">
-                          {(tab as any).badge > 99 ? '99+' : (tab as any).badge}
-                        </span>
-                      ) : null}
+                      <span className="truncate">{tab.label}</span>
                     </button>
                   );
                 })}
@@ -632,9 +546,9 @@ export const BottomNav: React.FC = () => {
                           : 'text-text-muted hover:text-text-main'
                       }`}
                     />
-                    {((tab as any).badge || (tabIndex === dockTabs.length - 1 && hiddenBadgeTotal > 0)) && (
+                    {(tab as any).badge && (
                       <span aria-hidden="true" className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
-                        {(() => { const n = (tab as any).badge || hiddenBadgeTotal; return n > 99 ? '99+' : n; })()}
+                        {(tab as any).badge > 99 ? '99+' : (tab as any).badge}
                       </span>
                     )}
                   </span>
@@ -646,14 +560,10 @@ export const BottomNav: React.FC = () => {
       </div>
 
       {/* Reorder Bottom Nav Modal */}
-      {reorderModalMounted && (
-        <React.Suspense fallback={null}>
-          <ReorderBottomNavModal
-            isOpen={isReorderBottomNavOpen}
-            onClose={() => setIsReorderBottomNavOpen(false)}
-          />
-        </React.Suspense>
-      )}
+      <ReorderBottomNavModal 
+        isOpen={isReorderBottomNavOpen} 
+        onClose={() => setIsReorderBottomNavOpen(false)} 
+      />
     </>
   );
 };

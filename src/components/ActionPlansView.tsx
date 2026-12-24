@@ -11,7 +11,6 @@ import { storage } from '../services/storageService';
 import { printActionPlansReport, downloadActionPlansPdf } from '../utils/printObservationUtils';
 import { normalizeClassCode, compareClassCodes } from '../utils/classNormalizer';
 import { formatLocalDate } from '../utils/timeUtils';
-import { isHodRecordDeleted } from '../utils/hodRecordUtils';
 
 // Arabic Selector Preset Options
 export const WEAKNESS_AREAS_PRESETS = [
@@ -148,11 +147,9 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
         (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
         (storedPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
         (hodActionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
-        // R23R34: raw flag — deleted:'false' hid a live plan,
-        // isDeleted/deletedAt/status spellings resurrected one.
-        const merged = Array.from(map.values()).filter((p: any) => !isHodRecordDeleted(p));
+        const merged = Array.from(map.values()).filter((p: any) => !p.deleted);
         setActionPlans(merged);
-        if (merged.length !== (hodActionPlans || []).filter((p: any) => !isHodRecordDeleted(p)).length) {
+        if (merged.length !== (hodActionPlans || []).filter((p: any) => !p.deleted).length) {
           setHodActionPlans(merged);
         }
 
@@ -360,10 +357,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       if (p.id === plan.id) {
         return {
           ...p,
-          status: nextStatus,
-          // Team35: reopening must clear reportedAsResolved, or the
-          // plan's SECOND resolution is excluded from stage reports.
-          ...(nextStatus === 'ACTIVE' ? { reportedAsResolved: false } : {})
+          status: nextStatus
         };
       }
       return p;
@@ -472,9 +466,9 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
       {toastMsg && (
-        <div aria-hidden="true" className="fixed top-[calc(0.75rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-3 py-1.5 rounded-xl shadow-2xl text-[11px] font-black flex items-center gap-2 border border-surface-border animate-bounce">
-          <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="min-w-0 break-words">{toastMsg}</span>
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-3 py-1.5 rounded-xl shadow-2xl text-[11px] font-black flex items-center gap-2 border border-surface-border animate-bounce">
+          <Sparkles className="w-4 h-4 text-amber-400" />
+          <span>{toastMsg}</span>
         </div>
       )}
 

@@ -14,8 +14,6 @@ import {
 import { Group, Lesson, Student } from '../types';
 import { GrainLibraryEntry } from '../services/grainRecordingStatus';
 import { normalizeDateToISO } from '../utils/timeUtils';
-import { normalizeModeToken } from '../services/zoomSessionStandardizer';
-import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards'; // Round33 variant tombstones
 
 type Translator = (ar: string, en: string, de: string) => string;
 
@@ -275,8 +273,8 @@ export const GrainAdvancedFiltersSheet: React.FC<AdvancedFiltersSheetProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const activeGroups = groups.filter((g) => isLiveActiveRecord(g)); // Round33: deleted:'false' live, archived/'true' gone
-  const activeStudents = students.filter((s) => isLiveActiveRecord(s)); // Round33
+  const activeGroups = groups.filter((g) => !g.deleted);
+  const activeStudents = students.filter((s) => !s.deleted);
   const hasAny = groupFilter !== 'all' || studentFilter !== 'all' || Boolean(dateFilter);
 
   return (
@@ -431,9 +429,9 @@ export const GrainReviewResolveSheet: React.FC<ReviewResolveSheetProps> = ({
       .filter(
         (l) =>
           l &&
-          !isDeletedRecord(l) &&
-          normalizeModeToken(l.status) !== 'cancelled' &&
-          normalizeModeToken(l.type) !== 'offline' && // Round25/30 variant spellings
+          !l.deleted &&
+          l.status !== 'cancelled' &&
+          l.type !== 'offline' &&
           (normalizeDateToISO(l.date || '') || '9999-12-31') <= entry.dateYmd
       )
       .filter((l) => {

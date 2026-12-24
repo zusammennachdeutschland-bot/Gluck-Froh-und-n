@@ -24,7 +24,6 @@ import { escapeHtml } from '../utils/securityUtils';
 import { wirePrintWindow } from '../utils/printWindow';
 import { useApp } from '../context/AppContext';
 import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/phoneUtils';
-import { isHodRecordDeleted } from '../utils/hodRecordUtils';
 
 interface DetailedStaffAttendanceModalProps {
   isOpen: boolean;
@@ -111,7 +110,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
   const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
   const upcomingRecords = useMemo(() => {
     return attendanceRecords.filter(r =>
-      !isHodRecordDeleted(r) && r.date && r.date > todayIso && // R23R34 raw flag
+      !r.deleted && r.date && r.date > todayIso &&
       recordMatchesStage(r, teachers, schoolSettings, selectedStage) &&
       (activeRange !== 'this_week' || isDateInCurrentWeek(r.date)) &&
       (activeRange !== 'this_month' || isDateInCurrentMonth(r.date))
@@ -121,7 +120,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
   // Filtered raw records
   const filteredRecords = useMemo(() => {
     return attendanceRecords.filter(r => {
-      if (isHodRecordDeleted(r)) return false; // R23R34 raw flag
+      if (r.deleted) return false;
       if (r.date && r.date > todayIso) return false;
       if (!recordMatchesStage(r, teachers, schoolSettings, selectedStage)) return false;
       // S8-163: detailed logs must honour the selected period too.
@@ -149,8 +148,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
     const logRows = filteredRecords.map(r => {
       const typeLabel = normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit')
         : normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung')
-        : normalizeStaffAttendanceType(r.type) === 'early_leave' ? _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend')
-        : _t('ملاحظة', 'Note', 'Notiz'); // Team12: unknown type is not a violation
+        : _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend');
       const details: string[] = [];
       if (normalizeStaffAttendanceType(r.type) === 'absence') {
         details.push(normalizeStaffAttendanceScope(r.absenceScope) === 'lesson_based'
@@ -675,8 +673,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
 
                     const typeLabel = normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit') :
                                       normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung') :
-                                      normalizeStaffAttendanceType(r.type) === 'early_leave' ? _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend') :
-                                      _t('ملاحظة', 'Note', 'Notiz'); // Team12: unknown type is not a violation
+                                      _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend');
 
                     return (
                       <div key={r.id} className="p-3 bg-surface border border-surface-border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-hover/40 transition-colors">
@@ -760,7 +757,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
                     <div key={r.id} className="p-3 bg-surface-hover/60 border border-dashed border-surface-border rounded-xl flex items-center justify-between gap-3">
                       <div className="text-[11px] font-bold text-text-main">
                         <span className="font-black">{r.teacherName}</span>
-                        <span className="text-text-muted"> · {r.date} · {normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit') : normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung') : normalizeStaffAttendanceType(r.type) === 'early_leave' ? _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend') : _t('ملاحظة', 'Note', 'Notiz')}</span>
+                        <span className="text-text-muted"> · {r.date} · {normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit') : normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung') : _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend')}</span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {onEditRecord && (

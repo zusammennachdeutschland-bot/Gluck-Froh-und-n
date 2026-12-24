@@ -3,19 +3,10 @@ import { useDialogFocus } from '../shared/useDialogFocus';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import { StudentProfileModal } from './StudentProfileModal';
-// Hang hunt team 5 (2026-12-24): GroupProfileModal is tap-opened only; lazy so
-// it is not parsed on first entry/open of this surface.
-const GroupProfileModal = React.lazy(() =>
-  import('./GroupProfileModal').then(m => ({ default: m.GroupProfileModal })));
-import { Student, Group, Lesson, PaymentRecord, PurgedRecordTombstone } from '../types';
+import { GroupProfileModal } from './GroupProfileModal';
+import { Student, Group, Lesson, PaymentRecord } from '../types';
 import { storage } from '../services/storageService';
-import { LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel, LessonDeletionAuditEntry, appendLessonDeletionAudit } from '../utils/lessonDeletionAudit';
-import { addPrunedLessonIds } from '../services/lessonCleanupService';
-import { isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards'; // R33 variant tombstones
-const trimId33 = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
-const isScheduled33 = (v: unknown): boolean => ['scheduled', 'مجدولة', 'مجدول'].includes(typeof v === 'string' ? v.trim().toLowerCase() : '');
-// R36: أونلاين group without Zoom / حضوري without address unflagged.
-const groupType36 = (v: unknown): string => ({ 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline' } as Record<string,string>)[String(v || '').trim().toLowerCase()] || String(v || '').trim().toLowerCase();
+import { LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel, LessonDeletionAuditEntry } from '../utils/lessonDeletionAudit';
 import { 
   X, CheckCircle2, AlertTriangle, AlertCircle, ChevronRight, Activity, 
   Video, MapPin, RefreshCw, Trash2, Eye, Database, ShieldCheck, 
@@ -59,7 +50,6 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     updateFullPaymentsStorage,
     updateFullStudentsStorage,
     refreshCalendarAndDashboard,
-    setRecentlyDeleted,
     language, t, _t 
   } = useApp();
 
@@ -110,7 +100,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
 
   // Set of active valid group IDs (excluding soft-deleted groups)
   const validGroupIds = useMemo(() => {
-    return new Set(groups.filter(g => !isDeletedRecord(g)).map(g => trimId33(g.id))); // R33 deleted:'false' group is valid — its rows are not orphans
+    return new Set(groups.filter(g => !g.deleted).map(g => g.id));
   }, [groups]);
 
   // Main Asynchronous Scanner Function
@@ -125,34 +115,19 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
         getHistoricalPayments()
       ]);
 
-      const activeGroups = groups.filter(g => !isDeletedRecord(g));
-      const activeStudents = students.filter(s => isLiveActiveRecord(s)); // Team40/R23R10/R33: archived variants = doesn't exist, never cleanup fodder
-      const allHistoricalLessons = rawHistoricalLessons.filter(l => !isDeletedRecord(l));
-      const allHistoricalPayments = rawHistoricalPayments.filter(p => !isDeletedRecord(p));
+      const activeGroups = groups.filter(g => !g.deleted);
+      const activeStudents = students.filter(s => !s.deleted);
+      const allHistoricalLessons = rawHistoricalLessons.filter(l => !l.deleted);
+      const allHistoricalPayments = rawHistoricalPayments.filter(p => !p.deleted);
 
-      const currentGroupIds = new Set(activeGroups.map(g => trimId33(g.id)));
+      const currentGroupIds = new Set(activeGroups.map(g => g.id));
 
       // Helper: check if a group reference is missing, invalid, or points to deleted group
       const isOrphanedGroupRef = (groupId: string | undefined): boolean => {
         if (!groupId || groupId.trim() === '') return true;
-        if (groupId.trim() === 'quick_group') return false; // Quick lesson exception if applicable
-        return !currentGroupIds.has(groupId.trim()); // R33 padded group ref is not an orphan
+        if (groupId === 'quick_group') return false; // Quick lesson exception if applicable
+        return !currentGroupIds.has(groupId);
       };
-
-      // Live Team A 2026-12-22: quick/groupless lessons and open
-      // payments whose STUDENT is gone are orphans too — the
-      // quick_group exception hid a deleted student's quick lesson
-      // forever, and their open record resurrected as due. Group
-      // lessons belong to the group (not flagged for one departed
-      // student); paid payments are money history (not flagged).
-      const liveStudentIds = new Set(activeStudents.map(st => trimId33(st.id)));
-      const isStudentOrphanLesson = (l: Lesson): boolean =>
-        Boolean(trimId33(l.studentId)) && !liveStudentIds.has(trimId33(l.studentId))
-        && (!trimId33(l.groupId) || trimId33(l.groupId) === 'quick_group')
-        && ['scheduled', 'in_progress', 'pending_action'].includes(String(l.status || '').trim().toLowerCase());
-      const isStudentOrphanPayment = (p: PaymentRecord): boolean =>
-        Boolean(trimId33(p.studentId)) && !liveStudentIds.has(trimId33(p.studentId))
-        && ['pending', 'partial', 'due', 'not_paid', 'overdue', 'unpaid'].includes(String(p.status || '').trim().toLowerCase());
 
       // 1. Students Without Group
       const stOrphans = activeStudents.filter(st => isOrphanedGroupRef(st.groupId));
@@ -165,10 +140,10 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       const examOrphans: Lesson[] = [];
 
       allHistoricalLessons.forEach(l => {
-        const isOrphanGroup = isOrphanedGroupRef(l.groupId) || isStudentOrphanLesson(l);
+        const isOrphanGroup = isOrphanedGroupRef(l.groupId);
 
         if (isOrphanGroup) {
-          if (isScheduled33(l.status)) {
+          if (l.status === 'scheduled') {
             calendarOrphans.push(l);
           } else {
             sessionOrphans.push(l);
@@ -199,7 +174,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       });
 
       // 4. Payments Without Group
-      const paymentOrphans = allHistoricalPayments.filter(p => isOrphanedGroupRef(p.groupId) || isStudentOrphanPayment(p));
+      const paymentOrphans = allHistoricalPayments.filter(p => isOrphanedGroupRef(p.groupId));
 
       // Update state arrays
       setOrphanedStudents(stOrphans);
@@ -411,8 +386,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     // Map active student count per group
     const studentCountByGroupId: Record<string, number> = {};
 
-    const profileStudents = students.filter(st => isLiveActiveRecord(st)); // Team40/R23R10/R33
-    profileStudents.forEach(st => {
+    students.forEach(st => {
       if (st.groupId) {
         studentCountByGroupId[st.groupId] = (studentCountByGroupId[st.groupId] || 0) + 1;
       }
@@ -424,7 +398,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       }
     });
 
-    groups.filter(g => isLiveActiveRecord(g)).forEach(g => { // R23R10/R33
+    groups.forEach(g => {
       const hasSchedule = (g.scheduleDays && g.scheduleDays.length > 0) || (g.schedules && g.schedules.length > 0);
       if (!hasSchedule) {
         groupsWithoutSchedule.push(g);
@@ -433,12 +407,12 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
         groupsWithoutPrice.push(g);
       }
       const hasStandardizedSessionLink = (groupWeeklySessions || []).some(
-        (s) => !isDeletedRecord(s) && trimId33(s.groupId) === trimId33(g.id) && Boolean((s.zoomJoinUrl || '').trim())
+        (s) => !s.deleted && s.groupId === g.id && Boolean((s.zoomJoinUrl || '').trim())
       );
-      if (groupType36(g.type) === 'online' && !hasStandardizedSessionLink && (!g.zoomLink || g.zoomLink.trim() === '')) {
+      if (g.type === 'online' && !hasStandardizedSessionLink && (!g.zoomLink || g.zoomLink.trim() === '')) {
         groupsWithoutZoomLink.push(g);
       }
-      if (groupType36(g.type) === 'offline' && (!g.address || g.address.trim() === '')) {
+      if (g.type === 'offline' && (!g.address || g.address.trim() === '')) {
         groupsWithoutAddress.push(g);
       }
       
@@ -448,7 +422,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       }
     });
 
-    const completeStudentsCount = profileStudents.filter(st => st.parentPhone?.trim() && st.certificateName?.trim()).length; // Team40: missing both counted once
+    const completeStudentsCount = Math.max(0, students.length - studentsWithoutParentPhone.length - studentsWithoutEnglishName.length);
 
     return {
       completeStudentsCount,
@@ -469,13 +443,6 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   // counted; busy guard + try/catch so a storage-full partial delete
   // is reported with completed categories instead of silent; recovered
   // MB computed from fresh data with no fabricated floor.
-  // Team40: single deletes REVALIDATE category criteria at execution
-  // (a record that stopped being an orphan is kept); attendance/
-  // homework/exam stripping runs before lesson deletion so the
-  // Clean-All breakdown counts what the scan counted; every hard
-  // delete leaves a purge tombstone (+ pruned-lesson tombstone and a
-  // teacher-delete audit entry for lessons) so a peer/backup copy
-  // cannot resurrect it.
   const executeCleanup = async (target: OrphanCategoryType | 'all', singleItemId?: string) => {
     if (cleanupBusy) return;
     setCleanupBusy(true);
@@ -489,83 +456,81 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     let deletedExamsCount = 0;
     const completed: string[] = [];
     let freshStudents: Student[] | null = null;
-    const purgedToAdd: PurgedRecordTombstone[] = [];
-    const removedLessons: Lesson[] = [];
-    let tombstonesPersisted = false;
-    const persistTombstones = async () => {
-      if (tombstonesPersisted || purgedToAdd.length === 0) return;
-      tombstonesPersisted = true;
-      setRecentlyDeleted(prev => {
-        const existing = prev.purgedRecords || [];
-        const seen = new Set(existing.map(r => `${r.type}:${r.id}`));
-        const merged = [...existing, ...purgedToAdd.filter(r => !seen.has(`${r.type}:${r.id}`))];
-        // Also drop any trash copies of the purged records.
-        const purgedIds = new Set(purgedToAdd.map(r => r.id));
-        const dropTrashed = (bucket: any[] | undefined) =>
-          (bucket || []).filter(e => !purgedIds.has(String(e?.item?.id)));
-        return {
-          ...prev,
-          students: dropTrashed(prev.students),
-          groups: prev.groups,
-          lessons: dropTrashed(prev.lessons),
-          payments: dropTrashed(prev.payments),
-          sets: prev.sets,
-          purgedRecords: merged
-        };
-      });
-      if (removedLessons.length > 0) {
-        addPrunedLessonIds(removedLessons.map(l => l.id));
-        try {
-          const existingAudit = await storage.getItem(LESSON_DELETION_AUDIT_KEY);
-          await storage.setItem(
-            LESSON_DELETION_AUDIT_KEY,
-            appendLessonDeletionAudit(existingAudit, removedLessons, 'teacher-data-health-cleanup')
-          );
-        } catch {}
-      }
-    };
-    const recordPurged = (type: PurgedRecordTombstone['type'], id: string) => {
-      purgedToAdd.push({ id: String(id), type, purgedAt: new Date().toISOString(), updatedAt: Date.now() });
-    };
 
     const snapshotMb = (sts: unknown, less: unknown, pays: unknown) => {
       try {
         return new Blob([JSON.stringify({
-          students: sts, groups: groups.filter(g => !isDeletedRecord(g)), lessons: less, payments: pays,
+          students: sts, groups: groups.filter(g => !g.deleted), lessons: less, payments: pays,
         })]).size / (1024 * 1024);
       } catch { return 0; }
     };
 
     try {
-      const currentGroupIds = new Set(groups.filter(g => !isDeletedRecord(g)).map(g => trimId33(g.id)));
-      const isOrphan = (groupId: string | undefined) => !groupId || (groupId.trim() !== 'quick_group' && !currentGroupIds.has(groupId.trim())); // R33
-      // Live Team A: mirror the scan's student-orphan rules at
-      // execution; students purged in this same Clean-All run count
-      // as gone so their quick lessons/open records go with them.
-      const purgedThisRunStudentIds = (target === 'students' || target === 'all')
-        ? new Set(students.filter(st => isLiveActiveRecord(st) && isOrphan(st.groupId)).map(st => trimId33(st.id)))
-        : new Set<string>();
-      const liveStudentIds = new Set(students
-        .filter(st => isLiveActiveRecord(st) && !purgedThisRunStudentIds.has(trimId33(st.id)))
-        .map(st => trimId33(st.id)));
-      const isStudentOrphanLesson = (l: Lesson): boolean =>
-        Boolean(trimId33(l.studentId)) && !liveStudentIds.has(trimId33(l.studentId))
-        && (!trimId33(l.groupId) || trimId33(l.groupId) === 'quick_group')
-        && ['scheduled', 'in_progress', 'pending_action'].includes(String(l.status || '').trim().toLowerCase());
-      const isStudentOrphanPayment = (p: PaymentRecord): boolean =>
-        Boolean(trimId33(p.studentId)) && !liveStudentIds.has(trimId33(p.studentId))
-        && ['pending', 'partial', 'due', 'not_paid', 'overdue', 'unpaid'].includes(String(p.status || '').trim().toLowerCase());
+      const currentGroupIds = new Set(groups.filter(g => !g.deleted).map(g => g.id));
+      const isOrphan = (groupId: string | undefined) => !groupId || (groupId !== 'quick_group' && !currentGroupIds.has(groupId));
       const initialStorageMb = snapshotMb(
-        students.filter(st => !isDeletedRecord(st)),
-        (await getHistoricalLessons()).filter(l => !isDeletedRecord(l)),
-        (await getHistoricalPayments()).filter(pay => !isDeletedRecord(pay)),
+        students.filter(st => !st.deleted),
+        (await getHistoricalLessons()).filter(l => !l.deleted),
+        (await getHistoricalPayments()).filter(pay => !pay.deleted),
       );
 
-      // Targets 5-7 first (Team40): stripping report fields before
-      // the lessons themselves are deleted keeps the Clean-All
-      // breakdown honest instead of reporting 0.
+      // Target 1: Students
+      if (target === 'students' || target === 'all') {
+        if (singleItemId) {
+          freshStudents = await updateFullStudentsStorage(all => {
+            const remaining = all.filter(st => st.id !== singleItemId);
+            deletedStCount = all.length - remaining.length;
+            return remaining;
+          });
+        } else {
+          freshStudents = await updateFullStudentsStorage(all => {
+            const remaining = all.filter(st => st.deleted || !isOrphan(st.groupId));
+            deletedStCount = all.length - remaining.length;
+            return remaining;
+          });
+        }
+        completed.push('students');
+      }
+
+      // Target 2: Sessions (non-scheduled lessons without group)
+      if (target === 'sessions' || target === 'all') {
+        await updateFullLessonsStorage(all => {
+          const remaining = singleItemId
+            ? all.filter(l => l.id !== singleItemId)
+            : all.filter(l => l.deleted || !(l.status !== 'scheduled' && isOrphan(l.groupId)));
+          deletedSessCount = all.length - remaining.length;
+          return remaining;
+        });
+        completed.push('sessions');
+      }
+
+      // Target 3: Calendar Sessions (scheduled lessons without group)
+      if (target === 'calendarSessions' || target === 'all') {
+        await updateFullLessonsStorage(all => {
+          const remaining = singleItemId
+            ? all.filter(l => l.id !== singleItemId)
+            : all.filter(l => l.deleted || !(l.status === 'scheduled' && isOrphan(l.groupId)));
+          deletedCalCount = all.length - remaining.length;
+          return remaining;
+        });
+        completed.push('calendarSessions');
+      }
+
+      // Target 4: Payments
+      if (target === 'payments' || target === 'all') {
+        await updateFullPaymentsStorage(all => {
+          const remaining = singleItemId
+            ? all.filter(pay => pay.id !== singleItemId)
+            : all.filter(pay => pay.deleted || !isOrphan(pay.groupId));
+          deletedPayCount = all.length - remaining.length;
+          return remaining;
+        });
+        completed.push('payments');
+      }
+
+      // Targets 5-7 share the single/soft-deleted scope rule.
       const inScope = (l: Lesson) =>
-        !isDeletedRecord(l) && isOrphan(l.groupId) && (!singleItemId || trimId33(l.id) === trimId33(singleItemId));
+        singleItemId ? l.id === singleItemId : (!l.deleted && isOrphan(l.groupId));
 
       // Target 5: Attendance Records Without Group
       if (target === 'attendance' || target === 'all') {
@@ -576,10 +541,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
             const updatedReport = { ...l.report };
             delete updatedReport.attendanceStatus;
             delete updatedReport.studentAttendance;
-            // Round2-D: stamp the strip — without updatedAt the
-            // peer's unstripped copy tied/won the merge and the
-            // report fields resurrected on next sync.
-            return { ...l, report: updatedReport, updatedAt: Date.now() };
+            return { ...l, report: updatedReport };
           }
           return l;
         }));
@@ -600,7 +562,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
             delete updatedReport.studentHomeworkDone;
             delete updatedReport.arabicHomeworkOption;
             delete updatedReport.arabicHomeworkRequired;
-            return { ...l, report: updatedReport, updatedAt: Date.now() }; // Round2-D stamp (see attendance strip)
+            return { ...l, report: updatedReport };
           }
           return l;
         }));
@@ -628,7 +590,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
             delete updatedReport.arabicExamScore;
             delete updatedReport.studentDictationGrade;
             delete updatedReport.studentExamGrade;
-            return { ...l, report: updatedReport, updatedAt: Date.now() }; // Round2-D stamp (see attendance strip)
+            return { ...l, report: updatedReport };
           }
           return l;
         }));
@@ -636,69 +598,12 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
         completed.push('exams');
       }
 
-      // Target 1: Students (single delete revalidates orphan+active)
-      if (target === 'students' || target === 'all') {
-        freshStudents = await updateFullStudentsStorage(all => {
-          const removable = (st: Student) =>
-            isLiveActiveRecord(st) && isOrphan(st.groupId) // R23R10/R33: archived variants never purgeable
-            && (!singleItemId || trimId33(st.id) === trimId33(singleItemId));
-          const removed = all.filter(removable);
-          removed.forEach(st => recordPurged('student', st.id));
-          deletedStCount = removed.length;
-          return all.filter(st => !removable(st));
-        });
-        completed.push('students');
-      }
-
-      // Target 2: Sessions (non-scheduled lessons without group)
-      if (target === 'sessions' || target === 'all') {
-        await updateFullLessonsStorage(all => {
-          const removable = (l: Lesson) =>
-            !isDeletedRecord(l) && !isScheduled33(l.status) && (isOrphan(l.groupId) || isStudentOrphanLesson(l))
-            && (!singleItemId || trimId33(l.id) === trimId33(singleItemId));
-          const removed = all.filter(removable);
-          removed.forEach(l => { recordPurged('lesson', l.id); removedLessons.push(l); });
-          deletedSessCount = removed.length;
-          return all.filter(l => !removable(l));
-        });
-        completed.push('sessions');
-      }
-
-      // Target 3: Calendar Sessions (scheduled lessons without group)
-      if (target === 'calendarSessions' || target === 'all') {
-        await updateFullLessonsStorage(all => {
-          const removable = (l: Lesson) =>
-            !isDeletedRecord(l) && isScheduled33(l.status) && (isOrphan(l.groupId) || isStudentOrphanLesson(l))
-            && (!singleItemId || trimId33(l.id) === trimId33(singleItemId));
-          const removed = all.filter(removable);
-          removed.forEach(l => { recordPurged('lesson', l.id); removedLessons.push(l); });
-          deletedCalCount = removed.length;
-          return all.filter(l => !removable(l));
-        });
-        completed.push('calendarSessions');
-      }
-
-      // Target 4: Payments
-      if (target === 'payments' || target === 'all') {
-        await updateFullPaymentsStorage(all => {
-          const removable = (pay: PaymentRecord) =>
-            !isDeletedRecord(pay) && (isOrphan(pay.groupId) || isStudentOrphanPayment(pay))
-            && (!singleItemId || trimId33(pay.id) === trimId33(singleItemId));
-          const removed = all.filter(removable);
-          removed.forEach(pay => recordPurged('payment', pay.id));
-          deletedPayCount = removed.length;
-          return all.filter(pay => !removable(pay));
-        });
-        completed.push('payments');
-      }
-
-      await persistTombstones();
       refreshCalendarAndDashboard();
 
       const endingStorageMb = snapshotMb(
-        (freshStudents ?? students).filter(st => !isDeletedRecord(st)),
-        (await getHistoricalLessons()).filter(l => !isDeletedRecord(l)),
-        (await getHistoricalPayments()).filter(pay => !isDeletedRecord(pay)),
+        (freshStudents ?? students).filter(st => !st.deleted),
+        (await getHistoricalLessons()).filter(l => !l.deleted),
+        (await getHistoricalPayments()).filter(pay => !pay.deleted),
       );
       const recoveredMb = Math.max(0, parseFloat((initialStorageMb - endingStorageMb).toFixed(2)));
 
@@ -718,8 +623,6 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       });
     } catch (err: any) {
       // Partial cleanup is named, never presented as nothing/success.
-      // Tombstones for the categories that DID complete still land.
-      try { await persistTombstones(); } catch {}
       console.error('Data health cleanup failed:', err);
       setCleanupError(
         _t(
@@ -1538,12 +1441,10 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       )}
 
       {selectedGroup && (
-        <React.Suspense fallback={null}>
         <GroupProfileModal
           group={selectedGroup}
           onClose={() => setSelectedGroup(null)}
         />
-        </React.Suspense>
       )}
     </DrillInPageShell>
   );
