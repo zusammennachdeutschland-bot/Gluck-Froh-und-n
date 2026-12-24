@@ -48,7 +48,7 @@ import { LernstudioWordsModal } from './LernstudioWordsModal';
 import { LernstudioHomeworkModal } from './LernstudioHomeworkModal';
 import { GameEffectsProvider } from './effects/GameEffectsOverlay';
 import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic, getLocalizedGrade, getLocalizedSetDescription, PROGRAM_GRADES, matchesGradeFilter } from '../../utils/lernstudioTranslations';
-import { DEFAULT_LERNSTUDIO_SETS } from '../../data/defaultLernstudioSets';
+import { isBuiltinLernstudioSetId } from '../defaultLernstudioSetsLoader';
 import {
   SERIES_LIST,
   SERIES_META,
@@ -66,7 +66,7 @@ import { inAppConfirm } from '../inAppDialog';
 /** Standalone Herr Abdul-rahman course portal — opened in the browser, never embedded (in-app course removed 2026-12-04). */
 const COURSE_PORTAL_URL = 'https://herr-abdul-rahman.vercel.app';
 
-const BUILTIN_SET_IDS = new Set(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
+const BUILTIN_SET_IDS = { has: (id: string) => isBuiltinLernstudioSetId(id) };
 
 export function isBuiltinLernstudioSet(set: Partial<LernstudioSet> | null | undefined): boolean {
   if (!set || !set.id) return false;

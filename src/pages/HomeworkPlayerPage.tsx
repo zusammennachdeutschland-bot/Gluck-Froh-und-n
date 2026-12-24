@@ -75,7 +75,7 @@ import {
   normalizeGrammarContent
 } from '../shared/grammarEngine';
 import type { GrammarExample, GrammarExerciseType, GrammarRule } from '../types/lernstudio';
-import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
+import { loadDefaultLernstudioSets } from '../shared/defaultLernstudioSetsLoader';
 import {
   getLocalAssignments,
   getStudentLocalSubmissions,
@@ -420,6 +420,12 @@ function formatSubmissionRejectionMessage(err: any): string {
     if (lower.includes('attemptsecret')) {
       return 'هذه المحاولة مسجّلة من جهاز آخر ولا يمكن تعديلها من هنا.';
     }
+    if (lower.includes('studentsecret') || lower.includes('personal homework link')) {
+      return 'افتح رابط الواجب الخاص بيك اللي وصلك من المعلم، مش رابط الجروب العام.';
+    }
+    if (lower.includes('link revoked')) {
+      return 'رابط هذا الطالب موقوف — تواصل مع المعلم.';
+    }
     return 'تم رفض هذا التسليم — تواصل مع المعلم ليتحقق من الواجب.';
   }
   return 'تم رفض هذا التسليم من السحابة — تواصل مع المعلم ليتحقق من الواجب.';
@@ -466,6 +472,44 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     () => getAuthorizedGroupStudentsForAssignment(assignment),
     [assignment]
   );
+
+  // Per-student personal link (?sid=<studentId>&sk=<secret>): identity is
+  // locked to that student and the secret rides every submission. The
+  // generic group link (no sid/sk) still opens for viewing/study and
+  // teacher preview — it just cannot submit as a secreted student.
+  const linkStudentIdentity = useMemo(() => {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      return {
+        studentId: (params.get('sid') || '').trim(),
+        secret: (params.get('sk') || '').trim()
+      };
+    } catch {
+      return { studentId: '', secret: '' };
+    }
+  }, []);
+  const isIdentityLockedToLink = Boolean(
+    linkStudentIdentity.studentId &&
+      linkStudentIdentity.secret &&
+      displayStudents.some((st) => st.id === linkStudentIdentity.studentId)
+  );
+  const studentSecretForSubmission =
+    audienceMode === 'group' &&
+    linkStudentIdentity.secret &&
+    selectedStudentId === linkStudentIdentity.studentId
+      ? linkStudentIdentity.secret
+      : undefined;
+
+  // Preselect the personal-link student once the roster loads.
+  useEffect(() => {
+    if (!isIdentityLockedToLink) return;
+    const mine = displayStudents.find((st) => st.id === linkStudentIdentity.studentId);
+    if (mine && selectedStudentId !== mine.id) {
+      setSelectedStudentId(mine.id);
+      setStudentName(mine.name);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isIdentityLockedToLink, displayStudents]);
 
   const [currentAttemptNumber, setCurrentAttemptNumber] = useState<number>(1);
   const [phase, setPhase] = useState<'lobby' | 'teacher_study' | 'quiz' | 'completed'>('lobby');
@@ -797,7 +841,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           // N9-S10: a soft-deleted set must not render from an old link —
           // resolveUrlFallbackSet skips `deleted === true` in both lists
           // (a deleted-only match resolves to null → "no longer available").
-          let foundSet: any = setId ? resolveUrlFallbackSet(setId, DEFAULT_LERNSTUDIO_SETS, []) : null;
+          // Curriculum chunk loads only for this URL-fallback path.
+          const defaultSets = setId
+            ? await loadDefaultLernstudioSets().catch(() => [])
+            : [];
+          let foundSet: any = setId ? resolveUrlFallbackSet(setId, defaultSets, []) : null;
           if (!foundSet && setId) {
             try {
               // P2-35 (2026-12-15): read through storage (IndexedDB
@@ -2152,10 +2200,13 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       studentId: audienceMode === 'group' ? selectedStudentId : undefined,
       participantId: audienceMode === 'open' ? resolvedOpenPid : undefined,
       groupId: audienceMode === 'group' ? assignment?.groupId : undefined,
-      studentName: studentName.trim()
+      studentName: studentName.trim(),
+      ...(studentSecretForSubmission ? { studentSecret: studentSecretForSubmission } : {})
     };
 
-    const check = validateHomeworkSubmissionIdentity(assignment, candidateSub);
+    const check = validateHomeworkSubmissionIdentity(assignment, candidateSub, {
+      requireStudentSecret: true
+    });
     if (!check.valid) {
       setIdentityError(check.error || 'يرجى التحقق من اختيار الاسم الصحيح قبل البدء.');
       return;
@@ -2216,6 +2267,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         ...(assignment?.title ? { assignmentTitle: assignment.title } : {}),
         ...(assignment?.ownerUid ? { ownerUid: assignment.ownerUid } : {}),
         attemptSecret,
+        ...(studentSecretForSubmission ? { studentSecret: studentSecretForSubmission } : {}),
         audienceMode: check.audienceMode,
         studentId: finalStudentId,
         participantId: finalParticipantId,
@@ -2397,14 +2449,22 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     // S8-50: revalidate the saved identity and the CURRENT attempt limit
     // before offering resume — the roster/limit may have changed since the
     // session was saved.
-    const identityCheck = validateHomeworkSubmissionIdentity(assignment, {
-      assignmentId,
-      audienceMode,
-      studentId: saved.selectedStudentId || undefined,
-      participantId: saved.openParticipantId || undefined,
-      groupId: audienceMode === 'group' ? assignment?.groupId : undefined,
-      studentName: saved.studentName
-    });
+    const identityCheck = validateHomeworkSubmissionIdentity(
+      assignment,
+      {
+        assignmentId,
+        audienceMode,
+        studentId: saved.selectedStudentId || undefined,
+        participantId: saved.openParticipantId || undefined,
+        groupId: audienceMode === 'group' ? assignment?.groupId : undefined,
+        studentName: saved.studentName,
+        ...(linkStudentIdentity.secret &&
+        saved.selectedStudentId === linkStudentIdentity.studentId
+          ? { studentSecret: linkStudentIdentity.secret }
+          : {})
+      },
+      { requireStudentSecret: true }
+    );
     if (!identityCheck.valid) {
       clearActiveHomeworkSession(assignmentId);
       setIdentityError(
@@ -3110,6 +3170,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         ...(assignment?.title ? { assignmentTitle: assignment.title } : {}),
         ...(assignment?.ownerUid ? { ownerUid: assignment.ownerUid } : {}),
         attemptSecret,
+        ...(studentSecretForSubmission ? { studentSecret: studentSecretForSubmission } : {}),
         audienceMode,
         studentId: audienceMode === 'group' ? selectedStudentId || undefined : undefined,
         participantId: audienceMode === 'open' ? resolvedOpenPid || undefined : undefined,
@@ -3143,6 +3204,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       assignment?.groupName,
       audienceMode,
       selectedStudentId,
+      studentSecretForSubmission,
       resolvedOpenPid,
       studentName,
       currentAttemptNumber,
@@ -3272,6 +3334,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       ...(assignment?.title ? { assignmentTitle: assignment.title } : {}),
       ...(assignment?.ownerUid ? { ownerUid: assignment.ownerUid } : {}),
       attemptSecret,
+      ...(studentSecretForSubmission ? { studentSecret: studentSecretForSubmission } : {}),
       audienceMode,
       studentId: audienceMode === 'group' ? selectedStudentId || undefined : undefined,
       participantId: audienceMode === 'open' ? resolvedOpenPid || undefined : undefined,
@@ -3547,22 +3610,35 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               <div className="space-y-4">
                 <div className="text-center">
                   <p className="text-xs sm:text-sm font-bold text-text-muted">
-                    اختر اسمك من قائمة المجموعة للبدء:
+                    {isIdentityLockedToLink
+                      ? 'ده رابطك الخاص — اسمك متحدد تلقائياً:'
+                      : 'اختر اسمك من قائمة المجموعة للبدء:'}
                   </p>
+                  {!isIdentityLockedToLink &&
+                    displayStudents.some((st) => st.requiresSecret || st.secret) && (
+                      <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 mt-1">
+                        التسليم بيتم من رابطك الخاص اللي وصلك من المعلم — الرابط العام للمشاهدة والمذاكرة بس.
+                      </p>
+                    )}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto p-0.5">
                   {displayStudents.map((st) => {
                     const isSelected = selectedStudentId === st.id;
+                    const isLockedOut = isIdentityLockedToLink && !isSelected;
                     return (
                       <button
                         key={st.id}
                         type="button"
+                        disabled={isLockedOut}
                         onClick={() => {
+                          if (isIdentityLockedToLink) return;
                           setSelectedStudentId(st.id);
                           setStudentName(st.name);
                           setIdentityError(null);
                         }}
-                        className={`p-3 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 text-xs font-semibold ${
+                        className={`p-3 rounded-xl border text-center transition-all flex flex-col items-center justify-center gap-1.5 text-xs font-semibold ${
+                          isLockedOut ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                        } ${
                           isSelected
                             ? 'bg-primary text-white border-primary shadow-xs font-bold scale-[1.02]'
                             : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main hover:border-primary/40'
@@ -4640,6 +4716,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                       ...(assignment?.title ? { assignmentTitle: assignment.title } : {}),
                       ...(assignment?.ownerUid ? { ownerUid: assignment.ownerUid } : {}),
                       attemptSecret: replayAttemptSecret,
+                      ...(studentSecretForSubmission
+                        ? { studentSecret: studentSecretForSubmission }
+                        : {}),
                       audienceMode,
                       studentId: audienceMode === 'group' ? selectedStudentId || undefined : undefined,
                       participantId: audienceMode === 'open' ? resolvedOpenPid || undefined : undefined,

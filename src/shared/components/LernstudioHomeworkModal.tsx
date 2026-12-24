@@ -21,6 +21,7 @@ import {
   GRAMMAR_QUESTION_TYPE_META,
   getQuestionTypeMeta,
   buildHomeworkShareUrl,
+  buildHomeworkShareUrlForStudent,
   getLocalAssignments,
   saveLocalAssignment,
   saveAssignmentWithConfirmation,
@@ -3204,6 +3205,38 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         )}
                       </button>
                     </div>
+
+                    {createdAssignment?.assignedStudents?.some((st) => st.secret) && (
+                      <div className="max-w-xl mx-auto space-y-2">
+                        <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                          الرابط العام فوق للمشاهدة والتجربة بس — التسليم بيتم من الرابط الخاص بكل طالب (بيوصل تلقائياً في تقرير ولي الأمر وبوابة ولي الأمر، أو انسخه من هنا):
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 justify-center">
+                          {createdAssignment.assignedStudents
+                            .filter((st) => st.secret && !st.secretRevoked)
+                            .map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                onClick={() =>
+                                  handleCopy(
+                                    buildHomeworkShareUrlForStudent(createdAssignment, st.id, vercelDomain),
+                                    `student-link-${st.id}`
+                                  )
+                                }
+                                className="px-2.5 py-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-[11px] font-semibold rounded-lg flex items-center gap-1 cursor-pointer min-h-[44px]"
+                              >
+                                {copiedId === `student-link-${st.id}` ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{st.name}</span>
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap gap-2 justify-center pt-2">
                       <button

@@ -187,7 +187,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       const published = await handlePortalPublishNow(token);
       // R1-19: the notice promises an automatic publish — make it true:
       // the publisher hook runs a (debounced) pass with its own 60s retry.
-      if (!published) requestPortalRepublish();
+      if (!published) requestPortalRepublish({ studentIds: [student.id] });
       setPortalNotice(
         published
           ? _t('تم إنشاء الرابط ونشر البيانات', 'Link created and data published', 'Link erstellt und Daten veröffentlicht')
@@ -201,7 +201,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
         setPortalToken(err.token);
         setPortalVerifiedToken(err.token);
         const published = await handlePortalPublishNow(err.token).catch(() => false);
-        if (!published) requestPortalRepublish();
+        if (!published) requestPortalRepublish({ studentIds: [student.id] });
       }
       setPortalNotice(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
     } finally {
@@ -272,7 +272,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     try {
       const ok = await handlePortalPublishNow();
       // R1-19: the notice promises an automatic retry — make it true.
-      if (!ok) requestPortalRepublish();
+      if (!ok) requestPortalRepublish({ studentIds: [student.id] });
       setPortalNotice(
         ok
           ? _t('تم تحديث بيانات البوابة', 'Portal data updated', 'Portaldaten aktualisiert')

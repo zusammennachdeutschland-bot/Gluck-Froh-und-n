@@ -16,21 +16,24 @@ import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
 import { PrayerHomeCard } from './components/PrayerHomeCard';
 import { initWorshipSync, setWorshipMasterEnabled } from './services/worship/worshipSync';
-import { ScheduleView } from './components/ScheduleView';
-import { StudentsView } from './components/StudentsView';
+import { registerResumeTask, notifyAppResume } from './services/resumeCoordinator';
+const ScheduleView = React.lazy(() => import('./components/ScheduleView').then(m => ({ default: m.ScheduleView })));
+const StudentsView = React.lazy(() => import('./components/StudentsView').then(m => ({ default: m.StudentsView })));
 import { DesktopSidebar } from './components/desktop/DesktopSidebar';
 import { DesktopTopBar } from './components/desktop/DesktopTopBar';
 import { DesktopDashboard } from './components/desktop/DesktopDashboard';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { useParentPortalSnapshotPublisher } from './hooks/useParentPortalSnapshotPublisher';
 import { useTeacherCommands } from './services/teacherCommandListener';
-import { TeacherCommandConfirmModal } from './components/TeacherCommandConfirmModal';
+const TeacherCommandConfirmModal = React.lazy(() => import('./components/TeacherCommandConfirmModal').then(m => ({ default: m.TeacherCommandConfirmModal })));
 import type { TeacherCommandContext } from './shared/teacherCommands';
-import { ParentPortalManagementPage } from './pages/ParentPortalManagementPage';
+const ParentPortalManagementPage = React.lazy(() => import('./pages/ParentPortalManagementPage').then(m => ({ default: m.ParentPortalManagementPage })));
 
-import { FinanceView } from './components/finance/FinanceView';
-// Code-split heavy screens out of the first bundle: they load on demand
-// behind the existing <React.Suspense> boundaries below.
+const FinanceView = React.lazy(() => import('./components/finance/FinanceView').then(m => ({ default: m.FinanceView })));
+// Code-split heavy screens/modals out of the first bundle: each chunk
+// loads on FIRST OPEN only (tab render / modal open flag), behind the
+// existing <React.Suspense> boundaries below. No prefetch, no
+// keepalive: unopened pages are never fetched, closed tabs unmount.
 const ReportsView = React.lazy(() => import('./components/ReportsView').then(m => ({ default: m.ReportsView })));
 const HodHubView = React.lazy(() => import('./components/HodHubView').then(m => ({ default: m.HodHubView })));
 const LernstudioView = React.lazy(() => import('./shared/components/LernstudioView').then(m => ({ default: m.LernstudioView })));
@@ -38,26 +41,26 @@ const GrainRecordingsLibraryView = React.lazy(() => import('./components/GrainRe
 const WorshipView = React.lazy(() => import('./components/WorshipView').then(m => ({ default: m.WorshipView })));
 const AiAssistantView = React.lazy(() => import('./components/AiAssistantView').then(m => ({ default: m.AiAssistantView })));
 const NotificationsModal = React.lazy(() => import('./components/NotificationsModal').then(m => ({ default: m.NotificationsModal })));
-import { SessionHistoryView } from './components/SessionHistoryView';
-import { SettingsView } from './components/SettingsView';
-import { FreeTimeSlotsView } from './components/FreeTimeSlotsView';
-import { CertificateCenter } from './components/certificates/CertificateCenter';
-import { SchoolScheduleView } from './components/SchoolScheduleView';
-import { BackupModal } from './components/BackupModal';
-import { AddFinanceTransactionModal } from './components/finance/modals/AddFinanceTransactionModal';
+const SessionHistoryView = React.lazy(() => import('./components/SessionHistoryView').then(m => ({ default: m.SessionHistoryView })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const FreeTimeSlotsView = React.lazy(() => import('./components/FreeTimeSlotsView').then(m => ({ default: m.FreeTimeSlotsView })));
+const CertificateCenter = React.lazy(() => import('./components/certificates/CertificateCenter').then(m => ({ default: m.CertificateCenter })));
+const SchoolScheduleView = React.lazy(() => import('./components/SchoolScheduleView').then(m => ({ default: m.SchoolScheduleView })));
+const BackupModal = React.lazy(() => import('./components/BackupModal').then(m => ({ default: m.BackupModal })));
+const AddFinanceTransactionModal = React.lazy(() => import('./components/finance/modals/AddFinanceTransactionModal').then(m => ({ default: m.AddFinanceTransactionModal })));
 
 import { motion, MotionConfig } from 'motion/react';
 import { fadeRise } from './utils/motionPresets';
 import { BottomNav, UiMountBoundary } from './components/BottomNav';
-import { LessonControlModal } from './components/LessonControlModal';
-import { AddLessonModal } from './components/AddLessonModal';
-import { AddQuickLessonModal } from './components/AddQuickLessonModal';
-import { AddStudentModal } from './components/AddStudentModal';
-import { AddGroupModal } from './components/AddGroupModal';
-import { StartLessonNowModal } from './components/StartLessonNowModal';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { RecentlyDeletedModal } from './components/RecentlyDeletedModal';
-import { SetupWizard } from './components/SetupWizard';
+const LessonControlModal = React.lazy(() => import('./components/LessonControlModal').then(m => ({ default: m.LessonControlModal })));
+const AddLessonModal = React.lazy(() => import('./components/AddLessonModal').then(m => ({ default: m.AddLessonModal })));
+const AddQuickLessonModal = React.lazy(() => import('./components/AddQuickLessonModal').then(m => ({ default: m.AddQuickLessonModal })));
+const AddStudentModal = React.lazy(() => import('./components/AddStudentModal').then(m => ({ default: m.AddStudentModal })));
+const AddGroupModal = React.lazy(() => import('./components/AddGroupModal').then(m => ({ default: m.AddGroupModal })));
+const StartLessonNowModal = React.lazy(() => import('./components/StartLessonNowModal').then(m => ({ default: m.StartLessonNowModal })));
+const GlobalSearchModal = React.lazy(() => import('./components/GlobalSearchModal').then(m => ({ default: m.GlobalSearchModal })));
+const RecentlyDeletedModal = React.lazy(() => import('./components/RecentlyDeletedModal').then(m => ({ default: m.RecentlyDeletedModal })));
+const SetupWizard = React.lazy(() => import('./components/SetupWizard').then(m => ({ default: m.SetupWizard })));
 import { FloatingNetworkMonitor } from './components/FloatingNetworkMonitor';
 import { LoadingScreen } from './components/LoadingScreen';
 
@@ -122,6 +125,21 @@ function MainApp() {
   useAutomatedDailyBackup();
   useDesktopShortcuts();
   useParentPortalSnapshotPublisher();
+
+  // SetupWizard chunk loads only when actually needed: first run
+  // (setup not completed) or the Settings "open-setup-wizard" event.
+  const [setupWizardMount, setSetupWizardMount] = useState<null | 'quick' | 'full'>(() => {
+    try {
+      return localStorage.getItem('dl_setup_completed') === 'true' ? null : 'quick';
+    } catch {
+      return 'quick';
+    }
+  });
+  useEffect(() => {
+    const onOpen = () => setSetupWizardMount((prev) => prev || 'full');
+    window.addEventListener('open-setup-wizard', onOpen);
+    return () => window.removeEventListener('open-setup-wizard', onOpen);
+  }, []);
 
   const { 
     activeTab, setActiveTab, 
@@ -307,10 +325,14 @@ function MainApp() {
 
     void runCheck();
 
+    // D16-16: foreground re-checks go through the single resume
+    // coordinator (idle-staggered, burst-deduped with the other
+    // resume work) instead of firing in the first frame back.
+    const unregisterResumeCheck = registerResumeTask('app-update-check', runCheck);
     const setup = async () => {
       try {
         stateListener = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-          if (isActive) void runCheck();
+          if (isActive) notifyAppResume('appState');
         });
       } catch {}
       try {
@@ -336,6 +358,7 @@ function MainApp() {
 
     return () => {
       cancelled = true;
+      unregisterResumeCheck();
       try {
         if (stateListener && typeof stateListener.remove === 'function') stateListener.remove();
       } catch {}
@@ -1091,8 +1114,9 @@ function MainApp() {
         {isAddStudentModalOpen && <AddStudentModal onClose={() => setIsAddStudentModalOpen(false)} />}
         {isAddGroupModalOpen && <AddGroupModal onClose={() => setIsAddGroupModalOpen(false)} />}
         {isBackupModalOpen && <BackupModal onClose={() => setIsBackupModalOpen(false)} />}
-        <GlobalSearchModal />
-        <RecentlyDeletedModal />
+        {isGlobalSearchOpen && <GlobalSearchModal />}
+        {isRecentlyDeletedModalOpen && <RecentlyDeletedModal />}
+        {pendingTeacherCommand && (
         <TeacherCommandConfirmModal
           command={pendingTeacherCommand}
           onApprove={() => void approveTeacherCommand()}
@@ -1100,7 +1124,8 @@ function MainApp() {
           ctx={teacherCommandContext}
           queueCount={teacherCommandQueueCount}
         />
-        <SetupWizard />
+        )}
+        {setupWizardMount && <SetupWizard initialOpenMode={setupWizardMount} />}
         {quickTransactionType && (
           <AddFinanceTransactionModal
             type={quickTransactionType}
@@ -1119,10 +1144,11 @@ function MainApp() {
 
 import { migrateFromLocalStorageToIndexedDB } from './services/migrationService';
 import { storage } from './services/storageService';
-import { sanitizeInitialData, clearAllLocalDataAndReset, saveEmergencyBackup, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
+import { sanitizeInitialData, clearAllLocalDataAndReset, saveEmergencyBackup, getSanitizeCorruptKeys, ZOOM_STORAGE_KEYS } from './services/dataSanitizer';
+import { CORE_BOOT_STORAGE_KEYS, corruptCoreBootKeys } from './services/backupEmptyGuard';
 import { mergeHodVisitMigration } from './utils/hodVisitMigration';
-import { HomeworkPlayerPage } from './pages/HomeworkPlayerPage';
-import { ParentPortalPage } from './pages/ParentPortalPage';
+const HomeworkPlayerPage = React.lazy(() => import('./pages/HomeworkPlayerPage').then(m => ({ default: m.HomeworkPlayerPage })));
+const ParentPortalPage = React.lazy(() => import('./pages/ParentPortalPage').then(m => ({ default: m.ParentPortalPage })));
 
 function isHomeworkLocation(): boolean {
   if (typeof window === 'undefined') return false;
@@ -1259,7 +1285,13 @@ export default function App() {
         ...ZOOM_STORAGE_KEYS
       ];
       
+      // D16-1: core keys are read STRICTLY — a read failure throws
+      // to the error screen below instead of resolving null, which
+      // mounted the app empty and let its saves overwrite the real
+      // data. Non-core keys keep the tolerant null fallback.
+      const coreKeys = new Set<string>(CORE_BOOT_STORAGE_KEYS);
       const values = await Promise.all(keys.map(async (k) => {
+        if (coreKeys.has(k)) return storage.getItemStrict(k);
         try {
           return await storage.getItem(k);
         } catch {
@@ -1314,6 +1346,19 @@ export default function App() {
       // Self-healing: Sanitize all collections, arrays, and objects
       const safeData = sanitizeInitialData(rawDict);
 
+      // D16-1: a present-but-corrupt CORE collection sanitizes to
+      // empty/default — mounting on it opens the app "empty" and
+      // the first explicit edit releases the corrupt guard and
+      // saves that emptiness over the raw bytes. Stop on the error
+      // screen (Retry / emergency-backed Repair / Reset) instead.
+      const corruptCore = corruptCoreBootKeys(getSanitizeCorruptKeys());
+      if (corruptCore.length > 0) {
+        throw new Error(
+          `Stored data is corrupt and was NOT loaded or overwritten (${corruptCore.join(', ')}). ` +
+          'Retry, or use repair after the emergency backup snapshot.'
+        );
+      }
+
       if (isMounted) {
         setInitialData(safeData);
         setLoadError(false);
@@ -1352,11 +1397,19 @@ export default function App() {
   }, [runDataLoader, isHwRoute, isPortalRoute]);
 
   if (isHwRoute) {
-    return <HomeworkPlayerPage />;
+    return (
+      <React.Suspense fallback={<LoadingScreen />}>
+        <HomeworkPlayerPage />
+      </React.Suspense>
+    );
   }
 
   if (isPortalRoute) {
-    return <ParentPortalPage />;
+    return (
+      <React.Suspense fallback={<LoadingScreen />}>
+        <ParentPortalPage />
+      </React.Suspense>
+    );
   }
 
   if (loadError) {

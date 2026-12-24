@@ -116,7 +116,7 @@ check('cascade portal + calendar sync + revoke retry wiring', () => {
   assert.ok(cascade.includes("status: 'archived' as const"), 'cascade stamps archived');
   assert.ok(cascade.includes("groupId: ''"), 'cascade clears groupId');
   assert.ok(cascade.includes('revokePortalAccessForArchivedStudent(s.id)'), 'cascade revokes each');
-  assert.ok(cascade.includes('requestPortalRepublish()'), 'cascade republishes for sweep retry');
+  assert.ok(cascade.includes('requestPortalRepublish({ studentIds: groupStudents.map(s => s.id) })'), 'cascade republishes (scoped) for sweep retry');
   // Calendar series removal after session soft-delete: delete/archive/cascade (+ updateGroup).
   assert.ok((app.match(/triggerAutoCalendarSync\(\[id\]\)/g) || []).length >= 4, 'calendar sync in delete/archive/cascade/updateGroup');
   // Archive/delete student revokes republish (failed revoke retry).

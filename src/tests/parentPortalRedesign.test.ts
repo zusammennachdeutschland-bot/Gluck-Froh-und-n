@@ -777,7 +777,9 @@ check('P0: publisher is event-triggered (no timer, no mount publish) — 19 trig
   // Review22 (2026-12-20): +cascade-archive, +cascade-delete, and two
   // failed-revoke retry republishes (archive/delete student paths) —
   // all still the same debounced event, no timer/mount publish.
-  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 19, 'exactly nineteen trigger sites (see enumeration; +archiveStudents eighth-pass; +Review22 cascade/revoke-retry)');
+  // D16: every trigger is scoped to its dirty student/group/lesson.
+  assert.equal((ctx.match(/requestPortalRepublish\(/g) || []).length, 20, 'nineteen scoped trigger sites + the payments unattributable-change full-pass fallback');
+  assert.equal(ctx.split('requestPortalRepublish()').length - 1, 1, 'only the unattributable-payment fallback is unscoped');
   // Manual one-shot publishes stay: the teacher-pressed "update now"
   // buttons are not background triggers.
   const modal = read('src/components/StudentProfileModal.tsx');
@@ -801,7 +803,7 @@ check('P0-AUTO-1: payments setter is the central payment trigger; startup opts o
   const setter = fnBody(ctx, 'const updateFullPaymentsStorage = useCallback');
   assert.ok(setter.includes('opts?: { skipPortalRepublish?: boolean; fromBoot?: boolean }'), 'setter takes the opt-out flag');
   assert.ok(setter.includes('if (!opts?.skipPortalRepublish)'), 'setter fires the event unless opted out');
-  assert.ok(setter.includes('requestPortalRepublish()'), 'setter dispatches the republish event');
+  assert.ok(setter.includes('requestPortalRepublish({ studentIds: Array.from(dirtyStudentIds) })'), 'setter dispatches a scoped republish event');
   // The one-time startup reconciliation is the ONLY load-time caller — it
   // must opt out, or the hook's first pass (empty hash map) would
   // republish every tokened student on every app start (P0 2026-11-30).
@@ -826,11 +828,11 @@ check('P0-AUTO-2: every lesson/student/group mutation function triggers a republ
   ];
   for (const marker of sites) {
     const body = fnBody(ctx, marker);
-    assert.equal(body.split('requestPortalRepublish()').length - 1, 1, `${marker} must trigger exactly once`);
+    assert.equal((body.match(/requestPortalRepublish\(/g) || []).length, 1, `${marker} must trigger exactly once (scoped)`);
   }
   // addLesson fires only when a lesson was actually created.
   const addLesson = fnBody(ctx, 'const addLesson = useCallback');
-  assert.ok(addLesson.includes('if (createdLessons.length > 0) requestPortalRepublish()'), 'addLesson triggers only on a real creation');
+  assert.ok(addLesson.includes('if (createdLessons.length > 0) requestPortalRepublish({ lessonIds: createdLessons.map(l => l.id) })'), 'addLesson triggers only on a real creation');
 });
 
 check('P0-AUTO-3: a pass that hits the quota cooldown arms a retry instead of dropping', () => {

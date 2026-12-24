@@ -1286,7 +1286,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 if (linkedId && matchedIds.includes(linkedId) && rec.id) ids.push(rec.id);
               }
               if (ids.length === 0) return;
-              if (await hasAnyRecordingMirror(ids)) requestPortalRepublish();
+              if (await hasAnyRecordingMirror(ids)) requestPortalRepublish({ lessonIds: matchedIds });
             } catch {
               // Best-effort only.
             }
@@ -1485,16 +1485,16 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       // removed. Only the matching slot is cleared (a part 2 on the same
       // lesson survives a part 1 delete); the republish then carries
       // the removal to parents.
-      let unlinked = false;
+      const unlinkedLessonIds: string[] = [];
       for (const seg of entry.segments) {
         for (const lesson of lessons || []) {
           const patch = buildGrainRecordingUnlinkPatch(lesson, seg.recordingId, seg.recordingUrl);
           if (!patch) continue;
           updateLesson(lesson.id, patch);
-          unlinked = true;
+          unlinkedLessonIds.push(lesson.id);
         }
       }
-      if (unlinked) requestPortalRepublish();
+      if (unlinkedLessonIds.length > 0) requestPortalRepublish({ lessonIds: unlinkedLessonIds });
       // P9 (fifth-pass review 2026-12-07): retract the mirrors too —
       // deleting from the library must not leave the video watchable
       // on YouTube / Dailymotion / Telegram, and must not let a later

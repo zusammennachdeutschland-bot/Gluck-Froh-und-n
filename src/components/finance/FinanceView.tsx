@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { usePendingSub } from '../../utils/pendingSub';
 import { TAB_SUBS } from '../../utils/aiAssistant';
 import { useApp } from '../../context/AppContext';
 import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLeft, FileText, Wallet, Users, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../../utils/duePaymentCyclesSelector';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../../utils/timeUtils';
 import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentPeriodReturnBase, isInvestmentPeriodDue } from '../../services/financeService';
 
@@ -66,7 +66,10 @@ export const FinanceView: React.FC = () => {
 
   const pendingPayments = payments.filter(p => p.status === 'not_paid' || p.status === 'partial');
   
-  const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+  const dueCycles = useMemo(
+    () => selectDuePaymentCycles(students, groups, lessons, payments),
+    [students, groups, lessons, payments]
+  );
   // Review20 money P1: a 0-amount cycle (unresolved historical price)
   // is a pricing problem, not a collectable due — it must not inflate
   // the badge count.

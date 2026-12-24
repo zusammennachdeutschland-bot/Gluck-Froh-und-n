@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { getCityById, getNextPrayer, getPrayerTimesForDate, formatPrayerTime24, PRAYER_LABELS_AR, type PrayerName } from '../services/worship/prayerTimes';
 import { getWorshipSettings } from '../services/worship/worshipSettings';
 import { fetchWeather, readCachedWeather, weatherIsStale, WEATHER_LABELS } from '../services/worship/weather';
-import { PARITY_OPS, PARITY_CATALOG_AR, validateParityAction, parityLabel } from './boodyParity';
+import { PARITY_OPS, PARITY_CATALOG_AR, validateParityAction, parityLabel, amountInQuestion, priceInContext, isDangerousBoodyAction } from './boodyParity';
 import { toEnglishGroupName, hasArabicText } from './nameUtils';
 // Boody — smart autonomous assistant core.
 // Design: deterministic local computation for every number/date (the model
@@ -627,12 +627,14 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
         id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, group: groupName.get(s.groupId) || '',
         grade: s.schoolGrade || s.grade, archived: false, level: s.level,
         paymentPlan: s.paymentPlan, bundleSize: s.bundleSize, advanceBalance: s.advanceBalance || 0,
+        certificateName: s.certificateName, paymentPrice: s.paymentPrice ?? s.customPrice,
         hasParentPhone: !!(s.parentPhone && String(s.parentPhone).replace(/\D/g, '').length >= 10),
         notes: s.notes ? scrubPortalUrls(scrubPhones(String(s.notes))).slice(0, 120) : undefined,
       }),
     groups: groups.map((g: any) => ({
       id: g.id, name: g.name, grade: g.grade, type: g.type, days: g.scheduleDays, time: g.scheduleTime,
       price: g.monthlyPackagePrice, pricePerSession: g.pricePerSession, sessionCount: g.sessionCount, archived: isArchivedRec(g),
+      durationMinutes: g.lessonDurationMinutes ?? g.durationMinutes, color: g.color,
       students: students.filter((s: any) => s.groupId === g.id && !isArchivedRec(s)).map((s: any) => s.nameAr || s.name),
       slots: (Array.isArray(g.schedules) && g.schedules.length ? g.schedules.filter((x: any) => x && typeof x === 'object') : (Array.isArray(g.scheduleDays) ? g.scheduleDays : []).map((day: string) => ({ day,
           time: g.scheduleDayTimes?.[day]
@@ -1113,6 +1115,33 @@ export function normalizeEgyptianText(t: string): string {
     .replace(/[^a-z0-9؀-ۿ]+/g, ' ')
     .replace(/\s+/g, ' ').trim();
 }
+/** Weak affirmation («تمام/ايوه/اه/ماشي») may only mean «understood» —
+ * it NEVER executes a dangerous confirmation card. Only an explicit
+ * «نفذ» (or the card's own button) executes one. */
+const cleanConfirmText = (t: string) => normalizeEgyptianText(t)
+  .replace(/\s+(يا بودي|يا بوودي|بودي)$/, '').trim();
+export function isWeakBoodyAffirmation(text: string): boolean {
+  const t = cleanConfirmText(text);
+  return /^(تمام|ايوه|ايوا|اه|ماشي|اوكي|اوك|خلاص|حاضر|تمام كده|ايوه تمام|اه تمام|تمام ماشي|ماشي تمام|تمام اوي|ايوه صح|اه صح|صح|اكد|اكدها|تاكيد|تاكيد الحصه)$/.test(t);
+}
+export function isExplicitBoodyConfirm(text: string): boolean {
+  const t = cleanConfirmText(text);
+  return /^(نفذ|نفذها|نفذه|نفذ الكارت|تمام نفذ|تمام نفذها|ايوه نفذ|ايوه نفذها|اه نفذ|اه نفذها|خلاص نفذ|خلاص نفذها|نفذ دلوقتي|نفذها دلوقتي)$/.test(t);
+}
+/** Model plain-text execution claim («حذفت الجروب», «تم التنفيذ»):
+ * Boody only ever executes through a confirmed card / verified
+ * executor, so a claim with no validated action is always false and
+ * must never reach Abdo. First-person / passive execution verbs only —
+ * «جودي دفعت 600» (data about someone else) is not a claim. */
+export function boodyExecutionClaim(text: string): boolean {
+  const t = norm(String(text || ''));
+  if (/مسوده|مسودة/.test(t) && !/حذفت|مسحت|نفذت|سجلت الدفع|غيرت السعر/.test(t)) return false;
+  return /(^|\s)(نفذت|حذفت|مسحت|شلت|ارشف|أرشفت|ارشفت|لغيت|الغيت|سجلت|اضفت|أضفت|ضفت|نقلت|غيرت|عدلت|استرجعت|كررت|جددت|وقفت|بعت|ارسلت|أرسلت|حولت|اعفيت|أعفيت|اجلت|أجلت|كملت الحصه|خلصت الحصه)(\s|$|[،,.!؟?])/.test(t)
+    || /تم\s+(حذف|تنفيذ|اضافه|إضافه|تعديل|نقل|ارشفه|أرشفه|الغاء|إلغاء|تسجيل|الدفع|انشاء|إنشاء|استرجاع|تجديد|ايقاف|إيقاف|ارسال|إرسال|تحويل|اعفاء|إعفاء|تاجيل|تأجيل|الحذف|التنفيذ|التعديل|النقل|التسجيل|الانشاء|الإنشاء)/.test(t)
+    || /(اتحذف|اتمسح|اتسجل|اتسجلت|اتعملت|اتنفذ|اتنفذت|اتعدل|اتنقل|اتلغت|اتلغيت|اتارشف|ظهرت في الكالندر|سجلتها|عملتها|حذفتها|مسحتها|نفذتها|خلصت التنفيذ|تم بنجاح)/.test(t)
+    || /(^|\s)عملت\s+(جروب|مجموعه|مجموعة|طالب|طالبه|رابط|شهاده|شهادة|نسخه|نسخة|واجب|حساب|تصنيف)(\s|$)/.test(t)
+    || /(^|\s)(فتحت|فتح)\s+(صفحه|صفحة)(\s|$)/.test(t);
+}
 const words = (t: string) => new Set(norm(t).split(/[^a-z0-9؀-ۿ]+/).filter(w => w.length > 2));
 /** Rank memories by relevance to the question; recent ones win ties. */
 export function relevantMemory(memory: MemoryEntry[], question: string, limit = 25): string[] {
@@ -1563,32 +1592,6 @@ export function summarizeGrainFetch(result: any, opts: { targetLesson?: any; les
   if (result.truncated) parts.push('⚠️ الجلب وقف قبل ما يخلص كل الصفحات — ممكن يكون فيه تسجيلات أحدث لسه مجتش، جرب تاني.');
   return parts.join(' ');
 }
-const amountInQuestion = (question: string, amount: any) => {
-  if (!question) return true;
-  const q = arabicDigits(question);
-  // A negative mention («سعر -150») never grounds a positive amount.
-  if (new RegExp(`(?:-|ناقص\\s*)${Number(amount)}(?![\\d.])`).test(q)) return false;
-  const nums = q.match(/\d+(?:\.\d+)?/g) || [];
-  return nums.some(n => Number(n) === Number(amount));
-};
-/** Price grounding with meaning: the number must sit in price context
- * (after سعر/باقة/حصة, or before جنيه) — a grade/date/count number in
- * the same sentence never grounds a price. */
-const priceInContext = (question: string, amount: any) => {
-  if (!question) return true;
-  if (Number(amount) === 0) return explicitZero(question);
-  const q = norm(arabicDigits(question));
-  if (new RegExp(`(?:-|ناقص\\s*)${Number(amount)}(?![\\d.])`).test(q)) return false;
-  if (new RegExp(`(?<![\\d.])${Number(amount)}\\s*(جنيه|ج\\b)`).test(q)) return true;
-  if (new RegExp(`(?:^|\\s)بـ?\\s*${Number(amount)}(?![\\d.])`).test(q)) return true;
-  const re = new RegExp(`(سعر|باقه|حصه|شهري)\\s*([^\\d]{0,30}?)${Number(amount)}(?![\\d.])`, 'g');
-  for (const m of q.matchAll(re)) {
-    // A grade/date/clock number after the word سعر is not a price:
-    // «سعر جروب جودي اللي في جريد 9» never grounds price 9.
-    if (!/(^|\s)(جريد|صف|الصف|grade|سنه|الساعه|يوم|تاريخ)(\s|$)/.test(m[2])) return true;
-  }
-  return false;
-};
 const GRADE_WORDS = ['الاول','الثاني','الثالث','الرابع','الخامس','السادس','السابع','الثامن','التاسع','العاشر','تاسع','عاشر','سابع','ثامن','سادس','خامس','رابع','ثالث'];
 const NAME_STOP = new Set(['طالب','طالبه','جديد','جديده','جدا','مش','عارف','معرفش','لسه','اسمه','اسمها','الاسم','عايز','عاوز','تعرف','بتاعه','بتاعها','جروب','مجموعه','ضيف','اضيف','اضف','لجروب','لمجموعه','للجروب','للمجموعه','في','من','علي','الى','الي','ده','دي','هو','هي','انا','انت','كده','خلاص','تمام','ايوه','لا','اه']);
 /** Shared garbage-name gate (local + pending + model + rename + group):
@@ -1783,6 +1786,78 @@ const actionVerbOk = (type: string, question: string) => {
   return !re || re.test(norm(question));
 };
 const explicitZero = (question: string) => /صفر|مجاني|ببلاش|(?<![\d٠-٩])0(?![\d٠-٩])/.test(arabicDigits(question || ''));
+/** Dangerous-card label gate: the card must name its target, show
+ * any amount, and show old→new for updates. If the snapshot cannot
+ * supply those specifics, no card is created at all. */
+export function dangerousCardLabelOk(action: any, label: string, snapshot: any): boolean {
+  if (!isDangerousBoodyAction(action)) return true;
+  const text = String(label || '').trim();
+  if (text.length < 8 || /^(تنفيذ|تعديل|حذف|إضافة|عملية|تغيير|نقل|حفظ|إنشاء|إصدار|تبديل|ضبط|تصحيح|تمديد|تحويل|إخفاء|إلغاء|مسح|تفريغ|ترقية|توليد|حظر|إعفاء|تسجيل|أرشفة|استرجاع|تكرار|نسخ|فتح|إظهار|تنضيف|تعليم|إعادة|تشغيل|إيقاف|تجديد|دمج|إرسال|نسخ رابط|حالة رابط|إنشاء رابط|إيقاف رابط|تجديد رابط|دمج رابط)( [^:—←\d]{0,24})?$/.test(text)
+    && !/[←\d]/.test(text) && !/:/.test(text)) {
+    // Bare generic verb label: only acceptable if it still carries a
+    // concrete name/scope beyond the verb phrase (checked below).
+    if (text.split(/\s+/).length <= 3) return false;
+  }
+  const byId = (list: any, id: any) => (list || []).find((x: any) => x.id === id);
+  const lessons = [...(snapshot.upcomingLessons || []), ...(snapshot.recentLessons || [])];
+  const nameChecks: [any, string][] = [
+    [action.studentId, byId(snapshot.students, action.studentId)?.name],
+    [action.groupId, byId(snapshot.groups, action.groupId)?.name],
+    [action.setId, byId(snapshot.sets, action.setId)?.name],
+    [action.todoId, byId(snapshot.todos, action.todoId)?.text],
+    [action.taskId, byId(snapshot.tasks, action.taskId)?.text],
+    [action.certificateId, byId(snapshot.certificates, action.certificateId)?.student || byId(snapshot.certificates, action.certificateId)?.title],
+    [action.noteId, byId(snapshot.schoolNotes, action.noteId)?.text],
+    [action.recurringId, byId(snapshot.financeRecurring, action.recurringId)?.name],
+    [action.installmentId, byId(snapshot.financeInstallments, action.installmentId)?.name],
+    [action.accountId, byId(snapshot.financeAccounts, action.accountId)?.name],
+    [action.categoryId, byId(snapshot.financeCategories, action.categoryId)?.name],
+    [action.recordId, byId(snapshot.paymentRecords, action.recordId)?.student],
+    [action.assignmentId, byId(snapshot.homework, action.assignmentId)?.title],
+    [action.complaintId, byId(snapshot.hodRecords?.complaints, action.complaintId)?.name],
+    [action.planId, byId(snapshot.hodRecords?.actionPlans, action.planId)?.name],
+    [action.visitId, byId(snapshot.hodRecords?.visits, action.visitId)?.teacher],
+    [action.hodStudentId, byId(snapshot.hodRecords?.students, action.hodStudentId)?.name],
+    [action.messageId, byId(snapshot.inspirationMessages, action.messageId)?.text],
+    [action.peerId, byId(snapshot.peers, action.peerId)?.name],
+    [action.itemId, (snapshot.trash || []).find((x: any) => x.itemId === action.itemId)?.name],
+  ];
+  for (const [id, name] of nameChecks) {
+    if (!id) continue;
+    if (!name || !text.includes(String(name).slice(0, 40))) return false;
+  }
+  if (action.lessonId) {
+    const le = byId(lessons, action.lessonId);
+    if (!le || !text.includes(String(le.group || '')) || !text.includes(String(le.date || ''))) return false;
+  }
+  if (action.paymentId) {
+    const pay = byId(snapshot.duePayments, action.paymentId);
+    if (!pay?.student || !text.includes(pay.student)) return false;
+  }
+  if (action.transactionId) {
+    const tx = byId(snapshot.financeTransactions, action.transactionId);
+    if (!tx || !text.includes(String(tx.amount))) return false;
+  }
+  if (Array.isArray(action.studentIds) && action.studentIds.length) {
+    const ns = action.studentIds.map((id: string) => byId(snapshot.students, id)?.name);
+    if (ns.some((x: any) => !x) || !ns.some((x: string) => text.includes(x))) return false;
+  }
+  for (const k of ['amount', 'price', 'pricePerSession', 'originalAmount', 'installmentAmount', 'downPayment']) {
+    if (action[k] !== undefined && Number(action[k]) !== 0 && !text.includes(String(action[k]))) return false;
+  }
+  const UPDATE_TYPES = ['update_student', 'update_group', 'update_payment_plan', 'move_student',
+    'change_group_time', 'reschedule_lesson', 'update_set', 'update_set_word', 'update_todo',
+    'update_finance_account', 'update_school_note'];
+  const UPDATE_OPS = ['update_payment_record', 'extend_homework', 'update_lesson_payment',
+    'set_session_anchor', 'update_lesson', 'update_finance_transaction', 'update_finance_category',
+    'update_finance_recurring', 'update_finance_installment', 'update_certificate',
+    'set_certificate_name', 'update_profile', 'hod_update_complaint', 'hod_update_action_plan',
+    'hod_update_visit', 'hod_update_student', 'update_inspiration', 'set_payment_destination',
+    'update_student_full', 'update_group_full', 'adjust_finance_balance', 'englishize_group_names'];
+  if ((UPDATE_TYPES.includes(action.type) || (action.type === 'app_command' && UPDATE_OPS.includes(action.op)))
+    && !text.includes('←')) return false;
+  return true;
+}
 export function parseAssistantReply(raw: string, snapshot: any, question = '', opts?: { local?: boolean; history?: {role:string;text:string}[] }): AssistantReply {
   try {
     const stripped = String(raw || '').replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
@@ -2408,13 +2483,15 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           label+=` — حصة ${le.weekday||weekdayAr(le.date)} ${le.date} الساعة ${le.time}`;
         if(action.type==='reschedule_lesson'&&action.date)
           label+=` ← الجديد ${weekdayAr(action.date)} ${action.date} الساعة ${action.time}`;
-        if(action.type==='change_group_time')label+=` — ${WD[action.weekday]} ${action.time} (هيتغير في الجدول وزوم والتقويم)`;
-        if(action.amount)label+=` — ${action.amount} جنيه`;
+        if(action.type==='change_group_time'){const oldSlots=(gr?.slots||[]).map((sl:any)=>`${WD[sl.weekday]} ${sl.time}`).join('، ');
+          label+=` — الميعاد: ${oldSlots||'مش مسجل'} ← ${WD[action.weekday]} ${action.time} (هيتغير في الجدول وزوم والتقويم)`;}
+        if(action.amount&&action.type!=='app_command')label+=` — ${action.amount} جنيه`;
         // The confirmation card must show WHAT will happen, from data —
         // never only the model's own wording.
         const METHOD_AR:any={cash:'كاش',vodafone_cash:'فودافون كاش',instapay:'إنستاباي',bank_transfer:'تحويل بنكي'};
-        if(action.type==='record_payment')label+=` (${METHOD_AR[action.method]||action.method})`;
-        if(action.type==='move_student'&&gr)label+=` إلى مجموعة ${gr.name}`;
+        if(action.type==='record_payment'){label+=` (${METHOD_AR[action.method]||action.method})`;
+          if(pay)label+=` — المتبقي: ${pay.remaining??pay.due??0} ← ${Math.max(0,(pay.remaining??pay.due??0)-action.amount)} جنيه`;}
+        if(action.type==='move_student'&&gr)label+=` — المجموعة: ${st?.group||'مش مسجل'} ← ${gr.name}`;
         if(action.type==='duplicate_group'&&gr)label+=` — النسخة الجديدة: ${englishGroupName(gr.name,(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===gr.name))} (Copy)`;
         if(action.type==='add_student'){if(action.grade)label+=` — ${action.grade}`; if(gr)label+=` — إلى مجموعة ${gr.name}`;}
         if(action.type==='navigate')label+=` ${TAB_LABELS_AR[action.tab]||action.tab}${action.sub?' — '+(SUB_LABELS_AR[action.sub]||action.sub):''}`;
@@ -2424,15 +2501,21 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         if(action.type==='add_certificate')label+=` — ${action.title}`;
         if(action.type==='delete_set'){const st2=(snapshot.sets||[]).find((x:any)=>x.id===action.setId);if(st2)label+=` ${st2.name}`;}
         if(action.type==='restore_item'){const tr=(snapshot.trash||[]).find((x:any)=>x.itemType===action.itemType&&x.itemId===action.itemId);if(tr)label+=` ${tr.name}`;}
-        if(action.type==='advance_payment')label+=` مقابل ${action.lessons} حصة`;
-        if(action.type==='update_payment_plan')label+=` — ${{per_lesson:'بالحصة','4_lessons':'كل 4 حصص','8_lessons':'كل 8 حصص','12_lessons':'كل 12 حصة',custom_bundle:'باقة مخصصة'}[action.plan]||action.plan}${action.bundleSize?` (${action.bundleSize} حصة)`:''}`;
+        if(action.type==='advance_payment')label+=` مقابل ${action.lessons} حصة — رصيد المقدم: ${st?.advanceBalance??0} ← ${(st?.advanceBalance??0)+action.amount} جنيه`;
         if(action.type==='set_appearance')label+=` — ${[action.theme,action.language,action.accent].filter(Boolean).join('، ')}`;
-        if(action.type==='add_finance'&&action.note)label+=` — ${action.note}`;
+        if(action.type==='add_finance'){const acc=(snapshot.financeAccounts||[]).find((x:any)=>(x.currency||'EGP')==='EGP'&&x.type!=='credit')||(snapshot.financeAccounts||[])[0];
+          label+=acc?` — حساب ${acc.name} (رصيده ${acc.balance??0} جنيه)`:' — ⚠️ مفيش حساب مالي مسجل';
+          if(action.note)label+=` — ${action.note}`;}
         if(action.type==='change_group_time'&&action.moveFromWeekday!==undefined&&action.moveFromWeekday!==action.weekday)label+=` (نقل من ${WD[action.moveFromWeekday]})`;
         if(action.type==='delete_group'&&gr){const members=(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===gr.name);
           const upcoming=(snapshot.upcomingLessons||[]).filter((x:any)=>x.groupId===gr.id&&x.status!=='cancelled');
           label+=` — فيه ${members.length} طالب${members.length?` (${members.map((x:any)=>x.name).join('، ')})`:''} و${upcoming.length} حصة جاية هتتأثر. الحذف من القوائم، وتقدر تسترجعه من سلة المحذوفات.`;}
         else if(action.type==='delete_student')label+=' (حذف من القوائم، الحصص الجاية هتتأثر، وتقدر تسترجعه من سلة المحذوفات)';
+        if(action.type==='archive_student'&&st)label+=` — من مجموعة ${st.group||'مش مسجل'} (رابط البوابة هيقف، وتقدر ترجعه من الأرشيف)`;
+        if(action.type==='archive_group'&&gr){const members=(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===gr.name);
+          label+=` — فيه ${members.length} طالب${members.length?` (${members.slice(0,6).map((x:any)=>x.name).join('، ')})`:''}، روابط بوابتهم هتقف`;}
+        if(le&&['cancel_lesson','delete_lesson','exempt_lesson'].includes(action.type)&&Number(le.amountDue)>0)
+          label+=` — المستحق ${le.amountDue} جنيه${action.type==='exempt_lesson'?' هيتعفى منه':''}`;
         if((action.type==='save_lesson_report'||action.type==='complete_lesson')&&le)label=reportActionLabel(le,action);
         if(action.type==='portal_link'&&st){label=`${PORTAL_OP_AR[action.op]||'رابط بوابة'} ${st.name}`;
           if(action.op==='whatsapp')label+=st.hasParentPhone?' على رقم ولي الأمر المسجل':' — ⚠️ مفيش رقم ولي أمر مسجل، مش هيتبعت';
@@ -2483,13 +2566,13 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           if(action.type==='duplicate_set')label+=' (نسخة جديدة بكلماتها، من غير واجبات ولا نشر)';
           if(setOf.origin==='builtin')label+=' ⚠️ دي مجموعة أساسية جاهزة — النسخة هتبقى بتاعتك وتقدر تعدلها.';}
         if(action.type==='create_homework'&&setOf){label+=` من مجموعة ${setOf.name}`;
-          label+=gr?` لمجموعة ${gr.name}`:` لعدد ${(action.studentIds||[]).length} طالب`;
+          label+=gr?` لمجموعة ${gr.name}`:` لعدد ${(action.studentIds||[]).length} طالب (${(action.studentIds||[]).map((id:string)=>(snapshot.students||[]).find((x:any)=>x.id===id)?.name).filter(Boolean).join('، ')})`;
           if(action.title)label+=` — العنوان: ${action.title}`;
           label+=action.dueDate?` — التسليم ${weekdayAr(action.dueDate)} ${action.dueDate}`:' — من غير ميعاد تسليم';
           label+=' (هيظهر في بوابة ولي الأمر بعد ربطه بتقرير حصة)';}
         if(action.type==='set_appearance'&&(action.reportLanguage||action.showAbsentNames!==undefined))
           label+=` — ${[action.reportLanguage?`لغة التقارير ${{ar:'عربي',en:'إنجليزي',de:'ألماني'}[action.reportLanguage]}`:'',action.showAbsentNames!==undefined?(action.showAbsentNames?'إظهار أسماء الغايبين في تقرير الجروب':'إخفاء أسماء الغايبين من تقرير الجروب'):''].filter(Boolean).join('، ')}`;
-        if(action.type==='update_group'&&gr){const bits=[action.price!==undefined&&`سعر الباقة: ${gr.price??0} ← ${action.price} جنيه`,action.pricePerSession!==undefined&&`سعر الحصة: ${gr.pricePerSession??0} ← ${action.pricePerSession} جنيه`,action.sessionCount&&`عدد الحصص: ${gr.sessionCount??''} ← ${action.sessionCount}`,action.name&&`الاسم: ${gr.name} ← ${action.name}`].filter(Boolean);
+        if(action.type==='update_group'&&gr){const bits=[action.price!==undefined&&`سعر الباقة: ${gr.price??0} ← ${action.price} جنيه`,action.pricePerSession!==undefined&&`سعر الحصة: ${gr.pricePerSession??0} ← ${action.pricePerSession} جنيه`,action.sessionCount&&`عدد الحصص: ${gr.sessionCount??''} ← ${action.sessionCount}`,action.name&&`الاسم: ${gr.name} ← ${action.name}`,action.grade&&`الصف: ${gr.grade||'مش مسجل'} ← ${normalizeGrade(action.grade)||action.grade}`,action.groupType&&`النوع: ${gr.type||'مش مسجل'} ← ${action.groupType}`,action.durationMinutes&&`مدة الحصة: ${gr.durationMinutes??'مش مسجلة'} ← ${action.durationMinutes} دقيقة`,action.color&&`اللون: ${gr.color||'مش مسجل'} ← ${action.color}`].filter(Boolean);
           // Bundle-price side effect the executor applies silently:
           // per-session change recomputes monthlyPackagePrice.
           if(action.pricePerSession!==undefined){const n=gr.sessionCount||1;bits.push(`سعر الباقة هيبقى ${action.pricePerSession*n} جنيه (${action.pricePerSession} × ${n} حصة)`);}
@@ -2506,9 +2589,13 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         if(action.type==='update_student'&&st){const bits=[
           action.name&&`الاسم: ${st.name} ← ${action.name}`,
           action.grade&&`الصف: ${st.grade||'مش مسجل'} ← ${normalizeGrade(action.grade)||action.grade}`,
-          action.notes!==undefined&&`الملاحظات: ${scrubPortalUrls(scrubPhones(String(st.notes||'—'))).slice(0,60)} ← ${scrubPortalUrls(scrubPhones(String(action.notes||'—'))).slice(0,60)}`].filter(Boolean);
+          action.notes!==undefined&&`الملاحظات: ${scrubPortalUrls(scrubPhones(String(st.notes||'—'))).slice(0,60)} ← ${scrubPortalUrls(scrubPhones(String(action.notes||'—'))).slice(0,60)}`,
+          action.level&&`المستوى: ${st.level||'مش مسجل'} ← ${action.level}`,
+          action.certificateName&&`اسم الشهادة: ${st.certificateName||st.name} ← ${action.certificateName}`].filter(Boolean);
           if(bits.length)label+=` — ${bits.join('، ')}`;}
-        if(action.type==='update_payment_plan'&&action.price!==undefined)label+=` — السعر ${action.price} جنيه`;
+        if(action.type==='update_payment_plan'&&st){const PLAN_AR:any={per_lesson:'بالحصة','4_lessons':'كل 4 حصص','8_lessons':'كل 8 حصص','12_lessons':'كل 12 حصة',custom_bundle:'باقة مخصصة'};
+          label+=` — الخطة: ${PLAN_AR[st.paymentPlan]||st.paymentPlan||'مش مسجلة'} ← ${PLAN_AR[action.plan]||action.plan}${action.bundleSize?` (${action.bundleSize} حصة)`:''}`;
+          if(action.price!==undefined)label+=`، السعر: ${st.paymentPrice??'مش مسجل'} ← ${action.price} جنيه`;}
         if(action.type==='add_lesson'&&gr){const fee=gr.pricePerSession||(gr.price&&gr.sessionCount?Math.round(gr.price/gr.sessionCount):0);
           label+=fee?` — المستحق ${fee} جنيه`:' — ⚠️ سعر المجموعة مش متسجل، المستحق هيبقى صفر لحد ما يتظبط';}
         if(action.type==='add_student'&&action.parentPhone)label+=` — رقم ولي الأمر بينتهي بـ ${String(action.parentPhone).replace(/\D/g,'').slice(-2)}`;
@@ -2524,7 +2611,11 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
             &&(x.slots||[]).some((sl:any)=>sl.weekday===action.weekday&&sl.time&&Math.abs(mins(sl.time)-mins(action.time))<60));
           if(clash)label+=` ⚠️ الميعاد قريب من مجموعة ${clash.name}`;
         }
-        action.label=label; validated.push(action); }
+        action.label=label;
+        // No specifics, no card: a dangerous action whose target/
+        // amount/old→new cannot be shown is dropped, never carded.
+        if (!dangerousCardLabelOk(action, label, snapshot)) continue;
+        validated.push(action); }
     }
     // Never downgrade a mutation to navigation/open (2026-12-19 bug):
     // navigate/open_modal/open_student/open_group/open_lesson survive a
@@ -2632,11 +2723,13 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if (isNegatedRequest(question)) reply = 'تمام، مش هنفذ حاجة.';
       // A question executed nothing: a model reply claiming «نفذت:
       // فتح صفحة…» / «سجلت الحصة» is a false success — never show it.
-      else if (/نفذت|فتح صفحة|فتحت صفحة|سجلت حصة|سجلت الحصة|اضفت حصة|أضفت حصة/.test(reply))
+      else if (boodyExecutionClaim(reply))
         reply = 'لسه ما نفذتش حاجة في السؤال ده. قولي اسم الطالب أو الجروب وأنا أجاوبك من البيانات على طول.';
     }
-    else if(question && !draft && /(سجلتها|اتسجلت|عملتها|تم اضافه|تمت اضافه|ظهرت في الكالندر|حطيتها في|نفذت|سجلت حصة|اضفت حصة)/.test(reply)) {
-      reply = 'لسه ما نفذتش حاجة — مفيش كارت تأكيد معتمد للطلب ده. قولي الطلب بالاسم والوقت وأنا أجهز الكارت.';
+    else if(!draft && boodyExecutionClaim(reply)) {
+      // Plain-text execution claim with no validated action behind
+      // it («حذفت الجروب» as prose): nothing ran, say so honestly.
+      reply = 'لسه ما نفذتش حاجة — مفيش كارت تأكيد معتمد للطلب ده. قولي الطلب بالاسم والبيانات وأنا أجهز الكارت.';
     }
     else if(question && isMutationRequest(question) && !draft) {
       // Preserve a clarifying question from the model instead of
@@ -2649,7 +2742,10 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
   } catch {
     if (question && isNegatedRequest(question))
       return { reply: 'تمام، مش هنفذ حاجة.', action: null, actions: [], draft: null, followUps: [] };
-    return { reply: correctWeekdays(sanitizeAssistantText(raw), snapshot), action: null, actions: [], draft: null, followUps: [] };
+    const plain = correctWeekdays(sanitizeAssistantText(raw), snapshot);
+    return { reply: boodyExecutionClaim(plain)
+      ? 'لسه ما نفذتش حاجة — الرد وصلني كلام من غير كارت تأكيد. قولي الطلب بالاسم والبيانات وأنا أجهز الكارت.'
+      : plain, action: null, actions: [], draft: null, followUps: [] };
   }
 }
 
@@ -2986,9 +3082,18 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
   // Group price
   // «سعر الجروب كان 200 خليه 150»: the NEW price follows خليه/يبقى
   // (or من X لـ Y) — never grab the old price after سعر.
-  const priceM=arabicDigits(t).match(/(?:خليه|خليها|يبقى|يبقي|يصبح|بقى)\s*(?:بـ?\s*)?(-?\d+(?:\.\d+)?)/)
+  // Explicit price phrasing only: a price word must anchor the
+  // request, and the number must pass priceInContext — a grade
+  // («جريد 9»), clock («الساعة 9») or count («باقة 4 حصص») number
+  // is never grabbed as the new price.
+  const priceWordHere=/(سعر|ثمن|تكلفه|price)/.test(t);
+  const priceCand=priceWordHere?(arabicDigits(t).match(/(?:خليه|خليها|يبقى|يبقي|يصبح|بقى)\s*(?:بـ?\s*)?(-?\d+(?:\.\d+)?)/)
     ||arabicDigits(t).match(/من\s*-?\d+(?:\.\d+)?\s*(?:ل|الى|إلى)\s*(-?\d+(?:\.\d+)?)/)
-    ||arabicDigits(t).match(/(?:سعر|price).{0,40}?(-?\d+(?:\.\d+)?)/);
+    ||arabicDigits(t).match(/(?:سعر|ثمن|price).{0,40}?(-?\d+(?:\.\d+)?)/)):null;
+  const priceM=priceCand&&priceInContext(q,Number(priceCand[1]))?priceCand:null;
+  if(priceWordHere&&!priceM&&!/[؟?]/.test(q)&&/(خلي|خليه|خليها|set|غير|عدل)/.test(t)&&/(جروب|مجموعه|group|باقه)/.test(t)
+    &&resolveGroupRef('',snapshot,q))
+    return {kind:'actions',actions:[],reply:'السعر الجديد كام بالظبط؟ قولي «خلي سعر الجروب 150» مثلًا وأنا أجهز الكارت.'};
   if(priceM&&!/[؟?]/.test(q)&&/(خلي|خليه|خليها|set|غير|عدل)/.test(t)&&/(جروب|مجموعه|group|باقه)/.test(t)){
     if(Number(priceM[1])<0) return {kind:'actions',actions:[],reply:'السعر بالسالب مش هسجله — قولي السعر الصح.'};
     const gr=resolveGroupRef('',snapshot,q);

@@ -116,6 +116,14 @@ export interface SyncableRecord {
   originRevision?: number; // monotonic sequence integer from the authoring device
   originPlatform?: 'android' | 'web'; // Android primary device tie-breaker when timestamps match
   deleted?: boolean; // tombstone marker for soft deletes
+  /** D16 (2026-12-24): explicit deletion stamp (ms) ON the record itself,
+   * set by trackLocalDeletion and carried in the sync delta with the
+   * record. A lesson carrying deleted+deletedAt is a strong tombstone:
+   * a stale active copy from another device (touched later, clock skew)
+   * must not resurrect it — only an explicit restore (restoredAt after
+   * deletedAt) or a protected completed/paid/report copy wins. Legacy
+   * deleted:true without this stamp keeps the old 10s-rule behaviour. */
+  deletedAt?: number;
   version?: number; // schema versioning fallback
   /**
    * M5: Hybrid Logical Clock stamp for this mutation (see
@@ -473,6 +481,10 @@ export interface SyncConflictRecord {
   winner: 'local' | 'remote';
   resolutionStrategy: 'LWW' | 'TIE_BREAKER' | 'FIELD_MERGE';
   timestamp: number;
+  /** D16: why this conflict was forced, when not plain LWW — e.g.
+   * 'protected-lesson-delete-rejected' (a sync delete tried to erase a
+   * completed/paid/report lesson) or 'lesson-tombstone'. */
+  reason?: string;
 }
 
 export interface SyncCycleReport {
@@ -1470,6 +1482,10 @@ export interface BackupData {
   // whatsappQueueUtils.collectDispatchedSentState). A restore merges
   // them back so already-sent reports are not re-offered as unsent.
   dispatchedSentState?: Record<string, string>;
+  // D16-7 (2026-12-24): archived settled old lessons (the pruned-
+  // lessons archive). History only — restore union-merges it into
+  // the archive, never into live lessons, and never shrinks it.
+  archivedLessons?: Lesson[];
 }
 
 export type InspirationFrequency = 'disabled' | 'daily' | 'before_first_lesson' | 'random_daily';

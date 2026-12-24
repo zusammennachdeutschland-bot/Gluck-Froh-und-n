@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { calculateDuePaymentCycles, isGroupMissingPricing } from '../utils/paymentUtils';
+import { isGroupMissingPricing } from '../utils/paymentUtils';
+import { selectDuePaymentCycles } from '../utils/duePaymentCyclesSelector';
 import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
@@ -11,7 +12,7 @@ export const PaymentAlertsCard: React.FC = () => {
   
 
   const dueCycles = useMemo(() => {
-    return calculateDuePaymentCycles(students, groups, lessons, payments);
+    return selectDuePaymentCycles(students, groups, lessons, payments);
   }, [students, groups, lessons, payments]);
 
   // Groups with NO price at all: the pricing math returns 0 for them (never

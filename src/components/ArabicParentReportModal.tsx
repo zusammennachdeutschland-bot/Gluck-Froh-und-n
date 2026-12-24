@@ -520,7 +520,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       // New link = no snapshot yet; publish so the parent sees data, not
       // an empty portal (createParentPortalToken also requests this —
       // the debounced pass collapses both into one).
-      requestPortalRepublish();
+      requestPortalRepublish({ studentIds: [activeStudent.id] });
       setPortalLinkVersion(v => v + 1);
     } catch (err: any) {
       // Review20 fix3 (broad P2-1): a partial error means a LIVE link
@@ -528,7 +528,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       // publish + re-read the map so the link row/copy button appears —
       // and show the warning; never read as total creation failure.
       if (isParentPortalPartialError(err)) {
-        requestPortalRepublish();
+        requestPortalRepublish({ studentIds: [activeStudent.id] });
         setPortalLinkVersion(v => v + 1);
       }
       setPortalLinkError(
@@ -1348,9 +1348,9 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     return resolveLinkedOnlineHomeworkForLesson(
       { ...lesson, report: effectiveCurrentReport as LessonReport },
       syncedAssignments,
-      { currentOwnerUid }
+      { currentOwnerUid, studentId: activeStudent?.id }
     );
-  }, [lesson, effectiveCurrentReport, syncedAssignments, currentOwnerUid]);
+  }, [lesson, effectiveCurrentReport, syncedAssignments, currentOwnerUid, activeStudent?.id]);
 
   // P2 (2026-12-08): if the explicitly linked assignment is missing from
   // the local list, pull once from the cloud before the share text is

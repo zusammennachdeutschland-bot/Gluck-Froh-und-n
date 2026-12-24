@@ -1475,6 +1475,84 @@ function paymentEntryTimestamp(
   return Math.max(ts, lessonTs);
 }
 
+
+/**
+ * D16 (2026-12-24) lesson deletion tombstone helpers — shared by the
+ * sync merge (mergeEngine), the persistence merge
+ * (lessonPersistenceEngine) and same-id dedupe below, so all three
+ * decide a delete-vs-active conflict identically.
+ *
+ * A lesson deleted on the PC used to resurrect from the phone: the
+ * phone's still-active copy, touched after the delete (resequence,
+ * pull-refresh, clock skew), won the merge by its newer updatedAt
+ * (the 10 s rule) and overwrote the tombstone. The delete now stamps
+ * `deletedAt` ON the lesson (trackLocalDeletion) and that stamp
+ * travels in the sync delta with the record itself. A stamped
+ * tombstone beats any stale active copy regardless of updatedAt —
+ * the only ways back are an explicit teacher restore stamped after
+ * the delete, or a protected copy (below).
+ */
+export function lessonTombstoneAt(l: any): number {
+  if (!l || !l.deleted) return 0;
+  const raw = l.deletedAt;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+/** Explicit restore (restoredAt) strictly after the tombstone stamp. */
+export function lessonRestoredAfterTombstone(l: any, tombstoneAt: number): boolean {
+  if (!l || l.deleted || !tombstoneAt) return false;
+  const raw = l.restoredAt;
+  const restoredAt = typeof raw === 'number' && Number.isFinite(raw)
+    ? raw
+    : (typeof raw === 'string' && raw.trim() ? Date.parse(raw) : 0);
+  return Number.isFinite(restoredAt) && restoredAt > tombstoneAt;
+}
+
+function lessonReportHasContent(report: any): boolean {
+  if (!report || typeof report !== 'object') return false;
+  if (report.attendanceStatus || report.homeworkStatus || report.savedAt) return true;
+  if (typeof report.teacherNotes === 'string' && report.teacherNotes.trim()) return true;
+  if (typeof report.homeworkTitle === 'string' && report.homeworkTitle.trim()) return true;
+  if (typeof report.homeworkDescription === 'string' && report.homeworkDescription.trim()) return true;
+  if (typeof report.arabicTopicsExplained === 'string' && report.arabicTopicsExplained.trim()) return true;
+  if (typeof report.arabicHomeworkRequired === 'string' && report.arabicHomeworkRequired.trim()) return true;
+  if (report.studentAttendance && Object.keys(report.studentAttendance).length > 0) return true;
+  if (report.studentPerformance && Object.keys(report.studentPerformance).length > 0) return true;
+  if (report.studentNotes && Object.values(report.studentNotes).some((v: any) => typeof v === 'string' && v.trim())) return true;
+  return false;
+}
+
+/**
+ * D16: a lesson a sync delete must never silently erase — completed,
+ * carrying recorded money (amountPaid > 0 anywhere; 0 is never paid),
+ * or carrying a real report on a lesson that actually ran
+ * (in_progress / pending_action / legacy no-status). A merely
+ * scheduled or cancelled lesson with a draft/leftover report is NOT
+ * protected: deleting it stays the teacher's call, exactly like the
+ * local deleteLesson guard (paid/completed blocked, cancel instead).
+ */
+export function isProtectedLessonRecord(l: any): boolean {
+  if (!l || typeof l !== 'object') return false;
+  if (l.status === 'completed') return true;
+  if ((Number(l.amountPaid) || 0) > 0) return true;
+  if ((Number(l.report?.amountPaid) || 0) > 0) return true;
+  const entries = [
+    ...Object.values(l.studentPayments || {}),
+    ...Object.values(l.report?.studentPayments || {}),
+  ] as any[];
+  if (entries.some((e) => e && (e.paymentStatus === 'paid' || e.status === 'paid')
+    && (Number(e.amountPaid ?? e.amount ?? 0) || 0) > 0)) return true;
+  if (l.status !== 'scheduled' && l.status !== 'cancelled' && lessonReportHasContent(l.report)) {
+    return true;
+  }
+  return false;
+}
+
 export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; duplicate: any } => {
   const statusScore = (s: string) => {
     if (s === 'completed') return 100;
@@ -1505,12 +1583,34 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
   // storage write, with no audit entry.
   const l1RestoredLive = !l1.deleted && Boolean((l1 as any).restoredAt);
   const l2RestoredLive = !l2.deleted && Boolean((l2 as any).restoredAt);
-  const l1Wins = (l1RestoredLive && l2.deleted) ? true
-    : (l2RestoredLive && l1.deleted) ? false
+  // D16: a stamped deletion tombstone (deletedAt on the lesson) beats a
+  // stale active copy in dedupe too — score/time used to resurrect a
+  // PC-deleted lesson from the phone's later-touched copy. Only an
+  // explicit restore after the delete, or a protected
+  // completed/paid/report copy (which a sync delete must never erase),
+  // beats the tombstone. Legacy deleted:true without the stamp keeps
+  // the restored-live / score behaviour, except that a protected copy
+  // still wins over it.
+  const l1TombstoneAt = lessonTombstoneAt(l1);
+  const l2TombstoneAt = lessonTombstoneAt(l2);
+  const l1Wins = (l1.deleted && !l2.deleted)
+    ? !(isProtectedLessonRecord(l2)
+        || (l1TombstoneAt
+          ? lessonRestoredAfterTombstone(l2, l1TombstoneAt)
+          : l2RestoredLive))
+    : (l2.deleted && !l1.deleted)
+    ? (isProtectedLessonRecord(l1)
+        || (l2TombstoneAt
+          ? lessonRestoredAfterTombstone(l1, l2TombstoneAt)
+          : l1RestoredLive))
     : score1 > score2 || (score1 === score2 && t1 >= t2);
 
   let survivor = l1Wins ? { ...l1 } : { ...l2 };
   let duplicate = l1Wins ? { ...l2 } : { ...l1 };
+  // D16: a live survivor never carries a deletion stamp.
+  if (!survivor.deleted && survivor.deletedAt !== undefined) {
+    delete survivor.deletedAt;
+  }
 
   // P20: lesson timestamps for the newer-wins amount merges below.
   const survivorTs = l1Wins ? t1 : t2;

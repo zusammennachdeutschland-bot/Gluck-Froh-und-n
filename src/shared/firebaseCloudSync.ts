@@ -59,20 +59,14 @@ import {
   HomeworkShortLinkResolutionResult
 } from './homeworkTypes';
 import { LernstudioSet } from '../types/lernstudio';
-import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
+import { loadDefaultLernstudioSets, isBuiltinLernstudioSetId } from './defaultLernstudioSetsLoader';
 import { sanitizeShortLinkAssignmentSnapshot } from './shortLinkSanitizer';
 import { storage } from '../services/storageService';
 
-const BUILTIN_CURRICULUM_SET_ID_SET = new Set<string>(DEFAULT_LERNSTUDIO_SETS.map((s) => s.id));
-
 export function isBuiltinCurriculumSetId(setId: string): boolean {
-  const clean = String(setId || '').trim();
-  if (!clean) return false;
-  return (
-    clean.startsWith('curric_') ||
-    clean.startsWith('set_def_') ||
-    BUILTIN_CURRICULUM_SET_ID_SET.has(clean)
-  );
+  // All built-in ids are curric_*/set_def_* — prefix check keeps the
+  // curriculum data out of the entry bundle.
+  return isBuiltinLernstudioSetId(setId);
 }
 
 import { FIREBASE_CONFIG } from './firebaseConfig';
@@ -3738,7 +3732,8 @@ export async function fetchLernstudioSetFromFirestore(setId: string): Promise<Le
   if (!setId) return null;
   const cleanId = String(setId).trim();
   if (isBuiltinCurriculumSetId(cleanId)) {
-    return DEFAULT_LERNSTUDIO_SETS.find((s) => s.id === cleanId) || null;
+    const defaults = await loadDefaultLernstudioSets().catch(() => []);
+    return defaults.find((s) => s.id === cleanId) || null;
   }
   const safeId = sanitizeDocId(cleanId);
   const path = `lernstudio_sets/${safeId}`;

@@ -57,6 +57,33 @@ export const isHeavyStorageKey = (key: string): boolean => {
 
 const MAX_LOCALSTORAGE_MIRROR_BYTES = 512 * 1024; // 512 KB cap per key when localforage is active
 
+// D16-16 (2026-12-24): the per-key cap alone let MANY ≤512 KB mirrors
+// fill the whole ~5 MB localStorage quota between them (the full-
+// storage hang/crash root cause). Optional mirrors (primary DB copy
+// already saved) now also respect a TOTAL budget across all of
+// localStorage; over budget, the mirror is skipped and any stale
+// mirror for that key dropped (the primary copy is current). A
+// mirror that is the SOLE copy (primary write failed / inactive)
+// is never refused by this cap — losing it would lose the data.
+export const MAX_LOCALSTORAGE_TOTAL_CHARS = 3_500_000;
+// Only large writes pay the O(keys) total scan; small writes cannot
+// move the total materially on their own.
+const LOCALSTORAGE_TOTAL_CHECK_MIN_CHARS = 16 * 1024;
+
+export function localStorageTotalChars(): number {
+  let total = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      total += k.length + (localStorage.getItem(k)?.length ?? 0);
+    }
+  } catch {
+    return Number.POSITIVE_INFINITY; // unmeasurable = assume full
+  }
+  return total;
+}
+
 // Problem 5 (2026-12-14): quota divergence. When the primary DB
 // (IndexedDB) write fails but the localStorage mirror succeeds, the two
 // stores diverge and getItem (primary-first) resurrects the STALE
@@ -105,6 +132,7 @@ export type StorageFailureHook = ((op: 'get' | 'set' | 'remove', key: string) =>
 let storageFailureHookForTests: StorageFailureHook = null;
 let simulatePrimaryDbForTests = false;
 let simulatePrimaryDbWriteFailureForTests = false;
+let simulatePrimaryDbReadFailureForTests = false;
 const simulatedPrimaryDbStore = new Map<string, any>();
 
 export function __setStorageFailureHookForTests(hook: StorageFailureHook): void {
@@ -116,6 +144,7 @@ export function __setSimulatePrimaryDbForTests(enabled: boolean): void {
   if (!enabled) {
     simulatedPrimaryDbStore.clear();
     simulatePrimaryDbWriteFailureForTests = false;
+    simulatePrimaryDbReadFailureForTests = false;
   }
 }
 
@@ -123,6 +152,12 @@ export function __setSimulatePrimaryDbForTests(enabled: boolean): void {
  * reads keep serving the stale value — the quota-divergence scenario. */
 export function __setSimulatePrimaryDbWriteFailureForTests(enabled: boolean): void {
   simulatePrimaryDbWriteFailureForTests = enabled;
+}
+
+/** D16-1 tests: make the (simulated) primary DB reject reads — the
+ * boot read-failure scenario getItemStrict must surface, not hide. */
+export function __setSimulatePrimaryDbReadFailureForTests(enabled: boolean): void {
+  simulatePrimaryDbReadFailureForTests = enabled;
 }
 
 export function __clearMemoryStoreOnlyForTests(): void {
@@ -177,6 +212,23 @@ export const safeLocalStorageSetItem = (
       // ignore
     }
     return true;
+  }
+  // D16-16 total cap (see MAX_LOCALSTORAGE_TOTAL_CHARS): an optional
+  // mirror that would push localStorage over budget is skipped.
+  if (savedInPrimaryDb && valStr.length >= LOCALSTORAGE_TOTAL_CHECK_MIN_CHARS) {
+    let existingChars = 0;
+    try {
+      existingChars = localStorage.getItem(key)?.length ?? 0;
+    } catch { /* treated as 0; total scan below fails safe */ }
+    const projected = localStorageTotalChars() - existingChars + valStr.length;
+    if (projected > MAX_LOCALSTORAGE_TOTAL_CHARS) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+      return true; // primary copy saved; mirror intentionally skipped
+    }
   }
 
   try {
@@ -732,6 +784,82 @@ export const storage = {
       void flushPendingWrite(key).catch(() => {});
     }, waitMs);
     return promise;
+  },
+
+  /** D16-1 (2026-12-24): strict read for boot-critical keys.
+   * getItem() swallows read failures into null, which boot could
+   * not tell apart from "nothing stored" — the app mounted empty
+   * and its saves overwrote the real data. This variant throws on
+   * a primary/mirror READ FAILURE when no other copy can serve the
+   * value; a genuinely absent key still resolves null. Callers
+   * (boot loader, emergency backup) must stop on the throw. */
+  async getItemStrict<T>(key: string): Promise<T | null> {
+    if (storageFailureHookForTests) {
+      storageFailureHookForTests('get', key);
+    }
+    if (pendingWrites[key]) return pendingWrites[key].value as T;
+    if (memoryStore[key] !== undefined) return memoryStore[key] as T;
+
+    const readMirror = (): { found: boolean; value: T | null } => {
+      if (!hasLocalStorageRuntime()) return { found: false, value: null };
+      const raw = localStorage.getItem(key); // may throw — caller decides
+      if (raw === null) return { found: false, value: null };
+      try {
+        return { found: true, value: JSON.parse(raw) as T };
+      } catch {
+        return { found: true, value: raw as unknown as T };
+      }
+    };
+
+    // Diverged mirror is the newest copy (see getItem).
+    try {
+      if (hasLocalStorageRuntime() && localStorage.getItem(divergedMarkerKey(key)) !== null) {
+        const mirror = readMirror();
+        if (mirror.found) return mirror.value;
+      }
+    } catch (err) {
+      throw err instanceof Error ? err : new Error(`Storage read failed for key: ${key}`);
+    }
+
+    let primaryError: unknown = null;
+    try {
+      if (simulatePrimaryDbForTests) {
+        if (simulatePrimaryDbReadFailureForTests) {
+          throw new Error('Simulated primary DB read failure');
+        }
+        if (simulatedPrimaryDbStore.has(key)) {
+          return simulatedPrimaryDbStore.get(key) as T;
+        }
+      } else if (isLocalforageSupported) {
+        const val = await localforage.getItem<T>(key);
+        if (val !== null && val !== undefined) {
+          confirmedInPrimaryDb.add(key);
+          return val;
+        }
+      }
+    } catch (e: any) {
+      if (typeof e?.message === 'string' && e.message.includes('No available storage method')) {
+        isLocalforageSupported = false;
+      } else {
+        primaryError = e;
+      }
+    }
+
+    try {
+      const mirror = readMirror();
+      if (mirror.found) return mirror.value;
+    } catch (err) {
+      // Neither copy readable: a failure, not an empty key.
+      throw err instanceof Error ? err : new Error(`Storage read failed for key: ${key}`);
+    }
+    if (primaryError) {
+      // Primary failed and no mirror exists to serve: the value may
+      // well be there — never report it as absent/empty.
+      throw primaryError instanceof Error
+        ? primaryError
+        : new Error(`Storage read failed for key: ${key}`);
+    }
+    return null;
   },
 
   /** Primary-DB-only presence (no localStorage mirror fallback) —
