@@ -172,7 +172,9 @@ check('OLD-17: all 8 former plain functions are useCallback now', () => {
 });
 
 check('OLD-17: syncDataSource is memoized, not a fresh object literal', () => {
-  assert.ok(appContext.includes('const syncDataSource: SyncDataSource = useMemo(() => ({'), 'syncDataSource must be useMemo');
+  // Hang fix 2026-12-24: the memo body now defines buildLocalCollection
+  // before returning the object, so the opener is `useMemo(() => {`.
+  assert.ok(appContext.includes('const syncDataSource: SyncDataSource = useMemo(() => {'), 'syncDataSource must be useMemo');
   assert.ok(!appContext.includes('const syncDataSource: SyncDataSource = {'), 'plain syncDataSource literal must be gone');
 });
 

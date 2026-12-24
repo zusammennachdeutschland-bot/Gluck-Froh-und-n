@@ -170,11 +170,19 @@ export function diagFlipStorageOp(
 }
 
 /**
- * Log the merge decision for every lesson that is completed/cancelled on
+ * Log the merge decision for lessons that are completed/cancelled on
  * either side of a mergeLessonListsMonotonically call (or whose merged
  * status differs from the existing one): existing vs incoming status +
  * updatedAt, which branch the timestamps imply, and the merged result.
+ * Hang fix (2026-12-24): a full-list merge has ~300 such lessons, and
+ * one console.log + ring-buffer line per lesson on every react_sync
+ * was itself a hang contributor (and evicted the useful lines from the
+ * 300-line buffer). Small merges (<= DIAG_FLIP_MERGE_INDIVIDUAL_MAX
+ * interesting) keep the exact per-lesson lines; large merges log one
+ * summary line plus every DOWNGRADE individually — downgrades are the
+ * flip-back signal this diagnostic exists for.
  */
+const DIAG_FLIP_MERGE_INDIVIDUAL_MAX = 10;
 export function diagFlipMergeDecisions(
   existingList: any[],
   incomingList: any[],
@@ -209,6 +217,7 @@ export function diagFlipMergeDecisions(
       `MERGE ${mode} id=${diagFlipShortId(id)} ex=${e ? `${e.status}@${eTs}` : 'ABSENT'} inc=${i ? `${i.status}@${iTs}` : 'ABSENT'} branch=${branch} merged=${m ? m.status : 'MISSING'}${downgrade}`
     );
   };
+  const entries: Array<{ id: string; e: any; i: any; downgrade: boolean }> = [];
   for (const [id, e] of ex) {
     const i = inc.get(id);
     if (!i) continue;
@@ -218,13 +227,25 @@ export function diagFlipMergeDecisions(
       i.status === 'completed' ||
       i.status === 'cancelled' ||
       (mg.get(id) && mg.get(id).status !== e.status);
-    if (interesting) logOne(id, e, i);
+    if (interesting) {
+      const m = mg.get(id);
+      entries.push({ id, e, i, downgrade: Boolean(m && m.status !== e.status) });
+    }
   }
   for (const [id, i] of inc) {
     if (!ex.has(id) && (i.status === 'completed' || i.status === 'cancelled')) {
-      logOne(id, undefined, i);
+      entries.push({ id, e: undefined, i, downgrade: false });
     }
   }
+  if (entries.length <= DIAG_FLIP_MERGE_INDIVIDUAL_MAX) {
+    for (const entry of entries) logOne(entry.id, entry.e, entry.i);
+    return;
+  }
+  const downgrades = entries.filter((entry) => entry.downgrade);
+  diagFlipLog(
+    `MERGE ${mode} summary interesting=${entries.length} downgrades=${downgrades.length} ex=${ex.size} inc=${inc.size} merged=${mg.size}`
+  );
+  for (const entry of downgrades) logOne(entry.id, entry.e, entry.i);
 }
 
 /**

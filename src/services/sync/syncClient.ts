@@ -389,14 +389,37 @@ export async function pairWithPeer(
   };
 }
 
-export async function sendHeartbeat(
-  peer: PairedPeer
-): Promise<{
+type HeartbeatResult = {
   ok: boolean;
   latencyMs?: number;
   errorCode?: P2pSyncErrorCode;
   message?: string;
-}> {
+};
+
+// Hang fix 2026-12-24: concurrent heartbeat probes for the same
+// device+token (presence pulse + rediscovery + resume burst) join
+// one in-flight probe instead of stacking authenticated round-trips.
+// Cleared on settle, so a later call probes fresh. Legacy peers keep
+// their exact short-circuit result; they just share it concurrently.
+const inFlightHeartbeats = new Map<string, Promise<HeartbeatResult>>();
+
+export function sendHeartbeat(peer: PairedPeer): Promise<HeartbeatResult> {
+  if (!peer?.deviceId) return sendHeartbeatInner(peer);
+  const key = `${peer.deviceId}\0${peer.pairingToken || ''}`;
+  const existing = inFlightHeartbeats.get(key);
+  if (existing) return existing;
+  const probe = sendHeartbeatInner(peer);
+  inFlightHeartbeats.set(key, probe);
+  const clear = () => {
+    if (inFlightHeartbeats.get(key) === probe) inFlightHeartbeats.delete(key);
+  };
+  probe.then(clear, clear);
+  return probe;
+}
+
+async function sendHeartbeatInner(
+  peer: PairedPeer
+): Promise<HeartbeatResult> {
   if (!peer || isLegacyLanOnlyPeer(peer)) {
     return {
       ok: false,

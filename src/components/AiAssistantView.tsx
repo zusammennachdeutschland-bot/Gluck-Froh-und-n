@@ -15,7 +15,7 @@ import { executeParityAction,isDangerousBoodyAction } from '../utils/boodyParity
 import {toEnglishGroupName} from '../utils/nameUtils';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
-import {selectDuePaymentCycles} from '../utils/duePaymentCyclesSelector';
+import {selectDuePaymentCycles,gatedDueCycles} from '../utils/duePaymentCyclesSelector';
 import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
 import {goToTabWhenPagesClosed} from '../shared/deferredTabSwitch';
 import {auth,getVercelPublicDomain} from '../shared/firebaseCloudSync';
@@ -167,7 +167,11 @@ const MoodOverlay:React.FC<{mood:BoodyMood;peek?:boolean}>=({mood,peek})=>{
     className="boody-overlay boody-think-dot" style={{right:`${i*15}%`,top:'-2%',animationDelay:`${i*.22}s`}}/>)}</>;
   default:return null;
  }};
-const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean;mood?:BoodyMood;nonce?:number}>=({busy,peek,float,mood='idle',nonce=0})=>{
+// Memoized (hang 2026-12-24): props are stable primitives, so parent
+// re-renders (snapshot idle rebuild, briefing, sync bursts) no longer
+// re-render the robot/overlay SVG or touch the living hook. Mood /
+// nonce / busy changes still pass through exactly as before.
+const Character=React.memo(({busy,peek,float,mood='idle',nonce=0}:{busy?:boolean;peek?:boolean;float?:boolean;mood?:BoodyMood;nonce?:number})=>{
  const rootRef=useRef<HTMLSpanElement>(null);
  // Float renders peek (<768, dock present) OR desktop robot, never
  // both: the CSS-hidden twin still ran GSAP loops + pointer
@@ -200,7 +204,7 @@ const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean;mood?:Boody
   </span>
   </span>
   {busy&&<span className={`absolute ${peek?'top-8 end-0':'bottom-0 end-0'} w-3 h-3 rounded-full bg-amber-400 border-2 border-surface`}/>}
- </span>);};
+ </span>);});
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
  const [msgs,setMsgs]=useState<any[]>(()=>{const h=load(HIST,[]);return (Array.isArray(h)?h:[]).filter((m:any)=>m&&typeof m==='object').map((m:any)=>({...m,text:scrubMsgText(m.text||'')}));});const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [pendingCmd,setPendingCmd]=useState<PendingCommand|null>(()=>{const v=load(PEND,null);return v&&Date.now()-(v.at||0)<10*60*1000?v:null});const savePendingCmd=(v:PendingCommand|null)=>{const stamped=v?{...v,at:Date.now()}:null;setPendingCmd(stamped);try{if(stamped){const {parentPhone,...slots}=stamped.slots||{};if(slots.originalQuestion)slots.originalQuestion=scrubMsgText(String(slots.originalQuestion));localStorage.setItem(PEND,JSON.stringify({...stamped,slots}));}else localStorage.removeItem(PEND)}catch{}};
@@ -223,11 +227,44 @@ export const AiAssistantView:React.FC=()=>{
  const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
  const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
  const [recording,setRecording]=useState(false);const [transcribing,setTranscribing]=useState(false);const [voiceReply,setVoiceReply]=useState(()=>{try{return localStorage.getItem('gluck_assistant_voice_reply')==='1'}catch{return false}});const recRef=useRef<any>(null);const recStartingRef=useRef(false);const recDiscardRef=useRef(false);const camStartingRef=useRef(false);const tapTimerRef=useRef<any>(null);const msgsRef=useRef<any[]>(msgs);const micStreamRef=useRef<MediaStream|null>(null);const recTimerRef=useRef<any>(null);const speakNextRef=useRef(false);
- const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
- const dueCycles=useMemo(()=>{try{return selectDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
+ const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
+ const openRef=useRef(open);openRef.current=open;
+ const computeDueCycles=()=>gatedDueCycles(openRef.current,()=>{try{return selectDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}});
+ const dueCycles=useMemo(()=>open?computeDueCycles():[],[open,app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
- useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
- const snapshot=useMemo(()=>{try{return buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});}catch(e){console.error('[boody snapshot]',e);try{return buildAssistantSnapshot({});}catch{return {today:localDate(new Date())};}}},[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
+ useEffect(()=>{reloadTransfers();},[open]);
+ // Lazy snapshot (hang 2026-12-24): the snapshot used to rebuild
+ // synchronously on EVERY change to ~30 collections even with the
+ // chat closed — a resume sync burst meant several full builds on
+ // the tap path. Now: initial mount builds synchronously (badge /
+ // briefing / mood correct from first paint); a dep change while
+ // OPEN rebuilds immediately (display stays live); while CLOSED it
+ // only marks stale and coalesces into ONE idle rebuild (2s cap,
+ // cancel/reschedule per change, setTimeout fallback). Opening,
+ // asking and the background check force a fresh build synchronously
+ // (below), so nothing ever acts on a stale snapshot. The execution
+ // path still rebuilds its own fresh snapshot before revalidating a
+ // confirmation card, exactly as before.
+ const buildSnapRef=useRef<()=>any>(()=>({today:localDate(new Date())}));
+ buildSnapRef.current=()=>{try{return buildAssistantSnapshot({...app,dueCycles:computeDueCycles(),activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});}catch(e){console.error('[boody snapshot]',e);try{return buildAssistantSnapshot({});}catch{return {today:localDate(new Date())};}}};
+ const [snapshot,setSnapshot]=useState<any>(()=>buildSnapRef.current());
+ const snapshotStaleRef=useRef(false);
+ const snapshotIdleRef=useRef<{kind:'idle'|'timeout';id:any}|null>(null);
+ const cancelSnapshotIdle=()=>{const pend=snapshotIdleRef.current;if(!pend)return;snapshotIdleRef.current=null;try{if(pend.kind==='idle')(window as any).cancelIdleCallback?.(pend.id);else clearTimeout(pend.id);}catch{}};
+ const scheduleSnapshotIdle=()=>{cancelSnapshotIdle();
+  const run=()=>{snapshotIdleRef.current=null;if(!openRef.current||!snapshotStaleRef.current)return;snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());};
+  const ric=(window as any).requestIdleCallback;
+  if(typeof ric==='function')snapshotIdleRef.current={kind:'idle',id:ric.call(window,run,{timeout:2000})};
+  else snapshotIdleRef.current={kind:'timeout',id:setTimeout(run,300)};};
+ const snapshotMountedRef=useRef(false);
+ useEffect(()=>{
+  if(!snapshotMountedRef.current){snapshotMountedRef.current=true;return;}
+  if(openRef.current){cancelSnapshotIdle();snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  snapshotStaleRef.current=true;
+  scheduleSnapshotIdle();
+ },[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime]);
+ useEffect(()=>{if(open)cancelSnapshotIdle();if(open){snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}},[open]);
+ useEffect(()=>()=>cancelSnapshotIdle(),[]);
  // Background tasks + proactive thinking (2026-12-20): persistent task
  // queue in localStorage, periodic LOCAL check (zero Gemini quota)
  // while the app is open and on return/visibility. Fresh alerts join
@@ -242,6 +279,9 @@ export const AiAssistantView:React.FC=()=>{
   try{
   const st=load(BOODY_BG_STATE_KEY,{at:0,keys:[]});
   if(!force&&!shouldRunBoodyBackgroundCheck(Number(st.at||0)))return;
+  // Background alerts must judge fresh data, never the lazy stale
+  // snapshot (and the forced build also refreshes badge/briefing).
+  if(snapshotStaleRef.current||snapshotRef.current?.today!==localDate(new Date())){snapshotStaleRef.current=false;const fresh=buildSnapRef.current();cancelSnapshotIdle();snapshotRef.current=fresh;setSnapshot(fresh);}
   const r=boodyBackgroundCheck(snapshotRef.current,bgTasksRef.current,{seenKeys:Array.isArray(st.keys)?st.keys:[],pendingConfirmations:transfersRef.current.length});
   saveBgTasks(r.tasks);
   if(r.fresh.length)setBgAlerts(prev=>[...new Set([...r.fresh.map(a=>a.text),...prev])].slice(0,6));
@@ -338,7 +378,7 @@ export const AiAssistantView:React.FC=()=>{
   const lines=summarizeDetectedTransfers(pend,app.students||[]);
   save([...base,{role:'assistant',text:prefix+'لقيت '+pend.length+' تحويل مستني تأكيدك:\n'+lines.map((l,i)=>(i+1)+'. '+l.text).join('\n')+'\nالتسجيل مش بيحصل لوحده — أكد من الكروت اللي تحت.'}]);};
  const scanPayments=async(base:any[])=>{setBusyBoth(true);
-  try{const sum=await scanTransferMessages(capacitorSmsReader,localDetectionStore,app.students||[],dueCycles);
+  try{const sum=await scanTransferMessages(capacitorSmsReader,localDetectionStore,app.students||[],computeDueCycles());
    const pend=await reloadTransfers();
    if(!sum.available)save([...base,{role:'assistant',text:'قراءة الرسائل بتشتغل على الموبايل بس. هنا الصق نص رسالة التحويل في الشات وأنا أقرأها، أو افتح المالية واكشف الدفع من هناك.'}]);
    else if(!sum.permissionGranted)save([...base,{role:'assistant',text:'محتاج إذن قراءة الرسائل عشان أفحص تحويلات الدفع — فعّله من إعدادات التطبيق وبعدين اسألني «مين دفع؟» تاني.'}]);
@@ -348,7 +388,7 @@ export const AiAssistantView:React.FC=()=>{
   const student=(app.students||[]).find((x:any)=>x.id===t.suggestedStudentId);if(!student)return;
   const familyIds=new Set(familyStudentsFor(student.id,app.students||[]).map((x:any)=>x.id));
   const ids=t.matchedCycleIds?.length?t.matchedCycleIds:(t.matchedCycleId?[t.matchedCycleId]:[]);
-  const selected=dueCycles.filter((c:any)=>familyIds.has(c.studentId)&&ids.includes(c.id));
+  const selected=computeDueCycles().filter((c:any)=>familyIds.has(c.studentId)&&ids.includes(c.id));
   if(!selected.length||t.amount<=0)return;
   const block=confirmRemainderBlock(t,selected);
   if(block){save([...msgsRef.current,{role:'assistant',text:'فيه جزء من التحويل ده اتسجل قبل كده والباقي محتاج مراجعة من كارت كشف الدفع في المالية عشان ما يتسجلش مرتين.'}]);return;}
@@ -429,7 +469,10 @@ export const AiAssistantView:React.FC=()=>{
   }catch{setCamError('تعذرت قراءة الصورة، جرب تاني.');}};
  const ask=async(q:string,voice=false)=>{if((!q.trim()&&!images.length)||busyRef.current)return; if(voice||voiceReply)speakNextRef.current=true;
   // Chat left open across midnight: today/tomorrow must recompute.
-  const snap={...(snapshot.today===localDate(new Date())?snapshot:buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession,boodyTasks:bgTasksRef.current})),tasks:bgTasksRef.current};
+  // A lazy-stale snapshot (closed dep changes not yet idle-rebuilt)
+  // is likewise forced fresh here — ask never acts on stale data.
+  const buildSnap=()=>{cancelSnapshotIdle();snapshotStaleRef.current=false;const fresh=buildSnapRef.current();snapshotRef.current=fresh;setSnapshot(fresh);return fresh;};
+  const snap={...((snapshot.today===localDate(new Date())&&!snapshotStaleRef.current)?snapshot:buildSnap()),tasks:bgTasksRef.current};
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
@@ -467,7 +510,7 @@ export const AiAssistantView:React.FC=()=>{
   if(learn){const m=applyMemory(memory,learn.kind,scrubMsgText(learn.text));setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
    save([...next,{role:'assistant',text:learn.kind==='remember'?`حاضر، افتكرت: ${learn.text}`:`تمام، نسيت: ${learn.text}`}]);return;}
   if(isPaymentMessagesQuestion(q)){await scanPayments(next);return;}
-  if(looksLikePastedTransfer(q)){setBusyBoth(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],dueCycles);const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusyBoth(false);return;}
+  if(looksLikePastedTransfer(q)){setBusyBoth(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],computeDueCycles());const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusyBoth(false);return;}
   const livePending=pendingCmd&&Date.now()-((pendingCmd as any).at||0)<10*60*1000?pendingCmd:null;
   if(pendingCmd&&!livePending)savePendingCmd(null);
   const pendingOriginal=livePending?.slots?.originalQuestion||'';
@@ -593,7 +636,7 @@ export const AiAssistantView:React.FC=()=>{
    const expired=!!cardAt&&Date.now()-cardAt>10*60*1000;
    let re:any;
    try{
-    const fresh={...buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession,boodyTasks:bgTasksRef.current}),tasks:bgTasksRef.current};
+    const fresh={...buildAssistantSnapshot({...app,dueCycles:computeDueCycles(),activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession,boodyTasks:bgTasksRef.current}),tasks:bgTasksRef.current};
     re=parseAssistantReply(JSON.stringify({reply:'x',actions:todo}),fresh,lastQuestionRef.current,{local:true,history:msgsRef.current});
    }catch{
     save([...(baseMsgs||msgsRef.current),{role:'assistant',text:'معرفتش أراجع كارت التأكيد على البيانات الحالية، فمش هنفذ حاجة قديمة. اطلب الطلب تاني.'}]);

@@ -63,6 +63,7 @@ import {
   stampFieldTimestamps
 } from '../services/sync/mergeEngine';
 import { SyncDataSource, runSyncMergeExclusive } from '../services/sync/syncOrchestrator';
+import { createRevisionCounterCoalescer } from '../services/sync/revisionCounterCoalescer';
 import { calculatePendingOutbox } from '../services/sync/deltaBuilder';
 import { startLocalServer, regeneratePairingPin } from '../services/sync/localServer';
 import { sanitizeSyncStateForStorage } from '../services/sync/syncMigration';
@@ -95,6 +96,8 @@ import {
   preserveLocalHomeworkRecordsOnSyncSave,
   getAssignmentsStorageKey,
   getSubmissionsStorageKey,
+  getDeletedAssignmentsStorageKey,
+  UNAUTHENTICATED_HOMEWORK_SCOPE,
   getCurrentHomeworkOwnerUid,
   getCurrentHomeworkOwnerEmail,
   canAccountClaimLegacyHomework,
@@ -1545,13 +1548,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return lessonDeletionAuditChainRef.current;
   }, [clearPersistFailure, reportPersistFailure]);
 
-  const bumpSyncRevision = useCallback(() => {
-    const currentState = syncStateRef.current;
-    if (currentState) {
-      const nextRev = syncRevisionRef.current + 1;
+  // Hang fix 2026-12-24: bumpSyncRevision used to publish per call —
+  // setSyncState (whole provider value + badge rescan incl. homework
+  // parse) and a dl_sync_state write for EVERY bump, so a bulk op with
+  // an await between records re-rendered/rescanned once per record.
+  // The counter itself still advances synchronously in
+  // syncRevisionRef (authoritative in-session); only its publication
+  // (React state + storage, exactly what bump published before) is
+  // coalesced: 1s trailing, 3s max-wait. The publish reads the
+  // FRESHEST sync state at flush time and never regresses the counter
+  // below what that state already carries, so a pairing / watermark /
+  // unpair write landing inside the window is not clobbered.
+  // autoSyncEngine.notifyLocalMutation stays immediate (it debounces
+  // internally and must not wait for the publish).
+  const revisionPublishCoalescerRef = React.useRef<ReturnType<typeof createRevisionCounterCoalescer> | null>(null);
+  if (revisionPublishCoalescerRef.current === null) {
+    revisionPublishCoalescerRef.current = createRevisionCounterCoalescer(() => {
+      const currentState = syncStateRef.current;
+      if (!currentState) return;
+      const nextRev = Math.max(
+        syncRevisionRef.current,
+        currentState.localRevisionCounter || 0
+      );
       syncRevisionRef.current = nextRev;
       setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
       storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
+    }, 1000, undefined, 3000);
+  }
+  // Close the coalesce window when the app backgrounds / page hides,
+  // so a kill right after a burst does not leave the stored counter
+  // behind the revisions already stamped on records.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const flushRevisionPublish = () => revisionPublishCoalescerRef.current?.flush();
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) flushRevisionPublish();
+    };
+    window.addEventListener('pagehide', flushRevisionPublish);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushRevisionPublish);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      revisionPublishCoalescerRef.current?.cancel();
+    };
+  }, []);
+
+  const bumpSyncRevision = useCallback(() => {
+    const currentState = syncStateRef.current;
+    if (currentState) {
+      syncRevisionRef.current = syncRevisionRef.current + 1;
+      revisionPublishCoalescerRef.current?.bump();
       autoSyncEngine.notifyLocalMutation();
     }
   }, []);
@@ -2038,6 +2084,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const fullPaymentsRef = useRef<PaymentRecord[]>(initialPaymentDeduplication.deduplicated);
 
+  // Hang fix 2026-12-24: exact active array last handed to
+  // setLessons/setPayments by a writer that already merged into the
+  // full ref AND persisted durably (updateFull*Storage, saveMergedData).
+  // The persistence effects below skip their re-merge/re-persist when
+  // state is still that exact array; any local edit creates a new
+  // array and takes the normal path (and clears the ref, so returning
+  // to this array later cannot skip against a newer full list).
+  const lastFullLessonsActiveRef = useRef<Lesson[] | null>(null);
+  const lastFullPaymentsActiveRef = useRef<PaymentRecord[] | null>(null);
+
   // Lernstudio Sets State & Persistence (Strictly Deduplicated)
   // C3: set by the initializer below when the stored sets value is corrupt
   // (not an array) so a mount effect can quarantine it and warn the teacher.
@@ -2400,8 +2456,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         fullLessonsRef.current = deduped;
         // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
         diagFlipRefAssign(`storage:${debugLabel || 'update'}`, deduped);
-        setLessons(filterActiveLessons(deduped));
-        await persistDurably('dl_lessons', deduped);
+        const activeLessons = filterActiveLessons(deduped);
+        lastFullLessonsActiveRef.current = activeLessons;
+        setLessons(activeLessons);
+        try {
+          await persistDurably('dl_lessons', deduped);
+        } catch (persistErr) {
+          // The effect skipped its re-persist on this identity; a
+          // failed durable write must not keep claiming it landed.
+          // persistDurably already registered banner + retry.
+          if (lastFullLessonsActiveRef.current === activeLessons) {
+            lastFullLessonsActiveRef.current = null;
+          }
+          // Cross-review 2026-12-24: clearing the ref does not
+          // re-run the effect that skipped on this identity, so
+          // nothing would retry the write. A fresh array identity
+          // re-triggers it for its own merge+persist attempt.
+          setLessons(prev => prev === activeLessons ? [...activeLessons] : prev);
+          throw persistErr;
+        }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
         }
@@ -2433,16 +2506,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             const item = rawUpdated[i];
             if (item && item.id && !seen.has(item.id)) {
               seen.add(item.id);
-              dedupedById.unshift(item);
+              dedupedById.push(item);
             }
           }
+          dedupedById.reverse();
 
           // Comprehensive payment deduplication
           const { deduplicated: deduped } = deduplicatePaymentsList(dedupedById);
 
           fullPaymentsRef.current = deduped;
-          setPayments(filterActivePayments(deduped));
-          await persistDurably('dl_payments', deduped);
+          const activePayments = filterActivePayments(deduped);
+          lastFullPaymentsActiveRef.current = activePayments;
+          setPayments(activePayments);
+          try {
+            await persistDurably('dl_payments', deduped);
+          } catch (persistErr) {
+            if (lastFullPaymentsActiveRef.current === activePayments) {
+              lastFullPaymentsActiveRef.current = null;
+            }
+            // Same identity-skip failure healing as lessons above.
+            setPayments(prev => prev === activePayments ? [...activePayments] : prev);
+            throw persistErr;
+          }
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
           }
@@ -4304,6 +4389,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // R20P2-1: boot value stays blocked; a changed value releases
       // the guard (quarantine first) instead of being swallowed.
       if (corruptBootKeysRef.current.has('dl_lessons')) { void persistUnlessCorrupt('dl_lessons', fullLessonsRef.current || lessons); return; }
+      // Hang fix 2026-12-24: updateFullLessonsStorage/saveMergedData
+      // already merged this exact array into fullLessonsRef and
+      // persisted it durably — re-merging/re-persisting here was a
+      // full second pass per write. A local edit is a new array:
+      // normal path, and the identity ref clears so this array can
+      // never skip later against a newer full list.
+      if (lessons === lastFullLessonsActiveRef.current) return;
+      lastFullLessonsActiveRef.current = null;
       const currentLessons = lessons;
       lessonSyncQueue = lessonSyncQueue.then(async () => {
         if (!isInitializedRef.current) return; // S8-4: wipe in progress
@@ -4340,6 +4433,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (!payments) return;
       retryPendingPersists('dl_payments');
       if (corruptBootKeysRef.current.has('dl_payments')) { void persistUnlessCorrupt('dl_payments', fullPaymentsRef.current || payments); return; } // R20P2-1
+      // Hang fix 2026-12-24: identity skip, see lessons effect above.
+      if (payments === lastFullPaymentsActiveRef.current) return;
+      lastFullPaymentsActiveRef.current = null;
       const currentPayments = payments;
       paymentSyncQueue = paymentSyncQueue.then(async () => {
         if (!isInitializedRef.current) return; // S8-4: wipe in progress
@@ -4361,9 +4457,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const item = merged[i];
           if (item && item.id && !seen.has(item.id)) {
             seen.add(item.id);
-            deduped.unshift(item);
+            deduped.push(item);
           }
         }
+        deduped.reverse();
 
         fullPaymentsRef.current = deduped;
         await persistDurably('dl_payments', deduped);
@@ -13467,6 +13564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // save effect, which merged the empty state with the still-full
     // fullLessonsRef and wrote the old lessons back before reload.
     isInitializedRef.current = false;
+    revisionPublishCoalescerRef.current?.cancel();
     fullLessonsRef.current = [];
     fullPaymentsRef.current = [];
     fullStudentsRef.current = [];
@@ -13653,6 +13751,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
     let preGrainLearning: any[] | null = null;
     const rollbackImport = async () => {
+      revisionPublishCoalescerRef.current?.cancel();
       for (const [key, prior] of importRollback.entries()) {
         try {
           if (prior === null || prior === undefined) await storage.removeItem(key);
@@ -15290,7 +15389,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     zoomMeetingHistory,
     grainRecordingMatches
   });
+  // Hang fix 2026-12-24: sanitizing the four Zoom/Grain collections
+  // (clone + forbidden-key strip per record) ran on EVERY dep change
+  // of the effect below — any unrelated state change re-cloned all
+  // four lists. Memoize by array identity: state arrays are replaced,
+  // never mutated in place, so an unchanged identity means unchanged
+  // records. WeakMap lets replaced arrays be collected.
+  const sanitizeCollectionMemoRef = React.useRef(new WeakMap<object, any[]>());
   useEffect(() => {
+    const sanitizeCollectionMemo = (records: any[]): any[] => {
+      const cached = sanitizeCollectionMemoRef.current.get(records);
+      if (cached) return cached;
+      const sanitized = records.map((x) => sanitizeZoomRecordForStorage(x));
+      sanitizeCollectionMemoRef.current.set(records, sanitized);
+      return sanitized;
+    };
     localDataRef.current = { 
       groups, 
       students, 
@@ -15313,10 +15426,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       financeInstallments,
       financeNotifications,
       lernstudioSets,
-      groupWeeklySessions: groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingRecords: zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)),
-      zoomMeetingHistory: zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)),
-      grainRecordingMatches: grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x))
+      groupWeeklySessions: sanitizeCollectionMemo(groupWeeklySessions),
+      zoomMeetingRecords: sanitizeCollectionMemo(zoomMeetingRecords),
+      zoomMeetingHistory: sanitizeCollectionMemo(zoomMeetingHistory),
+      grainRecordingMatches: sanitizeCollectionMemo(grainRecordingMatches)
     };
   }, [groups, students, lessons, payments, notifications, todos, certificates, customAiBackgrounds, teacherSettingsRecord, hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes, financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments, financeNotifications, lernstudioSets, groupWeeklySessions, zoomMeetingRecords, zoomMeetingHistory, grainRecordingMatches]);
 
@@ -15379,74 +15492,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return () => { cancelled = true; };
   }, []);
 
-  const syncDataSource: SyncDataSource = useMemo(() => ({
-    getLocalData: () => {
-      const data: Record<string, any[]> = {
-        ...unknownSyncCollectionsRef.current,
-        ...localDataRef.current
+  // Hang fix 2026-12-24: homework builders cache. getLocalData used to
+  // JSON.parse + normalize every homework assignment/submission from
+  // localStorage on EVERY call (badge scans, per-key merge re-reads).
+  // The built lists are cached against a fingerprint of EVERY input
+  // the builders read, so any change rebuilds and nothing stale —
+  // above all no deleted assignment — can resurrect:
+  //   scope uid (getCurrentHomeworkOwnerUid, else unauthenticated),
+  //   raw localStorage strings: assignments + submissions for the
+  //   scope AND the unauthenticated copies, deleted-ids (scope +
+  //   unauth), manual-deleted ids (scope + unauth), archived-meta
+  //   (scope + unauth; submissions consult it for unauth copies),
+  //   localDeviceId + platform (origin defaults stamped by the map),
+  //   and a 1-minute time bucket: normalizeHomeworkAssignment derives
+  //   auto-close from Date.now() and the map falls back to Date.now()
+  //   for unparseable timestamps, so the cache must not outlive a
+  //   minute even when storage is untouched.
+  // getLocalAssignments reads: scoped assignments, unauth assignments,
+  // scoped deleted-ids. getLocalSubmissions reads: scoped submissions,
+  // scoped deleted-ids, getLocalAssignments (above), scoped
+  // archived-meta, unauth submissions. Manual-deleted / unauth
+  // tombstone strings are included anyway: over-invalidation is safe,
+  // a missed tombstone input is the failure mode. Manual-deleted and
+  // archived-meta key formats mirror homeworkStorageSync (its getters
+  // for those two are not exported).
+  const homeworkSyncCacheRef = React.useRef<{
+    hwFingerprint: Array<string | null>;
+    homeworkAssignments: any[];
+    homeworkSubmissions: any[];
+  } | null>(null);
+
+  const syncDataSource: SyncDataSource = useMemo(() => {
+    const readHomeworkFingerprint = (
+      localDeviceId: string,
+      localPlatform: string
+    ): Array<string | null> => {
+      const scopeUid = getCurrentHomeworkOwnerUid() || UNAUTHENTICATED_HOMEWORK_SCOPE;
+      const raw = (key: string): string | null => {
+        try {
+          return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+        } catch {
+          return null;
+        }
       };
-      const localDeviceId = syncStateRef.current?.localDeviceId || 'local';
-      const localPlatform = detectLocalOriginPlatform();
-      
-      if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
-        // Guarantee latest active lessons are merged synchronously regardless of async storage queue
-        const activeMap = new Map(data.lessons.map((l: any) => [l.id, l]));
-        const fullMerged = fullLessonsRef.current.map(l => activeMap.has(l.id) ? activeMap.get(l.id) : l);
-        const fullIds = new Set(fullMerged.map(l => l.id));
-        data.lessons.forEach((l: any) => {
-          if (!fullIds.has(l.id)) fullMerged.unshift(l);
-        });
-        
-        // Strict deduplication
-        const seen = new Set<string>();
-        data.lessons = fullMerged.filter((l: any) => {
-          if (!l || !l.id || seen.has(l.id)) return false;
-          seen.add(l.id);
-          return true;
-        });
-      }
-      
-      if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
-        // Guarantee latest active payments are merged synchronously regardless of async storage queue
-        const activeMap = new Map(data.payments.map((p: any) => [p.id, p]));
-        const fullMerged = fullPaymentsRef.current.map(p => activeMap.has(p.id) ? activeMap.get(p.id) : p);
-        const fullIds = new Set(fullMerged.map(p => p.id));
-        data.payments.forEach((p: any) => {
-          if (!fullIds.has(p.id)) fullMerged.unshift(p);
-        });
-        
-        // Strict deduplication
-        const seen = new Set<string>();
-        data.payments = fullMerged.filter((p: any) => {
-          if (!p || !p.id || seen.has(p.id)) return false;
-          seen.add(p.id);
-          return true;
-        });
-      }
+      const manualDeletedKey = (scope: string) =>
+        `glueck_hw_manual_deleted_ids_v1_${scope}`;
+      const archivedMetaKey = (scope: string) =>
+        `glueck_hw_archived_meta_v1_${sanitizeDocId(scope)}`;
+      return [
+        scopeUid,
+        localDeviceId,
+        localPlatform,
+        String(Math.floor(Date.now() / 60000)),
+        raw(getAssignmentsStorageKey(scopeUid)),
+        raw(getAssignmentsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
+        raw(getSubmissionsStorageKey(scopeUid)),
+        raw(getSubmissionsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
+        raw(getDeletedAssignmentsStorageKey(scopeUid)),
+        raw(getDeletedAssignmentsStorageKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
+        raw(manualDeletedKey(scopeUid)),
+        raw(manualDeletedKey(UNAUTHENTICATED_HOMEWORK_SCOPE)),
+        raw(archivedMetaKey(scopeUid)),
+        raw(archivedMetaKey(UNAUTHENTICATED_HOMEWORK_SCOPE))
+      ];
+    };
 
-      // C8: sets that reached state without wrapMutation (backup restore,
-      // direct setters) still need origin metadata, or the sync engine
-      // re-sends them on every cycle forever. C17: de-duplicate by id so a
-      // duplicated id is never sent twice in one delta.
-      if (Array.isArray(data.lernstudioSets)) {
-        const seenSetIds = new Set<string>();
-        data.lernstudioSets = data.lernstudioSets
-          .filter((st: any) => {
-            if (!st || !st.id || seenSetIds.has(st.id)) return false;
-            seenSetIds.add(st.id);
-            return true;
-          })
-          .map((st: any) => ({
-            ...st,
-            originDeviceId: st.originDeviceId || localDeviceId,
-            originRevision: st.originRevision || 1
-          }));
+    const buildHomeworkCollections = (
+      localDeviceId: string,
+      localPlatform: string
+    ): { homeworkAssignments: any[]; homeworkSubmissions: any[] } => {
+      const hwFingerprint = readHomeworkFingerprint(localDeviceId, localPlatform);
+      const cached = homeworkSyncCacheRef.current;
+      if (
+        cached &&
+        cached.hwFingerprint.length === hwFingerprint.length &&
+        cached.hwFingerprint.every((part, i) => part === hwFingerprint[i])
+      ) {
+        // Shallow copies: callers may sort/splice the returned array;
+        // the cached array itself must stay pristine.
+        return {
+          homeworkAssignments: [...cached.homeworkAssignments],
+          homeworkSubmissions: [...cached.homeworkSubmissions]
+        };
       }
-
-      // Include local homework assignments & submissions in P2P sync so Computer and Android stay 100% consistent via P2P
+      let homeworkAssignments: any[];
       try {
         const rawHwAssignments = getLocalAssignments();
-        data.homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
+        homeworkAssignments = (Array.isArray(rawHwAssignments) ? rawHwAssignments : []).map((a: any) => {
           const ts = typeof a.updatedAt === 'number'
             ? a.updatedAt
             : Date.parse(a.updatedAt || a.createdAt || '') || Date.now();
@@ -15459,12 +15591,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           };
         });
       } catch {
-        data.homeworkAssignments = [];
+        homeworkAssignments = [];
       }
-
+      let homeworkSubmissions: any[];
       try {
         const rawHwSubmissions = getLocalSubmissions();
-        data.homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
+        homeworkSubmissions = (Array.isArray(rawHwSubmissions) ? rawHwSubmissions : []).map((s: any) => {
           const ts = typeof s.updatedAt === 'number'
             ? s.updatedAt
             : Date.parse(s.updatedAt || s.completedAt || s.startedAt || '') || Date.now();
@@ -15477,63 +15609,190 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           };
         });
       } catch {
-        data.homeworkSubmissions = [];
+        homeworkSubmissions = [];
       }
+      homeworkSyncCacheRef.current = {
+        hwFingerprint,
+        homeworkAssignments,
+        homeworkSubmissions
+      };
+      return {
+        homeworkAssignments: [...homeworkAssignments],
+        homeworkSubmissions: [...homeworkSubmissions]
+      };
+    };
 
-      // Ensure customAiBackgrounds have normalized numeric updatedAt and origin metadata for P2P
-      const rawAiBgs = Array.isArray(data.customAiBackgrounds)
-        ? data.customAiBackgrounds
-        : [];
-      data.customAiBackgrounds = rawAiBgs.map((b: any) => {
-        const ts = typeof b.updatedAt === 'number'
-          ? b.updatedAt
-          : Date.parse(String(b.updatedAt || b.createdAt || '')) || Date.now();
-        return {
-          ...b,
-          updatedAt: ts,
-          originDeviceId: b.originDeviceId || localDeviceId,
-          originPlatform: b.originPlatform || localPlatform,
-          originRevision: b.originRevision || 1
-        };
-      });
+    // Hang fix 2026-12-24: per-collection builder shared by
+    // getLocalData (all keys, identical result) and getLocalCollection
+    // (one key — the merge loop's per-key fresh re-read no longer
+    // rebuilds every collection, homework parse included, per key).
+    const buildLocalCollection = (key: string): any[] | undefined => {
+      const localDeviceId = syncStateRef.current?.localDeviceId || 'local';
+      const localPlatform = detectLocalOriginPlatform();
+      switch (key) {
+        case 'lessons': {
+          const activeLessons = localDataRef.current.lessons;
+          if (fullLessonsRef.current && fullLessonsRef.current.length > 0) {
+            // Guarantee latest active lessons are merged synchronously regardless of async storage queue
+            const activeMap = new Map(activeLessons.map((l: any) => [l.id, l]));
+            const fullMerged = fullLessonsRef.current.map(l => activeMap.has(l.id) ? activeMap.get(l.id) : l);
+            const fullIds = new Set(fullMerged.map(l => l.id));
+            // Active lessons missing from full go first, in reverse
+            // order — exactly what the old per-item unshift produced,
+            // without its O(n^2) shifting.
+            const missingActive: any[] = [];
+            activeLessons.forEach((l: any) => {
+              if (!fullIds.has(l.id)) missingActive.push(l);
+            });
+            missingActive.reverse();
+            // Strict deduplication
+            const seen = new Set<string>();
+            return [...missingActive, ...fullMerged].filter((l: any) => {
+              if (!l || !l.id || seen.has(l.id)) return false;
+              seen.add(l.id);
+              return true;
+            });
+          }
+          return activeLessons;
+        }
+        case 'payments': {
+          const activePayments = localDataRef.current.payments;
+          if (fullPaymentsRef.current && fullPaymentsRef.current.length > 0) {
+            // Guarantee latest active payments are merged synchronously regardless of async storage queue
+            const activeMap = new Map(activePayments.map((p: any) => [p.id, p]));
+            const fullMerged = fullPaymentsRef.current.map(p => activeMap.has(p.id) ? activeMap.get(p.id) : p);
+            const fullIds = new Set(fullMerged.map(p => p.id));
+            const missingActive: any[] = [];
+            activePayments.forEach((p: any) => {
+              if (!fullIds.has(p.id)) missingActive.push(p);
+            });
+            missingActive.reverse();
+            // Strict deduplication
+            const seen = new Set<string>();
+            return [...missingActive, ...fullMerged].filter((p: any) => {
+              if (!p || !p.id || seen.has(p.id)) return false;
+              seen.add(p.id);
+              return true;
+            });
+          }
+          return activePayments;
+        }
+        case 'lernstudioSets': {
+          // C8: sets that reached state without wrapMutation (backup restore,
+          // direct setters) still need origin metadata, or the sync engine
+          // re-sends them on every cycle forever. C17: de-duplicate by id so a
+          // duplicated id is never sent twice in one delta.
+          const rawSets = localDataRef.current.lernstudioSets;
+          if (!Array.isArray(rawSets)) return rawSets;
+          const seenSetIds = new Set<string>();
+          return rawSets
+            .filter((st: any) => {
+              if (!st || !st.id || seenSetIds.has(st.id)) return false;
+              seenSetIds.add(st.id);
+              return true;
+            })
+            .map((st: any) => ({
+              ...st,
+              originDeviceId: st.originDeviceId || localDeviceId,
+              originRevision: st.originRevision || 1
+            }));
+        }
+        case 'homeworkAssignments':
+          return buildHomeworkCollections(localDeviceId, localPlatform).homeworkAssignments;
+        case 'homeworkSubmissions':
+          return buildHomeworkCollections(localDeviceId, localPlatform).homeworkSubmissions;
+        case 'customAiBackgrounds': {
+          // Ensure customAiBackgrounds have normalized numeric updatedAt and origin metadata for P2P
+          const rawAiBgs = Array.isArray(localDataRef.current.customAiBackgrounds)
+            ? localDataRef.current.customAiBackgrounds
+            : [];
+          return rawAiBgs.map((b: any) => {
+            const ts = typeof b.updatedAt === 'number'
+              ? b.updatedAt
+              : Date.parse(String(b.updatedAt || b.createdAt || '')) || Date.now();
+            return {
+              ...b,
+              updatedAt: ts,
+              originDeviceId: b.originDeviceId || localDeviceId,
+              originPlatform: b.originPlatform || localPlatform,
+              originRevision: b.originRevision || 1
+            };
+          });
+        }
+        case 'lernstudioGameResults': {
+          // S7 (sixth pass): Lernstudio game results travel as their own
+          // collection — append-only by id, capped at 200 per device.
+          // playedAt is the record's timestamp (no separate updatedAt).
+          const localGameResults = lernstudioGameResultsRef.current || [];
+          return localGameResults.map((r: any) => ({
+            ...r,
+            updatedAt: typeof r.playedAt === 'number' ? r.playedAt : Date.now(),
+            originDeviceId: r.originDeviceId || localDeviceId,
+            originPlatform: r.originPlatform || localPlatform,
+            originRevision: r.originRevision || 1
+          }));
+        }
+        case 'downloadedFiles': {
+          // S10 (sixth pass): downloaded-files registry METADATA only — the
+          // peer lists what exists, it cannot open the file (the device-local
+          // URI / path / preview are stripped by toDownloadedFileSyncMeta).
+          const localDownloaded = getDownloadedFilesRegistry();
+          return localDownloaded
+            .map((rec: any) => {
+              const meta = toDownloadedFileSyncMeta(rec);
+              if (!meta) return null;
+              // R20-syncfix (army15 #3): stable stamps. Re-stamping every
+              // entry with the live revision counter after any edit made
+              // the whole registry "newer than the watermark" again (and
+              // remoteOnly entries were re-claimed as this device's own,
+              // ping-ponging forever). Preserve the original origin;
+              // local entries keep a fixed revision — a genuinely new
+              // file still travels via its fresh createdAt/updatedAt.
+              return {
+                ...meta,
+                originDeviceId: meta.originDeviceId || localDeviceId,
+                originRevision: meta.originRevision || 1
+              };
+            })
+            .filter(Boolean);
+        }
+        default: {
+          // localDataRef wins over an unknown collection of the same
+          // name, exactly like the {...unknown, ...localDataRef}
+          // spread in getLocalData.
+          if (Object.prototype.hasOwnProperty.call(localDataRef.current, key)) {
+            return (localDataRef.current as Record<string, any[]>)[key];
+          }
+          return Object.prototype.hasOwnProperty.call(unknownSyncCollectionsRef.current, key)
+            ? unknownSyncCollectionsRef.current[key]
+            : undefined;
+        }
+      }
+    };
 
-      // S7 (sixth pass): Lernstudio game results travel as their own
-      // collection — append-only by id, capped at 200 per device.
-      // playedAt is the record's timestamp (no separate updatedAt).
-      const localGameResults = lernstudioGameResultsRef.current || [];
-      data.lernstudioGameResults = localGameResults.map((r: any) => ({
-        ...r,
-        updatedAt: typeof r.playedAt === 'number' ? r.playedAt : Date.now(),
-        originDeviceId: r.originDeviceId || localDeviceId,
-        originPlatform: r.originPlatform || localPlatform,
-        originRevision: r.originRevision || 1
-      }));
-
-      // S10 (sixth pass): downloaded-files registry METADATA only — the
-      // peer lists what exists, it cannot open the file (the device-local
-      // URI / path / preview are stripped by toDownloadedFileSyncMeta).
-      const localDownloaded = getDownloadedFilesRegistry();
-      data.downloadedFiles = localDownloaded
-        .map((rec: any) => {
-          const meta = toDownloadedFileSyncMeta(rec);
-          if (!meta) return null;
-          // R20-syncfix (army15 #3): stable stamps. Re-stamping every
-          // entry with the live revision counter after any edit made
-          // the whole registry "newer than the watermark" again (and
-          // remoteOnly entries were re-claimed as this device's own,
-          // ping-ponging forever). Preserve the original origin;
-          // local entries keep a fixed revision — a genuinely new
-          // file still travels via its fresh createdAt/updatedAt.
-          return {
-            ...meta,
-            originDeviceId: meta.originDeviceId || localDeviceId,
-            originRevision: meta.originRevision || 1
-          };
-        })
-        .filter(Boolean);
-
+    return {
+    getLocalData: () => {
+      const data: Record<string, any[]> = {
+        ...unknownSyncCollectionsRef.current,
+        ...localDataRef.current
+      };
+      // Same builders, same assignment order as before the extraction.
+      // Homework is built once for both keys (one fingerprint read).
+      data.lessons = buildLocalCollection('lessons') as any[];
+      data.payments = buildLocalCollection('payments') as any[];
+      data.lernstudioSets = buildLocalCollection('lernstudioSets') as any[];
+      const homework = buildHomeworkCollections(
+        syncStateRef.current?.localDeviceId || 'local',
+        detectLocalOriginPlatform()
+      );
+      data.homeworkAssignments = homework.homeworkAssignments;
+      data.homeworkSubmissions = homework.homeworkSubmissions;
+      data.customAiBackgrounds = buildLocalCollection('customAiBackgrounds') as any[];
+      data.lernstudioGameResults = buildLocalCollection('lernstudioGameResults') as any[];
+      data.downloadedFiles = buildLocalCollection('downloadedFiles') as any[];
       return data;
     },
+    getLocalCollection: (key: string) => buildLocalCollection(key),
     getSyncState: () => syncStateRef.current as SyncStateMetadata,
     saveMergedData: async (key: string, data: any[]) => {
       // R20P2-1: inbound sync is an explicit write — quarantine any
@@ -15609,7 +15868,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 fullLessonsRef.current = existingFull;
                 throw saveErr;
               }
-              setLessons(filterActiveLessons(deduped));
+              const activeLessons = filterActiveLessons(deduped);
+              lastFullLessonsActiveRef.current = activeLessons;
+              setLessons(activeLessons);
               resolve();
             });
             lessonSyncQueue = nextOp.catch((err) => {
@@ -15631,9 +15892,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             seen.add(p.id);
             return true;
           });
+          const previousFullPayments = fullPaymentsRef.current;
           fullPaymentsRef.current = deduped;
-          await persistDurably('dl_payments', deduped);
-          setPayments(filterActivePayments(deduped));
+          try {
+            await persistDurably('dl_payments', deduped);
+          } catch (saveErr) {
+            // Mirror the lessons path: ref must not claim data the
+            // disk does not hold; caller retries, watermarks hold.
+            fullPaymentsRef.current = previousFullPayments;
+            throw saveErr;
+          }
+          const activePayments = filterActivePayments(deduped);
+          lastFullPaymentsActiveRef.current = activePayments;
+          setPayments(activePayments);
           break;
         }
         case 'notifications': {
@@ -16149,7 +16420,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       await storage.flushPendingWrites();
     },
     updateSyncState: async (newState: SyncStateMetadata) => {
-      const sanitized = sanitizeSyncStateForStorage(newState);
+      let sanitized = sanitizeSyncStateForStorage(newState);
+      // Hang fix 2026-12-24: the revision counter is monotonic for
+      // this device. A watermark/pairing write built from state read
+      // before a coalesced bump published used to reset
+      // syncRevisionRef backwards, reusing revisions already stamped
+      // on records. Keep the higher in-memory counter (same device
+      // only — a fresh identity may legitimately restart it).
+      if (
+        sanitized.localDeviceId &&
+        sanitized.localDeviceId === syncStateRef.current?.localDeviceId &&
+        (sanitized.localRevisionCounter || 0) < syncRevisionRef.current
+      ) {
+        sanitized = { ...sanitized, localRevisionCounter: syncRevisionRef.current };
+      }
       setSyncState(sanitized);
       syncStateRef.current = sanitized;
       syncRevisionRef.current = sanitized.localRevisionCounter;
@@ -16158,7 +16442,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         window.dispatchEvent(new CustomEvent('dl_sync_state_changed', { detail: sanitized }));
       }
     }
-  }), [
+    };
+  }, [
     applyCascadePurgeTombstonesToAppState,
     dismissedDashboardLessonIds,
     filterActiveLessons,

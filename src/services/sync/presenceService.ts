@@ -6,6 +6,19 @@ type PresenceListener = (presences: Map<string, DevicePresenceState>) => void;
 
 const HEARTBEAT_INTERVAL_MS = 12000;
 const PRESENCE_EXPIRATION_MS = 30000;
+// Hang fix 2026-12-24: a resume (visibility return) right after a
+// scheduled pulse must not burst a second heartbeat round onto the
+// tap path. Explicit pulseHeartbeats()/start() are never throttled.
+const RESUME_PULSE_THROTTLE_MS = 3000;
+
+function sameCapabilities(
+  a: DevicePresenceState['supportedFeatures'],
+  b: DevicePresenceState['supportedFeatures']
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((cap, i) => cap === b[i]);
+}
 
 export class PresenceService {
   private activePresences: Map<string, DevicePresenceState> = new Map();
@@ -18,6 +31,7 @@ export class PresenceService {
   private pulseGeneration = 0;
   private pulseInFlightGeneration = 0;
   private currentGetPeers: (() => PairedPeer[]) | null = null;
+  private lastPulseStartedAt = 0;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -25,6 +39,9 @@ export class PresenceService {
       window.addEventListener('pagehide', () => this.handleUnload());
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
+          // Resume throttle: state from a pulse <3s ago is fresh;
+          // the 12s interval covers the next check.
+          if (Date.now() - this.lastPulseStartedAt < RESUME_PULSE_THROTTLE_MS) return;
           this.pulseHeartbeats();
         }
       });
@@ -74,6 +91,11 @@ export class PresenceService {
   public updatePresenceManually(deviceId: string, isOnline: boolean, latencyMs?: number) {
     if (!deviceId) return;
     const existing = this.activePresences.get(deviceId);
+    // Hang fix 2026-12-24: notify only on a new entry or an
+    // online/offline flip. Steady-state probes (discovery every
+    // 30s, sync success) update heartbeat/latency silently instead
+    // of re-rendering every presence consumer.
+    const visibleChange = !existing || existing.isOnline !== isOnline;
     if (existing) {
       existing.isOnline = isOnline;
       existing.lastHeartbeat = isOnline ? Date.now() : existing.lastHeartbeat;
@@ -91,7 +113,7 @@ export class PresenceService {
         latencyMs
       });
     }
-    this.notify();
+    if (visibleChange) this.notify();
   }
 
   private async pulse(getPeers: () => PairedPeer[]) {
@@ -100,6 +122,7 @@ export class PresenceService {
     // result was always discarded and the peer never showed online.
     // Skip ticks while a pulse is in flight instead.
     if (this.pulseInFlightGeneration === this.pulseGeneration && this.pulseGeneration !== 0) return;
+    this.lastPulseStartedAt = Date.now();
     const generation = ++this.pulseGeneration;
     this.pulseInFlightGeneration = generation;
     try {
@@ -136,7 +159,20 @@ export class PresenceService {
       peers.map(async (peer) => {
         if (!isCurrent()) return;
         if (!peer.deviceId || isLegacyLanOnlyPeer(peer)) {
-          const offlineState: DevicePresenceState = {
+          // Hang fix 2026-12-24: compare BEFORE mutating the shared
+          // entry; a steady legacy peer used to notify (re-render
+          // every consumer) on every 12s pulse.
+          const existing = this.activePresences.get(peer.deviceId);
+          if (
+            !existing ||
+            existing.isOnline !== false ||
+            existing.deviceName !== peer.deviceName ||
+            existing.protocolVersion !== peer.protocolVersion ||
+            !sameCapabilities(existing.supportedFeatures, peer.capabilities)
+          ) {
+            changed = true;
+          }
+          const offlineState: DevicePresenceState = existing || {
             deviceId: peer.deviceId,
             deviceName: peer.deviceName,
             isOnline: false,
@@ -144,8 +180,12 @@ export class PresenceService {
             protocolVersion: peer.protocolVersion,
             supportedFeatures: peer.capabilities
           };
+          offlineState.deviceName = peer.deviceName;
+          offlineState.isOnline = false;
+          offlineState.lastHeartbeat = peer.lastHeartbeat || 0;
+          offlineState.protocolVersion = peer.protocolVersion;
+          offlineState.supportedFeatures = peer.capabilities;
           this.activePresences.set(peer.deviceId, offlineState);
-          changed = true;
           return;
         }
 
@@ -153,7 +193,27 @@ export class PresenceService {
           const result = await sendHeartbeat(peer);
           if (!isCurrent()) return;
 
-          const presence: DevicePresenceState = this.activePresences.get(peer.deviceId) || {
+          // Hang fix 2026-12-24: compare BEFORE mutating the shared
+          // entry. Only a new entry or a visible field change
+          // (online flip, name, protocol, capabilities) notifies;
+          // lastHeartbeat/latencyMs update silently, so latency
+          // refreshes on the next transition/render, not every 12s.
+          const existing = this.activePresences.get(peer.deviceId);
+          const isOnline = result.ok;
+          const deviceName = isOnline
+            ? peer.deviceName || existing?.deviceName || peer.deviceName
+            : existing?.deviceName ?? peer.deviceName;
+          if (
+            !existing ||
+            existing.isOnline !== isOnline ||
+            existing.deviceName !== deviceName ||
+            existing.protocolVersion !== peer.protocolVersion ||
+            !sameCapabilities(existing.supportedFeatures, peer.capabilities)
+          ) {
+            changed = true;
+          }
+
+          const presence: DevicePresenceState = existing || {
             deviceId: peer.deviceId,
             deviceName: peer.deviceName,
             isOnline: false,
@@ -162,18 +222,18 @@ export class PresenceService {
             supportedFeatures: peer.capabilities
           };
 
-          if (result.ok) {
-            presence.isOnline = true;
+          presence.isOnline = isOnline;
+          presence.deviceName = deviceName;
+          presence.protocolVersion = peer.protocolVersion;
+          presence.supportedFeatures = peer.capabilities;
+          if (isOnline) {
             presence.latencyMs = result.latencyMs;
             presence.lastHeartbeat = Date.now();
-            presence.deviceName = peer.deviceName || presence.deviceName;
           } else {
-            presence.isOnline = false;
             presence.latencyMs = undefined;
           }
 
           this.activePresences.set(peer.deviceId, presence);
-          changed = true;
         } catch {
           if (!isCurrent()) return;
           const presence = this.activePresences.get(peer.deviceId);
@@ -200,10 +260,12 @@ export class PresenceService {
   }
 
   private handleUnload() {
+    let anyOnline = false;
     for (const [, state] of this.activePresences.entries()) {
+      if (state.isOnline) anyOnline = true;
       state.isOnline = false;
     }
-    this.notify();
+    if (anyOnline) this.notify();
   }
 
   private notify() {

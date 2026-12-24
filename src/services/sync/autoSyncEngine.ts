@@ -9,6 +9,11 @@ const BACKGROUND_SYNC_INTERVAL_MS = 60000;
 const LOCK_TIMEOUT_MS = 25000;
 const MAX_FAILURES_BEFORE_QUARANTINE = 3;
 const QUARANTINE_DURATION_MS = 5 * 60 * 1000; // 5 minutes
+// Hang fix 2026-12-24: background sync is deferred briefly after a
+// visibility resume instead of bursting onto the tap path (the
+// overdue 60s interval fires immediately on return). Explicit /
+// manual executeSync is never deferred.
+const RESUME_DEFER_MS = 4000;
 
 /** CROSS165-X3: user-initiated triggers. FIX165-E (07-5) exempted only
  * 'Manual Sync' from quarantine, but 'Force Full Sync' (RecoveryTools /
@@ -63,6 +68,10 @@ class AutoSyncEngine {
 
   private debounceTimer: any = null;
   private backgroundInterval: any = null;
+  private resumeDeferTimer: any = null;
+  private resumeDeferUntil = 0;
+  private resumeListenerAttached = false;
+  private hiddenAt = 0;
   private isAutoSyncEnabled: boolean = true;
   private pendingPeersToSync: Set<string> = new Set();
   private dataSource: SyncDataSource | null = null;
@@ -77,8 +86,42 @@ class AutoSyncEngine {
     this.isAutoSyncEnabled = enabled;
     if (!enabled) {
       this.cancelPendingDebounce();
+      this.clearResumeDefer();
     }
   }
+
+  private clearResumeDefer() {
+    if (this.resumeDeferTimer) {
+      clearTimeout(this.resumeDeferTimer);
+      this.resumeDeferTimer = null;
+    }
+    this.resumeDeferUntil = 0;
+  }
+
+  // Arrow field so destroy() can remove the exact listener.
+  private onVisibilityResume = () => {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState !== 'visible') {
+      this.hiddenAt = Date.now();
+      return;
+    }
+    if (!this.isAutoSyncEnabled || !this.dataSource) return;
+    // Cross-review 2026-12-24: a 1s file-picker/share-sheet round
+    // trip is not a resume — no defer window, no extra sync pass
+    // (repeated short returns also burned quarantine failures).
+    const hiddenForMs = this.hiddenAt ? Date.now() - this.hiddenAt : Infinity;
+    this.hiddenAt = 0;
+    if (hiddenForMs < 15000) return;
+    this.resumeDeferUntil = Date.now() + RESUME_DEFER_MS;
+    if (this.resumeDeferTimer) clearTimeout(this.resumeDeferTimer);
+    this.resumeDeferTimer = setTimeout(() => {
+      this.resumeDeferTimer = null;
+      this.resumeDeferUntil = 0;
+      if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void this.runBackgroundSyncOnce();
+    }, RESUME_DEFER_MS);
+  };
 
   public isQuarantined(peerId: string): boolean {
     const record = this.failureTracker.get(peerId);
@@ -330,6 +373,16 @@ class AutoSyncEngine {
 
   private async flushPendingSyncs(trigger: SyncTriggerSource) {
     if (!this.dataSource || this.pendingPeersToSync.size === 0) return;
+    // Resume defer: mutation-triggered sync waits out the defer
+    // window (manual executeSync never comes through here).
+    const deferRemainingMs = this.resumeDeferUntil - Date.now();
+    if (deferRemainingMs > 0) {
+      if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      this.debounceTimer = setTimeout(() => {
+        this.flushPendingSyncs(trigger);
+      }, deferRemainingMs);
+      return;
+    }
     if (this.isLocked()) {
       // Retry in 3 seconds if locked
       this.debounceTimer = setTimeout(() => {
@@ -397,8 +450,15 @@ class AutoSyncEngine {
     if (typeof window !== 'undefined') {
       this.backgroundInterval = setInterval(() => {
         if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
+        // Resume defer: the overdue interval tick on return waits;
+        // resumeDeferTimer runs the background pass after the window.
+        if (Date.now() < this.resumeDeferUntil) return;
         void this.runBackgroundSyncOnce();
       }, BACKGROUND_SYNC_INTERVAL_MS);
+    }
+    if (typeof document !== 'undefined' && !this.resumeListenerAttached) {
+      document.addEventListener('visibilitychange', this.onVisibilityResume);
+      this.resumeListenerAttached = true;
     }
   }
 
@@ -412,6 +472,11 @@ class AutoSyncEngine {
 
   public destroy() {
     this.cancelPendingDebounce();
+    this.clearResumeDefer();
+    if (typeof document !== 'undefined' && this.resumeListenerAttached) {
+      document.removeEventListener('visibilitychange', this.onVisibilityResume);
+      this.resumeListenerAttached = false;
+    }
     if (this.backgroundInterval) {
       clearInterval(this.backgroundInterval);
       this.backgroundInterval = null;

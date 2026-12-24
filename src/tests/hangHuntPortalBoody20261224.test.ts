@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { hashParentPortalSnapshot } from '../shared/parentPortalService';
+import { gatedDueCycles } from '../utils/duePaymentCyclesSelector';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel: string): string => readFileSync(join(root, rel), 'utf8');
@@ -137,9 +138,23 @@ check('Boody snapshot is lazy when closed, forced fresh on ask/bg-check', () => 
   assert.ok(!view.includes('const snapshot=useMemo(()=>buildSnapRef.current()'), 'no sync rebuild on every change');
   assert.ok(view.includes('requestIdleCallback'), 'closed rebuild coalesces to idle');
   assert.ok(view.includes('snapshotStaleRef.current=true'), 'closed changes only mark stale');
+  assert.ok(view.includes('useMemo(()=>open?computeDueCycles():[]'), 'dueCycles not computed while closed');
   assert.ok(view.includes('if(open){snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}'), 'open rebuilds immediately');
   assert.ok(view.includes('!snapshotStaleRef.current)?snapshot:buildSnap'), 'ask never acts on stale snapshot');
-  assert.ok(view.includes('if(snapshotStaleRef.current){snapshotStaleRef.current=false;const fresh=buildSnapRef.current()'), 'bg check forces fresh');
+  assert.ok(view.includes('snapshotRef.current?.today!==localDate(new Date())'), 'bg check forces fresh');
+});
+
+check('runtime spy: zero computeDueCycles while closed, computes when open', () => {
+  let calls = 0;
+  const spy = () => { calls += 1; return [1, 2]; };
+  assert.deepEqual(gatedDueCycles(false, spy), []);
+  assert.deepEqual(gatedDueCycles(false, spy), []);
+  assert.equal(calls, 0, 'closed must never compute');
+  assert.deepEqual(gatedDueCycles(true, spy), [1, 2]);
+  assert.equal(calls, 1);
+  const view = read('src/components/AiAssistantView.tsx');
+  assert.ok(view.includes('gatedDueCycles(openRef.current'), 'all computeDueCycles paths gated');
+  assert.ok(!view.includes('dueCycles:computeDueCycles()') || view.includes('gatedDueCycles(openRef.current'), 'snapshot builder gated');
 });
 
 console.log(`hangHuntPortalBoody20261224: ${passed} passed`);

@@ -67,9 +67,32 @@ async function acquireSyncMergeLock(): Promise<() => void> {
 
 export interface SyncDataSource {
   getLocalData: () => Record<string, SyncableRecord[]>;
+  /**
+   * Hang fix 2026-12-24: build ONE collection fresh, without the
+   * full getLocalData() rebuild (homework localStorage parse etc.).
+   * Optional: data sources without it fall back to getLocalData()[key].
+   * Must be a FRESH read on every call (P2-29 anti-clobber) — callers
+   * re-read per key inside merge loops on purpose.
+   */
+  getLocalCollection?: (key: string) => SyncableRecord[] | undefined;
   getSyncState: () => SyncStateMetadata & { pairedPeers?: PairedPeer[] };
   saveMergedData: (key: string, data: SyncableRecord[]) => Promise<void>;
   updateSyncState: (newState: SyncStateMetadata & { pairedPeers?: PairedPeer[] }) => Promise<void>;
+}
+
+/**
+ * Fresh read of a single collection (P2-29: never snapshot the merge
+ * loop — each key is re-read after the previous key's save await so a
+ * local edit made during the merge is not clobbered). Uses the cheap
+ * per-collection builder when the data source provides one.
+ */
+function readLocalCollectionFresh(
+  dataSource: SyncDataSource,
+  key: string
+): SyncableRecord[] | undefined {
+  return dataSource.getLocalCollection
+    ? dataSource.getLocalCollection(key)
+    : dataSource.getLocalData()[key];
 }
 
 /**
@@ -780,31 +803,37 @@ export async function runSyncCycle(
     // from its outgoing queue on our next outbound (appliedEventIds).
     const appliedInboundEventIds: string[] = [];
     if (inboundDelta.syncEvents && Array.isArray(inboundDelta.syncEvents)) {
+      // Hang fix 2026-12-24: read lessons ONCE (fresh, P2-29 — not the
+      // pre-exchange snapshot), apply every cancel in memory, save once.
+      // The loop is synchronous until the save, so no local edit can
+      // interleave between events; ack semantics are unchanged (every
+      // event is acked, purged ones included — R18-31).
+      let lessonsAfterCancels: any[] | null = null;
+      let cancelsChangedLessons = false;
       for (const evt of inboundDelta.syncEvents) {
         if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
           const lessonId = String(evt.payload.lessonId).trim();
-          // R18-31: ack even when the lesson is permanently purged —
-          // skipping the ack left the event in the sender's queue,
-          // resent on every sync forever.
-          if (purgedIdSet.has(lessonId)) {
-            appliedInboundEventIds.push(String(evt.id || ''));
-            continue;
-          }
           appliedInboundEventIds.push(String(evt.id || ''));
-          // P2-29: fresh lessons, not the pre-exchange snapshot.
+          if (purgedIdSet.has(lessonId)) continue;
+          if (lessonsAfterCancels === null) {
+            lessonsAfterCancels = readLocalCollectionFresh(dataSource, 'lessons') || [];
+          }
           // R17-11: guarded apply — a stale cancel never overrides a
           // restored/completed lesson (see applySessionCancelledEvent).
-          const lessons = dataSource.getLocalData()['lessons'] || [];
           const updatedLessons = applySessionCancelledEvent(
-            lessons,
+            lessonsAfterCancels,
             lessonId,
             Number(evt.payload?.timestamp || evt.timestamp || 0)
           );
           if (updatedLessons) {
-            localData['lessons'] = updatedLessons;
-            await dataSource.saveMergedData('lessons', updatedLessons);
+            lessonsAfterCancels = updatedLessons;
+            cancelsChangedLessons = true;
           }
         }
+      }
+      if (cancelsChangedLessons && lessonsAfterCancels !== null) {
+        localData['lessons'] = lessonsAfterCancels;
+        await dataSource.saveMergedData('lessons', lessonsAfterCancels);
       }
     }
 
@@ -813,12 +842,12 @@ export async function runSyncCycle(
       await syncEventQueue.clearEvents(pendingEvents.map(e => e.id));
     }
 
-    // C2: re-read fresh local data immediately before the merge — a lesson
-    // completed locally during the exchange (after the outbound snapshot in
-    // step 3) must be visible to the merge, or the incoming stale snapshot
-    // overwrites the completion. Step 5 changes were already persisted via
-    // saveMergedData, so the fresh read includes them.
-    localData = dataSource.getLocalData();
+    // C2/P2-29: freshness before the merge is per key inside the loop
+    // below (readLocalCollectionFresh) — a lesson completed locally
+    // during the exchange is visible to its key's merge. The old full
+    // getLocalData() re-read here fed nothing: localData is only
+    // written (never read) after this point in runSyncCycle, so the
+    // full rebuild (incl. homework parse) was dead work per cycle.
 
     // 6. Ingestion Phase: Merge received records into local storage with diff tracking & deferral guard
     const deferredRecordIds = new Set<string>();
@@ -836,7 +865,7 @@ export async function runSyncCycle(
         // P2-29: re-read THIS key fresh — the snapshot from before the
         // loop is stale by every previous key's save await, and merging
         // against it overwrote local edits made during the merge.
-        const currentLocalRecords = dataSource.getLocalData()[key] || [];
+        const currentLocalRecords = readLocalCollectionFresh(dataSource, key) || [];
         const knownLocalIds = new Set(currentLocalRecords.filter(r => r && r.id).map(r => r.id.trim()));
         const shouldDeferUnknown = !hasAuthoritativeTombstones && (key === 'groups' || key === 'students' || key === 'lessons' || key === 'lernstudioSets');
 
@@ -981,7 +1010,9 @@ async function handleInboundExchangeLocked(
   options?: { authenticatedPeerDeviceId?: string }
 ): Promise<SyncDeltaPayload> {
   const syncState = dataSource.getSyncState();
-  let localData = dataSource.getLocalData();
+  // Assigned fresh after ack handling below, before any read — the old
+  // initial getLocalData() here was overwritten unused (dead rebuild).
+  let localData: Record<string, SyncableRecord[]>;
   const peerId = inboundDelta.senderDeviceId;
   // When the caller authenticated the sender (localServer exchange route),
   // owner-wins checks verify record origins against it. Without it (legacy /
@@ -1029,29 +1060,34 @@ async function handleInboundExchangeLocked(
   // H15: collect the ids we applied so the peer can clear them on its side.
   const appliedInboundEventIds: string[] = [];
   if (inboundDelta.syncEvents && Array.isArray(inboundDelta.syncEvents)) {
+    // Hang fix 2026-12-24: one fresh lessons read, apply all cancels
+    // in memory, save once if changed (see runSyncCycle). Acks are
+    // unchanged, purged lessons included (R18-31).
+    let lessonsAfterCancels: any[] | null = null;
+    let cancelsChangedLessons = false;
     for (const evt of inboundDelta.syncEvents) {
       if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
         const lessonId = String(evt.payload.lessonId).trim();
-        // R18-31: ack even when the lesson is permanently purged —
-        // skipping the ack left the event in the sender's queue,
-        // resent on every sync forever.
-        if (purgedIdSet.has(lessonId)) {
-          appliedInboundEventIds.push(String(evt.id || ''));
-          continue;
-        }
         appliedInboundEventIds.push(String(evt.id || ''));
-        const lessons = dataSource.getLocalData()['lessons'] || [];
+        if (purgedIdSet.has(lessonId)) continue;
+        if (lessonsAfterCancels === null) {
+          lessonsAfterCancels = readLocalCollectionFresh(dataSource, 'lessons') || [];
+        }
         // R17-11: guarded apply (see applySessionCancelledEvent).
         const updatedLessons = applySessionCancelledEvent(
-          lessons,
+          lessonsAfterCancels,
           lessonId,
           Number(evt.payload?.timestamp || evt.timestamp || 0)
         );
         if (updatedLessons) {
-          localData['lessons'] = updatedLessons;
-          await dataSource.saveMergedData('lessons', updatedLessons);
+          lessonsAfterCancels = updatedLessons;
+          cancelsChangedLessons = true;
         }
       }
+    }
+    if (cancelsChangedLessons && lessonsAfterCancels !== null) {
+      localData['lessons'] = lessonsAfterCancels;
+      await dataSource.saveMergedData('lessons', lessonsAfterCancels);
     }
   }
 
@@ -1073,7 +1109,7 @@ async function handleInboundExchangeLocked(
     const incomingRecords = (inboundDelta.records as any)[key];
     if (Array.isArray(incomingRecords) && incomingRecords.length > 0) {
       // P2-29: per-key fresh re-read (see runSyncCycle merge loop).
-      const currentLocalRecords = dataSource.getLocalData()[key] || [];
+      const currentLocalRecords = readLocalCollectionFresh(dataSource, key) || [];
       const knownLocalIds = new Set(currentLocalRecords.filter(r => r && r.id).map(r => r.id.trim()));
       const shouldDeferUnknown = !hasAuthoritativeTombstones && (key === 'groups' || key === 'students' || key === 'lessons' || key === 'lernstudioSets');
 

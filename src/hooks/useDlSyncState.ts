@@ -2,6 +2,11 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { storage } from '../services/storageService';
 import { SyncStateMetadata } from '../types';
 
+// Hang fix 2026-12-24: dl_sync_state_changed carries the new state
+// in `detail`, so the poll is only a 15s safety net (was a 3s
+// IndexedDB re-read per mounted consumer).
+export const DL_SYNC_STATE_POLL_MS = 15000;
+
 export function useDlSyncState() {
   const [syncState, setSyncState] = useState<SyncStateMetadata | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -28,6 +33,15 @@ export function useDlSyncState() {
 
     const handleStorageChange = (e: StorageEvent | CustomEvent) => {
       if ('key' in e && e.key !== 'dl_sync_state' && e.key !== null) return;
+      // dl_sync_state_changed carries the sanitized state in detail:
+      // apply it directly instead of re-reading IndexedDB, and
+      // invalidate any slower in-flight read so it cannot overwrite.
+      const detail = (e as CustomEvent).detail;
+      if (detail && typeof detail === 'object') {
+        reloadSeqRef.current += 1;
+        setSyncState(detail as SyncStateMetadata);
+        return;
+      }
       reloadSyncState();
     };
 
@@ -39,13 +53,13 @@ export function useDlSyncState() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Poll IndexedDB every 3s only while the tab is visible; when hidden,
-    // the storage + dl_sync_state_changed listeners above are enough, and
-    // a fresh reload runs as soon as the tab becomes visible again.
+    // Safety-net poll only (15s) while the tab is visible; the
+    // storage + dl_sync_state_changed listeners above carry live
+    // updates, and a fresh reload runs when the tab becomes visible.
     let interval: ReturnType<typeof setInterval> | null = null;
     const startPolling = () => {
       if (interval !== null) return;
-      interval = setInterval(reloadSyncState, 3000);
+      interval = setInterval(reloadSyncState, DL_SYNC_STATE_POLL_MS);
     };
     const stopPolling = () => {
       if (interval !== null) {

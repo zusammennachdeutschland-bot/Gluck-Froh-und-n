@@ -70,18 +70,125 @@ export const MAX_LOCALSTORAGE_TOTAL_CHARS = 3_500_000;
 // move the total materially on their own.
 const LOCALSTORAGE_TOTAL_CHECK_MIN_CHARS = 16 * 1024;
 
-export function localStorageTotalChars(): number {
-  let total = 0;
+// Hang fix (2026-12-24): the total scan copied every value in
+// localStorage (getItem per key) on every large mirror write — with a
+// near-full ~5 MB store that is a multi-MB copy per write during boot
+// storms. Cache {total, per-key value lengths, keyCount, timestamp}
+// from one scan and reuse it while localStorage.length still matches
+// keyCount and the scan is <30 s old. In-file mutations go through the
+// ls* wrappers below, which update the cache incrementally (without
+// refreshing the timestamp, so external drift stays TTL-bounded); a
+// length mismatch at mutation time means an external add/remove and
+// invalidates instead of masking it. External same-key overwrites
+// (same keyCount) can stale the total for at most the TTL — acceptable
+// because the budget only gates OPTIONAL mirrors (primary already
+// saved); sole-copy writes never consult it. clearNow invalidates via
+// lsClear. (The availability probe at module top predates the cache
+// and nets to zero, so it needs no wrapper.)
+interface LocalStorageTotalCache {
+  total: number;
+  lengths: Map<string, number>; // key -> value length (key length counted in total)
+  keyCount: number;
+  timestamp: number;
+}
+let localStorageTotalCache: LocalStorageTotalCache | null = null;
+const LOCALSTORAGE_TOTAL_CACHE_TTL_MS = 30_000;
+
+const invalidateLocalStorageTotalCache = (): void => {
+  localStorageTotalCache = null;
+};
+
+/** Cache to update incrementally for an in-file mutation, or null when
+ * there is no cache / external drift makes it untrustworthy. */
+function lsMutationCache(): LocalStorageTotalCache | null {
+  const cache = localStorageTotalCache;
+  if (!cache) return null;
   try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      total += k.length + (localStorage.getItem(k)?.length ?? 0);
+    if (typeof localStorage.length !== 'number' || localStorage.length !== cache.keyCount) {
+      invalidateLocalStorageTotalCache();
+      return null;
     }
   } catch {
-    return Number.POSITIVE_INFINITY; // unmeasurable = assume full
+    invalidateLocalStorageTotalCache();
+    return null;
   }
-  return total;
+  return cache;
+}
+
+const lsSetItem = (key: string, valStr: string): void => {
+  const cache = lsMutationCache();
+  localStorage.setItem(key, valStr);
+  if (cache && localStorageTotalCache === cache) {
+    const oldLength = cache.lengths.get(key);
+    if (oldLength === undefined) {
+      cache.keyCount++;
+      cache.total += key.length + valStr.length;
+    } else {
+      cache.total += valStr.length - oldLength;
+    }
+    cache.lengths.set(key, valStr.length);
+  }
+};
+
+const lsRemoveItem = (key: string): void => {
+  const cache = lsMutationCache();
+  localStorage.removeItem(key);
+  if (cache && localStorageTotalCache === cache) {
+    const oldLength = cache.lengths.get(key);
+    if (oldLength !== undefined) {
+      cache.keyCount--;
+      cache.total -= key.length + oldLength;
+      cache.lengths.delete(key);
+    }
+  }
+};
+
+const lsClear = (): void => {
+  try {
+    localStorage.clear();
+  } finally {
+    invalidateLocalStorageTotalCache();
+  }
+};
+
+function getLocalStorageTotalCache(): LocalStorageTotalCache | null {
+  try {
+    const keyCount = localStorage.length;
+    const cache = localStorageTotalCache;
+    if (
+      cache &&
+      typeof keyCount === 'number' &&
+      keyCount === cache.keyCount &&
+      Date.now() - cache.timestamp < LOCALSTORAGE_TOTAL_CACHE_TTL_MS
+    ) {
+      return cache;
+    }
+    const lengths = new Map<string, number>();
+    let total = 0;
+    for (let i = 0; i < keyCount; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      const valueLength = localStorage.getItem(k)?.length ?? 0;
+      lengths.set(k, valueLength);
+      total += k.length + valueLength;
+    }
+    const fresh: LocalStorageTotalCache = {
+      total,
+      lengths,
+      // Non-numeric length (test stubs): never reusable, rescanned.
+      keyCount: typeof keyCount === 'number' ? keyCount : -1,
+      timestamp: Date.now()
+    };
+    localStorageTotalCache = fresh;
+    return fresh;
+  } catch {
+    invalidateLocalStorageTotalCache();
+    return null; // unmeasurable = assume full
+  }
+}
+
+export function localStorageTotalChars(): number {
+  return getLocalStorageTotalCache()?.total ?? Number.POSITIVE_INFINITY;
 }
 
 // Problem 5 (2026-12-14): quota divergence. When the primary DB
@@ -198,7 +305,7 @@ export const safeLocalStorageSetItem = (
     // destroyed the old value while the new one saved nowhere.
     if (savedInPrimaryDb) {
       try {
-        localStorage.removeItem(key);
+        lsRemoveItem(key);
       } catch {
         // ignore
       }
@@ -207,7 +314,7 @@ export const safeLocalStorageSetItem = (
   }
   if (savedInPrimaryDb && valStr.length > MAX_LOCALSTORAGE_MIRROR_BYTES) {
     try {
-      localStorage.removeItem(key);
+      lsRemoveItem(key);
     } catch {
       // ignore
     }
@@ -216,14 +323,17 @@ export const safeLocalStorageSetItem = (
   // D16-16 total cap (see MAX_LOCALSTORAGE_TOTAL_CHARS): an optional
   // mirror that would push localStorage over budget is skipped.
   if (savedInPrimaryDb && valStr.length >= LOCALSTORAGE_TOTAL_CHECK_MIN_CHARS) {
-    let existingChars = 0;
-    try {
-      existingChars = localStorage.getItem(key)?.length ?? 0;
-    } catch { /* treated as 0; total scan below fails safe */ }
-    const projected = localStorageTotalChars() - existingChars + valStr.length;
+    // Existing length from the cached scan's lengths map — no getItem
+    // copy of the current (possibly huge) mirror. Unmeasurable total
+    // (null cache) projects to Infinity and skips the optional mirror,
+    // exactly as the old scan-failure path did.
+    const totalCache = getLocalStorageTotalCache();
+    const existingChars = totalCache?.lengths.get(key) ?? 0;
+    const projected =
+      (totalCache ? totalCache.total : Number.POSITIVE_INFINITY) - existingChars + valStr.length;
     if (projected > MAX_LOCALSTORAGE_TOTAL_CHARS) {
       try {
-        localStorage.removeItem(key);
+        lsRemoveItem(key);
       } catch {
         // ignore
       }
@@ -232,7 +342,7 @@ export const safeLocalStorageSetItem = (
   }
 
   try {
-    localStorage.setItem(key, valStr);
+    lsSetItem(key, valStr);
     return true;
   } catch (e) {
     if (isQuotaExceededError(e)) {
@@ -243,7 +353,7 @@ export const safeLocalStorageSetItem = (
         if (evictKey === key) continue;
         if (!isEvictableMirror(evictKey)) continue; // R19-5: diverged mirror is the newest copy
         try {
-          localStorage.removeItem(evictKey);
+          lsRemoveItem(evictKey);
         } catch {
           // ignore
         }
@@ -251,7 +361,7 @@ export const safeLocalStorageSetItem = (
       // Retry writing the target key if it fits
       if (!savedInPrimaryDb || valStr.length <= MAX_LOCALSTORAGE_MIRROR_BYTES) {
         try {
-          localStorage.setItem(key, valStr);
+          lsSetItem(key, valStr);
           return true;
         } catch (retryErr) {
           console.warn('localStorage quota still exceeded after eviction for key:', key, retryErr);
@@ -295,6 +405,9 @@ interface PendingWrite {
   value: unknown;
   firstQueuedAt: number;
   resolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+  // Latest caller's promise for this pending flush; a repeat setItem
+  // of the identical queued value returns it instead of re-debouncing.
+  promise?: Promise<void>;
 }
 
 const pendingWrites: Record<string, PendingWrite> = {};
@@ -398,11 +511,42 @@ async function performWrite(key: string, value: unknown): Promise<void> {
 
   let savedInLocalStorage = false;
   if (hasLocalStorageRuntime()) {
-    try {
-      const valStr = typeof value === 'string' ? value : JSON.stringify(value);
-      savedInLocalStorage = safeLocalStorageSetItem(key, valStr, savedInForage);
-    } catch (e) {
-      console.warn('Error serializing for localStorage:', key, e);
+    // Hang fix (2026-12-24): branch BEFORE JSON.stringify. Heavy keys
+    // never mirror, yet every write paid a full-dataset stringify only
+    // for safeLocalStorageSetItem to drop it; unserializable values
+    // paid it only to throw / yield undefined. Outcomes preserved:
+    // heavy -> stale mirror dropped iff the primary saved, result is
+    // savedInForage (safeLocalStorageSetItem's heavy branch); undefined/
+    // function/symbol/bigint -> savedInLocalStorage=false and any stale
+    // mirror is left untouched, as the old throw/undefined path left it.
+    if (isHeavyStorageKey(key)) {
+      if (savedInForage) {
+        try {
+          lsRemoveItem(key);
+        } catch {
+          // ignore
+        }
+      }
+      savedInLocalStorage = savedInForage;
+    } else if (
+      value === undefined ||
+      typeof value === 'function' ||
+      typeof value === 'symbol' ||
+      typeof value === 'bigint'
+    ) {
+      console.warn(
+        'Error serializing for localStorage:',
+        key,
+        new TypeError(`Value of type ${typeof value} is not JSON-serializable`)
+      );
+      savedInLocalStorage = false;
+    } else {
+      try {
+        const valStr = typeof value === 'string' ? value : JSON.stringify(value);
+        savedInLocalStorage = safeLocalStorageSetItem(key, valStr, savedInForage);
+      } catch (e) {
+        console.warn('Error serializing for localStorage:', key, e);
+      }
     }
   }
 
@@ -425,12 +569,12 @@ async function performWrite(key: string, value: unknown): Promise<void> {
     let markerSaved = false;
     for (let attempt = 0; attempt < 2 && !markerSaved; attempt++) {
       try {
-        localStorage.setItem(divergedMarkerKey(key), String(Date.now()));
+        lsSetItem(divergedMarkerKey(key), String(Date.now()));
         markerSaved = true;
       } catch {
         for (const evictKey of HEAVY_EVICTABLE_LOCALSTORAGE_KEYS) {
           if (evictKey === key || !isEvictableMirror(evictKey)) continue; // R19-5
-          try { localStorage.removeItem(evictKey); } catch { /* ignore */ }
+          try { lsRemoveItem(evictKey); } catch { /* ignore */ }
         }
       }
     }
@@ -448,7 +592,7 @@ async function performWrite(key: string, value: unknown): Promise<void> {
   }
   if (savedInForage && hasLocalStorageRuntime()) {
     // Primary is current again — any divergence marker is obsolete.
-    try { localStorage.removeItem(divergedMarkerKey(key)); } catch { /* ignore */ }
+    try { lsRemoveItem(divergedMarkerKey(key)); } catch { /* ignore */ }
   }
 
   // If a persistent backing store is active in this environment and both failed, propagate the error
@@ -679,7 +823,7 @@ export const storage = {
             }
             if (healed) {
               confirmedInPrimaryDb.add(key);
-              try { localStorage.removeItem(divergedMarkerKey(key)); } catch {}
+              try { lsRemoveItem(divergedMarkerKey(key)); } catch {}
             }
           } catch { /* still diverged; marker stays for the next read */ }
           // R13-48: a write landed while healing — serve it, not the mirror.
@@ -688,7 +832,7 @@ export const storage = {
           return parsed;
         }
         // Mirror gone but marker left: nothing newer exists, drop it.
-        try { localStorage.removeItem(divergedMarkerKey(key)); } catch { /* ignore */ }
+        try { lsRemoveItem(divergedMarkerKey(key)); } catch { /* ignore */ }
       }
     } catch { /* fall through to the normal primary-first read */ }
 
@@ -764,7 +908,17 @@ export const storage = {
       }
       return;
     }
-    const pending = pendingWrites[key] || (pendingWrites[key] = { value, firstQueuedAt: Date.now(), resolvers: [] });
+    // Hang fix (2026-12-24): a repeat setItem of the IDENTICAL queued
+    // value (same reference/primitive) joins the pending flush — same
+    // promise, debounce timer untouched. Re-setting the same array on
+    // every render/effect used to reset the 250 ms timer each time and
+    // starve the write to the max-wait cap. A changed value falls
+    // through and re-debounces exactly as before.
+    const existingPending = pendingWrites[key];
+    if (existingPending && existingPending.value === value && existingPending.promise) {
+      return existingPending.promise;
+    }
+    const pending = existingPending || (pendingWrites[key] = { value, firstQueuedAt: Date.now(), resolvers: [] });
     pending.value = value;
     if (writeDebounceTimers[key]) {
       clearTimeout(writeDebounceTimers[key]);
@@ -772,6 +926,7 @@ export const storage = {
     const promise = new Promise<void>((resolve, reject) => {
       pending.resolvers.push({ resolve, reject });
     });
+    pending.promise = promise;
     // Debounce, but never past the max-wait deadline from first queue.
     const waitMs = Math.max(
       0,
@@ -1067,8 +1222,8 @@ export const storage = {
     let mirrorRemoveError: unknown = null;
     if (hasLocalStorageRuntime()) {
       try {
-        localStorage.removeItem(key);
-        localStorage.removeItem(divergedMarkerKey(key));
+        lsRemoveItem(key);
+        lsRemoveItem(divergedMarkerKey(key));
         // R13-48: a mirror that survived removal resurrects the deleted
         // value on the next primary-miss read — verify, don't assume.
         if (localStorage.getItem(key) !== null) {
@@ -1189,9 +1344,9 @@ export const storage = {
     }
     if (hasLocalStorageRuntime()) {
       try {
-        localStorage.clear();
+        lsClear();
         for (const [k, v] of Object.entries(preserved)) {
-          try { localStorage.setItem(k, v); } catch { /* ignore */ }
+          try { lsSetItem(k, v); } catch { /* ignore */ }
         }
       } catch (e) {
         console.warn('Error clearing localStorage:', e);

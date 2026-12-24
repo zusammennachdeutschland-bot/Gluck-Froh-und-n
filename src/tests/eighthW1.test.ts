@@ -92,8 +92,11 @@ check('S8-14 repair stops without emergency backup; S8-15 single tree', () => {
 // S8-16 publisher
 check('S8-16 publisher in-flight guard queues one rerun', () => {
   const pub = read('src/hooks/useParentPortalSnapshotPublisher.ts');
-  has(pub, 'if (passActive) {\n        passQueued = true;', 'queued not parallel');
-  has(pub, 'passQueued = false;\n          void runPublishPass();', 'rerun after pass');
+  // Mechanism renamed (D16 scoped passes): a request during a pass
+  // stays pending and queues exactly one follow-up, never parallel.
+  has(pub, 'if (passActive) return;', 'queued not parallel');
+  has(pub, 'hasPending = true;', 'request during pass stays pending');
+  has(pub, 'else if (hasPending && !cancelled) {', 'rerun after pass');
 });
 
 // S8-17/18/19
