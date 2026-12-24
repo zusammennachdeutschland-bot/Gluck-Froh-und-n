@@ -1,5 +1,4 @@
 import { SyncDataSource, runSyncCycle, forceFullSync } from './syncOrchestrator';
-import { isPeerRePairingRequired } from './deltaBuilder';
 import { SyncTriggerSource, SyncCycleReport } from '../../types';
 import { connectivityEngine } from './connectivityEngine';
 import { syncHistoryService } from './syncHistoryService';
@@ -16,22 +15,8 @@ const QUARANTINE_DURATION_MS = 5 * 60 * 1000; // 5 minutes
  * LinkedDevicesHub) and 'Repair Sync' are equally explicit teacher
  * actions: quarantine must neither block them (recovery is exactly when
  * the teacher forces a sync) nor be fed by their failures. */
-
-// R40: success variant spellings + padded peer ids.
-const boolishSuccess40 = (v: unknown): boolean | undefined => {
-  if (typeof v === 'boolean') return v;
-  if (v === 1) return true;
-  if (v === 0) return false;
-  const s = typeof v === 'string' ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
-  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(s)) return true;
-  if (['false','no','off','n','0','٠','لا'].includes(s)) return false;
-  return undefined;
-};
-
 export function isManualSyncTrigger(trigger: SyncTriggerSource): boolean {
-  const t45 = String(trigger ?? '').normalize('NFKC')
-    .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, ' '); // R45
-  return t45 === 'manual sync' || t45 === 'force full sync' || t45 === 'repair sync';
+  return trigger === 'Manual Sync' || trigger === 'Force Full Sync' || trigger === 'Repair Sync';
 }
 
 /** CROSS165-X3: RecoveryTools "force full sync against all connected
@@ -47,22 +32,12 @@ export async function runForceFullSyncForPeers(
 ): Promise<{ syncedPeerIds: string[]; failures: { peerId: string; error: string }[] }> {
   const syncedPeerIds: string[] = [];
   const failures: { peerId: string; error: string }[] = [];
-  // Review23 round5: duplicate paired-peer rows ran the same peer's
-  // force-full sync twice (and reported it twice); whitespace ids
-  // were dialed as peers. One run per real peer id.
-  const seenPeerIds = new Set<string>();
-  for (const rawPeerId of (Array.isArray(peerIds) ? peerIds : [peerIds])) {
-    const peerId = typeof rawPeerId === 'string' || typeof rawPeerId === 'number'
-      ? String(rawPeerId).trim() : ''; // R45 numeric id crashed .trim
-    if (!peerId || seenPeerIds.has(peerId)) continue;
-    seenPeerIds.add(peerId);
+  for (const peerId of peerIds) {
+    if (!peerId) continue;
     try {
       const res: any = await runOne(peerId);
-      const status45 = String(res?.status ?? '').normalize('NFKC').trim().toLowerCase()
-        .replace(/[\s-]+/g, '_');
-      if (res && (boolishSuccess40(res.success) === false
-        || status45 === 'failed' || status45 === 'error')) { // R45 status-only failure
-        failures.push({ peerId, error: String(res.report?.errorMessage || res.errorMessage || 'Sync failed.') });
+      if (res && res.success === false) {
+        failures.push({ peerId, error: res.report?.errorMessage || 'Sync failed.' });
       } else {
         syncedPeerIds.push(peerId);
       }
@@ -71,28 +46,6 @@ export async function runForceFullSyncForPeers(
     }
   }
   return { syncedPeerIds, failures };
-}
-
-/**
- * Hang fix (2026-12-22): auto/background sync must never dial a
- * peer flagged requiresRePairing. Every attempt first built the
- * FULL outbound delta (getLocalData + buildOutboundDelta over
- * thousands of records, ~3 MB at 4506 records) and only then
- * failed auth — repeated on the 60 s background tick and after
- * every mutation debounce, quarantine (3 fails / 5 min) merely
- * spacing the full-delta builds out forever. Manual/force sync
- * (executeSync) is unchanged: the teacher's explicit tap still
- * attempts and reports the real error.
- */
-export function isAutoSyncEligiblePeer(
-  peer: unknown,
-  presence: { isOnline?: unknown } | undefined | null,
-  quarantined: boolean
-): boolean {
-  if (!peer || typeof peer !== 'object') return false;
-  if (isPeerRePairingRequired(peer)) return false;
-  if (quarantined) return false;
-  return presence?.isOnline === true;
 }
 
 interface PeerFailureRecord {
@@ -121,7 +74,6 @@ class AutoSyncEngine {
   }
 
   public setEnabled(enabled: boolean) {
-    enabled = boolishSuccess40(enabled) ?? false; // R45 'false'
     this.isAutoSyncEnabled = enabled;
     if (!enabled) {
       this.cancelPendingDebounce();
@@ -129,7 +81,7 @@ class AutoSyncEngine {
   }
 
   public isQuarantined(peerId: string): boolean {
-    const record = this.failureTracker.get(String(peerId ?? '').trim()); // R45 padded
+    const record = this.failureTracker.get(peerId);
     if (!record) return false;
     if (record.quarantinedUntil > Date.now()) {
       return true;
@@ -146,11 +98,11 @@ class AutoSyncEngine {
    * recorded against the old revoked/half-paired state must not
    * quarantine the initial sync that drains the outbox. */
   public clearQuarantine(peerId: string): void {
-    this.failureTracker.delete(String(peerId ?? '').trim());
+    this.failureTracker.delete(peerId);
   }
 
   public getQuarantineInfo(peerId: string): { isQuarantined: boolean; remainingSeconds: number } {
-    const record = this.failureTracker.get(String(peerId ?? '').trim()); // R45 padded
+    const record = this.failureTracker.get(peerId);
     if (!record || record.quarantinedUntil <= Date.now()) {
       return { isQuarantined: false, remainingSeconds: 0 };
     }
@@ -178,7 +130,7 @@ class AutoSyncEngine {
   }
 
   private recordSuccess(peerId: string) {
-    this.failureTracker.delete(String(peerId ?? '').trim());
+    this.failureTracker.delete(peerId);
   }
 
   /**
@@ -191,11 +143,13 @@ class AutoSyncEngine {
     const syncState = this.dataSource.getSyncState();
     const livePresences = presenceService.getPresences();
 
-    // Check live presence status instead of stale storage.
-    // Hang fix: requiresRePairing peers are never auto-dialed.
-    const onlinePeers = (syncState.pairedPeers || []).filter(p =>
-      isAutoSyncEligiblePeer(p, livePresences.get(p.deviceId), this.isQuarantined(p.deviceId))
-    );
+    // Check live presence status instead of stale storage
+    const onlinePeers = (syncState.pairedPeers || []).filter(p => {
+      const presence = livePresences.get(p.deviceId);
+      const isOnline = presence ? presence.isOnline : false;
+      const quarantined = this.isQuarantined(p.deviceId);
+      return isOnline && !quarantined;
+    });
 
     if (onlinePeers.length === 0) return;
 
@@ -375,14 +329,6 @@ class AutoSyncEngine {
   }
 
   private async flushPendingSyncs(trigger: SyncTriggerSource) {
-    // Review23 round5: disabling auto-sync only cancelled the pending
-    // debounce — a flush already in flight kept syncing every
-    // remaining peer, and its busy-requeue timer fired after the
-    // toggle-off. The toggle must stop the loop, not just the timer.
-    if (!this.isAutoSyncEnabled) {
-      this.pendingPeersToSync.clear();
-      return;
-    }
     if (!this.dataSource || this.pendingPeersToSync.size === 0) return;
     if (this.isLocked()) {
       // Retry in 3 seconds if locked
@@ -396,15 +342,7 @@ class AutoSyncEngine {
     this.pendingPeersToSync.clear();
 
     for (const peerId of peerIds) {
-      if (!this.isAutoSyncEnabled) {
-        this.pendingPeersToSync.clear();
-        return;
-      }
       const { report } = await this.executeSync(peerId, trigger, false);
-      if (!this.isAutoSyncEnabled) {
-        this.pendingPeersToSync.clear();
-        return;
-      }
       // FIX165-E (07-5): the queue was cleared up front, so a peer
       // that lost the lock to a manual/background cycle between
       // peers was silently dropped. Re-queue busy peers + retry.
@@ -434,14 +372,12 @@ class AutoSyncEngine {
     try {
       const syncState = this.dataSource.getSyncState();
       const livePresences = presenceService.getPresences();
-      const onlinePeers = (syncState.pairedPeers || []).filter(p =>
-        isAutoSyncEligiblePeer(p, livePresences.get(p.deviceId), this.isQuarantined(p.deviceId))
-      );
+      const onlinePeers = (syncState.pairedPeers || []).filter(p => {
+        const presence = livePresences.get(p.deviceId);
+        const isOnline = presence ? presence.isOnline : false;
+        return isOnline && !this.isQuarantined(p.deviceId);
+      });
       for (const peer of onlinePeers) {
-        // Review23 round5: same toggle-off rule as flushPendingSyncs —
-        // a background pass must not keep going peer after peer once
-        // the teacher disabled auto-sync mid-pass.
-        if (!this.isAutoSyncEnabled) break;
         try {
           await this.executeSync(peer.deviceId, 'Background Sync', false);
         } catch (err) {
@@ -453,48 +389,18 @@ class AutoSyncEngine {
     }
   }
 
-  private lastVisibleAt = 0;
-  private resumeDeferTimer: any = null;
-
   private startBackgroundSchedule() {
     if (this.backgroundInterval) {
       clearInterval(this.backgroundInterval);
     }
 
     if (typeof window !== 'undefined') {
-      // Hang hunt 2026-12-24 (resume burst): timers freeze/throttle
-      // in background, so the 60s background tick, presence pulse,
-      // rediscovery probe, connectivity check and notification
-      // rebuild all land in the first second after resume — and a
-      // background sync cycle (getLocalData + delta + merge over
-      // thousands of records) stacked on top froze first taps.
-      // Catch-up still runs, just a few seconds after wake.
-      if (typeof document !== 'undefined' && !this.resumeListenerAttached) {
-        this.resumeListenerAttached = true;
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') {
-            this.lastVisibleAt = Date.now();
-          }
-        });
-      }
       this.backgroundInterval = setInterval(() => {
         if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
-        const sinceVisible = Date.now() - this.lastVisibleAt;
-        if (this.lastVisibleAt > 0 && sinceVisible < 4000) {
-          if (this.resumeDeferTimer) clearTimeout(this.resumeDeferTimer);
-          this.resumeDeferTimer = setTimeout(() => {
-            this.resumeDeferTimer = null;
-            if (!this.isAutoSyncEnabled || !this.dataSource || this.isLocked()) return;
-            void this.runBackgroundSyncOnce();
-          }, 4000 - sinceVisible);
-          return;
-        }
         void this.runBackgroundSyncOnce();
       }, BACKGROUND_SYNC_INTERVAL_MS);
     }
   }
-
-  private resumeListenerAttached = false;
 
   private cancelPendingDebounce() {
     if (this.debounceTimer) {
@@ -505,10 +411,6 @@ class AutoSyncEngine {
   }
 
   public destroy() {
-    if (this.resumeDeferTimer) {
-      clearTimeout(this.resumeDeferTimer);
-      this.resumeDeferTimer = null;
-    }
     this.cancelPendingDebounce();
     if (this.backgroundInterval) {
       clearInterval(this.backgroundInterval);

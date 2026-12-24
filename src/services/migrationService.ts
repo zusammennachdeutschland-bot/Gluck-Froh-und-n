@@ -215,13 +215,7 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
           if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
           return;
         }
-      } catch {
-        // Round13: unreadable primary is NOT absent — copying the
-        // mirror now could clobber a newer IndexedDB value (N24).
-        // Record for retry on the next launch instead.
-        if (STORAGE_KEYS.includes(key)) failedKeys.push(key);
-        return;
-      }
+      } catch { /* read failure: fall through and try the copy */ }
       if (value !== null) {
         // R15-13: the mirror changed under us (edit or wipe) while
         // hasPrimaryItem was in flight — the captured value is stale.
@@ -245,12 +239,10 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
               let unchanged = false;
               if (!STORAGE_KEYS.includes(key)) {
                 try {
-                  // Hang hunt 2026-12-22: one primary read, not
-                  // hasPrimaryItem + getItem (two IDB transactions
-                  // per marker × hundreds of markers every boot).
-                  const existingValue = await storage.getPrimaryItem(key);
-                  unchanged = existingValue !== null && existingValue !== undefined
-                    && JSON.stringify(existingValue) === JSON.stringify(parsed);
+                  if (await storage.hasPrimaryItem(key)) {
+                    const existingValue = await storage.getItem(key);
+                    unchanged = JSON.stringify(existingValue) === JSON.stringify(parsed);
+                  }
                 } catch { /* fall through and copy */ }
               }
               // R15-13: the copy itself stays wipe-guarded.

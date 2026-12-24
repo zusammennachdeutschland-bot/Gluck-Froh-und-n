@@ -21,7 +21,7 @@ import {
   INITIAL_INSPIRATION_SETTINGS,
   INITIAL_INSPIRATION_MESSAGES
 } from '../data/initialData';
-import { isDateMatchingGroupRecurrence, getAlternatingWeek, normalizeScheduleRecurrence } from '../utils/scheduleUtils';
+import { isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
 
 export const ZOOM_STORAGE_KEYS = [
@@ -92,33 +92,15 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     return val;
   };
 
-  // Area 9 (2026-12-22): an array row ([...] where a record belongs)
-  // passed the typeof-object filter and became a phantom
-  // student/group ("طالب بدون اسم") at startup; duplicate IDs
-  // survived and double-counted lessons/money in period stats.
-  // Rows must be plain objects; IDs are unique by design, so a
-  // duplicate is corruption — keep the first, like the trash buckets.
-  const isRow = (v: any): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
-  const dedupeById = <T extends { id?: any }>(rows: T[]): T[] => {
-    const seen = new Set<string>();
-    return rows.filter((r) => {
-      if (r.id === null || r.id === undefined || String(r.id) === '') return true;
-      const id = String(r.id);
-      if (seen.has(id)) return false;
-      seen.add(id);
-      return true;
-    });
-  };
-
   // 1. Groups
   const rawGroups = ensureArray<Group>('dl_groups', []);
-  sanitized['dl_groups'] = dedupeById(rawGroups
-    .filter(isRow)
+  sanitized['dl_groups'] = rawGroups
+    .filter(g => g && typeof g === 'object')
     .map((g, idx) => ({
       ...g,
       id: String(g.id || `grp_${Date.now()}_${idx}`),
       name: String(g.name || 'مجموعة بدون اسم')
-    })));
+    }));
 
   // 2. Students
   const rawStudents = ensureArray<Student>('dl_students', []);
@@ -165,7 +147,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   }
 
   sanitized['dl_students'] = rawStudents
-    .filter(isRow)
+    .filter(s => s && typeof s === 'object')
     .map((s, idx) => {
       const st = { ...s };
       if ('studentCode' in st) {
@@ -192,14 +174,12 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   const todayStr = formatLocalDate(new Date());
 
   sanitized['dl_lessons'] = rawLessons
-    .filter(isRow)
+    .filter(l => l && typeof l === 'object')
     .map((l, idx) => {
       const grp = groupsMap.get(l.groupId || '');
-      // Round27: variant spellings propagated onto every lesson.
-      const grpRec = normalizeScheduleRecurrence(grp?.scheduleRecurrence);
-      const rec = (grpRec && grpRec !== 'weekly')
-        ? grpRec
-        : (normalizeScheduleRecurrence(l.scheduleRecurrence) || 'weekly');
+      const rec = (grp?.scheduleRecurrence && grp.scheduleRecurrence !== 'weekly')
+        ? grp.scheduleRecurrence
+        : (l.scheduleRecurrence || 'weekly');
       return {
         ...l,
         // R20-data12: group ids are stringified above; a numeric
@@ -216,7 +196,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // 4. Payments
   const rawPayments = ensureArray<PaymentRecord>('dl_payments', []);
   sanitized['dl_payments'] = rawPayments
-    .filter(isRow)
+    .filter(p => p && typeof p === 'object')
     .map((p, idx) => ({
       ...p,
       id: String(p.id || `pay_${Date.now()}_${idx}`),
@@ -233,7 +213,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // 5. Notifications
   const rawNotifs = ensureArray<NotificationItem>('dl_notifications', []);
   sanitized['dl_notifications'] = rawNotifs
-    .filter(isRow)
+    .filter(n => n && typeof n === 'object')
     .map((n, idx) => ({
       ...n,
       id: String(n.id || `notif_${Date.now()}_${idx}`)
@@ -242,7 +222,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   // 6. Quick Todos
   const rawTodos = ensureArray<TodoItem>('dl_quick_todos', INITIAL_TODOS);
   sanitized['dl_quick_todos'] = rawTodos
-    .filter(isRow)
+    .filter(t => t && typeof t === 'object')
     .map((t, idx) => ({
       ...t,
       id: String(t.id || `todo_${Date.now()}_${idx}`),
@@ -251,72 +231,30 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
 
   // 7. Certificates
   const rawCerts = ensureArray<CertificateRecord>('dl_certificates', []);
-  sanitized['dl_certificates'] = rawCerts.filter(isRow);
+  sanitized['dl_certificates'] = rawCerts.filter(c => c && typeof c === 'object');
 
   // 8. Recently Deleted
   const rawRecentlyDeleted = ensureObject<RecentlyDeletedData>('dl_recently_deleted', { students: [], groups: [], lessons: [] });
-  // Team40: validate trash entries — corrupt entries (no item / no id)
-  // crashed the trash modal and duplicate ids rendered duplicate
-  // rows; numeric ids are stringified like everywhere else instead
-  // of being dropped (a dropped purge tombstone resurrects).
-  const sanitizeTrashBucket = (bucket: unknown): any[] => {
-    if (!Array.isArray(bucket)) return [];
-    const seen = new Set<string>();
-    const out: any[] = [];
-    for (const entry of bucket) {
-      if (!isRow(entry)) continue;
-      const item = (entry as any).item;
-      if (!isRow(item)) continue;
-      if (item.id === null || item.id === undefined || String(item.id) === '') continue;
-      const id = String(item.id);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const deletedAtRaw = (entry as any).deletedAt;
-      const deletedAt = typeof deletedAtRaw === 'string' && !Number.isNaN(Date.parse(deletedAtRaw))
-        ? deletedAtRaw
-        : new Date(0).toISOString();
-      out.push({ ...entry, item: { ...item, id }, deletedAt });
-    }
-    return out;
-  };
   sanitized['dl_recently_deleted'] = {
-    students: sanitizeTrashBucket(rawRecentlyDeleted.students),
-    groups: sanitizeTrashBucket(rawRecentlyDeleted.groups),
-    lessons: sanitizeTrashBucket(rawRecentlyDeleted.lessons),
+    students: Array.isArray(rawRecentlyDeleted.students) ? rawRecentlyDeleted.students : [],
+    groups: Array.isArray(rawRecentlyDeleted.groups) ? rawRecentlyDeleted.groups : [],
+    lessons: Array.isArray(rawRecentlyDeleted.lessons) ? rawRecentlyDeleted.lessons : [],
     // P0-1: preserve purge tombstones — dropping purgedRecords here made every
     // permanently deleted item come back from the peer after a restart.
-    // Team40: numeric-id tombstones are kept (stringified), not dropped.
     purgedRecords: Array.isArray(rawRecentlyDeleted.purgedRecords)
-      ? rawRecentlyDeleted.purgedRecords
-          .filter((p: any) => p && typeof p === 'object' && p.id !== null && p.id !== undefined && String(p.id) !== '')
-          .map((p: any) => ({ ...p, id: String(p.id) }))
+      ? rawRecentlyDeleted.purgedRecords.filter((p: any) => p && typeof p === 'object' && typeof p.id === 'string')
       : [],
     // R20-data1: payments/sets buckets were dropped here (and the boot
     // persist then made the loss permanent) — cascade-deleted payments
     // and trashed learning sets vanished on every restart.
-    payments: sanitizeTrashBucket((rawRecentlyDeleted as any).payments),
-    sets: sanitizeTrashBucket((rawRecentlyDeleted as any).sets)
+    payments: Array.isArray((rawRecentlyDeleted as any).payments) ? (rawRecentlyDeleted as any).payments : [],
+    sets: Array.isArray((rawRecentlyDeleted as any).sets) ? (rawRecentlyDeleted as any).sets : []
   };
 
   // 8b. Lernstudio Sets
-  // Live-browser 2026-12-22: ensureArray turned a MISSING key (fresh
-  // profile) into [], and AppContext reads a present-but-empty/non-array
-  // value as corrupt — every first load toasted "sets corrupted,
-  // defaults restored". Preserve the distinction AppContext's C3 path
-  // was built for: missing -> null (first run, no toast, no persist),
-  // present-but-unusable -> raw bytes untouched (quarantine + warn),
-  // array -> sanitized below.
-  const rawSetsValue = sanitized['dl_lernstudio_sets'];
-  if (rawSetsValue === null || rawSetsValue === undefined) {
-    sanitized['dl_lernstudio_sets'] = null;
-  } else if (!Array.isArray(rawSetsValue)
-      && !(typeof rawSetsValue === 'string' && (() => { try { return Array.isArray(JSON.parse(rawSetsValue)); } catch { return false; } })())) {
-    corruptSanitizeKeys.add('dl_lernstudio_sets');
-    sanitized['dl_lernstudio_sets'] = rawSetsValue;
-  } else {
   const rawLernstudioSets = ensureArray<any>('dl_lernstudio_sets', []);
   sanitized['dl_lernstudio_sets'] = rawLernstudioSets
-    .filter(isRow)
+    .filter(s => s && typeof s === 'object')
     .map((s, idx) => ({
       ...s,
       id: String(s.id || `set_${Date.now()}_${idx}`),
@@ -327,7 +265,6 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
       ...(s.setKind ? { setKind: s.setKind } : {}),
       ...(s.contentOrigin ? { contentOrigin: s.contentOrigin } : {})
     }));
-  }
 
   // 9. Profile
   const rawProfile = ensureObject<TeacherProfile>('dl_profile', INITIAL_TEACHER_PROFILE);
@@ -336,13 +273,12 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     ...rawProfile,
     workingHours: {
       // R20-data12: fall back to the seed hours, not Mon-Fri 08-16.
-      workingDays: Array.isArray(rawProfile.workingHours?.workingDays) ? rawProfile.workingHours.workingDays.filter((d: any) => typeof d === 'string') : INITIAL_TEACHER_PROFILE.workingHours.workingDays,
+      workingDays: Array.isArray(rawProfile.workingHours?.workingDays) ? rawProfile.workingHours.workingDays : INITIAL_TEACHER_PROFILE.workingHours.workingDays,
       startTime: rawProfile.workingHours?.startTime || INITIAL_TEACHER_PROFILE.workingHours.startTime,
       endTime: rawProfile.workingHours?.endTime || INITIAL_TEACHER_PROFILE.workingHours.endTime
     },
-    // Area 9: an array weeklyWorkingHours passed the typeof check.
-    weeklyWorkingHours: isRow(rawProfile.weeklyWorkingHours)
-      ? rawProfile.weeklyWorkingHours
+    weeklyWorkingHours: (rawProfile.weeklyWorkingHours && typeof rawProfile.weeklyWorkingHours === 'object') 
+      ? rawProfile.weeklyWorkingHours 
       : {}
   };
 
@@ -356,7 +292,7 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     ...rawNotifSettings,
     ...Object.fromEntries(
       (['lessonReminder','lessonStart','paymentDue','dailySummary','attendanceReminder','schoolLessonReminder'] as const)
-        .map((k) => [k, { ...(DEFAULT_NOTIFICATION_SETTINGS as any)[k], ...(isRow((rawNotifSettings as any)?.[k]) ? (rawNotifSettings as any)[k] : {}) }])
+        .map((k) => [k, { ...(DEFAULT_NOTIFICATION_SETTINGS as any)[k], ...((rawNotifSettings as any)?.[k] || {}) }])
     )
   };
 
@@ -368,55 +304,36 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   };
 
   const rawInspMsgs = ensureArray<InspirationMessage>('dl_inspiration_messages', INITIAL_INSPIRATION_MESSAGES);
-  sanitized['dl_inspiration_messages'] = rawInspMsgs.filter(isRow);
+  sanitized['dl_inspiration_messages'] = rawInspMsgs.filter(m => m && typeof m === 'object');
 
   // 12. Dismissed Dashboard Lessons
-  // Review23 round12: numeric dismissed ids were dropped (the
-  // dismissed lesson resurfaced) while every other id in this
-  // sanitizer is stringified. Stringify + dedupe, drop empties.
-  sanitized['dl_dismissed_dashboard_lessons'] = Array.from(new Set(
-    ensureArray<any>('dl_dismissed_dashboard_lessons', [])
-      .filter(id => (typeof id === 'string' && id !== '')
-        || (typeof id === 'number' && Number.isFinite(id)))
-      .map(id => String(id))
-  ));
+  sanitized['dl_dismissed_dashboard_lessons'] = ensureArray<string>('dl_dismissed_dashboard_lessons', [])
+    .filter(id => typeof id === 'string');
 
   // 13. Notified Lesson Alerts
   const rawAlerts = ensureObject<Record<string, boolean>>('dl_notified_lesson_alerts', {});
   sanitized['dl_notified_lesson_alerts'] = (rawAlerts && typeof rawAlerts === 'object' && !Array.isArray(rawAlerts)) ? rawAlerts : {};
 
   // 14. Finance Collections
-  sanitized['dl_finance_accounts'] = ensureArray('dl_finance_accounts', []).filter(isRow);
-  sanitized['dl_finance_categories'] = ensureArray('dl_finance_categories', DEFAULT_FINANCE_CATEGORIES).filter(isRow);
-  sanitized['dl_finance_transactions'] = ensureArray('dl_finance_transactions', []).filter(isRow);
-  sanitized['dl_finance_recurring'] = ensureArray('dl_finance_recurring', []).filter(isRow);
-  sanitized['dl_finance_installments'] = ensureArray('dl_finance_installments', []).filter(isRow);
-  sanitized['dl_finance_notifications'] = ensureArray('dl_finance_notifications', []).filter(isRow);
+  sanitized['dl_finance_accounts'] = ensureArray('dl_finance_accounts', []).filter(a => a && typeof a === 'object');
+  sanitized['dl_finance_categories'] = ensureArray('dl_finance_categories', DEFAULT_FINANCE_CATEGORIES).filter(c => c && typeof c === 'object');
+  sanitized['dl_finance_transactions'] = ensureArray('dl_finance_transactions', []).filter(tx => tx && typeof tx === 'object');
+  sanitized['dl_finance_recurring'] = ensureArray('dl_finance_recurring', []).filter(r => r && typeof r === 'object');
+  sanitized['dl_finance_installments'] = ensureArray('dl_finance_installments', []).filter(i => i && typeof i === 'object');
+  sanitized['dl_finance_notifications'] = ensureArray('dl_finance_notifications', []).filter(n => n && typeof n === 'object');
 
   // 15. HOD & School Notes
-  sanitized['hod_german_students'] = ensureArray('hod_german_students', []).filter(isRow);
-  sanitized['hod_complaints'] = ensureArray('hod_complaints', []).filter(isRow);
-  sanitized['hod_student_action_plans'] = ensureArray('hod_student_action_plans', []).filter(isRow);
-  sanitized['hod_visit_records'] = ensureArray('hod_visit_records', []).filter(isRow);
-  sanitized['dl_school_notes'] = ensureArray('dl_school_notes', []).filter(isRow);
+  sanitized['hod_german_students'] = ensureArray('hod_german_students', []).filter(s => s && typeof s === 'object');
+  sanitized['hod_complaints'] = ensureArray('hod_complaints', []).filter(c => c && typeof c === 'object');
+  sanitized['hod_student_action_plans'] = ensureArray('hod_student_action_plans', []).filter(p => p && typeof p === 'object');
+  sanitized['hod_visit_records'] = ensureArray('hod_visit_records', []).filter(v => v && typeof v === 'object');
+  sanitized['dl_school_notes'] = ensureArray('dl_school_notes', []).filter(n => n && typeof n === 'object');
 
   // 16. Zoom Weekly Sessions, Meeting Records, History, and Grain Recording Matches (never store secrets)
-  sanitized['glueck_group_weekly_sessions_v1'] = ensureArray('glueck_group_weekly_sessions_v1', []).filter(isRow);
-  sanitized['glueck_zoom_meeting_records_v1'] = ensureArray('glueck_zoom_meeting_records_v1', []).filter(isRow);
-  sanitized['glueck_zoom_meeting_history_v1'] = ensureArray('glueck_zoom_meeting_history_v1', []).filter(isRow);
-  sanitized['glueck_grain_recording_matches_v1'] = ensureArray('glueck_grain_recording_matches_v1', []).filter(isRow);
-
-  // Area 9: duplicate IDs (corrupt import / double-applied sync)
-  // double-counted lessons and money and rendered duplicate React
-  // keys. IDs are unique by design; keep the first row per ID.
-  for (const key of [
-    'dl_students', 'dl_lessons', 'dl_payments', 'dl_notifications',
-    'dl_quick_todos', 'dl_certificates', 'dl_lernstudio_sets',
-    'dl_finance_accounts', 'dl_finance_transactions',
-    'dl_finance_recurring', 'dl_finance_installments'
-  ]) {
-    if (Array.isArray(sanitized[key])) sanitized[key] = dedupeById(sanitized[key]);
-  }
+  sanitized['glueck_group_weekly_sessions_v1'] = ensureArray('glueck_group_weekly_sessions_v1', []).filter((s: any) => s && typeof s === 'object');
+  sanitized['glueck_zoom_meeting_records_v1'] = ensureArray('glueck_zoom_meeting_records_v1', []).filter((r: any) => r && typeof r === 'object');
+  sanitized['glueck_zoom_meeting_history_v1'] = ensureArray('glueck_zoom_meeting_history_v1', []).filter((h: any) => h && typeof h === 'object');
+  sanitized['glueck_grain_recording_matches_v1'] = ensureArray('glueck_grain_recording_matches_v1', []).filter((m: any) => m && typeof m === 'object');
 
   // Asynchronously write back cleaned data if corruption or non-standard format was detected
   if (needsPersistCleaned) {
@@ -451,12 +368,9 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   return sanitized;
 }
 
-export async function clearAllLocalDataAndReset(
-  options?: { allowWithoutBackup?: boolean }
-): Promise<{
+export async function clearAllLocalDataAndReset(): Promise<{
   backupSaved: boolean;
   backupTimestamp: string | null;
-  wiped: boolean;
 }> {
   // 1. Take a fallback snapshot BEFORE clearing. H5 (review 2026-12-06):
   // the old code wrote all 5 collections into ONE localStorage value
@@ -468,15 +382,6 @@ export async function clearAllLocalDataAndReset(
   // below writes one IndexedDB key per collection and reports honestly
   // whether anything was actually saved.
   const backup = await saveEmergencyBackup();
-
-  // Team40: never wipe on a failed/partial emergency backup unless
-  // the caller already disclosed that to the user and got explicit
-  // consent for a no-backup erase (ErrorBoundary). The old code
-  // wiped regardless and reported backupSaved only after reload.
-  if (!backup.saved && !options?.allowWithoutBackup) {
-    console.error('Wipe aborted: emergency backup was not saved.', backup.failedKeys);
-    return { backupSaved: false, backupTimestamp: backup.timestamp, wiped: false };
-  }
 
   // 1b. Capture EVERY on-device backup BEFORE the wipe (N1, review
   // 2026-12-07): the old code only captured the emergency backups, so
@@ -503,19 +408,17 @@ export async function clearAllLocalDataAndReset(
     // before they reach disk).
     await storage.flushPendingWrites();
     window.location.reload();
-    return { backupSaved: backup.saved, backupTimestamp: backup.timestamp, wiped: true };
   } catch (err) {
     console.error('Failed to reset local data:', err);
     // A failed wipe may already have destroyed the on-device backups;
-    // put the pre-wipe capture back. Team40: do NOT reload after a
-    // possibly half-completed wipe — the caller reports the failure
-    // and the preserved backups stay restorable.
+    // put the pre-wipe capture back before reloading either way.
     try {
       await restoreWipePreservedBackups(preserved);
       await storage.flushPendingWrites();
     } catch {}
-    return { backupSaved: backup.saved, backupTimestamp: backup.timestamp, wiped: false };
+    window.location.reload();
   }
+  return { backupSaved: backup.saved, backupTimestamp: backup.timestamp };
 }
 
 // ---------------------------------------------------------------------------
@@ -569,10 +472,6 @@ export interface EmergencyBackupInfo {
   createdAt: string;
   /** Live storage keys that were snapshotted. */
   keys: string[];
-  /** Team40: collections that were EMPTY at backup time. Recorded so
-   * restoring clears them instead of resurrecting records deleted
-   * before the backup. */
-  emptyKeys?: string[];
   /** Legacy single-blob localStorage backup (pre-H5 format). */
   legacy?: boolean;
 }
@@ -589,32 +488,21 @@ export function emergencyBackupStorageKey(timestamp: string, liveKey: string): s
  * the full list only when the index has no entry for this timestamp
  * (e.g. a backup whose index write failed).
  */
-async function emergencyBackupSavedKeys(timestamp: string): Promise<{ savedKeys: string[]; emptyKeys: string[] }> {
+async function emergencyBackupSavedKeys(timestamp: string): Promise<string[]> {
   try {
     const index = await listEmergencyBackups();
     const entry = index.find((e) => e && e.timestamp === timestamp);
-    if (entry && Array.isArray(entry.keys) && (entry.keys.length > 0 || (entry.emptyKeys?.length || 0) > 0)) {
-      return { savedKeys: [...entry.keys], emptyKeys: [...(entry.emptyKeys || [])] };
+    if (entry && Array.isArray(entry.keys) && entry.keys.length > 0) {
+      return [...entry.keys];
     }
   } catch {}
-  return { savedKeys: [...EMERGENCY_BACKUP_KEYS], emptyKeys: [] };
+  return [...EMERGENCY_BACKUP_KEYS];
 }
 
 function isLegacyEmergencyBackupKey(key: string): boolean {
   // Legacy blobs are exactly `dl_emergency_backup_<digits>` (no second
   // underscore segment); the new per-key entries have `_<liveKey>` after it.
   return /^dl_emergency_backup_\d+$/.test(key);
-}
-
-// Review23 round12: an absurd digit timestamp (e.g. 20 digits)
-// made Number(ts) Infinity and new Date(...).toISOString() throw
-// RangeError, wiping the WHOLE backup list. Only plausible
-// epoch-ms timestamps (up to 2100; small legacy values still
-// attempt a restore and report their missing keys) are backups.
-function isPlausibleEmergencyTimestamp(ts: string): boolean {
-  if (!/^\d+$/.test(ts)) return false;
-  const n = Number(ts);
-  return Number.isSafeInteger(n) && n > 0 && n <= 4102444800000;
 }
 
 function parseEmergencyBackupTimestamp(key: string): string | null {
@@ -631,42 +519,21 @@ export async function saveEmergencyBackup(): Promise<{
   saved: boolean;
   timestamp: string | null;
   savedKeys: string[];
-  emptyKeys: string[];
   failedKeys: string[];
   /** False when the index write failed — the backup is then unlistable. */
   indexSaved: boolean;
 }> {
-  // Team25: two saves in the same millisecond shared one timestamp
-  // (and one set of per-key entries) — pruning one deleted the
-  // other's data while it stayed listed. Step past existing entries.
-  let timestampMs = Date.now();
-  try {
-    const existing = await listEmergencyBackups();
-    const taken = new Set(existing.map((e) => e.timestamp));
-    while (taken.has(String(timestampMs))) timestampMs++;
-  } catch {}
-  const timestamp = String(timestampMs);
+  const timestamp = String(Date.now());
   const savedKeys: string[] = [];
-  const emptyKeys: string[] = [];
   const failedKeys: string[] = [];
   for (const liveKey of EMERGENCY_BACKUP_KEYS) {
     try {
       const value = await storage.getItem(liveKey);
       if (value === null || value === undefined) {
-        // Team40: record the empty collection — restoring this
-        // backup must CLEAR it, or records deleted before the
-        // backup come back on a device where it exists.
-        emptyKeys.push(liveKey);
+        // Nothing stored for this collection — nothing to snapshot.
         continue;
       }
       await storage.setItem(emergencyBackupStorageKey(timestamp, liveKey), value);
-      // Team25: verified save — this backup gates wipe/repair, so
-      // a write that did not land counts as failed, not saved.
-      const stored = await storage.getItem(emergencyBackupStorageKey(timestamp, liveKey));
-      if (JSON.stringify(stored) !== JSON.stringify(value)) {
-        failedKeys.push(liveKey);
-        continue;
-      }
       savedKeys.push(liveKey);
     } catch (err) {
       console.error(`Failed to write emergency backup for key ${liveKey}:`, err);
@@ -678,14 +545,13 @@ export async function saveEmergencyBackup(): Promise<{
   // never list (it reads only the index). The backup is only "saved" when
   // the index landed too.
   let indexSaved = false;
-  if (savedKeys.length > 0 || emptyKeys.length > 0) {
+  if (savedKeys.length > 0) {
     try {
       const index = await listEmergencyBackups();
       index.unshift({
         timestamp,
         createdAt: new Date(Number(timestamp)).toISOString(),
-        keys: savedKeys,
-        emptyKeys
+        keys: savedKeys
       });
       const kept = index.slice(0, 5);
       // N25: the index keeps only the 5 newest entries, but the per-key
@@ -710,8 +576,8 @@ export async function saveEmergencyBackup(): Promise<{
   // repair/wipe on `saved`, and proceeding on a snapshot missing a
   // collection makes that collection unrecoverable. Any failed key
   // (or a failed index) means not saved; failedKeys names them.
-  const saved = (savedKeys.length > 0 || emptyKeys.length > 0) && failedKeys.length === 0 && indexSaved;
-  return { saved, timestamp: saved ? timestamp : null, savedKeys, emptyKeys, failedKeys, indexSaved };
+  const saved = savedKeys.length > 0 && failedKeys.length === 0 && indexSaved;
+  return { saved, timestamp: saved ? timestamp : null, savedKeys, failedKeys, indexSaved };
 }
 
 /** Emergency backups on this device, newest first (index + legacy blobs). */
@@ -720,29 +586,8 @@ export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
   try {
     const index = await storage.getItem<EmergencyBackupInfo[]>(EMERGENCY_BACKUP_INDEX_KEY);
     if (Array.isArray(index)) {
-      const seenTimestamps = new Set<string>();
       for (const entry of index) {
-        // Team25: entries were trusted verbatim — non-digit or
-        // duplicate timestamps (shared data keys) and foreign /
-        // non-array keys reached restore and the UI as-is.
-        if (!entry || typeof entry.timestamp !== 'string' ||
-            !isPlausibleEmergencyTimestamp(entry.timestamp)
-            || seenTimestamps.has(entry.timestamp)) continue;
-        seenTimestamps.add(entry.timestamp);
-        const whitelist = new Set<string>(EMERGENCY_BACKUP_KEYS as readonly string[]);
-        out.push({
-          timestamp: entry.timestamp,
-          createdAt: typeof entry.createdAt === 'string' && entry.createdAt
-            ? entry.createdAt
-            : new Date(Number(entry.timestamp)).toISOString(),
-          keys: Array.isArray(entry.keys)
-            ? entry.keys.filter((k) => typeof k === 'string' && whitelist.has(k))
-            : [],
-          ...(Array.isArray(entry.emptyKeys)
-            ? { emptyKeys: entry.emptyKeys.filter((k) => typeof k === 'string' && whitelist.has(k)) }
-            : {}),
-          ...(entry.legacy ? { legacy: true } : {})
-        });
+        if (entry && typeof entry.timestamp === 'string') out.push(entry);
       }
     }
   } catch {}
@@ -754,13 +599,11 @@ export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
         const key = window.localStorage.key(i);
         if (!key || !isLegacyEmergencyBackupKey(key)) continue;
         const ts = parseEmergencyBackupTimestamp(key);
-        if (!ts || !isPlausibleEmergencyTimestamp(ts)
-          || out.some((e) => e.timestamp === ts)) continue;
+        if (!ts || out.some((e) => e.timestamp === ts)) continue;
         let keys: string[] = [];
         try {
           const parsed = JSON.parse(window.localStorage.getItem(key) || '{}');
-          keys = Object.keys(parsed || {}).filter((k) =>
-            (EMERGENCY_BACKUP_KEYS as readonly string[]).includes(k));
+          keys = Object.keys(parsed || {});
         } catch {}
         out.push({
           timestamp: ts,
@@ -782,22 +625,12 @@ export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
  * missing (a backup whose keys are all missing restores nothing).
  */
 export async function restoreEmergencyBackup(timestamp: string): Promise<{
-  /** True only for a COMPLETE restore (Team40: a partial restore no
-   * longer reports restored:true — see `complete`/`missingKeys`). */
   restored: boolean;
-  complete: boolean;
   restoredKeys: string[];
-  /** Collections cleared because they were empty at backup time. */
-  clearedKeys: string[];
   missingKeys: string[];
 }> {
   const restoredKeys: string[] = [];
-  const clearedKeys: string[] = [];
   const missingKeys: string[] = [];
-  // Team25: the timestamp becomes part of every storage key read.
-  if (!isPlausibleEmergencyTimestamp(String(timestamp))) {
-    return { restored: false, complete: false, restoredKeys, clearedKeys, missingKeys: ['invalid-timestamp'] };
-  }
 
   // Legacy single-blob format: one JSON object keyed by live key.
   let legacyPayload: Record<string, any> | null = null;
@@ -808,33 +641,17 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
     }
   } catch {}
 
-  // Team40: candidate keys are whitelisted against
-  // EMERGENCY_BACKUP_KEYS — a blob/index naming e.g.
-  // dl_recently_deleted is in the list, but dl_pruned_lesson_ids or
-  // any other live key must never be overwritten by a backup payload.
-  const whitelist = new Set<string>(EMERGENCY_BACKUP_KEYS as readonly string[]);
-  let candidateKeys: string[];
-  let emptyKeys: string[] = [];
-  if (legacyPayload && typeof legacyPayload === 'object') {
-    candidateKeys = Object.keys(legacyPayload).filter((k) => whitelist.has(k));
-    for (const k of Object.keys(legacyPayload)) {
-      if (!whitelist.has(k)) missingKeys.push(k);
-    }
-  } else {
-    const info = await emergencyBackupSavedKeys(timestamp);
-    candidateKeys = info.savedKeys.filter((k) => whitelist.has(k));
-    emptyKeys = info.emptyKeys.filter((k) => whitelist.has(k));
-    for (const k of [...info.savedKeys, ...info.emptyKeys]) {
-      if (!whitelist.has(k)) missingKeys.push(k);
-    }
-  }
+  const candidateKeys =
+    legacyPayload && typeof legacyPayload === 'object'
+      ? Object.keys(legacyPayload)
+      : await emergencyBackupSavedKeys(timestamp);
 
   // R13-17: pre-read EVERY backup value (and the live value it would
   // overwrite) before writing anything. The old loop wrote key by key,
   // so a failure mid-restore left live data half-overwritten with no
   // way back. Now a write failure rolls the already-written keys back
   // to their pre-restore values (the caller also takes a restore point).
-  const toWrite: Array<{ liveKey: string; value: unknown; prior: unknown; clear?: boolean }> = [];
+  const toWrite: Array<{ liveKey: string; value: unknown; prior: unknown }> = [];
   for (const liveKey of candidateKeys) {
     try {
       let value: unknown = null;
@@ -850,74 +667,10 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
         missingKeys.push(liveKey);
         continue;
       }
-      // Team25: shape-check before overwriting live data — a
-      // corrupt dl_students='garbage' value was written verbatim
-      // and the reload after restore booted on it.
-      const objectKeys = new Set(['dl_profile', 'dl_recently_deleted']);
-      const shapeOk = objectKeys.has(liveKey)
-        ? !!value && typeof value === 'object' && !Array.isArray(value)
-        : Array.isArray(value);
-      if (!shapeOk) {
-        missingKeys.push(liveKey);
-        continue;
-      }
       const prior = await storage.getItem(liveKey);
-      // Team40: restoring dl_recently_deleted must not roll back
-      // purge tombstones / trash recorded AFTER the backup — union
-      // them, or a deliberate delete resurrects via the restore.
-      if (liveKey === 'dl_recently_deleted' && value && typeof value === 'object'
-        && prior && typeof prior === 'object') {
-        const backupTrash: any = value;
-        const liveTrash: any = prior;
-        const unionBucket = (a: any, b: any) => {
-          const seen = new Set<string>();
-          const out: any[] = [];
-          for (const e of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
-            const id = e?.item?.id !== undefined ? String(e.item.id) : null;
-            if (id && seen.has(id)) continue;
-            if (id) seen.add(id);
-            out.push(e);
-          }
-          return out;
-        };
-        const purgedSeen = new Set<string>();
-        const purgedRecords: any[] = [];
-        for (const rec of [...(backupTrash.purgedRecords || []), ...(liveTrash.purgedRecords || [])]) {
-          if (!rec || rec.id === undefined) continue;
-          const k = `${rec.type}:${String(rec.id)}`;
-          if (purgedSeen.has(k)) continue;
-          purgedSeen.add(k);
-          purgedRecords.push(rec);
-        }
-        value = {
-          ...backupTrash,
-          students: unionBucket(backupTrash.students, liveTrash.students),
-          groups: unionBucket(backupTrash.groups, liveTrash.groups),
-          lessons: unionBucket(backupTrash.lessons, liveTrash.lessons),
-          payments: unionBucket(backupTrash.payments, liveTrash.payments),
-          sets: unionBucket(backupTrash.sets, liveTrash.sets),
-          purgedRecords
-        };
-      }
       toWrite.push({ liveKey, value, prior });
     } catch (err) {
       console.error(`Failed to read emergency backup key ${liveKey}:`, err);
-      missingKeys.push(liveKey);
-    }
-  }
-  // Team40: collections empty at backup time are cleared (with the
-  // same pre-read prior for rollback), never left to resurrect.
-  // Review23 round12: a corrupt index naming one key in BOTH keys
-  // and emptyKeys restored it and then cleared it, reporting
-  // complete. A collection with saved data is never also cleared.
-  const candidateKeySet = new Set(candidateKeys);
-  for (const liveKey of emptyKeys) {
-    if (candidateKeySet.has(liveKey)) continue;
-    try {
-      const prior = await storage.getItem(liveKey);
-      toWrite.push({ liveKey, value: null, prior, clear: true });
-    } catch (err) {
-      console.error(`Failed to read live key ${liveKey} before emergency clear:`, err);
       missingKeys.push(liveKey);
     }
   }
@@ -925,14 +678,9 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
   const written: typeof toWrite = [];
   for (const entry of toWrite) {
     try {
-      if (entry.clear) {
-        await storage.removeItem(entry.liveKey);
-        clearedKeys.push(entry.liveKey);
-      } else {
-        await storage.setItem(entry.liveKey, entry.value);
-        restoredKeys.push(entry.liveKey);
-      }
+      await storage.setItem(entry.liveKey, entry.value);
       written.push(entry);
+      restoredKeys.push(entry.liveKey);
     } catch (err) {
       console.error(`Failed to restore emergency backup key ${entry.liveKey}:`, err);
       missingKeys.push(entry.liveKey);
@@ -949,7 +697,6 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
         }
       }
       restoredKeys.length = 0;
-      clearedKeys.length = 0;
       break;
     }
   }
@@ -960,8 +707,7 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
     await storage.flushPendingWrites();
   } catch {}
 
-  const complete = missingKeys.length === 0 && (restoredKeys.length > 0 || clearedKeys.length > 0);
-  return { restored: complete, complete, restoredKeys, clearedKeys, missingKeys };
+  return { restored: restoredKeys.length > 0, restoredKeys, missingKeys };
 }
 
 export interface CapturedEmergencyBackups {
@@ -1040,12 +786,6 @@ export const WIPE_PRESERVED_STORAGE_KEYS = [
   'dl_local_backup_data',
   'dl_auto_backup_history_snapshots',
   'dl_restore_point_snapshot',
-  // Team25: without the last-auto-backup marker, the first boot
-  // after a wipe ran the daily backup over the EMPTY workspace and
-  // overwrote today's good snapshot (and dl_local_backup_data via
-  // performBackup) before the teacher could restore.
-  'dl_last_auto_backup_date',
-  'dl_last_backup_time',
   // N26 (review 2026-12-07): pruned-lesson tombstones — losing them lets
   // pruned lessons resurrect via sync after a wipe. Both spellings: the
   // storage-service key and the legacy localStorage key.
@@ -1080,8 +820,7 @@ export async function captureWipePreservedBackups(): Promise<CapturedWipePreserv
       typeof rawIndex === 'string' ? JSON.parse(rawIndex) : rawIndex;
     if (Array.isArray(metas)) {
       for (const meta of metas) {
-        // Team25: date becomes a storage key — YYYY-MM-DD only.
-        if (!meta || typeof meta.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(meta.date)) continue;
+        if (!meta || typeof meta.date !== 'string') continue;
         const snapKey = `${WIPE_AUTO_BACKUP_SNAPSHOT_KEY_PREFIX}${meta.date}`;
         try {
           const value = await storage.getItem(snapKey);

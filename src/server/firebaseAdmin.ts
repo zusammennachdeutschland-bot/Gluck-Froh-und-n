@@ -11,97 +11,24 @@ import { getFirestore, Firestore } from 'firebase-admin/firestore';
 import { FIREBASE_CONFIG } from '../shared/firebaseConfig.js';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets.js';
 import crypto from 'crypto';
-import {
-  isValidParentPortalTokenFormat,
-  normalizeParentPortalTokenDoc,
-  normalizePortalStudentIds
-} from '../shared/parentPortalToken.js';
+import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken.js';
 import type { ParentPortalTokenDoc } from '../shared/parentPortalToken.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
 import { sanitizeShortLinkAssignmentSnapshot } from '../shared/shortLinkSanitizer.js';
 import { isHomeworkClosedByDate } from '../shared/homeworkDeadline.js';
 
 const BUILTIN_CURRICULUM_SET_MAP = new Map<string, any>(
-  DEFAULT_LERNSTUDIO_SETS.map((s) => [String(s.id).toLowerCase(), s])
+  DEFAULT_LERNSTUDIO_SETS.map((s) => [s.id, s])
 );
 
 export function isBuiltinCurriculumSetId(setId: string): boolean {
-  // R23 R37: parity with client R36 — cased/fullwidth/ZW builtin ids
-  // read as custom sets server-side and could be written to Firestore.
-  const clean = String(setId || '').normalize('NFKC')
-    .replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase();
+  const clean = String(setId || '').trim();
   if (!clean) return false;
   return (
     clean.startsWith('curric_') ||
     clean.startsWith('set_def_') ||
     BUILTIN_CURRICULUM_SET_MAP.has(clean)
   );
-}
-
-// R23 R37: server parity with client hwDoc predicates (R35). Raw
-// deleted===true / isActive===false / status==='closed' readers served
-// a synced variant tombstone (deleted:'نعم', status:'مغلق',
-// published:'لا', isActive:'لا') live to students/parents while the
-// client hid it. One variant-aware predicate set for every reader.
-const srvKey = (v: unknown): string =>
-  typeof v === 'string'
-    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '')
-        .trim().toLowerCase().replace(/[\s-]+/g, '_')
-    : '';
-const srvFlag = (v: unknown): boolean =>
-  v === true || v === 1 ||
-  ['true', 'yes', 'on', '1', '١', 'نعم', 'أيوه', 'ايوه'].includes(srvKey(v));
-const srvActiveVal = (v: unknown): boolean | null =>
-  srvFlag(v) ? true
-  : v === false || v === 0 ||
-    ['false', 'no', 'off', '0', '٠', 'لا'].includes(srvKey(v))
-    ? false : null;
-const srvStamp = (v: unknown): boolean =>
-  v === true || (typeof v === 'number' && Number.isFinite(v) && v > 0) ||
-  (typeof v === 'string' &&
-    !['', 'false', 'no', 'off', '0', 'null', 'undefined', 'لا'].includes(srvKey(v)));
-const SRV_DELETED_STATUSES = ['deleted', 'is_deleted', 'archived', 'is_archived',
-  'revoked', 'محذوف', 'مؤرشف', 'gelöscht', 'archiviert'];
-const SRV_CLOSED_STATUSES = ['closed', 'is_closed', 'مغلق', 'geschlossen'];
-const SRV_COMPLETED_STATUSES = ['completed', 'complete', 'done', 'finished',
-  'مكتملة', 'مكتمل', 'abgeschlossen', 'fertig'];
-const srvStatusIn = (v: unknown, list: string[]): boolean => list.includes(srvKey(v));
-// R23 R38: synced counts ('١' maxAttempts, '٤' target) read NaN —
-// one-attempt homework granted 50, denominator fell back to client.
-const srvNumber = (v: unknown): number => {
-  if (typeof v === 'number') return v;
-  if (typeof v !== 'string' || !v.trim()) return NaN;
-  return Number(v.normalize('NFKC').trim()
-    .replace(/[٠-٩۰-۹]/g, (d) => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d) % 10))
-    .replace('٫', '.'));
-};
-const srvDeleted = (r: any): boolean => !!r && typeof r === 'object' && (
-  srvFlag(r.deleted) || srvFlag(r.isDeleted) || srvFlag(r.archived) ||
-  srvFlag(r.isArchived) || srvFlag(r.revoked) ||
-  srvStamp(r.deletedAt) || srvStamp(r.archivedAt) || srvStamp(r.revokedAt) ||
-  srvStatusIn(r.status, SRV_DELETED_STATUSES));
-const srvArchived = (r: any): boolean => !!r && typeof r === 'object' && (
-  srvFlag(r.archived) || srvFlag(r.isArchived) || srvStamp(r.archivedAt) ||
-  srvStatusIn(r.status, ['archived', 'is_archived', 'مؤرشف', 'archiviert']));
-const srvCompleted = (r: any): boolean => !!r && typeof r === 'object' && (
-  srvStatusIn(r.status, SRV_COMPLETED_STATUSES) ||
-  (!srvKey(r.status) && srvStamp(r.completedAt)));
-/** Published only on an explicit true-variant in either layer and no
- * false-variant in either (Review16 #15, variant-aware). */
-const srvPublished = (a: any, b: any): boolean =>
-  (srvActiveVal(a?.published) === true || srvActiveVal(b?.published) === true) &&
-  srvActiveVal(a?.published) !== false && srvActiveVal(b?.published) !== false;
-
-/**
- * Review23: attemptSecret is the credential that overwrites an
- * in-progress submission — compare it in constant time (hash both
- * sides first), never with !== prefix timing.
- */
-export function attemptSecretEquals(presented: string, expected: string): boolean {
-  if (!presented || !expected) return false;
-  const a = crypto.createHash('sha256').update(presented, 'utf8').digest();
-  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return crypto.timingSafeEqual(a, b);
 }
 
 /** Review14 #31: a doc id containing '/' becomes a subcollection path in
@@ -432,7 +359,7 @@ export class InMemoryAdminFirestore {
             } else if (
               name === 'homework_short_links' &&
               merged &&
-              (srvDeleted(merged) || srvActiveVal(merged.isActive) === false) &&
+              (merged.deleted === true || merged.isActive === false) &&
               merged.assignmentId
             ) {
               invalidateServerAssignmentCache(String(merged.assignmentId));
@@ -576,9 +503,9 @@ export function __getServerCacheSizesForTesting(): {
 
 function isCacheableServerAssignment(assignment: any): boolean {
   if (!assignment || typeof assignment !== 'object' || !assignment.id) return false;
-  if (srvDeleted(assignment) || srvFlag(assignment.revoked)) return false;
-  if (srvActiveVal(assignment.isActive) === false) return false;
-  if (srvStatusIn(assignment.status, [...SRV_CLOSED_STATUSES, ...SRV_DELETED_STATUSES])) return false;
+  if (assignment.deleted === true || assignment.revoked === true) return false;
+  if (assignment.isActive === false) return false;
+  if (assignment.status === 'closed' || assignment.status === 'deleted') return false;
   // S7-34: same shared Cairo deadline/dueDate rule as the API + client.
   if (isHomeworkClosedByDate(assignment)) return false;
   return true;
@@ -850,8 +777,8 @@ function decodeAssignmentDocument(raw: any): any {
   const decoded = { ...payload, ...raw };
   decoded.id = String(raw.id || payload.id || '');
   decoded.ownerUid = String(raw.ownerUid || payload.ownerUid || '').trim();
-  decoded.isActive = srvActiveVal(raw.isActive) ?? (srvActiveVal(payload.isActive) !== false);
-  decoded.deleted = srvDeleted(raw) || srvDeleted(payload);
+  decoded.isActive = typeof raw.isActive === 'boolean' ? raw.isActive : payload.isActive !== false;
+  decoded.deleted = raw.deleted === true || payload.deleted === true;
   if (decoded.deleted) {
     decoded.isActive = false;
     decoded.status = 'deleted';
@@ -887,8 +814,8 @@ function encodeAssignmentDocument(assignment: any): Record<string, any> {
     ownerUid: assignment.ownerUid,
     title: String(assignment.title || 'Hausaufgabe').slice(0, 290),
     createdAt: String(assignment.createdAt || new Date().toISOString()).slice(0, 60),
-    isActive: srvActiveVal(assignment.isActive) !== false && !srvDeleted(assignment),
-    ...(srvDeleted(assignment) ? { deleted: true, deletedAt: assignment.deletedAt || new Date().toISOString() } : {}),
+    isActive: assignment.isActive !== false && assignment.deleted !== true,
+    ...(assignment.deleted === true ? { deleted: true, deletedAt: assignment.deletedAt || new Date().toISOString() } : {}),
     payloadJson: assertServerPayloadJsonSize(JSON.stringify(assignment), 'Assignment')
   });
 }
@@ -940,7 +867,7 @@ function encodeSubmissionDocument(submission: any): Record<string, any> {
 
 function encodeShortLinkDocument(assignment: any, verifiedOwnerUid: string): Record<string, any> {
   const shortId = String(assignment.shortId || '').trim();
-  const isActive = srvActiveVal(assignment.isActive) !== false && !srvDeleted(assignment) && !srvStatusIn(assignment.status, SRV_CLOSED_STATUSES);
+  const isActive = assignment.isActive !== false && assignment.deleted !== true && assignment.status !== 'closed';
   const nowIso = new Date().toISOString();
   // The public short-link document (homework_short_links/{shortId}) is
   // readable WITHOUT auth, so it must never contain the answer key.
@@ -962,12 +889,12 @@ function encodeShortLinkDocument(assignment: any, verifiedOwnerUid: string): Rec
     assignmentId: String(assignment.id).trim(),
     ownerUid: verifiedOwnerUid,
     isActive,
-    ...(srvDeleted(assignment) ? { deleted: true } : {}),
+    ...(assignment.deleted === true ? { deleted: true } : {}),
     createdAt: String(assignment.createdAt || nowIso).slice(0, 60),
     updatedAt: nowIso.slice(0, 60),
     payloadJson: isActive
       ? assertServerPayloadJsonSize(JSON.stringify(publicSafeCopy), 'Short link')
-      : JSON.stringify({ revoked: true, deleted: srvDeleted(assignment) })
+      : JSON.stringify({ revoked: true, deleted: Boolean(assignment.deleted) })
   });
 }
 
@@ -989,7 +916,7 @@ function sanitizeSetForStorage(rawSet: any, verifiedUid: string): any {
     ...rawSet,
     id: cleanId,
     title: String(rawSet.title || 'Set').trim().slice(0, 290),
-    published: srvActiveVal(rawSet.published) !== false,
+    published: rawSet.published !== false,
     createdByUid: String(rawSet.createdByUid || verifiedUid).trim().slice(0, 128)
   });
   delete copy.ownerEmail;
@@ -1019,7 +946,7 @@ export async function getAuthoritativePublishedSet(
   if (!rawId) return null;
 
   // 1. Built-in curriculum sets are served from bundle with 0 Firestore reads
-  const builtin = BUILTIN_CURRICULUM_SET_MAP.get(rawId.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase());
+  const builtin = BUILTIN_CURRICULUM_SET_MAP.get(rawId);
   if (builtin) {
     return JSON.parse(JSON.stringify(builtin));
   }
@@ -1029,7 +956,7 @@ export async function getAuthoritativePublishedSet(
   // otherwise a deleted/unpublished set's stale entry lived forever).
   const cached = serverPublishedSetCache.get(cleanId);
   if (cached && Date.now() - cached.cachedAtMs < SET_CACHE_TTL_MS) {
-    if (srvActiveVal(cached.set?.published) === false && !options?.includeUnpublished) {
+    if (cached.set?.published === false && !options?.includeUnpublished) {
       return null;
     }
     return JSON.parse(JSON.stringify(cached.set));
@@ -1041,8 +968,8 @@ export async function getAuthoritativePublishedSet(
   if (!snap.exists) return null;
 
   const raw = snap.data() || {};
-  if (srvDeleted(raw)) return null;
-  if (srvActiveVal(raw.published) === false && !options?.includeUnpublished) return null;
+  if (raw.deleted === true) return null;
+  if (raw.published === false && !options?.includeUnpublished) return null;
 
   let parsed: any = {};
   if (typeof raw.payloadJson === 'string') {
@@ -1055,7 +982,7 @@ export async function getAuthoritativePublishedSet(
     ...(raw.category || parsed.category ? { category: String(raw.category || parsed.category) } : {}),
     // Review16 #15: missing `published` (legacy doc) is NOT public —
     // only an explicit true counts, matching the Firestore rules.
-    published: srvPublished(raw, parsed),
+    published: (raw.published === true || parsed.published === true) && raw.published !== false && parsed.published !== false,
     ...(raw.createdByUid || parsed.createdByUid ? { createdByUid: String(raw.createdByUid || parsed.createdByUid) } : {}),
     ...(raw.createdByTeacherName || parsed.createdByTeacherName
       ? { createdByTeacherName: String(raw.createdByTeacherName || parsed.createdByTeacherName) }
@@ -1063,10 +990,10 @@ export async function getAuthoritativePublishedSet(
     updatedAtIso: String(raw.updatedAtIso || parsed.updatedAtIso || '')
   });
   delete merged.ownerEmail;
-  if (srvDeleted(merged) || srvArchived(merged)) {
+  if (merged.deleted === true || merged.isArchived === true) {
     return null;
   }
-  if (srvActiveVal(merged.published) === false && !options?.includeUnpublished) {
+  if (merged.published === false && !options?.includeUnpublished) {
     return null;
   }
 
@@ -1122,13 +1049,13 @@ export async function listAuthoritativePublishedSets(options?: {
   const byId = new Map<string, any>();
   const acceptRow = (d: any): boolean => {
     const raw = d.data() || {};
-    if (srvDeleted(raw)) return false;
+    if (raw.deleted === true) return false;
     let parsed: any = {};
     if (typeof raw.payloadJson === 'string') {
       try { parsed = JSON.parse(raw.payloadJson); } catch { parsed = {}; }
     }
-    if (srvDeleted(parsed) || srvArchived(parsed)) return false;
-    const isPublished = srvPublished(raw, parsed); // Review16 #15
+    if (parsed.deleted === true || parsed.isArchived === true) return false;
+    const isPublished = (raw.published === true || parsed.published === true) && raw.published !== false && parsed.published !== false; // Review16 #15
     const creatorUid = String(raw.createdByUid || parsed.createdByUid || '').trim();
     // Defence in depth: never surface another account's draft, whatever
     // a query returned (e.g. a legacy doc whose raw published flag and
@@ -1222,7 +1149,7 @@ export async function saveAuthoritativePublishedSet(
     err.status = 400;
     throw err;
   }
-  if (srvArchived(setItem)) {
+  if (setItem.isArchived === true) {
     const err: any = new Error('Archived sets cannot be published');
     err.status = 400;
     throw err;
@@ -1252,7 +1179,7 @@ export async function saveAuthoritativePublishedSet(
     id: clean.id,
     title: String(clean.title || 'Set').slice(0, 120),
     category: String(clean.category || clean.topic || 'general').slice(0, 45),
-    published: srvActiveVal(clean.published) !== false,
+    published: clean.published !== false,
     createdByUid: verifiedOwnerUid,
     ...(clean.createdByTeacherName
       ? { createdByTeacherName: String(clean.createdByTeacherName).slice(0, 140) }
@@ -1289,13 +1216,13 @@ export async function saveAuthoritativePublishedSet(
         err.status = 403;
         throw err;
       }
-      if (!srvDeleted(existingRaw) && typeof existingRaw.payloadJson === 'string') {
+      if (existingRaw.deleted !== true && typeof existingRaw.payloadJson === 'string') {
         try {
           const existingParsed = JSON.parse(existingRaw.payloadJson);
           const existingNormalized = sanitizeSetForStorage(
             {
               ...existingParsed,
-              published: srvActiveVal(existingRaw.published) !== false,
+              published: existingRaw.published !== false,
               createdByUid: existingRaw.createdByUid || existingParsed.createdByUid
             },
             existingRaw.createdByUid || verifiedOwnerUid
@@ -1396,7 +1323,7 @@ export async function hasRevokedShortLinkForAssignment(assignmentId: string): Pr
       .get();
     for (const docSnap of snap.docs || []) {
       const data = docSnap.data() || {};
-      if (srvDeleted(data) || srvActiveVal(data.isActive) === false) {
+      if (data.deleted === true || data.isActive === false) {
         invalidateServerAssignmentCache(cleanId);
         return true;
       }
@@ -1425,7 +1352,7 @@ export async function getAuthoritativeShortLink(shortId: string): Promise<{
 
   const rawShort = shortSnap.data() || {};
   const targetAssignmentId = String(rawShort.assignmentId || '').trim();
-  if (srvDeleted(rawShort) || srvActiveVal(rawShort.isActive) === false) {
+  if (rawShort.deleted === true || rawShort.isActive === false) {
     if (targetAssignmentId) {
       invalidateServerAssignmentCache(targetAssignmentId);
     }
@@ -1439,7 +1366,7 @@ export async function getAuthoritativeShortLink(shortId: string): Promise<{
   if (typeof rawShort.payloadJson === 'string') {
     try {
       const parsed = JSON.parse(rawShort.payloadJson);
-      if (srvFlag(parsed?.revoked) || srvDeleted(parsed) || srvActiveVal(parsed?.isActive) === false || srvStatusIn(parsed?.status, SRV_CLOSED_STATUSES)) {
+      if (parsed?.revoked === true || parsed?.deleted === true || parsed?.isActive === false || parsed?.status === 'closed') {
         const revokedTargetId = targetAssignmentId || parsed?.id;
         if (revokedTargetId) {
           invalidateServerAssignmentCache(String(revokedTargetId));
@@ -1458,9 +1385,9 @@ export async function getAuthoritativeShortLink(shortId: string): Promise<{
         const parentHw = await getAuthoritativeAssignment(parentId, { bypassCache: true });
         if (
           !parentHw ||
-          srvDeleted(parentHw) ||
-          srvActiveVal(parentHw.isActive) === false ||
-          srvStatusIn(parentHw.status, SRV_CLOSED_STATUSES) ||
+          parentHw.deleted === true ||
+          parentHw.isActive === false ||
+          parentHw.status === 'closed' ||
           (parentHw.shortId && String(parentHw.shortId).trim() !== cleanShortId) ||
           (rawShort.ownerUid &&
             parentHw.ownerUid &&
@@ -1519,9 +1446,9 @@ export async function getAuthoritativeShortLink(shortId: string): Promise<{
     const parentHw = await getAuthoritativeAssignment(targetAssignmentId);
     if (parentHw) {
       if (
-        srvDeleted(parentHw) ||
-        srvActiveVal(parentHw.isActive) === false ||
-        srvStatusIn(parentHw.status, SRV_CLOSED_STATUSES) ||
+        parentHw.deleted === true ||
+        parentHw.isActive === false ||
+        parentHw.status === 'closed' ||
         (parentHw.shortId && String(parentHw.shortId).trim() !== cleanShortId)
       ) {
         invalidateServerAssignmentCache(targetAssignmentId);
@@ -1563,14 +1490,25 @@ export async function getParentPortalToken(token: string): Promise<{
     return { status: 'not_found', token: cleanToken };
   }
   const raw = snap.data() || {};
-  if (srvFlag(raw.revoked)) {
+  if (raw.revoked === true) {
     return { status: 'revoked', token: cleanToken };
   }
-  // Team30 #23: one normalization client+server (trimmed ids,
-  // primary first, strict fields) — untrimmed studentIds no longer
-  // reach the family-membership check.
-  const doc = normalizeParentPortalTokenDoc({ ...raw, token: cleanToken });
-  if (!doc) {
+  const doc: ParentPortalTokenDoc = {
+    token: String(raw.token || cleanToken),
+    studentId: String(raw.studentId || ''),
+    ownerUid: String(raw.ownerUid || ''),
+    createdAt: String(raw.createdAt || ''),
+    revoked: raw.revoked === true,
+    lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
+    ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
+      ? {
+          studentIds: raw.studentIds
+            .filter((id: any) => typeof id === 'string' && id.trim())
+            .map((id: string) => String(id))
+        }
+      : {})
+  };
+  if (!doc.studentId || !doc.ownerUid) {
     return { status: 'not_found', token: cleanToken };
   }
   return { status: 'resolved', token: cleanToken, doc };
@@ -1624,15 +1562,17 @@ function portalTokenMetadataFromDocs(docs: any[]): PortalTokenMetadata[] {
     .map((d: any) => d.data() || {})
     .filter((raw: any) => typeof raw.studentId === 'string' && raw.studentId.trim())
     .map((raw: any) => ({
-      studentId: String(raw.studentId).trim(),
+      studentId: String(raw.studentId),
       ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
         ? {
-            studentIds: normalizePortalStudentIds(raw.studentIds)
+            studentIds: raw.studentIds
+              .filter((id: any) => typeof id === 'string' && id.trim())
+              .map((id: string) => String(id))
           }
         : {}),
       ownerUid: String(raw.ownerUid || ''),
       createdAt: String(raw.createdAt || ''),
-      revoked: srvFlag(raw.revoked),
+      revoked: raw.revoked === true,
       lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null
     }));
 }
@@ -1781,12 +1721,12 @@ export async function listSubmissionsByStudentId(
     let pageStudentDocs = 0;
     for (const d of docs) {
       const decoded = decodeSubmissionDocument(d.data());
-      if (!decoded || srvDeleted(decoded)) continue;
+      if (!decoded || decoded.deleted === true) continue;
       if (String(decoded.studentId || '').trim() !== cleanStudentId) continue;
       pageStudentDocs += 1;
       out.push(decoded);
       if (
-        srvCompleted(decoded) &&
+        decoded.status === 'completed' &&
         targetIds &&
         targetIds.has(String(decoded.assignmentId || ''))
       ) {
@@ -1902,7 +1842,7 @@ export async function listAuthoritativeAssignmentsPage(
   const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
   const assignments = pageDocs
     .map((d: any) => decodeAssignmentDocument(d.data()))
-    .filter((assignment: any) => assignment && !srvDeleted(assignment));
+    .filter((assignment: any) => assignment && assignment.deleted !== true);
 
   const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
   return {
@@ -1953,7 +1893,7 @@ export async function listAuthoritativeAssignmentsDetailed(
   const pageDocs = truncated ? docs.slice(0, cap) : docs;
   const assignments = pageDocs
     .map((d: any) => decodeAssignmentDocument(d.data()))
-    .filter((assignment: any) => assignment && !srvDeleted(assignment));
+    .filter((assignment: any) => assignment && assignment.deleted !== true);
   const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
   return {
     assignments,
@@ -1998,7 +1938,7 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
       ? { originalShortId: String(assignment.originalShortId || cleanShortId).trim() }
       : {}),
     ownerUid: verifiedOwnerUid,
-    isActive: srvActiveVal(assignment.isActive) !== false && !srvStatusIn(assignment.status, SRV_CLOSED_STATUSES) && !srvDeleted(assignment),
+    isActive: assignment.isActive !== false && assignment.status !== 'closed' && assignment.deleted !== true,
     updatedAt: new Date().toISOString()
   });
   delete cleaned.ownerEmail;
@@ -2013,7 +1953,7 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
         err.status = 403;
         throw err;
       }
-      if (srvDeleted(existing)) {
+      if (existing?.deleted === true) {
         const err: any = new Error('This homework was deleted and cannot be reactivated. Create a new homework instead.');
         err.status = 410;
         throw err;
@@ -2039,7 +1979,7 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
       );
       for (const rDoc of revokedSnap.docs || []) {
         const rData = rDoc.data() || {};
-        if (srvDeleted(rData)) {
+        if (rData.deleted === true) {
           const err: any = new Error('This homework was deleted and cannot be reactivated. Create a new homework instead.');
           err.status = 410;
           throw err;
@@ -2066,9 +2006,9 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
         // A preserved (omitted-in-update) id must not resurrect a
         // link the teacher deliberately revoked: keep the id on the
         // assignment, leave the tombstone doc untouched.
-        if (preservedShortId && srvDeleted(shortData)) preservedLinkTombstoned = true;
+        if (preservedShortId && shortData.deleted === true) preservedLinkTombstoned = true;
         // If this short link was permanently deleted (as opposed to merely closed/paused), never allow recreating a deleted assignment under it
-        if (!existingSnap.exists && srvDeleted(shortData) && String(shortData.assignmentId || '').trim() === cleanId) {
+        if (!existingSnap.exists && shortData.deleted === true && String(shortData.assignmentId || '').trim() === cleanId) {
           const err: any = new Error('This homework was deleted and its short link is permanently revoked.');
           err.status = 410;
           throw err;
@@ -2191,7 +2131,7 @@ export async function restoreAuthoritativeHomeworkShortLink(
       err.status = 403;
       throw err;
     }
-    if (srvDeleted(existing) || srvStatusIn(existing?.status, SRV_DELETED_STATUSES)) {
+    if (existing?.deleted === true || existing?.status === 'deleted') {
       const err: any = new Error('This homework was deleted and its link cannot be restored');
       err.status = 410;
       throw err;
@@ -2255,7 +2195,7 @@ export async function restoreAuthoritativeHomeworkShortLink(
       shortId: targetShortId,
       originalShortId: storedOriginalShortId || targetShortId,
       ownerUid: cleanOwnerUid,
-      isActive: srvActiveVal(existing.isActive) !== false && !srvStatusIn(existing.status, SRV_CLOSED_STATUSES),
+      isActive: existing.isActive !== false && existing.status !== 'closed',
       updatedAt: new Date().toISOString()
     });
     delete restoredAssignment.ownerEmail;
@@ -2352,7 +2292,7 @@ export async function regenerateAuthoritativeHomeworkShortLink(
           err.status = 403;
           throw err;
         }
-        if (srvDeleted(existing) || srvStatusIn(existing?.status, SRV_DELETED_STATUSES)) {
+        if (existing?.deleted === true || existing?.status === 'deleted') {
           const err: any = new Error('This homework was deleted and cannot generate a new link');
           err.status = 410;
           throw err;
@@ -2407,7 +2347,7 @@ export async function regenerateAuthoritativeHomeworkShortLink(
           shortId: candidateShortId,
           originalShortId: resolvedOriginalShortId,
           ownerUid: cleanOwnerUid,
-          isActive: srvActiveVal(existing.isActive) !== false && !srvStatusIn(existing.status, SRV_CLOSED_STATUSES),
+          isActive: existing.isActive !== false && existing.status !== 'closed',
           updatedAt: new Date().toISOString()
         });
         delete updatedAssignment.ownerEmail;
@@ -2784,9 +2724,9 @@ function normalizeResponsesForComparison(responses: any): any[] {
       germanWord: String(r.germanWord ?? ''),
       studentAnswer: String(r.studentAnswer ?? r.selectedAnswer ?? r.answer ?? r.submittedAnswer ?? r.text ?? ''),
       correctAnswer: String(r.correctAnswer ?? ''),
-      isCorrect: srvFlag(r.isCorrect),
+      isCorrect: Boolean(r.isCorrect),
       timeSpentSeconds: Number(r.timeSpentSeconds ?? 0),
-      ...(srvFlag(r.isVerbQuestion) ? { isVerbQuestion: true } : {}),
+      ...(r.isVerbQuestion ? { isVerbQuestion: true } : {}),
       ...(r.verbId ? { verbId: String(r.verbId) } : {}),
       ...(r.infinitive ? { infinitive: String(r.infinitive) } : {}),
       ...(r.subject ? { subject: String(r.subject) } : {}),
@@ -2803,7 +2743,7 @@ function normalizeGamificationForComparison(gam: any): string {
 export function areCompletedSubmissionsIdentical(existing: any, incoming: any): boolean {
   if (!existing || !incoming) return false;
   const incomingIsCompleted =
-    srvCompleted(incoming);
+    incoming.status === 'completed' || (!incoming.status && Boolean(incoming.completedAt));
   if (!incomingIsCompleted) {
     // Downgrading a completed submission back to in_progress is strictly forbidden
     return false;
@@ -2823,7 +2763,7 @@ export function areCompletedSubmissionsIdentical(existing: any, incoming: any): 
   if (String(existing.groupId || '') !== String(incoming.groupId || '')) return false;
   if (String(existing.audienceMode || 'open') !== String(incoming.audienceMode || 'open')) return false;
   if (Number(existing.attemptNumber || 1) !== Number(incoming.attemptNumber || 1)) return false;
-  if (srvFlag(existing.completedStudyPhase) !== srvFlag(incoming.completedStudyPhase)) return false;
+  if (Boolean(existing.completedStudyPhase) !== Boolean(incoming.completedStudyPhase)) return false;
 
   // Scores, accuracy, gold, streak, XP, question counts
   if (Number(existing.score ?? existing.correctAnswersCount ?? 0) !== Number(incoming.score ?? incoming.correctAnswersCount ?? 0)) return false;
@@ -2914,7 +2854,7 @@ export async function saveAuthoritativeSubmission(
   }
 
   const assignmentOwnerUid = String(parentAssignment.ownerUid || '').trim();
-  if (!assignmentOwnerUid || srvDeleted(parentAssignment) || srvFlag(parentAssignment.revoked) || srvActiveVal(parentAssignment.isActive) === false || srvStatusIn(parentAssignment.status, [...SRV_CLOSED_STATUSES, ...SRV_DELETED_STATUSES])) {
+  if (!assignmentOwnerUid || parentAssignment.deleted === true || parentAssignment.isActive === false || parentAssignment.status === 'closed') {
     const err: any = new Error('Assignment is unavailable or has no valid teacher owner');
     err.status = 403;
     throw err;
@@ -2971,29 +2911,28 @@ export async function saveAuthoritativeSubmission(
   // route: completed => totalQuestions is the answered count, in-progress
   // keeps the larger declared total; score is the correct-answer COUNT.
   const storedResponses = Array.isArray(cleaned.responses) ? cleaned.responses : [];
-  // R23 R38: isCorrect:'false'/'لا' (truthy) scored gold; 'نعم' must count.
-  const derivedCorrectCount = storedResponses.filter((r: any) => r && srvFlag(r.isCorrect)).length;
+  const derivedCorrectCount = storedResponses.filter((r: any) => r && r.isCorrect).length;
   let derivedMaxStreak = 0;
   let derivedRun = 0;
   for (const r of storedResponses) {
-    if (r && srvFlag(r.isCorrect)) {
+    if (r && r.isCorrect) {
       derivedRun += 1;
       if (derivedRun > derivedMaxStreak) derivedMaxStreak = derivedRun;
     } else {
       derivedRun = 0;
     }
   }
-  const storedIsCompleted = srvCompleted(cleaned);
+  const storedIsCompleted = cleaned.status === 'completed' || (!cleaned.status && Boolean(cleaned.completedAt));
   // S7-33: completed denominator is the assignment's expected total when
   // known (early finish 1/40 must not become 100%); client total only as
   // fallback for assignments without a stored total.
   const expectedTotalQuestions = Math.max(
-    Math.floor(srvNumber(parentAssignment.targetQuestionCount) || 0),
-    Math.floor(srvNumber(parentAssignment.questionCount) || 0)
+    Math.floor(Number(parentAssignment.targetQuestionCount) || 0),
+    Math.floor(Number(parentAssignment.questionCount) || 0)
   );
   const derivedTotalQuestions = storedIsCompleted
-    ? Math.max(storedResponses.length, expectedTotalQuestions > 0 ? expectedTotalQuestions : srvNumber(cleaned.totalQuestions) || 0)
-    : Math.max(storedResponses.length, expectedTotalQuestions, srvNumber(cleaned.totalQuestions) || 0);
+    ? Math.max(storedResponses.length, expectedTotalQuestions > 0 ? expectedTotalQuestions : Number(cleaned.totalQuestions) || 0)
+    : Math.max(storedResponses.length, expectedTotalQuestions, Number(cleaned.totalQuestions) || 0);
   const derivedPct =
     derivedTotalQuestions > 0 ? Math.round((derivedCorrectCount / derivedTotalQuestions) * 100) : 0;
   cleaned.totalQuestions = derivedTotalQuestions;
@@ -3015,9 +2954,10 @@ export async function saveAuthoritativeSubmission(
   // Only completed submissions count; an in-progress doc (or an abandoned one)
   // never consumes an attempt. A new doc for the same student + attempt number
   // is a duplicate and is rejected as well.
-  const rawMaxAttempts = srvNumber(parentAssignment.maxAttempts);
-  const configuredMaxAttempts = Number.isFinite(rawMaxAttempts)
-    ? Math.floor(rawMaxAttempts) : NaN;
+  const configuredMaxAttempts =
+    typeof parentAssignment.maxAttempts === 'number' && Number.isFinite(parentAssignment.maxAttempts)
+      ? Math.floor(parentAssignment.maxAttempts)
+      : NaN;
   // S7-29: allowReplay=false means exactly one completed attempt, whatever
   // maxAttempts says (mirrors the player).
   // Tenth review: maxAttempts unset used to mean UNLIMITED completed
@@ -3026,14 +2966,14 @@ export async function saveAuthoritativeSubmission(
   // student per assignment is far above any real homework replay.
   const DEFAULT_MAX_COMPLETED_SUBMISSIONS = 50;
   const effectiveMaxAttempts =
-    srvActiveVal(parentAssignment.allowReplay) === false
+    parentAssignment.allowReplay === false
       ? 1
       : Number.isFinite(configuredMaxAttempts) && configuredMaxAttempts >= 1
         ? configuredMaxAttempts
         : DEFAULT_MAX_COMPLETED_SUBMISSIONS;
   const maxAttemptsEnforced = Number.isFinite(effectiveMaxAttempts) && effectiveMaxAttempts >= 1;
   const incomingIsCompleted =
-    srvCompleted(cleaned);
+    cleaned.status === 'completed' || (!cleaned.status && Boolean(cleaned.completedAt));
   // Review12 #9: store an explicit status so status=='completed'
   // counts (below) can never be evaded by omitting the field.
   if (incomingIsCompleted && !cleaned.status) cleaned.status = 'completed';
@@ -3046,7 +2986,7 @@ export async function saveAuthoritativeSubmission(
     String(cleaned.studentId || '').trim() ||
     String(cleaned.participantId || '').trim() ||
     (incomingStudentNameKey ? `name:${incomingStudentNameKey}` : '');
-  const incomingAttemptNumber = srvNumber(cleaned.attemptNumber) || 1;
+  const incomingAttemptNumber = Number(cleaned.attemptNumber || 1);
 
   await db.runTransaction(async (t: any) => {
     const existingSnap = await t.get(docRef);
@@ -3055,7 +2995,7 @@ export async function saveAuthoritativeSubmission(
       : null;
     const existingIsCompleted = Boolean(
       existingDecoded &&
-        srvCompleted(existingDecoded)
+        (existingDecoded.status === 'completed' || (!existingDecoded.status && Boolean(existingDecoded.completedAt)))
     );
     // S7-36: an erased student's old submission (started at/before the
     // erasure) must not be resurrected by another device re-uploading its
@@ -3124,7 +3064,7 @@ export async function saveAuthoritativeSubmission(
         const prior = decodeSubmissionDocument(priorDoc.data());
         if (!prior || String(prior.id || priorDoc.id) === subId) continue;
         const priorCompleted =
-          srvCompleted(prior);
+          prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt));
         if (priorCompleted) continue;
         inProgressTotal += 1;
         const priorStudentKey =
@@ -3202,7 +3142,7 @@ export async function saveAuthoritativeSubmission(
             for (const priorDoc of docs) {
               const prior = decodeSubmissionDocument(priorDoc.data());
               if (!prior || String(prior.id || priorDoc.id) === subId) continue;
-              if (srvCompleted(prior)) {
+              if (prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt))) {
                 completedTotal += 1;
               }
             }
@@ -3268,7 +3208,7 @@ export async function saveAuthoritativeSubmission(
           const prior = decodeSubmissionDocument(priorDoc.data());
           if (!prior || String(prior.id || priorDoc.id) === subId) continue;
           const priorCompleted =
-            srvCompleted(prior);
+            prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt));
           if (!priorCompleted) {
             sawInProgress = true;
             continue;
@@ -3414,10 +3354,7 @@ export async function saveAuthoritativeSubmission(
       // 3. Verify attemptSecret
       if (
         existing.attemptSecret &&
-        !attemptSecretEquals(
-          String(cleaned.attemptSecret || '').trim(),
-          String(existing.attemptSecret).trim()
-        )
+        String(cleaned.attemptSecret || '').trim() !== String(existing.attemptSecret).trim()
       ) {
         const err: any = new Error('Forbidden: Invalid attemptSecret for existing submission');
         err.status = 403;
@@ -3426,7 +3363,7 @@ export async function saveAuthoritativeSubmission(
 
       // 4. Strict Completed Immutability & Semantic Idempotency
       const existingCompleted =
-        srvCompleted(existing);
+        existing.status === 'completed' || (!existing.status && Boolean(existing.completedAt));
       if (existingCompleted) {
         const isIdentical = areCompletedSubmissionsIdentical(existing, {
           ...cleaned,

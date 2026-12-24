@@ -22,39 +22,13 @@ export const HLC_STORAGE_KEY = 'dl_hlc_state_v1';
 export const HLC_MAX_PT_MS = Date.UTC(2100, 0, 1);
 export const HLC_MAX_COUNTER = 1_000_000_000;
 export function isValidHlcPt(pt: unknown): pt is number {
-  // Review23 round7: fractional pt/c were "valid" — a poisoned stamp
-  // ordered between real integer stamps forever and persisted as-is.
-  return typeof pt === 'number' && Number.isSafeInteger(pt) && pt > 0 && pt <= HLC_MAX_PT_MS;
+  return typeof pt === 'number' && Number.isFinite(pt) && pt > 0 && pt <= HLC_MAX_PT_MS;
 }
 export function isValidHlcCounter(c: unknown): c is number {
-  return typeof c === 'number' && Number.isSafeInteger(c) && c >= 0 && c <= HLC_MAX_COUNTER;
-}
-function cleanHlcNodeId(value: unknown): string {
-  if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 128);
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  return 'legacy';
+  return typeof c === 'number' && Number.isFinite(c) && c >= 0 && c <= HLC_MAX_COUNTER;
 }
 export function isValidHlcStamp(s: { pt?: unknown; c?: unknown } | null | undefined): boolean {
   return !!s && isValidHlcPt(s.pt) && isValidHlcCounter(s.c);
-}
-/** R43: pt/c transported/persisted as string/Arabic/fullwidth digits
- * were ignored — clock rolled back and newer edits lost merges.
- * Normalize to real integers (fractional/bool still poison). */
-export function normalizeHlcStamp43(
-  s: { pt?: unknown; c?: unknown } | null | undefined
-): { pt: number; c: number } | null {
-  if (!s || typeof s !== 'object') return null;
-  const num = (v: unknown): number | null => {
-    if (typeof v === 'number') return Number.isSafeInteger(v) ? v : null;
-    if (typeof v !== 'string') return null;
-    const t = v.normalize('NFKC').trim()
-      .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-        (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
-    return /^\d+$/.test(t) && Number.isSafeInteger(Number(t)) ? Number(t) : null;
-  };
-  const pt = num(s.pt); const c = num(s.c);
-  return pt !== null && c !== null && isValidHlcPt(pt) && isValidHlcCounter(c)
-    ? { pt, c } : null;
 }
 
 function readPersistedHlc(): { pt: number; c: number } | null {
@@ -63,7 +37,7 @@ function readPersistedHlc(): { pt: number; c: number } | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     // JSON.parse('1e999') yields Infinity — never re-seed from poison.
-    return normalizeHlcStamp43(parsed); // R43 string/Arabic seed
+    if (isValidHlcStamp(parsed)) return parsed;
   } catch {}
   return null;
 }
@@ -104,11 +78,8 @@ export class HybridLogicalClock {
   private maxDriftMs: number;
 
   constructor(nodeId: string, maxDriftMs = 60000) {
-    const cleanNodeId = typeof nodeId === 'string' && nodeId.trim()
-      ? nodeId.trim().slice(0, 128) : 'default_node';
-    // Round7: NaN/Infinity drift made the skew warning compare false
-    // forever; an invalid tolerance is the default, not "no warning".
-    this.maxDriftMs = Number.isFinite(maxDriftMs) && maxDriftMs >= 0 ? maxDriftMs : 60000;
+    const cleanNodeId = nodeId || 'default_node';
+    this.maxDriftMs = maxDriftMs;
     this.state = {
       pt: Date.now(),
       c: 0,
@@ -129,8 +100,8 @@ export class HybridLogicalClock {
   }
 
   setNodeId(id: string) {
-    if (typeof id === 'string' && id.trim()) {
-      this.state.nodeId = id.trim().slice(0, 128);
+    if (id && id.trim()) {
+      this.state.nodeId = id.trim();
     }
   }
 
@@ -160,11 +131,10 @@ export class HybridLogicalClock {
           await new Promise(r => setTimeout(r, 1000));
           saved = await storage.getItem<{ pt: number; c: number }>(HLC_STORAGE_KEY).catch(() => null);
         }
-        const saved43 = normalizeHlcStamp43(saved); // R43
-        if (saved43) {
+        if (isValidHlcStamp(saved)) {
           // setState takes the max — a restored/wiped localStorage seed
           // can never rewind below the IndexedDB copy.
-          this.setState(saved43);
+          this.setState(saved);
         }
       })
       .catch(() => {})
@@ -174,8 +144,7 @@ export class HybridLogicalClock {
       });
   }
 
-  setState(savedRaw: Partial<HlcState>) {
-    const saved = normalizeHlcStamp43(savedRaw as any) ?? savedRaw; // R43
+  setState(saved: Partial<HlcState>) {
     // R20-sync14: the counter only belongs to its own pt. Maxing c
     // regardless of pt imported a maxed counter from an older pt and
     // the next increment overflowed past HLC_MAX_COUNTER (invalid stamp).
@@ -186,18 +155,16 @@ export class HybridLogicalClock {
     if (saved && isValidHlcCounter(saved.c) && isValidHlcPt(saved.pt)) {
       if (saved.pt > prevPt) {
         this.state.c = Math.max(0, saved.c);
-      } else if (saved.pt === prevPt) {
-        // M5: never rewind the counter at the same pt; cap below MAX
-        // so the next increment cannot overflow into an invalid stamp.
+      } else {
+        // M5: never rewind the counter. R20-sync14: cap an adopted
+        // older-pt counter below MAX so the next increment cannot
+        // overflow into an invalid stamp.
         this.state.c = Math.max(this.state.c, Math.min(Math.max(0, saved.c), HLC_MAX_COUNTER - 1));
       }
-      // Round14: saved.pt < prevPt — the counter belongs to that older
-      // pt only. Maxing it into the current pt inflated this clock
-      // (and could saturate it) from a stale restored stamp.
     }
-    // Round14: setState restores a stamp, it never renames this
-    // device — adopting saved.nodeId made local stamps tie-break as
-    // the other device. Identity changes go through setNodeId.
+    if (saved && typeof saved.nodeId === 'string' && saved.nodeId.trim()) {
+      this.state.nodeId = saved.nodeId.trim();
+    }
     persistHlc(this.state);
   }
 
@@ -221,13 +188,9 @@ export class HybridLogicalClock {
       this.state.c = 0;
     } else if (cOld >= HLC_MAX_COUNTER) {
       // R20-sync14: never mint c > MAX (invalid, unpersistable) — step
-      // pt forward 1ms and restart the counter instead. Round7: at
-      // pt == MAX that step minted pt = MAX+1 (also invalid) — the
-      // clock saturates at the cap instead of leaving valid range.
-      if (ptOld < HLC_MAX_PT_MS) {
-        this.state.pt = ptOld + 1;
-        this.state.c = 0;
-      }
+      // pt forward 1ms and restart the counter instead.
+      this.state.pt = ptOld + 1;
+      this.state.c = 0;
     } else {
       this.state.c = cOld + 1;
     }
@@ -238,21 +201,13 @@ export class HybridLogicalClock {
   /**
    * Updates local HLC state upon receiving a remote HLC timestamp.
    */
-  update(remoteRaw: { pt: number; c: number; nodeId?: string }): HlcState {
-    const remote = normalizeHlcStamp43(remoteRaw as any) ?? remoteRaw; // R43
+  update(remote: { pt: number; c: number; nodeId?: string }): HlcState {
     if (!isValidHlcStamp(remote)) {
       // R15-12: Infinity/NaN/absurd remote stamps are ignored, never
       // adopted — adopting one poisoned this clock and every merge.
       return this.now();
     }
 
-    // Round7: now() self-heals a poisoned in-memory state, update()
-    // did not — one Infinity pt adopted pre-guard made every merge
-    // stamp Infinity forever. Same heal before adopting the remote.
-    if (!isValidHlcStamp(this.state)) {
-      this.state.pt = Date.now();
-      this.state.c = 0;
-    }
     const wallTime = Date.now();
     const ptOld = this.state.pt;
     const cOld = this.state.c;
@@ -285,15 +240,9 @@ export class HybridLogicalClock {
 
     this.state.pt = maxPt;
     // R20-sync14: remote c == MAX used to increment past the cap.
-    // Round7: maxPt == MAX_PT stepped to MAX_PT+1, an invalid stamp
-    // that then poisoned persist/compare — saturate at the cap.
     if (this.state.c > HLC_MAX_COUNTER) {
-      if (maxPt < HLC_MAX_PT_MS) {
-        this.state.pt = maxPt + 1;
-        this.state.c = 0;
-      } else {
-        this.state.c = HLC_MAX_COUNTER;
-      }
+      this.state.pt = maxPt + 1;
+      this.state.c = 0;
     }
     persistHlc(this.state);
     return { ...this.state };
@@ -333,72 +282,36 @@ export class HybridLogicalClock {
    * also accepted (legacy records order by wall clock with c = 0).
    */
   static toHlc(record: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; originRevision?: any; deviceId?: any; hlc?: { pt?: number; c?: number; nodeId?: string } }): HlcState {
-    const nested = normalizeHlcStamp43((record as any)?.hlc); // R43
-    if (nested) {
+    const nested = (record as any)?.hlc;
+    if (isValidHlcStamp(nested)) {
       return {
         pt: nested.pt,
         c: nested.c,
-        nodeId: cleanHlcNodeId((record as any)?.hlc?.nodeId ?? record.nodeId ?? record.deviceId ?? record.originRevision)
+        nodeId: nested.nodeId || record.nodeId || record.deviceId || String(record.originRevision || 'legacy')
       };
     }
-    const bare43 = normalizeHlcStamp43(record as any); // R43
-    if (bare43) {
+    if (isValidHlcStamp(record)) {
       return {
-        pt: bare43.pt,
-        c: bare43.c,
-        nodeId: cleanHlcNodeId(record.nodeId ?? record.deviceId ?? record.originRevision)
+        pt: record.pt,
+        c: record.c,
+        nodeId: record.nodeId || record.deviceId || String(record.originRevision || 'legacy')
       };
     }
 
-    // Fallback to parsing legacy updatedAt. Review23 round28: this
-    // must accept the same synced shapes mergeEngine.parseTimestampMs
-    // does (numeric strings, seconds-epoch, Firestore
-    // {seconds,nanoseconds}) — when one merge side carries an hlc
-    // stamp, ordering switches to compare() and the legacy side's
-    // numeric-string updatedAt read as pt=1, so a newer legacy edit
-    // lost to an older hlc-stamped copy. A far-future legacy stamp
-    // is likewise not ordering evidence (same now+5min bound).
+    // Fallback to parsing legacy updatedAt (string or number)
     const rawUpdatedAt = record?.updatedAt;
-    const normalizeLegacyMs = (n: number): number => {
-      if (!Number.isFinite(n) || n <= 0) return 0;
-      const ms = n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
-      return ms <= Date.now() + 5 * 60 * 1000 ? ms : 0;
-    };
     let parsedPt = 0;
-    if (typeof rawUpdatedAt === 'number') {
-      parsedPt = normalizeLegacyMs(rawUpdatedAt);
+    if (isValidHlcPt(rawUpdatedAt)) {
+      parsedPt = rawUpdatedAt;
     } else if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) {
-      // R29: fold Arabic/Persian/fullwidth digits like parseTimestampMs.
-      const trimmed = rawUpdatedAt.trim().replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d: string) => {
-        const c = d.charCodeAt(0);
-        return String(c - (c >= 0xFF10 ? 0xFF10 : c >= 0x06F0 ? 0x06F0 : 0x0660));
-      });
-      parsedPt = /^\d+(\.\d+)?$/.test(trimmed)
-        ? normalizeLegacyMs(Number(trimmed))
-        : normalizeLegacyMs(Date.parse(trimmed));
-    } else if (rawUpdatedAt && typeof rawUpdatedAt === 'object') {
-      const asNum = (v: any): number | null => {
-        if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-        if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim().replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))))) {
-          return Number(v.trim().replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g, (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))));
-        }
-        return null;
-      };
-      const seconds = asNum(rawUpdatedAt.seconds) ?? asNum(rawUpdatedAt._seconds);
-      if (seconds !== null && seconds > 0) {
-        const nanos = asNum(rawUpdatedAt.nanoseconds) ?? asNum(rawUpdatedAt._nanoseconds) ?? 0;
-        parsedPt = normalizeLegacyMs(seconds * 1000 + (Number.isFinite(nanos) ? nanos / 1e6 : 0));
-      } else if (rawUpdatedAt instanceof Date) {
-        parsedPt = normalizeLegacyMs(rawUpdatedAt.getTime());
-      } else if (typeof rawUpdatedAt.toMillis === 'function') {
-        try { parsedPt = normalizeLegacyMs(rawUpdatedAt.toMillis()); } catch { parsedPt = 0; }
-      }
+      const parsed = Date.parse(rawUpdatedAt);
+      parsedPt = isValidHlcPt(parsed) ? parsed : 0;
     }
 
     return {
       pt: parsedPt || 1,
       c: 0,
-      nodeId: cleanHlcNodeId(record?.nodeId ?? record?.deviceId ?? record?.originRevision)
+      nodeId: record?.nodeId || record?.deviceId || String(record?.originRevision || 'legacy')
     };
   }
 }

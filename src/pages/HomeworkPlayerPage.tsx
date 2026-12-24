@@ -23,11 +23,9 @@ import {
   Zap,
   AlertTriangle,
   Eye,
-  Pause,
-  Mic
+  Pause
 } from 'lucide-react';
 import { speakGermanText, stopGermanSpeech } from '../shared/audioSpeechUtils';
-import { GermanDictationPractice } from '../shared/components/GermanDictationPractice';
 import { fetchHomeworkApi } from '../shared/firebaseCloudSync';
 import {
   playLernstudioSound,
@@ -103,8 +101,7 @@ import {
   clearFirestoreReadQuotaFlag,
   checkHomeworkAnswerRemotely,
   resolveUrlFallbackSet,
-  resolveFallbackAttemptLimits,
-  homeworkFlagValue
+  resolveFallbackAttemptLimits
 } from '../shared/homeworkStorageSync';
 import { inAppConfirm } from '../shared/inAppDialog';
 import { storage } from '../services/storageService';
@@ -184,7 +181,7 @@ interface GeneratedQuizQuestion {
 }
 
 const GERMAN_DISTRACTOR_LETTERS = [
-  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'Ä', 'Ö', 'Ü', 'ß'
+  'A', 'B', 'D', 'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'P', 'R', 'S', 'T', 'U', 'W', 'Z', 'Ä', 'Ö', 'Ü', 'ß'
 ];
 
 function stripLeadingArticle(german: string): { article: 'der' | 'die' | 'das' | null; baseWord: string } {
@@ -474,7 +471,6 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   const [phase, setPhase] = useState<'lobby' | 'teacher_study' | 'quiz' | 'completed'>('lobby');
   const [studyIndex, setStudyIndex] = useState(0);
   const [completedStudyPhase, setCompletedStudyPhase] = useState(false);
-  const [showDictationPractice, setShowDictationPractice] = useState(false);
 
   // Quiz & Multi-Step Interactive Stage State
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -1247,14 +1243,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               });
 
         stageVerbs.forEach((verb, vIdx) => {
-          // F1: kids cap A2 — distractor pool never B1 (the engine
-          // default pool is ALL_VERBS incl. B1).
-          const a2VerbPool = assignmentVerbs.filter((v) => v.level !== 'B1');
           const ex = buildVerbSentenceGapExercise(
             verb,
-            a2VerbPool.length >= 4
-              ? a2VerbPool
-              : ALL_VERBS.filter((v) => v.level !== 'B1')
+            assignmentVerbs.length >= 4 ? assignmentVerbs : undefined
           );
           list.push({
             id: `vsent_${verb.id}_${stageIdx}_${vIdx}`,
@@ -1338,17 +1329,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             // Dedupe by the same normalization grading uses: exact-match
             // dedupe left "Habe" / "habe " as two correct choices.
             const seenOpt = new Set<string>();
-            // F1: accepted-answer variants in stored options are a
-            // second correct choice — keep only the correct answer.
-            const acceptedKeys = new Set(
-              (ex.acceptedAnswers || []).map((a) => normalizeGermanGrammarAnswer(a)).filter(Boolean)
-            );
-            const correctKey = normalizeGermanGrammarAnswer(ex.correctAnswer || '');
             const deduped = rawOpts.filter((o) => {
               const key = normalizeGermanGrammarAnswer(o);
               if (!key || seenOpt.has(key)) return false;
               seenOpt.add(key);
-              return key === correctKey || !acceptedKeys.has(key);
+              return true;
             });
             if (ex.correctAnswer && !deduped.some((o) => evaluateNormalizedGrammarAnswer(o, ex))) {
               deduped.unshift(ex.correctAnswer);
@@ -1360,7 +1345,6 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               for (const other of assignmentGrammarExercises) {
                 if (other.id === ex.id || !other.correctAnswer) continue;
                 const key = normalizeGermanGrammarAnswer(other.correctAnswer);
-                if (acceptedKeys.has(key) || key === correctKey) continue;
                 if (key && !seenOpt.has(key)) {
                   seenOpt.add(key);
                   deduped.push(other.correctAnswer);
@@ -1461,7 +1445,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           isVerbStageItem && rawOtherItems.length < 4
             ? [
                 ...rawOtherItems,
-                ...ALL_VERBS.filter((v) => v.level !== 'B1').slice(0, 60)
+                ...ALL_VERBS.slice(0, 60)
                   .filter(
                     (v) =>
                       v.infinitive !== item.german &&
@@ -1490,14 +1474,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               (fb) =>
                 normalizeGermanOption(fb) !== normalizeGermanOption(item.german) &&
                 isFallbackDistractorSafe(fb, item.arabic)
-            );
-          // F1: no meaning-safe false pairing exists -> show the true
-          // pairing instead of an unsafe fallback judged "false".
-          const effectiveIsTrue = isTrue || (!wrongItem && !fallbackWrongGerman);
-          const shownGerman = effectiveIsTrue
+            ) || (isVerbStageItem ? 'machen' : 'das Buch');
+          const shownGerman = isTrue
             ? item.german
             : wrongItem?.german || fallbackWrongGerman;
-          const correctLabel = effectiveIsTrue ? 'صح ✅ (Richtig)' : 'خطأ ❌ (Falsch)';
+          const correctLabel = isTrue ? 'صح ✅ (Richtig)' : 'خطأ ❌ (Falsch)';
 
           list.push({
             id: qId,
@@ -1541,8 +1522,6 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             distractorItem && distractorItem.german !== correctOpt
               ? distractorItem.german
               : safeFallback;
-          // F1: never two identical options.
-          if (normalizeGermanOption(distractorOpt) === normalizeGermanOption(correctOpt)) return;
           const options = deterministicShuffle([correctOpt, distractorOpt], seed);
 
           list.push({
@@ -1671,32 +1650,19 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         if (qType === 'missing_letter') {
           const { article, wordOnly } = splitGermanArticleAndWord(item.german);
           const chars = wordOnly.split('');
-          const allLetterIndices: number[] = [];
-          const internalConsonantIndices: number[] = [];
+          const validIndices: number[] = [];
           for (let i = 0; i < chars.length; i++) {
             if (/[a-zA-ZäöüÄÖÜß]/.test(chars[i])) {
-              allLetterIndices.push(i);
-              if (i > 0 && i < chars.length - 1 && /[bcdfghjklmnpqrstvwxyzß]/i.test(chars[i])) {
-                internalConsonantIndices.push(i);
-              }
+              validIndices.push(i);
             }
           }
-          // F1: prefer an internal consonant (exam rule); only words
-          // without one fall back to any letter.
-          const validIndices =
-            internalConsonantIndices.length > 0 ? internalConsonantIndices : allLetterIndices;
           const missingIndex =
             validIndices.length > 0
               ? validIndices[(itemIdx + stageIdx) % validIndices.length]
               : 0;
           const missingChar = wordOnly[missingIndex] || 'A';
           const correctUpper = homeworkLetterDisplay(missingChar);
-          // F1: full letter pool (vowels + C/J/Q/V/X/Y included) so
-          // the correct letter is never the only one of its kind.
-          const letterPool = /[AEIOUÄÖÜ]/.test(correctUpper)
-            ? [...GERMAN_DISTRACTOR_LETTERS, 'A', 'E', 'I', 'O', 'U', 'Ä', 'Ö', 'Ü']
-            : GERMAN_DISTRACTOR_LETTERS;
-          const distractorPool = [...new Set(letterPool)].filter((c) => c !== correctUpper);
+          const distractorPool = GERMAN_DISTRACTOR_LETTERS.filter((c) => c !== correctUpper);
           const distractors = deterministicShuffle(distractorPool, seed).slice(0, 4);
           const options = deterministicShuffle([correctUpper, ...distractors], seed + 3);
 
@@ -1763,9 +1729,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             text: homeworkLetterDisplay(ch)
           }));
           const expSet = new Set(expectedChars.map((c) => homeworkLetterDisplay(c)));
-          const distractorPool = [
-            ...new Set([...GERMAN_DISTRACTOR_LETTERS, 'A', 'E', 'I', 'O', 'U', 'Ä', 'Ö', 'Ü'])
-          ].filter((c) => !expSet.has(c));
+          const distractorPool = GERMAN_DISTRACTOR_LETTERS.filter((c) => !expSet.has(c));
           const distractorChoices: HomeworkTileChoice[] = deterministicShuffle(distractorPool, seed)
             .slice(0, 3)
             .map((ch, idx) => ({
@@ -2146,7 +2110,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   const isAttemptLimitReached = useMemo(() => {
     const completedCount = studentCompletedAttempts.length;
     if (completedCount === 0) return false;
-    if (homeworkFlagValue(assignment?.allowReplay) === false && completedCount >= 1) {
+    if (assignment?.allowReplay === false && completedCount >= 1) {
       return true;
     }
     const maxAttempts = typeof assignment?.maxAttempts === 'number' ? assignment.maxAttempts : 0;
@@ -2462,7 +2426,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       );
     }).length;
     const currentMaxAttempts =
-      homeworkFlagValue(assignment?.allowReplay) === false
+      assignment?.allowReplay === false
         ? 1
         : typeof assignment?.maxAttempts === 'number' && assignment.maxAttempts > 0
         ? assignment.maxAttempts
@@ -2541,7 +2505,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     setOpenParticipantId(saved.openParticipantId || '');
     setCurrentAttemptNumber(saved.attemptNumber || 1);
     setStartTime(saved.startTime || new Date().toISOString());
-    setCompletedStudyPhase(homeworkFlagValue(saved.completedStudyPhase) === true);
+    setCompletedStudyPhase(Boolean(saved.completedStudyPhase));
     setResponses(latestResponsesRef.current);
     syncGamificationState(restoredGam);
 
@@ -3623,7 +3587,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                   <div className="space-y-2">
                     <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold text-center">
                       لقد أتممت المحاولات المسموحة لهذا الواجب ({studentCompletedAttempts.length} /{' '}
-                      {homeworkFlagValue(assignment?.allowReplay) === false ? 1 : assignment?.maxAttempts}).
+                      {assignment?.allowReplay === false ? 1 : assignment?.maxAttempts}).
                     </div>
                     {lastCompletedAttempt && (
                       <button
@@ -3701,7 +3665,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 <div className="space-y-2">
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold text-center">
                     لقد أتممت المحاولات المسموحة لهذا الواجب ({studentCompletedAttempts.length} /{' '}
-                    {homeworkFlagValue(assignment?.allowReplay) === false ? 1 : assignment?.maxAttempts}).
+                    {assignment?.allowReplay === false ? 1 : assignment?.maxAttempts}).
                   </div>
                   {lastCompletedAttempt && (
                     <button
@@ -4366,14 +4330,6 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                     <Snail className="w-4 h-4 text-primary" />
                     <span>🐢 نطق بطيء</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowDictationPractice(true)}
-                    className="px-4 py-2.5 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xs cursor-pointer transition-all"
-                  >
-                    <Mic className="w-4 h-4" />
-                    <span>درّب نطقك وإملاءك</span>
-                  </button>
                 </div>
               </>
             ) : null}
@@ -4425,13 +4381,6 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             </div>
           </motion.div>
         </div>
-        <GermanDictationPractice
-          isOpen={showDictationPractice}
-          onClose={() => setShowDictationPractice(false)}
-          items={studyItems}
-          language="ar"
-          title="درّب نطقك وإملاءك"
-        />
       </div>
     );
   }

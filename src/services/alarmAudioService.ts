@@ -58,11 +58,6 @@ class AlarmAudioService {
    * @param maxDurationSeconds Duration in seconds before auto-shutoff (e.g. 60)
    */
   public startAlarm(tone: AlarmTone = 'digital', maxDurationSeconds: number = 60) {
-    // Team37: corrupt tone played silence with vibration/title
-    // flashing; NaN duration scheduled no cycles and a 1ms safety
-    // timer. Whitelist the tone, default a usable duration.
-    if (!['digital', 'loud_bell', 'radar', 'gentle_chime'].includes(tone)) tone = 'digital';
-    if (!Number.isFinite(maxDurationSeconds) || maxDurationSeconds <= 0) maxDurationSeconds = 60;
     if (this.isPlaying) {
       this.stopAlarm();
     }
@@ -80,8 +75,7 @@ class AlarmAudioService {
 
     // Schedule audio bursts in chunks ahead of time so background throttling won't stop the alarm
     const cycleDuration = tone === 'radar' ? 0.8 : tone === 'gentle_chime' ? 2.0 : 1.1;
-    // Team37: min was 5s, so the 4s settings preview ran long.
-    const totalDuration = Math.min(180, Math.max(1, maxDurationSeconds));
+    const totalDuration = Math.min(180, Math.max(5, maxDurationSeconds));
     
     // Immediately pre-schedule cycles for the entire duration or up to 60 seconds
     const scheduleWindow = Math.min(totalDuration, 60);

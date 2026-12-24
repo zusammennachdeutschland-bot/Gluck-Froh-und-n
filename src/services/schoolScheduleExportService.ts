@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { loadJsPdf } from '../utils/loadJsPdf';
+import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { 
@@ -25,7 +25,6 @@ import { generateRecurringSchoolScheduleIcs } from '../utils/schoolScheduleIcsUt
 import { escapeHtml } from '../utils/securityUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from './downloadedFilesService';
 import { wirePrintWindow } from '../utils/printWindow';
-import { resolveCertificateTeacherName } from '../utils/teacherUtils';
 
 export type SchoolScheduleExportFormat = 'png' | 'jpeg' | 'pdf' | 'ics';
 export type SchoolScheduleExportTheme = 'clean_light' | 'brand_accent';
@@ -321,9 +320,7 @@ export function buildSchoolScheduleExportModel(
   return {
     title,
     subtitle,
-    // Team34: branding always shows — empty profile name blanked the
-    // teacher line (and PDF author) on the schedule export.
-    teacherName: resolveCertificateTeacherName({ teacherName: profile?.displayName }, lang),
+    teacherName: profile?.displayName || '',
     schoolPresenceTimes: firstActivePresence,
     exportDateFormatted,
     filenameBase,
@@ -663,7 +660,6 @@ export async function exportSchoolScheduleAsPdf(
     const imgData = canvas.toDataURL('image/jpeg', 0.98);
 
     // Standard A4 Landscape: 297mm width x 210mm height
-    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',

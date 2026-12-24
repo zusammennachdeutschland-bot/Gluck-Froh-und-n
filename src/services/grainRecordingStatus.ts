@@ -10,11 +10,6 @@ import {
 } from '../types';
 import { normalizeSearchText } from '../utils/nameUtils';
 import {
-  parseRecordingStartMs,
-  normalizeRecordingStartDatetime
-} from '../shared/recordingStartTime';
-import { isDeletedRecord } from '../utils/studentGroupGuards'; // Round33
-import {
   classifyGrainRecordingShareAccess,
   normalizeZoomMeetingUrl
 } from './grainService';
@@ -148,104 +143,41 @@ export interface GrainLibraryStats {
   twoSegment: number;
 }
 
-/**
- * Segment duration in minutes, honest about unknown (Team E1
- * 2026-12-21): a stored positive durationMinutes wins, else a
- * positive durationSeconds rounds (sub-minute still 1), else 0.
- * The old Math.max(1, ...) invented 1 min for unknown durations and
- * the part-2 metadata fallback invented 20 — X-P2-3: never invent.
- */
-// Round32: numeric/Arabic-digit string durations from synced storage
-// read 0 (library showed no duration); boolean never invents 1.
-const numShape = (v: unknown): number | undefined => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
-  if (typeof v !== 'string' || !v.trim()) return undefined;
-  const t = v.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
-    const c = d.charCodeAt(0);
-    return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
-  });
-  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : undefined;
-};
-
-function segmentDurationMinutes(durationMinutes?: unknown, durationSeconds?: unknown): number {
-  const mins = numShape(durationMinutes);
-  if (mins !== undefined && mins > 0) return Math.round(mins);
-  const secs = numShape(durationSeconds);
-  if (secs !== undefined && secs > 0) return Math.max(1, Math.round(secs / 60));
-  return 0;
-}
-
-// Round31: raw start shapes (epoch s/ms, Firestore, Arabic digits)
-// read blank here and impossible ISO sliced to a fake dateYmd.
-function formatHmFromIso(iso: unknown): string {
-  const ms = parseRecordingStartMs(iso);
-  if (!ms) return '—';
-  const d = new Date(ms);
+function formatHmFromIso(iso: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) {
+    const m = /T(\d{2}:\d{2})/.exec(iso);
+    return m ? m[1] : '—';
+  }
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function formatDateYmdFromIso(iso: unknown): string {
-  const ms = parseRecordingStartMs(iso);
-  if (!ms) return '';
-  const d = new Date(ms);
+function formatDateYmdFromIso(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) {
+    return iso.slice(0, 10);
+  }
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 }
 
-// Round31 fresh parity: padded ids / part-slot spellings /
-// removedFromLibrary:'false' from synced storage broke pairing,
-// dedupe and library visibility while canonical rows worked.
-const trimId = (v: unknown): string =>
-  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
-const normPartSlot = (v: unknown): 'part1' | 'part2' | undefined => {
-  const t = normStatusTok(v).replace(/_/g, '');
-  return t === 'part1' ? 'part1' : t === 'part2' ? 'part2' : undefined;
-};
-// R39: synced hasAiSummary/teacherEdited 'false' read true (AI notes
-// claimed, teacher edit locked); pendingUpdatedExtraction 'نعم' false.
-const boolish39 = (v: unknown): boolean =>
-  v === true || v === 1 || (typeof v === 'string' &&
-    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
-      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
-// R45: numeric/Arabic zoom ids crashed/missed; 'false' flags read true.
-const foldDigits45 = (s: string): string => s.normalize('NFKC')
-  .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-    (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
-const zoomId45 = (v: unknown): string | undefined => {
-  const t = foldDigits45(trimId(v)).replace(/[\s-]+/g, '');
-  return /^\d{8,13}$/.test(t) ? t : undefined;
-};
-const boolishOpt45 = (v: unknown, def: boolean): boolean => {
-  if (v === undefined || v === null) return def;
-  if (typeof v === 'boolean') return v;
-  if (v === 1) return true;
-  if (v === 0) return false;
-  if (typeof v === 'string') {
-    const t = v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase();
-    if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
-    if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
-  }
-  return def;
-};
-const scalarText45 = (v: unknown): string =>
-  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
-const shareAccess45 = (v: unknown): GrainShareAccessClassification | undefined => {
-  const t = normStatusTok(v);
-  return (['public_access_verified','workspace_only','restricted','link_unavailable','unknown']
-    .includes(t) ? t : undefined) as GrainShareAccessClassification | undefined;
-};
-const isRemovedFlag = (v: unknown): boolean =>
-  v === true || v === 1 || // R38 parity with grainService spellings
-  (typeof v === 'string' && ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
-    .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
-
 function extractCanonicalZoomId(rec: GrainDiscoveredRecording, session?: GroupWeeklySession): string | undefined {
-  return zoomId45(rec.zoomMeetingId)
-    || normalizeZoomMeetingUrl(scalarText45(rec.zoomMeetingUrl))?.meetingId
-    || zoomId45(rec.evidence?.normalizedGrainZoomId)
-    || zoomId45(session?.zoomMeetingId);
+  if (rec.zoomMeetingId && /^\d{8,13}$/.test(rec.zoomMeetingId.trim())) {
+    return rec.zoomMeetingId.trim();
+  }
+  const fromUrl = normalizeZoomMeetingUrl(rec.zoomMeetingUrl)?.meetingId;
+  if (fromUrl) return fromUrl;
+  if (rec.evidence?.normalizedGrainZoomId && /^\d{8,13}$/.test(rec.evidence.normalizedGrainZoomId)) {
+    return rec.evidence.normalizedGrainZoomId;
+  }
+  if (session?.zoomMeetingId && /^\d{8,13}$/.test(session.zoomMeetingId)) {
+    return session.zoomMeetingId;
+  }
+  return undefined;
 }
 
 function deriveRecognitionSource(
@@ -253,12 +185,17 @@ function deriveRecognitionSource(
   isRecognized: boolean
 ): GrainRecognitionSource {
   if (!isRecognized) return 'unresolved';
-  if (boolish39(rec.evidence?.matchedFromHistory)) return 'historical_zoom_id'; // R45 'false'
-  const tier45 = normStatusTok(rec.matchTier) || normStatusTok(rec.evidence?.matchTier);
-  if (tier45 === 'zoom_meeting_id') return 'active_zoom_id';
-  if (tier45 === 'standardized_topic') return 'standardized_topic';
-  if (tier45 === 'calendar_uid') return 'calendar_uid';
-  if (normStatusTok(rec.matchStatus) === 'already_linked') return 'linked_lesson';
+  if (rec.evidence?.matchedFromHistory) return 'historical_zoom_id';
+  if (rec.matchTier === 'zoom_meeting_id' || rec.evidence?.matchTier === 'zoom_meeting_id') {
+    return 'active_zoom_id';
+  }
+  if (rec.matchTier === 'standardized_topic' || rec.evidence?.matchTier === 'standardized_topic') {
+    return 'standardized_topic';
+  }
+  if (rec.matchTier === 'calendar_uid' || rec.evidence?.matchTier === 'calendar_uid') {
+    return 'calendar_uid';
+  }
+  if (rec.matchStatus === 'already_linked') return 'linked_lesson';
   return 'schedule_session';
 }
 
@@ -266,9 +203,7 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
   code: NonNullable<GrainLibraryEntry['recognition']['reviewReasonCode']>;
   detail: string;
 } {
-  const reasons45 = (Array.isArray(rec.matchReasons) ? rec.matchReasons : [rec.matchReasons])
-    .map(scalarText45).filter(Boolean); // R45 string/object reasons crashed join/find
-  const joinedReasons = reasons45.join(' ');
+  const joinedReasons = (rec.matchReasons || []).join(' ');
   const lower = joinedReasons.toLowerCase();
 
   // Cancelled-tied recordings are surfaced in the review queue (Prüfen)
@@ -279,12 +214,12 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
     return {
       code: 'cancelled_lesson',
       detail:
-        reasons45.find((r) => /cancelled lesson/i.test(r)) ||
+        rec.matchReasons.find((r) => /cancelled lesson/i.test(r)) ||
         'Recording was tied to a cancelled lesson and is shown for review.'
     };
   }
 
-  if (normStatusTok(rec.matchStatus) === 'inaccessible' || !scalarText45(rec.recordingUrl)) {
+  if (rec.matchStatus === 'inaccessible' || !rec.recordingUrl) {
     return {
       code: 'inaccessible_recording',
       detail: 'Recording link is missing or inaccessible in Grain.'
@@ -293,12 +228,12 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
   if (
     lower.includes('conflicting identifiers') ||
     lower.includes('different weekly session') ||
-    normStatusTok(rec.evidence?.zoomLinkStatus) === 'mismatch'
+    rec.evidence?.zoomLinkStatus === 'mismatch'
   ) {
     return {
       code: 'conflicting_identifiers',
       detail:
-        reasons45.find((r) => /conflict|mismatch|differs|different weekly session/i.test(r)) ||
+        rec.matchReasons.find((r) => /conflict|mismatch|differs|different weekly session/i.test(r)) ||
         'Zoom meeting identity conflicts with the recording topic or scheduled session.'
     };
   }
@@ -306,7 +241,7 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
     return {
       code: 'ambiguous_segment',
       detail:
-        reasons45.find((r) => /part 2|overlaps/i.test(r)) ||
+        rec.matchReasons.find((r) => /part 2|overlaps/i.test(r)) ||
         'Second recording segment overlaps another scheduled session and could not be paired automatically.'
     };
   }
@@ -316,13 +251,13 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
       detail: 'Target lesson already has a linked recording; review before replacing it.'
     };
   }
-  if (normStatusTok(rec.matchStatus) === 'multiple_possible_lessons') {
+  if (rec.matchStatus === 'multiple_possible_lessons') {
     return {
       code: 'multiple_candidates',
       detail: 'Multiple scheduled lessons overlap this recording time window without a unique Zoom identity.'
     };
   }
-  if (boolish39(rec.evidence?.scheduleChangedRequiresConfirmation)) {
+  if (rec.evidence?.scheduleChangedRequiresConfirmation) {
     return {
       code: 'schedule_changed',
       detail: 'Recording time differs from the group’s usual weekly schedule.'
@@ -336,13 +271,15 @@ function deriveReviewReason(rec: GrainDiscoveredRecording): {
 }
 
 function isExtractedContentPopulated(content?: GrainExtractedLessonContent): boolean {
-  if (!content || typeof content !== 'object') return false;
-  if (normStatusTok(content.transcriptStatus) === 'transcript_unavailable') return false;
-  const list45 = (v: unknown) => Array.isArray(v) && v.some((x) => scalarText45(x));
-  return Boolean(scalarText45(content.themaDerStunde)
-    || scalarText45(content.formattedLessonSummaryDe)
-    || list45(content.behandelteInhalte) || list45(content.neueWoerterUndRedemittel)
-    || list45(content.grammatik));
+  if (!content) return false;
+  if (content.transcriptStatus === 'transcript_unavailable') return false;
+  return Boolean(
+    (content.themaDerStunde && content.themaDerStunde.trim()) ||
+      (content.formattedLessonSummaryDe && content.formattedLessonSummaryDe.trim()) ||
+      (content.behandelteInhalte && content.behandelteInhalte.length > 0) ||
+      (content.neueWoerterUndRedemittel && content.neueWoerterUndRedemittel.length > 0) ||
+      (content.grammatik && content.grammatik.length > 0)
+  );
 }
 
 /**
@@ -351,25 +288,6 @@ function isExtractedContentPopulated(content?: GrainExtractedLessonContent): boo
  * 2. Separating Recognition, Grain Processing, and Glück Lesson Extraction states cleanly.
  * 3. Computing accurate lifecycle statuses and contextual actions (no Match/Confirm actions on normal items).
  */
-// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
-// classify like the canonical token, as lessons-domain normToken does.
-// Round30: separator spellings ('needs-update', 'in progress') and US
-// 'canceled' canonicalize like backupEngine does for imported rows.
-const AR_TOK36: Record<string, string> = {
-  'تمت_المطابقة_تلقائياً': 'automatically_matched', 'تمت_المطابقة_تلقائيا': 'automatically_matched',
-  'مطابقة_تلقائية': 'automatically_matched', 'مرتبط_بالفعل': 'already_linked',
-  'مطابقة_قوية': 'strong_match', 'غير_مرتبط': 'unmatched',
-  'يحتاج_تأكيد': 'needs_confirmation', 'غير_متاح': 'inaccessible',
-  'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مؤرشف': 'archived', 'محذوف': 'deleted',
-  'الجزء_الأول': 'part1', 'الجزء_الاول': 'part1', 'جزء_١': 'part1', 'جزء_1': 'part1',
-  'الجزء_الثاني': 'part2', 'جزء_٢': 'part2', 'جزء_2': 'part2'
-};
-const normStatusTok = (v: unknown): string => {
-  const t = typeof v === 'string' ? foldDigits45(v).replace(/[\u200b-\u200f\ufeff]/g, '')
-    .trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : ''; // R45 fullwidth/ZW
-  return AR_TOK36[t] || (t === 'canceled' ? 'cancelled' : t);
-};
-
 export function buildGrainLibraryEntries(options: {
   recordings: GrainDiscoveredRecording[];
   lessons: Lesson[];
@@ -391,20 +309,17 @@ export function buildGrainLibraryEntries(options: {
     zoomHistory = [],
     processingRecordingIds,
     failedRecordingErrors,
-    mergeParts: mergePartsRaw = true
-  } = options || ({} as any);
-  // R45: non-array collections crashed; mergeParts 'false' merged.
-  const mergeParts = boolishOpt45(mergePartsRaw, true);
-  const arr45 = <T,>(v: unknown): T[] => (Array.isArray(v) ? v : []);
+    mergeParts = true
+  } = options;
 
-  const activeGroups = arr45<any>(groups).filter((g) => g && !isDeletedRecord(g));
-  const activeSessions = arr45<any>(weeklySessions).filter((s) => s && !isDeletedRecord(s));
+  const activeGroups = groups.filter((g) => g && !g.deleted);
+  const activeSessions = weeklySessions.filter((s) => s && !s.deleted);
   // Cancelled lessons never resolve as a recording's lesson here: a
   // cancelled-tied recording is shown in the review queue (Prüfen) as
   // unmatched instead — it must never vanish from the page (2026-12-11
   // fix: a cancelled duplicate row over-flagged real recordings and 12
   // new sessions produced zero entries).
-  const activeLessons = arr45<any>(lessons).filter((l) => l && !isDeletedRecord(l) && normStatusTok(l.status) !== 'cancelled');
+  const activeLessons = lessons.filter((l) => l && !l.deleted && l.status !== 'cancelled');
 
   // A recording is tied to a cancelled lesson when the matcher flagged it
   // (cancelledLessonId) or when a stored link/suggestion still points at a
@@ -412,7 +327,7 @@ export function buildGrainLibraryEntries(options: {
   // the review queue below instead of dropped, so the teacher can see and
   // rescue them.
   const cancelledLessonIds = new Set(
-    arr45<any>(lessons).filter((l) => l && normStatusTok(l.status) === 'cancelled').map((l) => trimId(l.id))
+    lessons.filter((l) => l && l.status === 'cancelled').map((l) => l.id)
   );
   const isCancelledTiedRecording = (rec: GrainDiscoveredRecording | undefined): boolean => {
     if (!rec) return false;
@@ -473,7 +388,7 @@ export function buildGrainLibraryEntries(options: {
   ): GrainDiscoveredRecording => {
     if (!rec || !isCancelledTiedRecording(rec)) return rec;
     const tiedId = rec.cancelledLessonId || rec.confirmedLessonId || rec.suggestedLessonId;
-    const tiedLesson = arr45<any>(lessons).find((l) => l && trimId(l.id) === trimId(tiedId));
+    const tiedLesson = lessons.find((l) => l && l.id === tiedId);
     const label = tiedLesson
       ? `"${tiedLesson.title || tiedLesson.groupName || tiedLesson.id}" (${[tiedLesson.date, tiedLesson.time].filter(Boolean).join(' ')})`
       : 'a cancelled lesson';
@@ -498,33 +413,19 @@ export function buildGrainLibraryEntries(options: {
   };
 
   const lessonById = new Map<string, Lesson>();
-  for (const l of activeLessons) lessonById.set(trimId(l.id), l);
+  for (const l of activeLessons) lessonById.set(l.id, l);
 
   const groupById = new Map<string, Group>();
-  for (const g of activeGroups) groupById.set(trimId(g.id), g);
+  for (const g of activeGroups) groupById.set(g.id, g);
 
   const sessionById = new Map<string, GroupWeeklySession>();
-  for (const s of activeSessions) sessionById.set(trimId(s.id), s);
+  for (const s of activeSessions) sessionById.set(s.id, s);
 
   const recById = new Map<string, GrainDiscoveredRecording>();
-  for (const r of arr45<any>(recordings)) {
-    if (!r || isRemovedFlag((r as any).removedFromLibrary)) continue;
-    const id = trimId(r.id);
-    if (!id || recById.has(id)) continue;
-    recById.set(id, {
-      ...r,
-      id,
-      startDatetime: normalizeRecordingStartDatetime(r.startDatetime),
-      endDatetime: normalizeRecordingStartDatetime(r.endDatetime) || undefined,
-      confirmedLessonId: trimId(r.confirmedLessonId) || undefined,
-      suggestedLessonId: trimId(r.suggestedLessonId) || undefined,
-      cancelledLessonId: trimId(r.cancelledLessonId) || undefined,
-      pairedRecordingId: trimId(r.pairedRecordingId) || undefined,
-      matchedGroupId: trimId(r.matchedGroupId) || undefined,
-      matchedSessionId: trimId(r.matchedSessionId) || undefined,
-      detectedPartSlot: normPartSlot(r.detectedPartSlot),
-      matchStatus: (normStatusTok(r.matchStatus) || r.matchStatus) as typeof r.matchStatus
-    });
+  for (const r of recordings) {
+    if (r && !r.removedFromLibrary) {
+      recById.set(r.id, r);
+    }
   }
 
   // Group paired Part 1 & Part 2 segments belonging to the same logical lesson so the library
@@ -538,7 +439,7 @@ export function buildGrainLibraryEntries(options: {
 
   // Sort deterministically chronologically (oldest first within pairs, then we sort entries newest first at end)
   const orderedRecordings = Array.from(recById.values()).sort(
-    (a, b) => parseRecordingStartMs(a.startDatetime) - parseRecordingStartMs(b.startDatetime)
+    (a, b) => (Date.parse(a.startDatetime || '') || 0) - (Date.parse(b.startDatetime || '') || 0)
   );
 
   for (const rec of orderedRecordings) {
@@ -562,7 +463,7 @@ export function buildGrainLibraryEntries(options: {
     // the same lesson; anything else is not a partner.
     const isPlausiblePart2Partner = (candidate: GrainDiscoveredRecording): boolean => {
       const gapMin =
-        (parseRecordingStartMs(candidate.startDatetime) - parseRecordingStartMs(entryRec.startDatetime)) / 60000;
+        (Date.parse(candidate.startDatetime || '') - Date.parse(entryRec.startDatetime || '')) / 60000;
       return Number.isFinite(gapMin) && gapMin >= 15 && gapMin <= 120;
     };
     let partner: GrainDiscoveredRecording | undefined;
@@ -575,24 +476,18 @@ export function buildGrainLibraryEntries(options: {
           candidatePartner.id !== entryRec.id &&
           !consumedPart2Ids.has(candidatePartner.id) &&
           isPlausiblePart2Partner(candidatePartner) &&
-          // Round9: a stale pairedRecordingId pointing at a recording
-          // confirmed to a DIFFERENT lesson consumed that lesson's
-          // recording as this one's part 2 (it vanished as its own
-          // entry). Same-lesson or unconfirmed partners only.
-          !(candidatePartner.confirmedLessonId &&
-            candidatePartner.confirmedLessonId !== entryRec.confirmedLessonId) &&
-          normStatusTok(candidatePartner.matchStatus) !== 'needs_confirmation' &&
-          normStatusTok(candidatePartner.matchStatus) !== 'multiple_possible_lessons'
+          candidatePartner.matchStatus !== 'needs_confirmation' &&
+          candidatePartner.matchStatus !== 'multiple_possible_lessons'
         ) {
           partner = candidatePartner;
         }
       } else if (
-        trimId(confirmedLesson?.grainMeta?.recordingId) === entryRec.id &&
+        confirmedLesson?.grainMeta?.recordingId === entryRec.id &&
         confirmedLesson.grainMeta?.recordingIdPart2 &&
-        recById.has(trimId(confirmedLesson.grainMeta.recordingIdPart2))
+        recById.has(confirmedLesson.grainMeta.recordingIdPart2)
       ) {
         const candidatePartner = withCancelledTieSurfaced(
-          withStaleSuggestionCleared(recById.get(trimId(confirmedLesson.grainMeta.recordingIdPart2))!)
+          withStaleSuggestionCleared(recById.get(confirmedLesson.grainMeta.recordingIdPart2)!)
         );
         if (
           candidatePartner.id !== entryRec.id &&
@@ -617,11 +512,11 @@ export function buildGrainLibraryEntries(options: {
 
   const entries: GrainLibraryEntry[] = pairedGroups.map(({ primary, secondary, lesson: confirmedLesson }) => {
     // Determine if recording is automatically recognized / linked vs genuinely requiring review
-    const isInaccessible = normStatusTok(primary.matchStatus) === 'inaccessible' || !primary.recordingUrl;
+    const isInaccessible = primary.matchStatus === 'inaccessible' || !primary.recordingUrl;
     const isRecognized =
       !isInaccessible &&
-      (normStatusTok(primary.matchStatus) === 'already_linked' ||
-        normStatusTok(primary.matchStatus) === 'automatically_matched' ||
+      (primary.matchStatus === 'already_linked' ||
+        primary.matchStatus === 'automatically_matched' ||
         Boolean(confirmedLesson));
 
     const effectiveLesson =
@@ -633,21 +528,21 @@ export function buildGrainLibraryEntries(options: {
       primary.evidence?.matchedSessionId ||
       secondary?.matchedSessionId ||
       secondary?.evidence?.matchedSessionId;
-    let linkedSession = matchedSessionId ? sessionById.get(trimId(matchedSessionId)) : undefined;
+    let linkedSession = matchedSessionId ? sessionById.get(matchedSessionId) : undefined;
 
     const canonicalZoomId = extractCanonicalZoomId(primary, linkedSession);
 
     // Fallback session resolution by active/historical Zoom meeting ID when recognized
     if (!linkedSession && canonicalZoomId) {
-      linkedSession = activeSessions.find((s) => zoomId45(s.zoomMeetingId) === canonicalZoomId);
+      linkedSession = activeSessions.find((s) => s.zoomMeetingId === canonicalZoomId);
       if (!linkedSession) {
-        const hist = arr45<any>(zoomHistory).find(
+        const hist = zoomHistory.find(
           (h) =>
-            !isDeletedRecord(h) &&
-            (zoomId45(h.previousZoomMeetingId) === canonicalZoomId || zoomId45(h.newZoomMeetingId) === canonicalZoomId)
+            !h.deleted &&
+            (h.previousZoomMeetingId === canonicalZoomId || h.newZoomMeetingId === canonicalZoomId)
         );
         if (hist?.sessionId) {
-          linkedSession = sessionById.get(trimId(hist.sessionId));
+          linkedSession = sessionById.get(hist.sessionId);
         }
       }
     }
@@ -655,14 +550,14 @@ export function buildGrainLibraryEntries(options: {
     const resolvedGroupId = isRecognized
       ? effectiveLesson?.groupId || primary.matchedGroupId || linkedSession?.groupId
       : undefined;
-    const linkedGroup = resolvedGroupId ? groupById.get(trimId(resolvedGroupId)) : undefined;
+    const linkedGroup = resolvedGroupId ? groupById.get(resolvedGroupId) : undefined;
     const resolvedGroupName = isRecognized
       ? linkedGroup?.name || effectiveLesson?.groupName || primary.matchedGroupName || linkedSession?.groupNameSnapshot
       : undefined;
 
     // Build segment list (1 or 2 segments)
     const share1 =
-      shareAccess45(primary.shareAccessClassification) ||
+      primary.shareAccessClassification ||
       classifyGrainRecordingShareAccess({
         recordingUrl: primary.recordingUrl,
         share_state: primary.rawShareState
@@ -675,18 +570,18 @@ export function buildGrainLibraryEntries(options: {
         title: primary.title,
         startDatetime: primary.startDatetime,
         endDatetime: primary.endDatetime,
-        durationMinutes: segmentDurationMinutes(primary.durationMinutes, primary.durationSeconds),
+        durationMinutes: primary.durationMinutes || Math.max(1, Math.round((primary.durationSeconds || 0) / 60)),
         recordingUrl: primary.recordingUrl,
         zoomMeetingId: extractCanonicalZoomId(primary, linkedSession),
         shareAccess: share1,
-        hasAiNotes: boolish39(primary.hasAiSummary), // R39
+        hasAiNotes: Boolean(primary.hasAiSummary),
         sourceRecording: primary
       }
     ];
 
     if (secondary) {
       const share2 =
-        shareAccess45(secondary.shareAccessClassification) ||
+        secondary.shareAccessClassification ||
         classifyGrainRecordingShareAccess({
           recordingUrl: secondary.recordingUrl,
           share_state: secondary.rawShareState
@@ -697,79 +592,77 @@ export function buildGrainLibraryEntries(options: {
         title: secondary.title,
         startDatetime: secondary.startDatetime,
         endDatetime: secondary.endDatetime,
-        durationMinutes: segmentDurationMinutes(secondary.durationMinutes, secondary.durationSeconds),
+        durationMinutes:
+          secondary.durationMinutes || Math.max(1, Math.round((secondary.durationSeconds || 0) / 60)),
         recordingUrl: secondary.recordingUrl,
         zoomMeetingId: extractCanonicalZoomId(secondary, linkedSession),
         shareAccess: share2,
-        hasAiNotes: boolish39(secondary.hasAiSummary),
+        hasAiNotes: Boolean(secondary.hasAiSummary),
         sourceRecording: secondary
       });
     } else if (
       mergeParts &&
       effectiveLesson?.grainMeta?.recordingIdPart2 &&
-      trimId(effectiveLesson.grainMeta.recordingIdPart2) !== primary.id &&
+      effectiveLesson.grainMeta.recordingIdPart2 !== primary.id &&
       effectiveLesson.grainMeta.recordingUrlPart2
     ) {
       // Lesson already carries Part 2 metadata even if Part 2 wasn't in the active page
       segments.push({
         slot: 'part2',
-        recordingId: trimId(effectiveLesson.grainMeta.recordingIdPart2),
+        recordingId: effectiveLesson.grainMeta.recordingIdPart2,
         // army20 #3: never synthesise a "(Part 2)" title — it is
         // nonstandard, so an upload request carrying it is guaranteed
         // to expire. Both parts share the real standardized title.
         title: effectiveLesson.grainMeta.recordingTitlePart2 || primary.title,
-        startDatetime: normalizeRecordingStartDatetime(effectiveLesson.grainMeta.startTimestampPart2) || primary.startDatetime,
-        endDatetime: normalizeRecordingStartDatetime(effectiveLesson.grainMeta.endTimestampPart2) || undefined,
-        durationMinutes: segmentDurationMinutes(effectiveLesson.grainMeta.durationMinutesPart2),
+        startDatetime: effectiveLesson.grainMeta.startTimestampPart2 || primary.startDatetime,
+        endDatetime: effectiveLesson.grainMeta.endTimestampPart2,
+        durationMinutes: effectiveLesson.grainMeta.durationMinutesPart2 || 20,
         recordingUrl: effectiveLesson.grainMeta.recordingUrlPart2,
         zoomMeetingId: canonicalZoomId,
-        shareAccess: shareAccess45(effectiveLesson.grainMeta.shareAccessClassificationPart2) || 'unknown',
+        shareAccess: effectiveLesson.grainMeta.shareAccessClassificationPart2 || 'unknown',
         hasAiNotes: false
       });
     }
 
     const segmentCount: 1 | 2 = segments.length >= 2 ? 2 : 1;
     const totalDurationMinutes = segments.reduce((sum, seg) => sum + (seg.durationMinutes || 0), 0);
-    const gap43 = numShape(primary.part2StartGapMinutes)
-      ?? numShape(secondary?.part2StartGapMinutes)
-      ?? numShape(effectiveLesson?.grainMeta?.part2StartGapMinutes); // R43
-    const part2StartGapMinutes = gap43 !== undefined && gap43 > 0
-      ? Math.round(gap43) : undefined;
+    const part2StartGapMinutes =
+      primary.part2StartGapMinutes ||
+      secondary?.part2StartGapMinutes ||
+      effectiveLesson?.grainMeta?.part2StartGapMinutes;
 
     // B. Grain Processing state
     const extracted = effectiveLesson?.grainMeta?.extractedLessonContent;
-    // R45: sourceKinds string substring-matched; processing ids padded.
-    const sourceKinds = new Set((Array.isArray(extracted?.sourceKinds)
-      ? extracted.sourceKinds : String(extracted?.sourceKinds || '').split(','))
-      .map(normStatusTok).filter(Boolean));
-    const processingError = scalarText45(failedRecordingErrors?.[primary.id])
-      || (secondary ? scalarText45(failedRecordingErrors?.[secondary.id]) : '')
-      || scalarText45(primary.processingError) || scalarText45(secondary?.processingError)
-      || undefined;
-    const processingIds45 = new Set([...(processingRecordingIds || [])].map(trimId).filter(Boolean));
+    const sourceKinds = extracted?.sourceKinds || [];
+    const processingError =
+      failedRecordingErrors?.[primary.id] ||
+      (secondary ? failedRecordingErrors?.[secondary.id] : undefined) ||
+      primary.processingError ||
+      secondary?.processingError;
+
     const isActivelyProcessing = Boolean(
-      processingIds45.has(primary.id) || (secondary && processingIds45.has(secondary.id))
+      processingRecordingIds?.has(primary.id) || (secondary && processingRecordingIds?.has(secondary.id))
     );
 
     const hasAiNotes = Boolean(
-      boolish39(primary.hasAiSummary) ||
-        boolish39(secondary?.hasAiSummary) ||
-        sourceKinds.has('ai_notes')
+      primary.hasAiSummary ||
+        secondary?.hasAiSummary ||
+        sourceKinds.includes('ai_notes')
     );
 
     let transcriptStatus: GrainTranscriptAvailability = 'pending';
-    if (normStatusTok(extracted?.transcriptStatus) === 'transcript_unavailable') {
+    if (extracted?.transcriptStatus === 'transcript_unavailable') {
       transcriptStatus = 'unavailable';
     } else if (
-      normStatusTok(extracted?.transcriptStatus) === 'partial_transcript' ||
-      normStatusTok(extracted?.transcriptStatus) === 'partial_part1_only' ||
-      normStatusTok(extracted?.transcriptStatus) === 'partial_part2_only'
+      extracted?.transcriptStatus === 'partial_transcript' ||
+      extracted?.transcriptStatus === 'partial_part1_only' ||
+      extracted?.transcriptStatus === 'partial_part2_only'
     ) {
       transcriptStatus = 'partial';
     } else if (
-      sourceKinds.has('transcript') ||
-      normStatusTok(extracted?.transcriptStatus) === 'complete' ||
-      normStatusTok(extracted?.transcriptStatus) === 'extracted'
+      sourceKinds.includes('transcript') ||
+      extracted?.transcriptStatus === 'complete' ||
+      extracted?.transcriptStatus === 'extracted'
     ) {
       transcriptStatus = 'available';
     }
@@ -780,20 +673,23 @@ export function buildGrainLibraryEntries(options: {
       extractionStatus = 'failed';
     } else if (isExtractedContentPopulated(extracted)) {
       extractionStatus =
-        normStatusTok(extracted?.transcriptStatus) === 'partial_transcript' ||
-        normStatusTok(extracted?.transcriptStatus) === 'partial_part1_only' ||
-        normStatusTok(extracted?.transcriptStatus) === 'partial_part2_only'
+        extracted?.transcriptStatus === 'partial_transcript' ||
+        extracted?.transcriptStatus === 'partial_part1_only' ||
+        extracted?.transcriptStatus === 'partial_part2_only'
           ? 'partial'
           : 'completed';
-    } else if (normStatusTok(extracted?.transcriptStatus) === 'transcript_unavailable') {
+    } else if (extracted?.transcriptStatus === 'transcript_unavailable') {
       extractionStatus = 'unavailable';
     }
 
     // Detect "Pending Part 2" strictly when backed by actual recording + lesson/session duration data:
     // Part 1 is recognized (~33-45m Zoom Basic cutoff), no Part 2 yet, and scheduled lesson/session is > 45 min (or planWarning40Min)
-    const scheduledDuration = [effectiveLesson?.durationMinutes, effectiveLesson?.duration,
-      linkedSession?.durationMinutes, linkedGroup?.lessonDurationMinutes]
-      .map(numShape).find((v) => v !== undefined && v > 0) || 0; // R45 Arabic/string
+    const scheduledDuration =
+      effectiveLesson?.durationMinutes ||
+      effectiveLesson?.duration ||
+      linkedSession?.durationMinutes ||
+      linkedGroup?.lessonDurationMinutes ||
+      0;
     const part1Duration = segments[0]?.durationMinutes || 0;
     // R15-15: the library now lists Teil 1 / Teil 2 as separate rows
     // (mergeParts: false), so gating pending-part2 on mergeParts made the
@@ -804,7 +700,7 @@ export function buildGrainLibraryEntries(options: {
     const hasKnownPart2 = Boolean(
       secondary ||
         (effectiveLesson?.grainMeta?.recordingIdPart2 &&
-          trimId(effectiveLesson.grainMeta.recordingIdPart2) !== primary.id) ||
+          effectiveLesson.grainMeta.recordingIdPart2 !== primary.id) ||
         (primary.pairedRecordingId &&
           recById.has(primary.pairedRecordingId) &&
           recById.get(primary.pairedRecordingId)!.detectedPartSlot !== 'part1') ||
@@ -814,7 +710,7 @@ export function buildGrainLibraryEntries(options: {
           const candidateLessonId = candidate.confirmedLessonId || candidate.suggestedLessonId;
           if (!effectiveLesson || candidateLessonId !== effectiveLesson.id) return false;
           const gapMin =
-            (parseRecordingStartMs(candidate.startDatetime) - parseRecordingStartMs(primary.startDatetime)) /
+            (Date.parse(candidate.startDatetime || '') - Date.parse(primary.startDatetime || '')) /
             60000;
           return Number.isFinite(gapMin) && gapMin >= 15 && gapMin <= 120;
         })
@@ -824,7 +720,7 @@ export function buildGrainLibraryEntries(options: {
       isRecognized &&
         segmentCount === 1 &&
         segments[0]?.slot === 'part1' &&
-        (scheduledDuration > 45 || boolish39(linkedSession?.planWarning40Min)) &&
+        (scheduledDuration > 45 || linkedSession?.planWarning40Min) &&
         part1Duration >= 33 &&
         part1Duration <= 45 &&
         !processingError
@@ -893,8 +789,10 @@ export function buildGrainLibraryEntries(options: {
     }
     secondaryActions.push('delete_recording');
 
-    const participantsSet = new Set<string>([primary.participantNames, secondary?.participantNames]
-      .flatMap((v: any) => (Array.isArray(v) ? v : [v])).map(scalarText45).filter(Boolean)); // R45
+    const participantsSet = new Set<string>([
+      ...(primary.participantNames || []),
+      ...(secondary?.participantNames || [])
+    ]);
 
     return {
       id: primary.id,
@@ -909,7 +807,7 @@ export function buildGrainLibraryEntries(options: {
       totalDurationMinutes,
       zoomMeetingId: canonicalZoomId,
       zoomSourceLabel:
-        boolish39(primary.evidence?.matchedFromHistory)
+        primary.evidence?.matchedFromHistory
           ? 'historical_zoom_id'
           : canonicalZoomId
           ? 'active_zoom_id'
@@ -934,18 +832,8 @@ export function buildGrainLibraryEntries(options: {
       extraction: {
         status: extractionStatus,
         content: extracted,
-        // TEST-FIX2: pendingUpdatedExtraction is an OBJECT (the queued
-        // extraction), not a flag — boolish39(object) was always false,
-        // so the library never showed the pending-update state. A
-        // non-empty object counts; variant flag spellings still count.
-        // teacherEdited also honours origin (grainService parity).
-        teacherEdited: boolish39(extracted?.teacherEdited)
-          || normStatusTok(extracted?.origin) === 'teacher_edited'
-          || normStatusTok(extracted?.origin) === 'teacher_written',
-        hasPendingUpdatedExtraction: boolish39(extracted?.pendingUpdatedExtraction)
-          || (!!extracted?.pendingUpdatedExtraction
-            && typeof extracted.pendingUpdatedExtraction === 'object'
-            && Object.keys(extracted.pendingUpdatedExtraction).length > 0)
+        teacherEdited: Boolean(extracted?.teacherEdited),
+        hasPendingUpdatedExtraction: Boolean(extracted?.pendingUpdatedExtraction)
       },
       lifecycleStatus,
       primaryAction,
@@ -957,16 +845,11 @@ export function buildGrainLibraryEntries(options: {
   // Sort newest first by instant (string sort breaks across timezone
   // offsets — a Dec 9 lesson could sort below Dec 6).
   return entries.sort(
-    (a, b) => parseRecordingStartMs(b.startDatetime) - parseRecordingStartMs(a.startDatetime)
+    (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
   );
 }
 
 export function computeGrainLibraryStats(entries: GrainLibraryEntry[]): GrainLibraryStats {
-  // Round8: a corrupt cached entry (null / missing fields) crashed
-  // the whole library stats; count only real entry objects.
-  entries = (Array.isArray(entries) ? entries : []).filter(
-    (e) => e && typeof e === 'object'
-  );
   let processing = 0;
   let completed = 0;
   let reviewRequired = 0;
@@ -975,8 +858,8 @@ export function computeGrainLibraryStats(entries: GrainLibraryEntry[]): GrainLib
   let twoSegment = 0;
 
   for (const e of entries) {
-    if (numShape(e.segmentCount) === 2) twoSegment++; // R45
-    switch (normStatusTok(e.lifecycleStatus)) {
+    if (e.segmentCount === 2) twoSegment++;
+    switch (e.lifecycleStatus) {
       case 'lesson_extraction_completed':
         completed++;
         break;
@@ -1028,12 +911,8 @@ export function reconcileGrainSyncCounts(
   sessionCount: number,
   entryCount: number
 ): { sessions: number; entries: number; mergedPart2Sessions: number } {
-  // Round8: Infinity survived floor/max — the toast announced
-  // "Infinity synchronisiert". Counts are safe integers or 0.
-  const saneCount = (n: unknown) => { const v = numShape(n); // R45 Arabic/string
-    return v !== undefined && v > 0 && Number.isSafeInteger(Math.floor(v)) ? Math.floor(v) : 0; };
-  const sessions = saneCount(sessionCount);
-  const entries = saneCount(entryCount);
+  const sessions = Math.max(0, Math.floor(sessionCount) || 0);
+  const entries = Math.max(0, Math.floor(entryCount) || 0);
   return { sessions, entries, mergedPart2Sessions: Math.max(0, sessions - entries) };
 }
 
@@ -1048,32 +927,16 @@ export function filterGrainLibraryEntries(
     students?: Student[];
   }
 ): GrainLibraryEntry[] {
-  filters = filters && typeof filters === 'object' ? filters : {};
   const q = normalizeSearchText(filters.searchQuery);
-  const statusFilter = normStatusTok(filters.statusFilter) || 'all'; // R45 variants
-  const groupFilter = trimId(filters.groupFilter) || 'all';
-  const studentFilter = trimId(filters.studentFilter) || 'all';
-  const dateFilter = foldDigits45(scalarText45(filters.dateFilter)).slice(0, 10);
+  const statusFilter = filters.statusFilter || 'all';
+  const groupFilter = filters.groupFilter || 'all';
+  const studentFilter = filters.studentFilter || 'all';
+  const dateFilter = (filters.dateFilter || '').trim();
   const targetStudent =
-    studentFilter !== 'all' && Array.isArray(filters.students)
-      ? filters.students.find((s) => s && trimId(s.id) === studentFilter) : undefined;
+    studentFilter !== 'all' ? (filters.students || []).find((s) => s.id === studentFilter) : undefined;
 
-  return (Array.isArray(entries) ? entries : [])
-    .filter((entry) => entry && typeof entry === 'object')
-    // Round9: normalize corrupt fields on a COPY — round8 mutated the
-    // caller's entries in place, permanently rewriting cached state
-    // (segments/recognition) as a side effect of filtering.
-    .map((entry) => ({
-      ...entry,
-      recognition: entry.recognition && typeof entry.recognition === 'object' ? entry.recognition : {} as any,
-      segments: Array.isArray(entry.segments)
-        ? entry.segments.filter((seg) => seg && typeof seg === 'object') : [],
-      participantNames: (Array.isArray(entry.participantNames) ? entry.participantNames
-        : [entry.participantNames]).map(scalarText45).filter(Boolean),
-      lifecycleStatus: normStatusTok(entry.lifecycleStatus) as any,
-      dateYmd: foldDigits45(scalarText45(entry.dateYmd)).slice(0, 10),
-    }))
-    .sort((a, b) => parseRecordingStartMs(b.startDatetime) - parseRecordingStartMs(a.startDatetime))
+  return [...entries]
+    .sort((a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0))
     .filter((entry) => {
     if (statusFilter !== 'all') {
       if (
@@ -1108,7 +971,7 @@ export function filterGrainLibraryEntries(
       return false;
     }
 
-    const entryGroupId = trimId(entry.recognition.group?.id) || trimId(entry.recognition.lesson?.groupId);
+    const entryGroupId = entry.recognition.group?.id || entry.recognition.lesson?.groupId || '';
     if (groupFilter !== 'all' && entryGroupId !== groupFilter) {
       return false;
     }
@@ -1121,41 +984,36 @@ export function filterGrainLibraryEntries(
       // the lesson's own student/attendance/payment records, then
       // current + previous + history + archived group ids.
       const inLessonRecords =
-        trimId(lesson?.studentId) === studentFilter ||
-        // R39: 'false'/'لا' map values claimed membership evidence.
-        [lesson?.report?.studentAttendance?.[studentFilter],
-         lesson?.studentPayments?.[studentFilter],
-         lesson?.whatsAppDispatchedStudents?.[studentFilter]]
-          .some((v) => v !== undefined && v !== null && v !== false && v !== 0
-            && !(typeof v === 'string' && ['false','no','off','0','٠','لا']
-              .includes(v.normalize('NFKC').trim().toLowerCase())));
+        lesson?.studentId === studentFilter ||
+        Boolean(lesson?.report?.studentAttendance?.[studentFilter]) ||
+        Boolean(lesson?.studentPayments?.[studentFilter]) ||
+        Boolean(lesson?.whatsAppDispatchedStudents?.[studentFilter]);
       // Review 17 #38: group membership is date-bounded. A recording from
       // before the student joined that group (or after they left it) is
       // not theirs, even though the group id matches. Lesson records
       // above remain direct evidence and override the dates.
-      const entryYmd = entry.dateYmd || formatDateYmdFromIso(entry.startDatetime);
+      const entryYmd = (entry.dateYmd || String(entry.startDatetime || '').slice(0, 10)).slice(0, 10);
       const historyForGroup = (targetStudent?.groupHistory || []).filter(
-        (h) => h && trimId(h.groupId) === entryGroupId
+        (h) => h && h.groupId === entryGroupId
       );
       let matchesStudentGroup = false;
       if (entryGroupId && targetStudent) {
         if (historyForGroup.length > 0) {
           matchesStudentGroup = historyForGroup.some((h) => {
-            const joinedYmd = foldDigits45(scalarText45(h.joinedDate)).slice(0, 10);
-            const leftYmd = foldDigits45(scalarText45(h.leftDate)).slice(0, 10);
+            const joinedYmd = String(h.joinedDate || '').slice(0, 10);
+            const leftYmd = String(h.leftDate || '').slice(0, 10);
             if (joinedYmd && entryYmd && entryYmd < joinedYmd) return false;
             if (leftYmd && entryYmd && entryYmd > leftYmd) return false;
             return true;
           });
         }
-        if (!matchesStudentGroup && entryGroupId === trimId(targetStudent.groupId)) {
-          const joinedYmd = foldDigits45(scalarText45(targetStudent.joinedDate)).slice(0, 10);
+        if (!matchesStudentGroup && entryGroupId === targetStudent.groupId) {
+          const joinedYmd = String(targetStudent.joinedDate || '').slice(0, 10);
           matchesStudentGroup = !joinedYmd || !entryYmd || entryYmd >= joinedYmd;
         } else if (
           historyForGroup.length === 0 &&
-          (entryGroupId === trimId(targetStudent.archivedGroupId) ||
-          (Array.isArray(targetStudent.previousGroupIds) ? targetStudent.previousGroupIds
-            : [targetStudent.previousGroupIds]).map(trimId).includes(entryGroupId))
+          (entryGroupId === targetStudent.archivedGroupId ||
+          (targetStudent.previousGroupIds || []).includes(entryGroupId))
         ) {
           // No dated history for this old group: the join/leave dates are
           // unknown, so keep the legacy match rather than hiding the

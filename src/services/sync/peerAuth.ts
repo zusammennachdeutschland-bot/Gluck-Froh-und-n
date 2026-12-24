@@ -32,10 +32,8 @@ export function generatePeerAuthNonce(): string {
 }
 
 export function isValidPeerAuthNonce(nonce: unknown): nonce is string {
-  // R46: padded nonce from a peer payload never verified.
-  return typeof nonce === 'string' && /^[a-f0-9]{32,128}$/i.test(nonce.trim());
+  return typeof nonce === 'string' && /^[a-f0-9]{32,128}$/i.test(nonce);
 }
-const clean46 = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
 
 async function hmacSha256Hex(key: string, message: string): Promise<string> {
   const subtle = (globalThis as any).crypto?.subtle;
@@ -54,43 +52,24 @@ async function hmacSha256Hex(key: string, message: string): Promise<string> {
   return Array.from(new Uint8Array(signature), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Review23 round7: the proof message joins fields with ':' — device
-// ids containing ':' made the encoding ambiguous, so a proof minted
-// for responder "a:b" / initiator "c" verified for responder "a" /
-// initiator "b:c" (proof transplant across device pairs). Real device
-// ids (UUID / dev_…) never contain ':' or controls; refuse those ids
-// outright instead of changing the wire format for paired devices.
-function isProofDeviceId(id: unknown): id is string {
-  return typeof id === 'string' && id.length > 0 && id.length <= 256
-    && !/[\u0000-\u0020\u007f:]/.test(id);
-}
-
 export async function computePeerAuthProof(args: {
   pairingToken: string;
   nonce: string;
   responderDeviceId: string;
   initiatorDeviceId: string;
 }): Promise<string> {
-  if (!clean46(args.pairingToken) || !isValidPeerAuthNonce(args.nonce)
-    || !isProofDeviceId(clean46(args.responderDeviceId)) || !isProofDeviceId(clean46(args.initiatorDeviceId))) {
-    throw new Error('Invalid peer-auth proof inputs.');
-  }
   return hmacSha256Hex(
-    clean46(args.pairingToken),
-    [PROOF_DOMAIN, clean46(args.nonce).toLowerCase(), clean46(args.responderDeviceId), clean46(args.initiatorDeviceId)].join(':')
+    args.pairingToken,
+    [PROOF_DOMAIN, args.nonce, args.responderDeviceId, args.initiatorDeviceId].join(':')
   );
 }
 
 /** Constant-time hex comparison (lengths are public: SHA-256 hex). */
 export function peerAuthProofMatches(expected: string, provided: unknown): boolean {
-  // Round9: empty-vs-empty matched — an absent proof must never verify.
-  if (typeof expected !== 'string' || !expected.trim()
-    || typeof provided !== 'string' || provided.trim().length !== expected.trim().length) return false;
-  const e = expected.trim().toLowerCase();
-  const p = provided.trim().toLowerCase(); // R46 padded proof
+  if (typeof provided !== 'string' || provided.length !== expected.length) return false;
   let diff = 0;
-  for (let i = 0; i < e.length; i++) {
-    diff |= e.charCodeAt(i) ^ p.charCodeAt(i);
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
   }
   return diff === 0;
 }
@@ -102,8 +81,7 @@ export async function verifyPeerAuthProof(args: {
   initiatorDeviceId: string;
   proof: unknown;
 }): Promise<boolean> {
-  if (!clean46(args.pairingToken) || !isValidPeerAuthNonce(args.nonce)
-    || !isProofDeviceId(clean46(args.responderDeviceId)) || !isProofDeviceId(clean46(args.initiatorDeviceId))) return false;
+  if (!args.pairingToken || !isValidPeerAuthNonce(args.nonce)) return false;
   const expected = await computePeerAuthProof(args);
   return peerAuthProofMatches(expected, args.proof);
 }

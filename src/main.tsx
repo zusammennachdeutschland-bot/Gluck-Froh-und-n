@@ -71,39 +71,12 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 import { installSheetDragDismiss } from './shared/sheetDragDismiss';
-import { installStaleTapGuard } from './shared/staleTapGuard';
 
 // S7-76: bottom-sheet handles (data-sheet-handle) drag to dismiss.
 installSheetDragDismiss();
 
-// 2026-12-22: taps queued during a hang must not fire on the screen
-// that replaced the one Abdo aimed at (external-link ejection).
-// Capture-phase, before React mounts; fresh taps untouched.
-installStaleTapGuard();
-
 // Vercel OTA live updates (native only; no-op on web).
 import('./shared/otaUpdate').then((m) => m.initOtaUpdates()).catch(() => {});
-
-// Area 9 (2026-12-22): bundle mismatch — a new deploy/OTA bundle
-// replaced the hashed chunks while this page still references the
-// old ones, so a lazy chunk (Boody, notifications, a tab) 404s.
-// Vite surfaces that as vite:preloadError; one reload fetches the
-// matching index+bundle. Guarded to once per session so a chunk
-// genuinely missing from the bundle cannot reload-loop (the mount
-// boundary then just hides that piece, and OTA rollback stays armed
-// via otaReady). sessionStorage may itself throw when full/blocked.
-if (typeof window !== 'undefined') {
-  window.addEventListener('vite:preloadError', (event) => {
-    try {
-      if (sessionStorage.getItem('dl_chunk_reload_once') === '1') return;
-      sessionStorage.setItem('dl_chunk_reload_once', '1');
-    } catch {
-      return; // cannot guard against a loop: do not reload
-    }
-    event.preventDefault();
-    window.location.reload();
-  });
-}
 
 // Global error catcher to prevent Android WebView unexpected termination
 if (typeof window !== 'undefined') {
@@ -127,16 +100,6 @@ createRoot(document.getElementById('root')!).render(
 // render paints (see otaReady.ts) — confirming at import time marked
 // crash-on-boot bundles ready and defeated plugin rollback.
 void confirmOtaReadyAfterFirstRender();
-
-// Idle tab prefetch (2026-12-23): main-tab chunks are React.lazy and
-// nothing prefetched them, so first entry into each tab paid the full
-// chunk fetch+parse behind the loading screen. The scheduler waits
-// past first paint, then loads dock-tab chunks one per idle slot
-// (network-gated on web, local files on native, no localStorage
-// writes). Dynamic import keeps it out of the entry graph.
-import('./shared/idleTabPrefetch')
-  .then((m) => m.scheduleIdleTabPrefetch())
-  .catch(() => {});
 
 // Problem 37 (2026-12-14): pinch-zoom stays locked in the teacher app
 // (Abdo's decision), but parent-portal / homework routes must allow

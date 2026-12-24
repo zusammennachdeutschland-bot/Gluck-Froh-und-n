@@ -12,50 +12,12 @@ import {
   getProjectedLessonsForRange,
   NUM_TO_ENGLISH_DAY
 } from '../utils/scheduleUtils';
-import { formatLocalDate, normalizeDateToISO, parseLocalDate, parseHumanNumber } from '../utils/timeUtils';
-import { isGoneEntityRow, recordedStamp } from '../utils/lessonUtils';
+import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import {
   DEFAULT_ZOOM_TIMEZONE,
-  normalizeModeToken,
   resolveActiveWeeklySessionForLesson,
   resolveActiveZoomLinkForLesson
 } from './zoomSessionStandardizer';
-
-// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
-// classify like the canonical token, as lessons-domain normToken does.
-// Round30: separator spellings ('needs-update', 'in progress') and US
-// 'canceled' canonicalize like backupEngine does for imported rows.
-// R36: Arabic recorded tokens are the same state (مؤرشف archived,
-// محذوف deleted, ملغاة cancelled, مكتملة completed) — raw deleted/
-// archived reads exported gone groups/students/sessions/lessons and
-// hid live deleted:'false' rows. One gone predicate (lessonUtils).
-const AR_TOK36: Record<string, string> = {
-  'مؤرشف': 'archived', 'مؤرشفة': 'archived', 'محذوف': 'deleted', 'محذوفة': 'deleted',
-  'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'ملغي': 'cancelled',
-  'مكتملة': 'completed', 'مكتمل': 'completed', 'تمت': 'completed',
-  'مجدولة': 'scheduled', 'مجدول': 'scheduled', 'نشط': 'active', 'نشطة': 'active',
-  'مستبدل': 'replaced', 'مستبدلة': 'replaced'
-};
-const normStatusTok = (v: unknown): string => {
-  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
-  return AR_TOK36[t] || (t === 'canceled' ? 'cancelled' : t);
-};
-const trimId36 = (v: unknown): string =>
-  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
-// R36: zak is the host credential — never in an AI export, whichever
-// fallback (session/record/lesson/group) supplied the join URL.
-const stripZak36 = (url: string | null): string | null => {
-  if (!url) return url;
-  try {
-    const u = new URL(url);
-    if (![...u.searchParams.keys()].some((k) => k.toLowerCase() === 'zak')) return url;
-    for (const k of [...u.searchParams.keys()]) if (k.toLowerCase() === 'zak') u.searchParams.delete(k);
-    u.hash = u.hash.replace(/([#&])zak=[^&]*/gi, '$1').replace(/[#&]$/, '');
-    return u.toString();
-  } catch {
-    return url.replace(/([?&])zak=[^&#]*/gi, '$1').replace(/[?&]$/, '').replace(/\?&/, '?');
-  }
-};
 
 export interface AiExportedOriginalSchedule {
   weekday: string;
@@ -195,7 +157,7 @@ function resolveOriginalSchedule(
  */
 export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams): AiMeetingsExportPayload {
   const referenceDate = params.referenceDate ? new Date(params.referenceDate.getTime()) : new Date();
-  const horizonDays = Number.isFinite(params.horizonDays) ? Math.max(1, Math.min(365, Math.floor(params.horizonDays as number))) : 90; // R36 NaN/Infinity horizon
+  const horizonDays = Math.max(1, Math.min(365, Math.floor(params.horizonDays ?? 90)));
   const includeOffline = params.includeOffline !== false;
   const includeCompleted = Boolean(params.includeCompleted);
   const includeCancelled = Boolean(params.includeCancelled);
@@ -213,32 +175,34 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
   const hostEmail = nonEmptyOrNull(params.zoomHostEmail);
 
   const allGroups = Array.isArray(params.groups) ? params.groups : [];
-  const activeGroups = allGroups.filter((g) => g && !isGoneEntityRow(g)); // R36 gone variants
-  const groupsById = new Map<string, Group>(activeGroups.map((g) => [trimId36(g.id), g]));
+  const activeGroups = allGroups.filter((g) => g && !g.deleted && g.status !== 'archived');
+  const groupsById = new Map<string, Group>(activeGroups.map((g) => [g.id, g]));
 
   const allLessons = Array.isArray(params.lessons) ? params.lessons : [];
   // Review20 fix26 #4: archived students are gone from the export —
   // filtering only deleted left archived names in every meeting.
   const allStudents = Array.isArray(params.students)
-    ? params.students.filter((s) => s && !isGoneEntityRow(s))
+    ? params.students.filter((s) => s && !s.deleted && s.status !== 'archived')
     : [];
   const inactiveStudentIds = new Set(
     (Array.isArray(params.students) ? params.students : [])
-      .filter((s) => s && isGoneEntityRow(s))
-      .map((s) => trimId36(s.id))
+      .filter((s) => s && (s.deleted || s.status === 'archived'))
+      .map((s) => s.id)
   );
   const weeklySessions = Array.isArray(params.groupWeeklySessions)
-    ? params.groupWeeklySessions.filter((s) => s && !isGoneEntityRow(s))
+    ? params.groupWeeklySessions.filter((s) => s && !s.deleted)
     : [];
   const zoomRecords = Array.isArray(params.zoomMeetingRecords) ? params.zoomMeetingRecords : [];
   const recordsBySessionId = new Map<string, ZoomMeetingRecord>();
   const recordsByMeetingId = new Map<string, ZoomMeetingRecord>();
   for (const rec of zoomRecords) {
-    if (!rec || isGoneEntityRow(rec) || normStatusTok(rec.status) === 'replaced' || normStatusTok(rec.status) === 'superseded') continue;
-    const recSessionId = trimId36(rec.sessionId);
-    if (recSessionId && !recordsBySessionId.has(recSessionId)) recordsBySessionId.set(recSessionId, rec);
-    const recMeetingId = trimId36(rec.zoomMeetingId);
-    if (recMeetingId && !recordsByMeetingId.has(recMeetingId)) recordsByMeetingId.set(recMeetingId, rec);
+    if (!rec || rec.status === 'deleted' || rec.status === 'replaced' || rec.status === 'superseded') continue;
+    if (rec.sessionId && !recordsBySessionId.has(rec.sessionId)) {
+      recordsBySessionId.set(rec.sessionId, rec);
+    }
+    if (rec.zoomMeetingId && !recordsByMeetingId.has(rec.zoomMeetingId)) {
+      recordsByMeetingId.set(rec.zoomMeetingId, rec);
+    }
   }
 
   // Group -> active student names map
@@ -247,11 +211,11 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     const cleanName = nonEmptyOrNull(student.name);
     if (!cleanName) continue;
     const gIds = new Set<string>();
-    if (trimId36(student.groupId)) gIds.add(trimId36(student.groupId));
+    if (student.groupId) gIds.add(student.groupId);
     const extraGroupIds = (student as any).groupIds;
     if (Array.isArray(extraGroupIds)) {
       for (const gid of extraGroupIds) {
-        if (trimId36(gid)) gIds.add(trimId36(gid));
+        if (gid) gIds.add(gid);
       }
     }
     gIds.forEach((gid) => {
@@ -262,47 +226,22 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
   }
 
   // Authoritative schedule + recurring occurrence projection
-  // R36: projector reads raw deleted/archived/status — feed it
-  // canonical copies (gone rows out, false-y flags cleared, Arabic
-  // status canonical) so live deleted:'false' lessons project and
-  // gone ones never do, whichever spelling sync/import recorded.
-  const canonRow = (r: any): any => r && ({
-    ...r, id: trimId36(r.id) || r.id, groupId: trimId36(r.groupId) || r.groupId,
-    deleted: undefined, isDeleted: undefined, archived: undefined, isArchived: undefined,
-    deletedAt: undefined, archivedAt: undefined,
-    status: normStatusTok(r.status) || r.status
-  });
-  // Gone lessons stay as canonical tombstones for the projector:
-  // they suppress re-projection of their slot (never exported).
-  const projectorLessons = allLessons.filter(Boolean).map((l) =>
-    isGoneEntityRow(l) ? { ...canonRow(l), deleted: true, status: 'cancelled' } : canonRow(l));
   const projectedPool = getProjectedLessonsForRange(
     rangeStartDate,
     rangeEndDate,
-    activeGroups.map(canonRow),
-    projectorLessons,
+    allGroups,
+    allLessons,
     undefined,
-    weeklySessions.map(canonRow),
-    projectorLessons
+    params.groupWeeklySessions,
+    allLessons
   );
 
-  // R36: projector slot-dedupes explicit rows itself and can keep
-  // the stale one, dropping a newer explicit lesson entirely —
-  // union every live explicit lesson back in; dedupe below (with
-  // recordedStamp shapes) picks the survivor.
-  const poolIds36 = new Set(projectedPool.map((l: any) => trimId36(l?.id)));
-  for (const l of allLessons) {
-    if (l && !isGoneEntityRow(l) && trimId36(l.id) && !poolIds36.has(trimId36(l.id))) {
-      projectedPool.push(canonRow(l));
-    }
-  }
-
   // Build explicit lesson ID set so explicit records always win if any slot overlaps
-  const explicitIds = new Set(allLessons.filter((l) => l && !isGoneEntityRow(l)).map((l) => trimId36(l.id)));
+  const explicitIds = new Set(allLessons.filter((l) => l && !l.deleted).map((l) => l.id));
 
   // Filter to upcoming range, non-deleted, active groups, and respect status/type filters
   const candidates = projectedPool.filter((lesson) => {
-    if (!lesson || isGoneEntityRow(lesson)) return false;
+    if (!lesson || lesson.deleted) return false;
     const isoDate = normalizeDateToISO(lesson.date) || (lesson.date || '').trim();
     if (!isoDate) return false;
     if (isoDate < rangeStartDate) return false;
@@ -310,29 +249,19 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     // into the export — getProjectedLessonsForRange returns every
     // explicit lesson unfiltered, so the range end is enforced here.
     if (isoDate > rangeEndDate) return false;
-    if (lesson.groupId && trimId36(lesson.groupId) !== 'quick_group' && !groupsById.has(trimId36(lesson.groupId))) {
+    if (lesson.groupId && lesson.groupId !== 'quick_group' && !groupsById.has(lesson.groupId)) {
       return false;
     }
-    if (!includeCancelled && normStatusTok(lesson.status) === 'cancelled') return false;
-    if (!includeCompleted && normStatusTok(lesson.status) === 'completed') return false;
+    if (!includeCancelled && lesson.status === 'cancelled') return false;
+    if (!includeCompleted && lesson.status === 'completed') return false;
 
-    const grp = lesson.groupId ? groupsById.get(trimId36(lesson.groupId)) : undefined;
+    const grp = lesson.groupId ? groupsById.get(lesson.groupId) : undefined;
     const effectiveType: 'online' | 'offline' =
-      normalizeModeToken(lesson.type) === 'offline' || (!normalizeModeToken(lesson.type) && normalizeModeToken(grp?.type) === 'offline') ? 'offline' : 'online';
+      lesson.type === 'offline' || (!lesson.type && grp?.type === 'offline') ? 'offline' : 'online';
     if (!includeOffline && effectiveType === 'offline') return false;
 
     return true;
   });
-
-  // R36: projector rebuilds explicit lessons and drops meetingLink/
-  // title/notes/duration/updatedAt — merge explicit rows back over
-  // their projections before dedupe/export (projected date/time stand).
-  const explicitById36 = new Map(allLessons.filter((l) => l && !isGoneEntityRow(l))
-    .map((l) => [trimId36(l.id), l]));
-  for (let i = 0; i < candidates.length; i++) {
-    const ex = explicitById36.get(trimId36(candidates[i].id));
-    if (ex) candidates[i] = { ...candidates[i], ...ex, date: candidates[i].date, time: candidates[i].time } as Lesson;
-  }
 
   // Deduplicate strictly by ID and by (groupId, date, startTime), prioritizing explicit edited lessons over projected ones
   const dedupedById = new Map<string, Lesson>();
@@ -340,7 +269,7 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     const existing = dedupedById.get(lesson.id);
     if (!existing) {
       dedupedById.set(lesson.id, lesson);
-    } else if (explicitIds.has(trimId36(lesson.id)) && !explicitIds.has(trimId36(existing.id))) {
+    } else if (explicitIds.has(lesson.id) && !explicitIds.has(existing.id)) {
       dedupedById.set(lesson.id, lesson);
     }
   }
@@ -356,13 +285,13 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     if (!existing) {
       dedupedBySlot.set(slotKey, lesson);
     } else {
-      const incomingIsExplicit = explicitIds.has(trimId36(lesson.id));
-      const existingIsExplicit = explicitIds.has(trimId36(existing.id));
+      const incomingIsExplicit = explicitIds.has(lesson.id);
+      const existingIsExplicit = explicitIds.has(existing.id);
       if (incomingIsExplicit && !existingIsExplicit) {
         dedupedBySlot.set(slotKey, lesson);
       } else if (incomingIsExplicit === existingIsExplicit) {
-        const incUpdated = recordedStamp((lesson as any).updatedAt);
-        const exUpdated = recordedStamp((existing as any).updatedAt);
+        const incUpdated = Number(lesson.updatedAt || 0);
+        const exUpdated = Number(existing.updatedAt || 0);
         if (incUpdated > exUpdated) {
           dedupedBySlot.set(slotKey, lesson);
         }
@@ -372,12 +301,12 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
 
   const meetings: AiExportedMeeting[] = Array.from(dedupedBySlot.values()).map((lesson) => {
     const isoDate = normalizeDateToISO(lesson.date) || lesson.date.trim();
-    const grp = lesson.groupId ? groupsById.get(trimId36(lesson.groupId)) : undefined;
+    const grp = lesson.groupId ? groupsById.get(lesson.groupId) : undefined;
     const effectiveType: 'online' | 'offline' =
-      normalizeModeToken(lesson.type) === 'offline' || (!normalizeModeToken(lesson.type) && normalizeModeToken(grp?.type) === 'offline') ? 'offline' : 'online';
+      lesson.type === 'offline' || (!lesson.type && grp?.type === 'offline') ? 'offline' : 'online';
 
     const startTime = normalizeTimeHHMM(lesson.time);
-    const rawDuration = parseHumanNumber((lesson.durationMinutes as any) ?? grp?.lessonDurationMinutes ?? 0);
+    const rawDuration = Number(lesson.durationMinutes || grp?.lessonDurationMinutes || 0);
     const durationMinutes = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : null;
     const endTime = computeEndTimeHHMM(startTime, durationMinutes);
 
@@ -392,8 +321,8 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
         : null;
 
     const matchedRecord = matchedSession
-      ? recordsBySessionId.get(trimId36(matchedSession.id)) ||
-        (matchedSession.zoomMeetingId ? recordsByMeetingId.get(trimId36(matchedSession.zoomMeetingId)) : undefined)
+      ? recordsBySessionId.get(matchedSession.id) ||
+        (matchedSession.zoomMeetingId ? recordsByMeetingId.get(matchedSession.zoomMeetingId) : undefined)
       : undefined;
 
     const timeZone =
@@ -414,13 +343,13 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
         lesson,
         groupWeeklySessions: weeklySessions
       });
-      zoomJoinUrl = stripZak36(
+      zoomJoinUrl =
         nonEmptyOrNull(canonicalResolved) ||
         nonEmptyOrNull(matchedSession?.zoomJoinUrl) ||
         nonEmptyOrNull(matchedRecord?.joinUrl) ||
         nonEmptyOrNull(lesson.meetingLink) ||
         nonEmptyOrNull(grp?.zoomLink) ||
-        nonEmptyOrNull(grp?.meetLink));
+        nonEmptyOrNull(grp?.meetLink);
 
       zoomMeetingId =
         nonEmptyOrNull(matchedSession?.zoomMeetingId) ||
@@ -441,11 +370,11 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
           nonEmptyOrNull(grp?.address)
         : zoomJoinUrl;
 
-    const groupStudents = lesson.groupId ? studentsByGroupId.get(trimId36(lesson.groupId)) || [] : [];
+    const groupStudents = lesson.groupId ? studentsByGroupId.get(lesson.groupId) || [] : [];
     const studentName =
       groupStudents.length > 0
         ? groupStudents.join(', ')
-        : (lesson as any).studentId && inactiveStudentIds.has(trimId36((lesson as any).studentId))
+        : (lesson as any).studentId && inactiveStudentIds.has((lesson as any).studentId)
           ? null
           : nonEmptyOrNull((lesson as any).studentName);
 

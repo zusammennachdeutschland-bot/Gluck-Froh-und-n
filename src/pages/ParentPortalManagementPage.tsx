@@ -28,14 +28,13 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { auth } from '../shared/firebaseCloudSync';
-import { buildWhatsAppUrl, formatWhatsAppPhone, openWhatsAppUrl } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/phoneUtils';
 import {
   buildParentPortalLink,
   buildTokensByStudentMap,
   findSiblingGroups,
   getFamilyStudentIds,
   isPortalSnapshotStale,
-  portalSnapshotStampForStudent,
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
@@ -55,7 +54,6 @@ import {
 } from '../shared/parentPortalService';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
 import { formatLocalDate } from '../utils/timeUtils';
-import { isArchivedRecord, isDeletedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards';
 
 type Filter = 'all' | 'with_link' | 'without_link' | 'revoked';
 
@@ -99,7 +97,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     language,
     triggerToast
   } = useApp();
-  const { tokens, loading, error, docsStale, refresh, createFor, regenerateFor, revokeFor, mergeFamily } =
+  const { tokens, loading, error, refresh, createFor, regenerateFor, revokeFor, mergeFamily } =
     useParentPortalTokens();
 
   const [search, setSearch] = useState('');
@@ -133,21 +131,6 @@ export const ParentPortalManagementPage: React.FC = () => {
   const endBulk = () => {
     bulkRunningRef.current = false;
     setBulkRunning(false);
-  };
-  // Team30 #3: bulk loops/publish re-read CURRENT student state —
-  // a student archived/deleted mid-loop must not be published or
-  // link-created from the stale closure snapshot.
-  const studentsRef = useRef(students);
-  studentsRef.current = students;
-  const currentStudent = (studentId: string) =>
-    (studentsRef.current || []).find((st) => st.id === studentId);
-  const isCurrentlyPublishable = (studentId: string): boolean => {
-    const st = currentStudent(studentId);
-    // Team5 (real): canonical guard — a synced archived variant
-    // (archived:'true', isArchived, archivedAt, status:'Archived')
-    // read as active here while the publisher sweep treated the
-    // student as gone, so bulk create minted them a live link.
-    return Boolean(st && isLiveActiveRecord(st));
   };
 
   const groupsById = useMemo(
@@ -287,28 +270,13 @@ export const ParentPortalManagementPage: React.FC = () => {
   // bulk-published) here — cascade-deleted students used to appear
   // as active with live links.
   const activeStudents = useMemo(
-    () => (students || []).filter((s) => isLiveActiveRecord(s)),
+    () => (students || []).filter((s) => !s.deleted && s.status !== 'archived'),
     [students]
   );
   const archivedStudents = useMemo(
-    () => (students || []).filter((s) => !isDeletedRecord(s) && isArchivedRecord(s)),
+    () => (students || []).filter((s) => !s.deleted && s.status === 'archived'),
     [students]
   );
-
-  // Team30 #15: orphan live token docs — covering a student who is
-  // no longer in the roster at all (hard-deleted/purged). They were
-  // invisible here with no UI to revoke, so the link stayed live.
-  const orphanPortalStudentIds = useMemo(() => {
-    const roster = new Set((students || []).filter((st) => !isDeletedRecord(st)).map((st) => st.id));
-    const orphans = new Set<string>();
-    for (const doc of tokens || []) {
-      if (!doc || doc.revoked) continue;
-      for (const id of getFamilyStudentIds(doc)) {
-        if (!roster.has(id)) orphans.add(id);
-      }
-    }
-    return [...orphans];
-  }, [students, tokens]);
 
   const withLinkCount = activeStudents.filter(
     (s) => tokensByStudent.get(s.id) && !tokensByStudent.get(s.id)?.revoked
@@ -319,9 +287,7 @@ export const ParentPortalManagementPage: React.FC = () => {
   const pricingGroups = useMemo(
     () =>
       (groups || []).filter(
-        // Round-7: a legacy archived:true group is archived — no
-        // missing-pricing warning for a group that does not exist.
-        (g) => g && isLiveActiveRecord(g) && isGroupMissingPricing(g)
+        (g) => g && !g.deleted && g.status !== 'archived' && isGroupMissingPricing(g)
       ),
     [groups]
   );
@@ -333,19 +299,11 @@ export const ParentPortalManagementPage: React.FC = () => {
     return found.filter((g) => {
       if (dismissedSiblingKeys.has(g.phone)) return false;
       const ids = g.students.map((s) => s.id);
-      // Team30 #6: suggestion hides only when ONE live doc covers
-      // every sibling and no other live doc covers any of them —
-      // duplicate solo/family links beside the family link keep the
-      // suggestion visible so merge cleanup can detach them.
-      const liveCovering = (tokens || []).filter(
-        (doc) =>
-          doc &&
-          !doc.revoked &&
-          getFamilyStudentIds(doc).some((id) => ids.includes(id))
-      );
-      const alreadyFamily =
-        liveCovering.length === 1 &&
-        ids.every((id) => getFamilyStudentIds(liveCovering[0]).includes(id));
+      const alreadyFamily = (tokens || []).some((doc) => {
+        if (!doc || doc.revoked) return false;
+        const covered = getFamilyStudentIds(doc);
+        return ids.every((id) => covered.includes(id));
+      });
       return !alreadyFamily;
     });
   }, [activeStudents, tokens, dismissedSiblingKeys]);
@@ -397,19 +355,6 @@ export const ParentPortalManagementPage: React.FC = () => {
     const link = linkFor(studentId);
     if (!student || !link) return;
     const phone = (student.parentPhone || '').trim();
-    // Team30 #27: missing/invalid parent phone opened the share
-    // picker with the portal link ready to send to anyone (Boody's
-    // path already guards this) — same guard + toast here.
-    if (!/^\d{10,15}$/.test(formatWhatsAppPhone(phone))) {
-      toast(
-        _t(
-          'رقم ولي الأمر مش صالح للإرسال واتساب — مش هنفتح اختيار مشاركة بالرابط',
-          'Parent phone is not valid for WhatsApp — not opening a share picker with the link',
-          'Elternnummer für WhatsApp ungültig — kein Teilen-Dialog mit dem Link'
-        )
-      );
-      return;
-    }
     const message = `رابط متابعة ${student.name}: ${link}`;
     openWhatsAppUrl(buildWhatsAppUrl(phone, message));
   };
@@ -417,7 +362,7 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleCreate = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      const token = await createFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));
+      const token = await createFor(studentId);
       // Creating the link alone left the parent with NO snapshot (empty
       // portal until the next lesson save) — publish immediately.
       const { ok } = await publishNow(studentId, token);
@@ -446,7 +391,7 @@ export const ParentPortalManagementPage: React.FC = () => {
   const handleRegenerate = async (studentId: string) => {
     setBusyId(studentId);
     try {
-      const token = await regenerateFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));
+      const token = await regenerateFor(studentId);
       // Re-stamp the snapshot with the NEW token now (it still carries
       // the revoked one the rules bind it to).
       const { ok } = await publishNow(studentId, token);
@@ -508,10 +453,10 @@ export const ParentPortalManagementPage: React.FC = () => {
     studentId: string,
     tokenOverride?: string
   ): Promise<{ ok: boolean; failReason: string | null }> {
-    const student = currentStudent(studentId);
+    const student = (students || []).find((st) => st.id === studentId);
     const uid = auth?.currentUser?.uid || '';
     // Review22 P1: never publish for a deleted/archived student.
-    if (!student || !isLiveActiveRecord(student) || !uid) return { ok: false, failReason: null };
+    if (!student || student.deleted || student.status === 'archived' || !uid) return { ok: false, failReason: null };
     if (!tokenOverride) {
       // Defence (2026-12-03): re-sync the LOCAL token map from the
       // already-loaded docs first — it can be empty for old links even
@@ -533,11 +478,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       // Pass the token directly — never depend on the local map alone
       // (2026-12-03: "no local token for student" with 70 live links).
       tokenOverride || tokensByStudent.get(studentId)?.token,
-      certificates || [],
-      {
-        stillPublishable: () => isCurrentlyPublishable(studentId),
-        knownTokenDocs: tokens || []
-      }
+      certificates || []
     );
     return { ok, failReason };
   }
@@ -553,10 +494,9 @@ export const ParentPortalManagementPage: React.FC = () => {
     let done = 0;
     let publishFailed = false;
     for (const s of missing) {
-      if (!isCurrentlyPublishable(s.id)) continue;
       setBusyId(s.id);
       try {
-        const token = await createFor(s.id, currentStudent(s.id)?.status, isDeletedRecord(currentStudent(s.id)), isArchivedRecord(currentStudent(s.id)));
+        const token = await createFor(s.id);
         done += 1;
         // Same as handleCreate: a new link without a snapshot shows the
         // parent an empty portal — publish each one as it is created.
@@ -602,11 +542,10 @@ export const ParentPortalManagementPage: React.FC = () => {
     // Paced + breaker (see runBulkPublish): ~300ms between students, stop
     // after 3 consecutive failures instead of burning through all 70.
     const result = await runBulkPublish(attemptable, async (s, onError) => {
-      if (!isCurrentlyPublishable(s.id)) return false;
       setBusyId(s.id);
       try {
         return await publishParentPortalSnapshotForStudentNow(
-          currentStudent(s.id) || s,
+          s,
           groupsById.get(s.groupId),
           getFullLessonsSnapshot ? getFullLessonsSnapshot() : lessons || [],
           groups || [],
@@ -619,11 +558,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           // student as attemptable, so its token is always available.
           tokensByStudent.get(s.id)?.token,
           // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
-          certificates || [],
-          {
-            stillPublishable: () => isCurrentlyPublishable(s.id),
-            knownTokenDocs: tokens || []
-          }
+          certificates || []
         );
       } catch (err) {
         onError(err);
@@ -687,7 +622,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     // failure, finish the loop, publish, then toast honestly.
     const mergeWarnings: string[] = [];
     try {
-      // Every child needs a token first; the first available token is kept.
+      // Every child needs a token first; the first child's token is kept.
       const tokensById = new Map<string, string>();
       for (const id of ids) {
         const existing = tokensByStudent.get(id);
@@ -696,7 +631,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           continue;
         }
         try {
-          tokensById.set(id, await createFor(id, currentStudent(id)?.status, isDeletedRecord(currentStudent(id)), isArchivedRecord(currentStudent(id))));
+          tokensById.set(id, await createFor(id));
         } catch (err: any) {
           if (isParentPortalPartialError(err)) {
             tokensById.set(id, err.token);
@@ -706,36 +641,20 @@ export const ParentPortalManagementPage: React.FC = () => {
           }
         }
       }
-      // Round-4 (Boody merge already does this): the kept token is
-      // the first sibling who HAS one — when only ids[0]'s create
-      // failed, throwing here abandoned a merge the other siblings'
-      // tokens could still carry (and left their new links solo).
-      const keepOwnerId = ids.find((id) => tokensById.get(id));
-      const keepToken = keepOwnerId ? tokensById.get(keepOwnerId) : undefined;
+      const keepToken = tokensById.get(ids[0]);
       if (!keepToken) {
         throw new Error(mergeWarnings[0] || 'تعذر إنشاء الرابط العائلي — حاول مرة أخرى.');
       }
-      // Merge every other child's token into the kept one. One landed
-      // merge writes the FULL id list onto the kept doc, so from then
-      // on the family token covers every sibling — that fact decides
-      // which token may stamp each snapshot below. Round-2: ONE
-      // sibling already sharing the kept token does NOT prove the doc
-      // covers a third sibling whose merge then fails — only "every
-      // child already on the kept token" or a merge landing in THIS
-      // run proves full coverage.
-      let familyMergeLanded = ids.every((id) => tokensById.get(id) === keepToken);
-      for (let i = 0; i < ids.length; i += 1) {
-        if (ids[i] === keepOwnerId) continue;
+      // Merge every other child's token into the kept one.
+      for (let i = 1; i < ids.length; i += 1) {
         const mergeToken = tokensById.get(ids[i]);
         if (!mergeToken || mergeToken === keepToken) continue;
         try {
           await mergeFamily(keepToken, mergeToken, ids);
-          familyMergeLanded = true;
         } catch (err: any) {
           // Partial = this sibling IS on the family link, old link
           // still live. Non-partial = this sibling did not merge.
           // Either way: keep going with the remaining siblings.
-          if (isParentPortalPartialError(err)) familyMergeLanded = true;
           mergeWarnings.push(err?.message || 'تعذر دمج أحد الإخوات.');
         }
       }
@@ -745,18 +664,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       if (uid) {
         for (const id of ids) {
           const student = (students || []).find((s) => s.id === id);
-          // Archived/deleted = does not exist: never publish for them,
-          // even if they were archived while the merge loop ran.
-          if (!student || !isLiveActiveRecord(student)) continue;
-          // Stamp with a token that actually covers this child: the
-          // family token only once a merge landed (or for the kept
-          // child); when every merge failed, the child's own solo
-          // token — stamping the kept token then either fails the
-          // rules' token proof (no snapshot yet) or binds the
-          // snapshot to a link that does not cover them.
-          const stampToken =
-            familyMergeLanded || id === keepOwnerId ? keepToken : tokensById.get(id);
-          if (!stampToken) continue;
+          if (!student) continue;
           try {
             await publishParentPortalSnapshotForStudentNow(
               student,
@@ -767,9 +675,9 @@ export const ParentPortalManagementPage: React.FC = () => {
               uid,
               payments || [],
               undefined,
-              // Token directly — the local map may not have
+              // Family token directly — the local map may not have
               // persisted the merge yet (stale-token publish).
-              stampToken,
+              keepToken,
               // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
               certificates || []
             );
@@ -905,19 +813,18 @@ export const ParentPortalManagementPage: React.FC = () => {
           </span>
           <span>
             {_t('آخر تحديث للبيانات:', 'Last data update:', 'Letzte Datenaktualisierung:')}{' '}
-            {/* Team30 #18: this child's own stamp, not the family-shared one. */}
-            {formatCairo(portalSnapshotStampForStudent(doc, student.id))}
+            {formatCairo(doc?.lastSnapshotAt)}
             {doc && !doc.revoked ? (
               // Review20 army18: an active link with NO published
               // snapshot is the worst stale case — it showed no
               // warning at all. isPortalSnapshotStale also flags
               // malformed/future stamps.
               <span
-                className={`ms-1 ${portalSnapshotStampForStudent(doc, student.id) && isFresh(portalSnapshotStampForStudent(doc, student.id)) && !isPortalSnapshotStale(portalSnapshotStampForStudent(doc, student.id)) ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}
+                className={`ms-1 ${doc.lastSnapshotAt && isFresh(doc.lastSnapshotAt) && !isPortalSnapshotStale(doc.lastSnapshotAt) ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}
               >
-                {!portalSnapshotStampForStudent(doc, student.id)
+                {!doc.lastSnapshotAt
                   ? _t('(لا بيانات منشورة)', '(no data published)', '(keine Daten veröffentlicht)')
-                  : isFresh(portalSnapshotStampForStudent(doc, student.id)) && !isPortalSnapshotStale(portalSnapshotStampForStudent(doc, student.id))
+                  : isFresh(doc.lastSnapshotAt) && !isPortalSnapshotStale(doc.lastSnapshotAt)
                     ? _t('(محدّث)', '(fresh)', '(aktuell)')
                     : _t('(قديم)', '(stale)', '(veraltet)')}
               </span>
@@ -1049,9 +956,6 @@ export const ParentPortalManagementPage: React.FC = () => {
           <p className="px-2.5 py-2 rounded-lg bg-red-500/10 text-xs text-red-600 dark:text-red-400 font-bold flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5" />
             {error}
-            {docsStale
-              ? ` — ${_t('الروابط المعروضة قديمة ومش مؤكدة لحد ما التحديث ينجح', 'Shown links are stale and unconfirmed until refresh succeeds', 'Angezeigte Links sind veraltet, bis die Aktualisierung gelingt')}`
-              : ''}
           </p>
         ) : null}
         {notice ? (
@@ -1327,34 +1231,6 @@ export const ParentPortalManagementPage: React.FC = () => {
                 </div>
               );
             })}
-          </div>
-        </div>
-      ) : null}
-
-      {orphanPortalStudentIds.length > 0 ? (
-        <div className="pt-2">
-          <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-400 mb-2">
-            {_t('روابط لطلاب مش موجودين', 'Links for students no longer in the roster', 'Links für nicht mehr vorhandene Schüler')} ({orphanPortalStudentIds.length})
-          </h3>
-          <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-1.5 items-start opacity-70">
-            {orphanPortalStudentIds.map((orphanId) => (
-              <div
-                key={orphanId}
-                className="px-2.5 py-2 bg-surface border border-surface-border rounded-xl flex items-center justify-between gap-2"
-              >
-                <p className="text-xs font-black text-text-main truncate">
-                  {_t('طالب محذوف — الرابط لسه شغال', 'Deleted student — link still live', 'Gelöschter Schüler — Link noch aktiv')}
-                </p>
-                <button
-                  type="button"
-                  disabled={busyId === orphanId}
-                  onClick={() => void handleRevoke(orphanId)}
-                  className={btnDangerSolid}
-                >
-                  {_t('إلغاء الرابط', 'Revoke link', 'Link widerrufen')}
-                </button>
-              </div>
-            ))}
           </div>
         </div>
       ) : null}

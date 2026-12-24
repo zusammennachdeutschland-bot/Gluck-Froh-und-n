@@ -27,8 +27,6 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { storage } from './storageService';
 import {
   isKnownInstaPaySender,
-  normalizeArabicIndicDigits,
-  parseAmountText,
   parseInstaPaySms,
   hasInstaPayArabicMarkers,
   hasInstaPayEnglishMarkers,
@@ -51,27 +49,6 @@ import { getPhoneMatchKey } from '../utils/contactsStandardizer';
 import { normalizeDateToISO } from '../utils/timeUtils';
 import type { DuePaymentCycle } from '../utils/paymentUtils';
 import type { Student } from '../types';
-
-// Review23 round20: archived-variant + boolean-money parity here.
-// R29: مؤرشف/archived:'true'/isArchived spellings, deleted:'false'
-// is live (raw truthiness hid live rows and suggested archived
-// twins), grouped/Arabic-digit money ('1,600'/'١٦٠٠') read as NaN.
-const flag29 = (v: unknown): boolean =>
-  v === true || v === 1 || (typeof v === 'string' && ['true', 'yes', '1', 'نعم'].includes(v.trim().toLowerCase()));
-const isArchived20 = (x: any): boolean => !!x && (
-  ['archived', 'مؤرشف', 'مؤرشفة'].includes(String(x.status ?? '').trim().toLowerCase())
-  || flag29(x.archived) || flag29(x.isArchived));
-const isDeleted29 = (x: any): boolean => !!x && (
-  flag29(x.deleted) || flag29(x.isDeleted)
-  || (x.deletedAt != null && x.deletedAt !== '' && x.deletedAt !== false
-    && String(x.deletedAt).trim().toLowerCase() !== 'false'));
-const money20 = (v: unknown): number => {
-  if (typeof v === 'boolean') return NaN;
-  if (typeof v === 'number') return v;
-  if (typeof v === 'string') return parseAmountText(v) ?? NaN;
-  return NaN;
-};
-const id29 = (v: unknown): string => String(v ?? '').trim();
 
 export const DETECTED_PAYMENTS_STORAGE_KEY = 'dl_detected_payments_v1';
 export const SENDER_PAYMENT_MAP_STORAGE_KEY = 'dl_sender_payment_map_v1';
@@ -151,27 +128,17 @@ export function suggestTransferAccountId(
   // takes no new operations (pay-time resolution would silently move
   // the money to a different account than the card shows), and a
   // foreign-currency account must never book the EGP amount 1:1.
-  // Review23 round6: stored variants — currency " egp ", type "Bank",
-  // Arabic-Indic account digits — silently missed the right account.
   const live = (accounts || []).filter(a =>
-    a && !isDeleted29(a)
-    && !(a.isActive === false || (typeof (a.isActive as unknown) === 'string' && ['false', 'no', '0'].includes(String(a.isActive).trim().toLowerCase())))
-    && ['EGP', 'LE', 'LE.', 'جنيه', 'جم', 'ج.م', ''].includes(String(a.currency ?? '').trim().toUpperCase()));
-  const last4 = normalizeArabicIndicDigits(String(transfer?.accountLast4 || '')).replace(/\D/g, '');
+    a && !a.deleted && a.isActive !== false
+    && (a.currency || 'EGP').toUpperCase() === 'EGP');
+  const last4 = String(transfer?.accountLast4 || '').replace(/\D/g, '');
   if (last4.length === 4) {
     const byNumber = live.find(a =>
-      normalizeArabicIndicDigits(String(a.accountNumber || '')).replace(/\D/g, '').endsWith(last4));
+      String(a.accountNumber || '').replace(/\D/g, '').endsWith(last4));
     if (byNumber) return byNumber.id;
   }
   const wantedType = transfer?.source === 'vodafonecash' ? 'wallet' : 'bank';
-  // R29: type spellings bank_account/محفظة/حساب بنكي missed the account.
-  const typeOf = (a: any) => {
-    const t = String(a.type || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-    if (['wallet', 'محفظة', 'vodafonecash'].includes(t)) return 'wallet';
-    if (['bank', 'bankaccount', 'حساببنكي', 'instapay'].includes(t)) return 'bank';
-    return t;
-  };
-  return live.find(a => typeOf(a) === wantedType)?.id;
+  return live.find(a => a.type === wantedType)?.id;
 }
 
 /** Sender-ID check (legacy for InstaPay + Vodafone Cash). NOTE: this
@@ -351,12 +318,12 @@ export function suggestStudentForTransfer(
 ): StudentSuggestion {
   const learned = mappings.find((m) => m.senderKey === senderKeyForTransfer(transfer));
   if (learned) {
-    const student = (students || []).find((s) => s && id29(s.id) === id29(learned.studentId) && !isDeleted29(s) && !isArchived20(s));
+    const student = (students || []).find((s) => s && s.id === learned.studentId && !s.deleted && s.status !== 'archived');
     if (student) return { studentId: student.id, confidence: 'learned' };
     // Learned student is gone (archived/deleted) — fall through to name match.
   }
   const senderNorm = transfer.senderNameNormalized;
-  const active = (students || []).filter((s) => s && !isDeleted29(s) && !isArchived20(s));
+  const active = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
   // Wallet senders: the sender phone matching a parent's phone is a
   // suggestion (plan §5) — a phone is stronger than a bare name.
   // FIX165-J (team23 P2-4): compare phone MATCH KEYS — parent phones
@@ -370,44 +337,25 @@ export function suggestStudentForTransfer(
     if (byPhone) return { studentId: byPhone.id, confidence: 'suggested' };
   }
   if (!senderNorm) return { confidence: 'unknown' };
-  // Team15: a name match must be UNAMBIGUOUS across families. The
-  // old first-match-wins suggested whichever student came first
-  // when two different families share a parent name («أحمد محمد»),
-  // and a single-token parent name («أحمد») matched every sender
-  // containing it. Siblings (same parent phone) are one family and
-  // still suggest; two families = unknown, teacher picks manually.
-  const senderTokens = senderNorm.split(/\s+/).filter(Boolean);
-  // Tier 1: exact / full-name containment. Tier 2: first-two-words
-  // only. A tier-1 family wins over tier-2 noise (a sender
-  // «أحمد محمد علي حسن» also contains another family's two-part
-  // «علي حسن»); ambiguity is judged within the winning tier.
-  const tierFamilies: Array<Map<string, Student>> = [new Map(), new Map()];
   for (const student of active) {
     const parentNorm = normalizeSearchText(student.parentName);
     if (!parentNorm) continue;
-    const parentTokens = parentNorm.split(/\s+/).filter(Boolean);
-    let tier = -1;
-    if (parentNorm === senderNorm) {
-      tier = 0;
-    } else if (parentTokens.length >= 2 && senderTokens.length >= 2) {
-      if (senderNorm.includes(parentNorm) || parentNorm.includes(senderNorm)) tier = 0;
-      else if (senderNorm.includes(parentTokens.slice(0, 2).join(' '))) tier = 1;
+    if (senderNorm.includes(parentNorm) || parentNorm.includes(senderNorm)) {
+      return { studentId: student.id, confidence: 'suggested' };
     }
-    if (tier < 0) continue;
-    const familyKey = getPhoneMatchKey(student.parentPhone) || `student:${student.id}`;
-    if (!tierFamilies[tier].has(familyKey)) tierFamilies[tier].set(familyKey, student);
-  }
-  const matchedFamilies = tierFamilies[0].size > 0 ? tierFamilies[0] : tierFamilies[1];
-  if (matchedFamilies.size === 1) {
-    const [only] = [...matchedFamilies.values()];
-    return { studentId: only.id, confidence: 'suggested' };
+    // First-two-words match (parent recorded as 2-part, sender as 4-part).
+    const parentTokens = parentNorm.split(/\s+/).filter(Boolean);
+    if (parentTokens.length >= 2) {
+      const twoPart = parentTokens.slice(0, 2).join(' ');
+      if (senderNorm.includes(twoPart)) return { studentId: student.id, confidence: 'suggested' };
+    }
   }
   return { confidence: 'unknown' };
 }
 
 /** Due cycles of one student, in the order calculateDuePaymentCycles gave them. */
 export function dueCyclesForStudent(cycles: DuePaymentCycle[], studentId: string): DuePaymentCycle[] {
-  return (cycles || []).filter((c) => c && id29(c.studentId) === id29(studentId));
+  return (cycles || []).filter((c) => c && c.studentId === studentId);
 }
 
 /**
@@ -419,11 +367,11 @@ export function findExactDueCycle(
   transfer: ParsedTransfer,
   cycles: DuePaymentCycle[]
 ): DuePaymentCycle | undefined {
-  if (!transfer || !(money20(transfer.amount) > 0)) return undefined;
+  if (!transfer || transfer.amount <= 0) return undefined;
   return (cycles || []).find(
     // Review21: a needsPricingReview amount is incomplete (some lesson
     // fees unknown) — it must never read as an exact match.
-    (c) => c && !flag29(c.needsPricingReview) && Number.isFinite(money20(c.amountDue)) && Math.abs(money20(c.amountDue) - money20(transfer.amount)) < 0.005
+    (c) => c && !c.needsPricingReview && Math.abs(Number(c.amountDue) - transfer.amount) < 0.005
   );
 }
 
@@ -462,19 +410,15 @@ export interface CycleCoverage {
 }
 
 export function familyStudentsFor(studentId: string, students: Student[]): Student[] {
-  const self = (students || []).find((s) => s && id29(s.id) === id29(studentId));
+  const self = (students || []).find((s) => s && s.id === studentId);
   if (!self) return [];
   // FIX165-J (team23 P2-4): match-key comparison so siblings stored
   // in mixed formats (+20… vs 01…) stay one family.
   const phoneKey = getPhoneMatchKey(self.parentPhone || '');
-  const active = (students || []).filter((s) => s && !isDeleted29(s) && !isArchived20(s));
-  // Review23 round10: archived/deleted self = does not exist — the
-  // [self] fallbacks resurrected them when no active sibling remained
-  // (active siblings still form the family).
-  const selfActive = active.some((s) => id29(s.id) === id29(self.id));
-  if (!phoneKey) return selfActive ? [self] : [];
+  const active = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
+  if (!phoneKey) return [self];
   const family = active.filter((s) => getPhoneMatchKey(s.parentPhone || '') === phoneKey);
-  return family.length > 0 ? family : (selfActive ? [self] : []);
+  return family.length > 0 ? family : [self];
 }
 
 export function findCycleCoverage(
@@ -482,30 +426,18 @@ export function findCycleCoverage(
   cycles: DuePaymentCycle[]
 ): CycleCoverage {
   const none: CycleCoverage = { kind: 'none', cycles: [], total: 0, leftover: 0 };
-  // Review23 round6: Infinity amount read as overpay with Infinity
-  // leftover; an Infinity amountDue poisoned every total.
-  amount = money20(amount);
-  if (!Number.isFinite(amount) || amount <= 0) return none;
+  if (!amount || amount <= 0) return none;
   // Review21: needsPricingReview cycles carry an incomplete amount —
   // suggesting coverage for them would settle every lesson at that
   // partial sum and erase the unknown fee (manual Finance blocks it).
-  const seenCycleIds = new Set<string>();
-  const due = (cycles || []).filter((c) => {
-    if (!c || flag29(c.needsPricingReview) || !Number.isFinite(money20(c.amountDue)) || money20(c.amountDue) <= 0) return false;
-    // R29: a duplicated cycle row (same/padded id) counted twice —
-    // coverage called one 400 cycle an exact 800 siblings payment.
-    const cid = id29(c.id);
-    if (cid && seenCycleIds.has(cid)) return false;
-    if (cid) seenCycleIds.add(cid);
-    return true;
-  });
+  const due = (cycles || []).filter((c) => c && !c.needsPricingReview && Number(c.amountDue) > 0);
   if (due.length === 0) return none;
   const picked: DuePaymentCycle[] = [];
   let total = 0;
   for (const cycle of due) {
     if (total >= amount - 0.005) break;
     picked.push(cycle);
-    total += money20(cycle.amountDue);
+    total += Number(cycle.amountDue);
   }
   const exactResult = (cycles: DuePaymentCycle[], sum: number): CycleCoverage => ({
     kind: new Set(cycles.map((c) => c.studentId)).size > 1 ? 'siblings' : 'exact',
@@ -514,7 +446,7 @@ export function findCycleCoverage(
     leftover: 0,
   });
   if (Math.abs(total - amount) < 0.005) return exactResult(picked, total);
-  const allTotal = due.reduce((sum, c) => sum + money20(c.amountDue), 0);
+  const allTotal = due.reduce((sum, c) => sum + Number(c.amountDue), 0);
   if (allTotal < amount - 0.005) {
     // Every family due cycle is covered and money is left over.
     return { kind: 'overpay', cycles: due, total: allTotal, leftover: amount - allTotal };
@@ -523,7 +455,7 @@ export function findCycleCoverage(
   // with suffix-sum pruning, node-bounded; family cycle lists are
   // small, and past the bound we keep the old 'partial' answer).
   const targetCents = Math.round(amount * 100);
-  const cents = due.map((c) => Math.round(money20(c.amountDue) * 100));
+  const cents = due.map((c) => Math.round(Number(c.amountDue) * 100));
   const suffix: number[] = new Array(due.length + 1).fill(0);
   for (let i = due.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1] + cents[i];
   let nodes = 0;
@@ -540,7 +472,7 @@ export function findCycleCoverage(
   };
   if (due.length <= 64 && search(0, 0)) {
     const cycles = chosen.map((i) => due[i]);
-    return exactResult(cycles, cycles.reduce((sum, c) => sum + money20(c.amountDue), 0));
+    return exactResult(cycles, cycles.reduce((sum, c) => sum + Number(c.amountDue), 0));
   }
   // No exact subset: the transfer does not settle a whole set of cycles.
   return { kind: 'partial', cycles: [], total: 0, leftover: 0 };
@@ -553,17 +485,12 @@ export function findCycleCoverage(
  * or raw ISO `YYYY-MM-DD`).
  */
 export function cycleHasLessonOnDay(cycle: DuePaymentCycle, dayIso: string): boolean {
-  // Review23 round6: variant labels (21.12.2026 / 21-12-2026 /
-  // Arabic digits) and a variant day argument never matched, so the
-  // day filter hid the cycle it was asked to show.
-  const day = normalizeDateToISO(normalizeArabicIndicDigits(String(dayIso || '')));
-  if (!cycle || !day) return false;
+  if (!cycle || !dayIso) return false;
   for (const label of cycle.lessonDates || []) {
     if (!label || typeof label !== 'string') continue;
-    const match = normalizeArabicIndicDigits(label)
-      .match(/(\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+    const match = label.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
     if (!match) continue;
-    if (normalizeDateToISO(match[1]) === day) return true;
+    if (normalizeDateToISO(match[1]) === dayIso) return true;
   }
   return false;
 }
@@ -577,21 +504,11 @@ export function splitAmountAcrossCycles(
   amount: number,
   cycles: DuePaymentCycle[]
 ): Array<{ cycle: DuePaymentCycle; amountPaid: number }> {
-  // Review23 round6: Infinity amount rode the last cycle as an
-  // Infinity amountPaid; a null cycle row crashed the card.
-  const amountRaw = money20(amount);
-  let remaining = Number.isFinite(amountRaw) ? Math.max(0, amountRaw) : 0;
+  let remaining = Math.max(0, Number(amount) || 0);
   const out: Array<{ cycle: DuePaymentCycle; amountPaid: number }> = [];
-  const seenSplitIds = new Set<string>();
   for (const cycle of cycles || []) {
     if (remaining <= 0) break;
-    if (!cycle) continue;
-    // R29: duplicate cycle row paid twice in the split.
-    const cid = id29((cycle as any).id);
-    if (cid && seenSplitIds.has(cid)) continue;
-    if (cid) seenSplitIds.add(cid);
-    const dueRaw = money20(cycle.amountDue);
-    const due = Number.isFinite(dueRaw) ? Math.max(0, dueRaw) : 0;
+    const due = Math.max(0, Number(cycle.amountDue) || 0);
     if (due <= 0) continue;
     const paid = Math.min(remaining, due);
     out.push({ cycle, amountPaid: paid });
@@ -625,13 +542,9 @@ export function purgeOldDetected(
   list: DetectedTransfer[],
   nowMs: number = Date.now()
 ): { kept: DetectedTransfer[]; purged: number } {
-  // Review23 round6: a NaN nowMs made every comparison false and
-  // purged ALL pending transfers; null rows crashed the purge.
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const cutoff = now - DETECTED_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  const safe = (list || []).filter(Boolean);
-  const kept = safe.filter((d) => (Number(d.detectedAtMs) || 0) >= cutoff);
-  return { kept, purged: safe.length - kept.length };
+  const cutoff = nowMs - DETECTED_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const kept = list.filter((d) => (d.detectedAtMs || 0) >= cutoff);
+  return { kept, purged: list.length - kept.length };
 }
 
 /**
@@ -797,21 +710,12 @@ export function remainingTransferAllocations(
   transfer: Pick<DetectedTransfer, 'amount' | 'recordedAllocations'>,
   selected: DuePaymentCycle[]
 ): { amountLeft: number; cycles: DuePaymentCycle[] } {
-  const recorded = (transfer.recordedAllocations || []).filter(Boolean);
-  const recordedCycleIds = new Set(recorded.map(r => id29(r.cycleId)));
-  // Review23 round6: a negative/corrupt recorded amount INFLATED the
-  // remainder past the transfer itself (1000 - (-500) = 1500 left to
-  // record). Recorded money is finite and >= 0; left never exceeds
-  // the transfer amount.
-  const recordedTotal = recorded.reduce((sum, r) => {
-    const amt = money20(r.amount);
-    return sum + (Number.isFinite(amt) ? Math.max(0, amt) : 0);
-  }, 0);
-  const amountRaw = money20(transfer.amount);
-  const amount = Number.isFinite(amountRaw) ? Math.max(0, amountRaw) : 0;
+  const recorded = transfer.recordedAllocations || [];
+  const recordedCycleIds = new Set(recorded.map(r => r.cycleId));
+  const recordedTotal = recorded.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
   return {
-    amountLeft: Math.min(amount, Math.max(0, Math.round((amount - recordedTotal) * 100) / 100)),
-    cycles: (selected || []).filter(c => c && !recordedCycleIds.has(id29(c.id))),
+    amountLeft: Math.max(0, Math.round(((Number(transfer.amount) || 0) - recordedTotal) * 100) / 100),
+    cycles: (selected || []).filter(c => !recordedCycleIds.has(c.id)),
   };
 }
 
@@ -1029,20 +933,6 @@ export interface AiScanOptions {
  * and falls through to regex. Any AI failure (offline, quota, invalid
  * answer) falls through to regex — the scan never blocks on AI.
  */
-/**
- * Team15: does the AI answer agree with the strict regex parse on
- * the two fields that decide the money (amount) and the dedup
- * identity (reference, canonical form)? Sender-name spelling may
- * legitimately differ in normalization, so it is not compared.
- */
-function aiAgreesWithStrict(
-  ai: AiParsedTransfer,
-  strict: { amount: number; reference: string }
-): boolean {
-  return Math.abs(ai.amount - strict.amount) < 0.005
-    && normalizeTransferReference(ai.reference) === normalizeTransferReference(strict.reference);
-}
-
 export async function parseTransferMessage(
   sender: string,
   body: string,
@@ -1080,18 +970,7 @@ export async function parseTransferMessage(
         ai = null;
       }
       if (ai && ai.source === expected) {
-        // Team15: when the strict regex shape also parses, the AI
-        // must AGREE with it on amount + reference. The model can
-        // pick the post-transaction BALANCE («رصيدك الحالي») as the
-        // amount — it appears in the message, so the field-presence
-        // cross-check passes — and the card would ask the teacher
-        // to confirm the wrong sum. Disagreement = regex wins.
-        const strict = parseVodafoneCashSms(sender, body, receivedAtMs);
-        if (!strict.ok || aiAgreesWithStrict(ai, strict.transfer)) {
-          return { ...ai, parsedBy: 'ai' as const };
-        }
-        aiOpts?.onAiOutcome?.('answered-rejected');
-        return { ...strict.transfer, parsedBy: 'regex' as const };
+        return { ...ai, parsedBy: 'ai' as const };
       }
       if (ai) aiOpts?.onAiOutcome?.('answered-rejected');
     }
@@ -1129,15 +1008,7 @@ export async function parseTransferMessage(
     // The AI channel must agree with the content; a mismatch (e.g. an
     // InstaPay SMS the model calls a bank transfer) is rejected.
     if (ai && ai.source === 'instapay') {
-      // Team15: same agreement rule as Vodafone Cash — a strict
-      // regex parse that disagrees on amount/reference (e.g. the
-      // model read the account balance) beats the AI answer.
-      const strict = parseInstaPaySms(sender, body, receivedAtMs);
-      if (!strict.ok || aiAgreesWithStrict(ai, strict.transfer)) {
-        return { ...ai, parsedBy: 'ai' as const };
-      }
-      aiOpts?.onAiOutcome?.('answered-rejected');
-      return { ...strict.transfer, parsedBy: 'regex' as const };
+      return { ...ai, parsedBy: 'ai' as const };
     }
     if (ai) aiOpts?.onAiOutcome?.('answered-rejected');
   }
@@ -1359,19 +1230,6 @@ export async function parsePastedSmsTextWithAi(
       ai = null;
     }
     if (ai) {
-      // Team15: same agreement rule as the scan path — when the
-      // pasted text matches a strict regex shape, an AI answer
-      // that disagrees on amount/reference (balance picked as the
-      // amount) loses to the regex parse.
-      const strictPaste = ai.source === 'vodafonecash'
-        ? parsePastedSmsText(trimmed, 'VF-Cash')
-        : ai.source === 'instapay'
-          ? parsePastedSmsText(trimmed, 'InstaPay')
-          : null;
-      if (strictPaste?.ok && !aiAgreesWithStrict(ai, strictPaste.transfer)) {
-        opts?.onAiOutcome?.('answered-rejected');
-        return strictPaste;
-      }
       const senderId =
         ai.source === 'instapay' ? 'InstaPay' : ai.source === 'vodafonecash' ? 'VF-Cash' : 'Bank';
       return { ok: true, transfer: { ...ai, senderId, parsedBy: 'ai' as const } };

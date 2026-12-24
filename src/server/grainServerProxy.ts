@@ -54,17 +54,6 @@ export function writeFileAtomicSync(filePath: string, data: string): void {
   }
 }
 
-// R38: synced/vault flag spellings ('false'/'لا'/'نعم'/1/fullwidth).
-const boolishFlag38 = (v: unknown): boolean | undefined => {
-  if (typeof v === 'boolean') return v;
-  if (v === 1) return true;
-  if (v === 0) return false;
-  const t = typeof v === 'string'
-    ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase() : '';
-  if (['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t)) return true;
-  if (['false','no','off','n','0','٠','لا'].includes(t)) return false;
-  return undefined;
-};
 function isVercelRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
@@ -221,11 +210,6 @@ export function pruneBoundedProxyMap<K, V>(
   maxEntries: number,
   isExpired?: (value: V) => boolean
 ): void {
-  // Round8: NaN/Infinity maxEntries made every comparison false —
-  // the bound silently stopped bounding. Sanitize to a real cap.
-  const cap = Number.isFinite(maxEntries) && maxEntries > 0
-    ? Math.floor(maxEntries) : PROXY_RATE_BUCKET_MAX_KEYS;
-  maxEntries = cap;
   if (map.size < maxEntries) return;
   if (isExpired) {
     for (const [key, value] of map) {
@@ -246,11 +230,9 @@ export function __setGrainMapCapsForTesting(caps: {
   sessions?: number;
   vault?: number;
 }): void {
-  const saneCap = (n: number, fallback: number) =>
-    Number.isFinite(n) && n > 0 ? Math.max(1, Math.floor(n)) : fallback;
-  if (caps.rateBuckets !== undefined) grainRateBucketMaxKeys = saneCap(caps.rateBuckets, PROXY_RATE_BUCKET_MAX_KEYS);
-  if (caps.sessions !== undefined) grainSessionMaxEntries = saneCap(caps.sessions, PROXY_SESSION_MAX_ENTRIES);
-  if (caps.vault !== undefined) grainVaultMaxEntries = saneCap(caps.vault, PROXY_VAULT_MAX_ENTRIES);
+  if (caps.rateBuckets !== undefined) grainRateBucketMaxKeys = Math.max(1, caps.rateBuckets);
+  if (caps.sessions !== undefined) grainSessionMaxEntries = Math.max(1, caps.sessions);
+  if (caps.vault !== undefined) grainVaultMaxEntries = Math.max(1, caps.vault);
 }
 
 /** Test hook: current Grain in-memory map sizes. */
@@ -267,9 +249,8 @@ export function __getGrainMapSizesForTesting(): {
 }
 
 export function __setGrainProxyRateLimitForTesting(maxRequests: number, windowMs = 60000): void {
-  // Round8: NaN max/window disabled the limiter (comparisons false).
-  rateLimitMaxRequestsPerWindow = Number.isFinite(maxRequests) && maxRequests > 0 ? Math.floor(maxRequests) : 60;
-  rateLimitWindowMs = Number.isFinite(windowMs) && windowMs > 0 ? Math.max(100, Math.floor(windowMs)) : 60 * 1000;
+  rateLimitMaxRequestsPerWindow = Math.max(1, maxRequests);
+  rateLimitWindowMs = Math.max(100, windowMs);
   rateLimitBuckets.clear();
 }
 
@@ -321,20 +302,11 @@ export async function readBoundedUpstreamText(
   response: any,
   maxBytes: number = UPSTREAM_BODY_MAX_BYTES
 ): Promise<string | null> {
-  // Round8: NaN/Infinity maxBytes made `total > maxBytes` forever
-  // false — the unbounded read this helper exists to prevent.
-  if (!Number.isFinite(maxBytes) || maxBytes <= 0) maxBytes = UPSTREAM_BODY_MAX_BYTES;
-  // R43: Arabic/fullwidth content-length read NaN, cap bypassed.
-  const declaredRaw = typeof response?.headers?.get === 'function'
-    ? response.headers.get('content-length')
-    : response?.headers?.['content-length'];
-  const declaredText = typeof declaredRaw === 'string'
-    ? declaredRaw.normalize('NFKC').trim()
-      .replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-        (d: string) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)))
-    : '';
-  const declared = typeof declaredRaw === 'number' ? declaredRaw
-    : /^\d+$/.test(declaredText) ? Number(declaredText) : NaN;
+  const declared = Number(
+    typeof response?.headers?.get === 'function'
+      ? response.headers.get('content-length')
+      : response?.headers?.['content-length']
+  );
   if (Number.isFinite(declared) && declared > maxBytes) return null;
   const reader = response?.body?.getReader?.();
   if (reader) {
@@ -647,22 +619,10 @@ export function isStrictLoopbackRequest(req: Request): boolean {
   const xRealIp = String(req.headers['x-real-ip'] || '').trim();
   const forwarded = String(req.headers['forwarded'] || '').trim();
   if (xff || xRealIp || forwarded) {
-    // Review23 round5: only the FIRST XFF entry was checked and
-    // X-Real-IP was ignored whenever XFF was present — behind a
-    // loopback reverse proxy, a remote client spoofing
-    // "X-Forwarded-For: 127.0.0.1" (the proxy appends the real IP
-    // after it / sets X-Real-IP to it) still read as loopback and
-    // could mint a local teacher session. Every hop named by either
-    // header must be loopback.
-    const isLoopbackIp = (ip: string): boolean =>
-      ip === '::1' ||
-      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip) ||
-      /^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip);
-    const xffHops = xff ? xff.split(',').map((h) => h.trim()) : [];
+    const firstIp = xff.split(',')[0].trim() || xRealIp;
     const forwardedIsLoopback =
       !forwarded &&
-      xffHops.every((h) => h !== '' && isLoopbackIp(h)) &&
-      (!xRealIp || isLoopbackIp(xRealIp));
+      (firstIp === '127.0.0.1' || firstIp === '::1' || firstIp === '::ffff:127.0.0.1');
     if (!forwardedIsLoopback) {
       return false;
     }
@@ -674,13 +634,7 @@ export function isStrictLoopbackRequest(req: Request): boolean {
     try {
       const parsedOrigin = new URL(originHeader);
       const hn = parsedOrigin.hostname.toLowerCase();
-      // Review23 round5: scheme was unchecked (ftp://localhost
-      // passed) and the rest of 127.0.0.0/8 was refused although the
-      // socket check accepts it.
-      if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
-        return false;
-      }
-      if (hn !== 'localhost' && hn !== '[::1]' && !/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hn)) {
+      if (hn !== 'localhost' && hn !== '127.0.0.1' && hn !== '[::1]') {
         return false;
       }
     } catch {
@@ -830,41 +784,16 @@ export type VerifyFirebaseIdTokenFn = (
   idToken: string
 ) => Promise<{ isValid: boolean; payload?: { sub: string; email?: string }; error?: string }>;
 
-/** Review23 R22: RFC 7235 auth scheme is case-insensitive and allows
- * 1*SP — "bearer <valid>" was rejected by every handler here, in the
- * Zoom proxy and in expressApp (mcpServer already accepted it), while
- * an empty "Bearer " passed expressApp's pre-parse large-body gate.
- * One extractor for all three so they can never drift again. Returns
- * null for a missing/empty/non-Bearer header. */
-export function extractBearerToken(authHeader: unknown): string | null {
-  const m = /^Bearer +([^\s]+)$/i.exec(String(authHeader || '').trim());
-  return m ? m[1] : null;
-}
-
-/** Review23 R22: credential-shaped query params are forbidden on both
- * proxies (URLs land in logs) — Zoom only rejected clientSecret /
- * access_token while Grain rejected token / sessionToken, so the same
- * leaked-credential URL was 400 on one and silently accepted (401
- * later) on the other. Case-insensitive key scan; next_page_token
- * (Zoom pagination) is not a credential and stays allowed. */
-const QUERY_CREDENTIAL_KEYS = new Set([
-  'token', 'sessiontoken', 'session_token', 'access_token', 'accesstoken',
-  'clientsecret', 'client_secret', 'apikey', 'api_key', 'password',
-  'secret', 'authorization', 'idtoken', 'id_token', 'refreshtoken',
-  'refresh_token', 'zak', 'pwd'
-]);
-export function hasQueryCredential(query: unknown): boolean {
-  if (!query || typeof query !== 'object') return false;
-  return Object.keys(query as Record<string, unknown>)
-    .some((k) => QUERY_CREDENTIAL_KEYS.has(k.toLowerCase()));
-}
-
 async function resolveAuthenticatedGrainUser(
   req: Request,
   verifyFirebaseIdToken: VerifyFirebaseIdTokenFn
 ): Promise<{ authenticated: boolean; uid?: string; status?: number; error?: string }> {
   // Never allow tokens in query string (Part 3 — FIX-2D)
-  if (hasQueryCredential(req.query)) {
+  if (
+    req.query?.token !== undefined ||
+    req.query?.sessionToken !== undefined ||
+    req.query?.access_token !== undefined
+  ) {
     return {
       authenticated: false,
       status: 400,
@@ -875,8 +804,11 @@ async function resolveAuthenticatedGrainUser(
   const authHeader = String(req.headers.authorization || '').trim();
   const requestedOwnerUid = String(req.headers['x-owner-uid'] || req.body?.ownerUid || req.query?.ownerUid || '').trim();
 
-  const idToken = extractBearerToken(authHeader);
-  if (idToken) {
+  if (authHeader.startsWith('Bearer ')) {
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) {
+      return { authenticated: false, status: 401, error: 'Empty Bearer token' };
+    }
     // Reject if someone passes a raw Grain token as Bearer to the proxy
     if (idToken.startsWith('grain_pat_')) {
       return {
@@ -1001,18 +933,7 @@ const ALLOWED_INCLUDE_KEYS = new Set<string>([
 export function normalizeGrainIso8601Timestamp(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
-  // Review23 round7: bare Date.parse accepted "Jan 5 2026",
-  // "2026/01/05" and rolled 2026-02-31 over to Mar 3 — a mangled
-  // filter bound silently queried a DIFFERENT window and recordings
-  // outside it never synced. Only a real ISO-8601 calendar date/time
-  // (the shape Grain itself emits) may become a filter bound.
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(trimmed);
-  if (!m) return undefined;
-  const [, y, mo, d, hh, mi, ss] = m;
-  const probe = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
-  if (probe.getUTCFullYear() !== Number(y) || probe.getUTCMonth() !== Number(mo) - 1
-    || probe.getUTCDate() !== Number(d)) return undefined;
-  if (hh !== undefined && (Number(hh) > 23 || Number(mi) > 59 || Number(ss || 0) > 59)) return undefined;
+  if (!trimmed) return undefined;
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return undefined;
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -1031,14 +952,12 @@ export function sanitizeGrainRecordingFilter(rawFilter: unknown): Record<string,
   const afterDt = normalizeGrainIso8601Timestamp(f.after_datetime);
   if (afterDt) out.after_datetime = afterDt;
 
-  // R43: padded/case/fullwidth enum variants dropped the filter.
-  const enum43 = (v: unknown) => typeof v === 'string'
-    ? v.normalize('NFKC').trim().toLowerCase() : '';
-  if (enum43(f.attendance) === 'hosted' || enum43(f.attendance) === 'attended') {
-    out.attendance = enum43(f.attendance);
+  if (f.attendance === 'hosted' || f.attendance === 'attended') {
+    out.attendance = f.attendance;
   }
-  if (enum43(f.participant_scope) === 'internal' || enum43(f.participant_scope) === 'external') {
-    out.participant_scope = enum43(f.participant_scope);
+
+  if (f.participant_scope === 'internal' || f.participant_scope === 'external') {
+    out.participant_scope = f.participant_scope;
   }
 
   if (typeof f.title_search === 'string' && f.title_search.trim()) {
@@ -1064,7 +983,7 @@ export function sanitizeGrainRecordingInclude(rawInclude: unknown): Record<strin
   const out: Record<string, any> = {};
 
   for (const key of DOCUMENTED_BOOLEAN_INCLUDE_KEYS) {
-    if (boolishFlag38(inc[key]) === true) { // R38 include 'true' dropped
+    if (typeof inc[key] === 'boolean' && inc[key] === true) {
       out[key] = true;
     }
   }
@@ -1073,24 +992,22 @@ export function sanitizeGrainRecordingInclude(rawInclude: unknown): Record<strin
   if (inc.ai_template_sections && typeof inc.ai_template_sections === 'object' && !Array.isArray(inc.ai_template_sections)) {
     const ats = inc.ai_template_sections as Record<string, unknown>;
     const cleanAts: Record<string, any> = {};
-    const format43 = typeof ats.format === 'string'
-      ? ats.format.normalize('NFKC').trim().toLowerCase() : ''; // R43
-    if (format43 === 'json' || format43 === 'markdown' || format43 === 'text') {
-      cleanAts.format = format43;
+    if (ats.format === 'json' || ats.format === 'markdown' || ats.format === 'text') {
+      cleanAts.format = ats.format;
     } else {
       cleanAts.format = 'json';
     }
     if (Array.isArray(ats.allowed_sections)) {
-      const sections = [...new Set(ats.allowed_sections // R43 dedupe padded
+      const sections = ats.allowed_sections
         .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-        .map((s) => s.normalize('NFKC').trim().slice(0, 100)))]
-        .slice(0, 20); // #35 bounded count + length
+        .slice(0, 20) // #35 bounded count + length
+        .map((s) => s.trim().slice(0, 100));
       if (sections.length > 0) {
         cleanAts.allowed_sections = sections;
       }
     }
     out.ai_template_sections = cleanAts;
-  } else if (boolishFlag38(inc.ai_template_sections) === true) {
+  } else if (inc.ai_template_sections === true) {
     out.ai_template_sections = { format: 'json' };
   }
 
@@ -1127,8 +1044,7 @@ export function buildWhitelistedGrainTarget(options: {
     };
   }
 
-  const operation = String(options.operation || '').normalize('NFKC')
-    .trim().toLowerCase() as GrainAllowedOperation; // R43 variant
+  const operation = String(options.operation || '').trim() as GrainAllowedOperation;
   if (!ALLOWED_OPERATIONS.has(operation)) {
     return {
       valid: false,

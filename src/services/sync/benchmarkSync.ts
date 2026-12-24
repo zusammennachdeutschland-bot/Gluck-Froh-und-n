@@ -13,26 +13,6 @@ export interface BenchmarkMetrics {
   performanceGrade: 'OPTIMAL' | 'ACCEPTABLE' | 'DEGRADED';
 }
 
-/** Round16: every phase counts toward the grade; junk time is degraded. */
-export function gradeSyncBenchmark(
-  deltaBuildTimeMs: number,
-  mergeExecutionTimeMs: number,
-  outboxCalculationTimeMs: number
-): BenchmarkMetrics['performanceGrade'] {
-  const num45 = (v: unknown): number | null => {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v !== 'string') return null;
-    const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-      (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
-    return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null;
-  };
-  const times = [deltaBuildTimeMs, mergeExecutionTimeMs, outboxCalculationTimeMs].map(num45);
-  if (times.some((t) => t === null || t < 0)) return 'DEGRADED'; // R45 Arabic/string/bool
-  if (times.every((t) => (t as number) < 50)) return 'OPTIMAL';
-  if (times.every((t) => (t as number) < 150)) return 'ACCEPTABLE';
-  return 'DEGRADED';
-}
-
 /**
  * Runs a performance and reliability stress test against the synchronization engine.
  * Simulates: 500 Students, 1000 Lessons, 500 Payments, 50 Groups across 5 devices.
@@ -169,7 +149,10 @@ export function runSyncStressBenchmark(): BenchmarkMetrics {
 
   const totalEntities = groups.length + students.length + lessons.length + payments.length;
 
-  const performanceGrade = gradeSyncBenchmark(deltaBuildTimeMs, mergeExecutionTimeMs, outboxCalculationTimeMs);
+  const performanceGrade = 
+    (deltaBuildTimeMs < 50 && mergeExecutionTimeMs < 50 && outboxCalculationTimeMs < 50) 
+      ? 'OPTIMAL' 
+      : (deltaBuildTimeMs < 150 ? 'ACCEPTABLE' : 'DEGRADED');
 
   return {
     totalEntities,

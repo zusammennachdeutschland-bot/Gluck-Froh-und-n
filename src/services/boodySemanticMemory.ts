@@ -1,5 +1,5 @@
 import { dexieCacheGet, dexieCachePut, dexieCacheDelete } from './dexieCacheDb';
-import { relevantMemory, type MemoryEntry } from '../utils/aiAssistantCore';
+import { relevantMemory, type MemoryEntry } from '../utils/aiAssistant';
 
 /**
  * Boody semantic memory — Abdo 2026-12-20. Transformers.js runs an
@@ -53,14 +53,6 @@ let extractorInstance: any = null;
 // never resurrect state/flag after the teacher removed the model or
 // started a different download.
 let generation = 0;
-// After a recall failure/timeout (CDN unreachable offline, WASM slow),
-// keyword recall answers instantly for a while instead of every Boody
-// message paying the full semantic timeout again (team 18).
-let semanticCooldownUntil = 0;
-const SEMANTIC_COOLDOWN_MS = 60_000;
-// Only the newest queued recall actually embeds; superseded asks fall
-// back to keyword instead of backing up the serial chain.
-let semanticRequestSeq = 0;
 
 function readFlag(): string | null {
   try {
@@ -80,7 +72,6 @@ export function onSemanticState(fn: (s: SemanticState) => void): () => void {
 
 async function loadExtractor(model: string, onProgress?: (pct: number) => void): Promise<any> {
   if (extractorCache?.model === model) return extractorCache.promise;
-  const gen = generation;
   const entry = {
     model,
     promise: (async () => {
@@ -94,18 +85,6 @@ async function loadExtractor(model: string, onProgress?: (pct: number) => void):
           if (p?.status === 'progress' && typeof p.progress === 'number') onProgress?.(Math.round(p.progress));
         },
       });
-      if (gen !== generation) {
-        // Removed/superseded while loading (team 18, 2026-12-21): the
-        // pipeline may have re-cached model files AFTER remove deleted
-        // the cache. Dispose, and if the teacher removed the model
-        // (state off) delete the cache again so «امسح النموذج» means
-        // the files are actually gone. A newer download keeps its cache.
-        try { await extractor?.dispose?.(); } catch { /* ignore */ }
-        if (state.status === 'off') {
-          try { if (typeof caches !== 'undefined') await caches.delete('transformers-cache'); } catch { /* ignore */ }
-        }
-        throw new Error('semantic-load-superseded');
-      }
       if (extractorCache === entry) extractorInstance = extractor;
       return extractor;
     })(),
@@ -133,11 +112,7 @@ async function modelCachePresent(model: string): Promise<boolean> {
     if (!(await caches.has('transformers-cache'))) return false;
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
-    return keys.some((r) => {
-      let url = r.url;
-      try { url = decodeURIComponent(url); } catch { /* keep raw */ }
-      return url.includes(model) && url.includes('.onnx');
-    });
+    return keys.some((r) => r.url.includes(model) && r.url.includes('.onnx'));
   } catch {
     return false;
   }
@@ -146,9 +121,6 @@ async function modelCachePresent(model: string): Promise<boolean> {
 /** Abdo taps download: fetch library + model once, cache on phone. */
 export async function downloadSemanticModel(model: string): Promise<boolean> {
   if (!SEMANTIC_MODELS.some(m => m.id === model)) return false;
-  // Double-tap / tap-the-other-model mid-download must not run two
-  // model downloads in parallel on his data (team 18, 2026-12-21).
-  if (state.status === 'downloading') return false;
   const gen = ++generation;
   extractorCache = null;
   extractorInstance = null;
@@ -163,13 +135,8 @@ export async function downloadSemanticModel(model: string): Promise<boolean> {
     });
     await extractor(['تمام'], { pooling: 'mean', normalize: true });
     if (gen !== generation) return false; // removed/superseded mid-download
-    // His localStorage is essentially full: if the ready-flag cannot
-    // persist, say so in state instead of claiming a durable ready
-    // that silently resets next launch (team 18, 2026-12-21).
-    let flagSaved = true;
-    try { localStorage.setItem(FLAG_KEY, JSON.stringify({ model, at: Date.now() })); } catch { flagSaved = false; }
-    semanticCooldownUntil = 0;
-    setState({ status: 'ready', model, progress: 100, ...(flagSaved ? {} : { error: 'flag-not-saved' }) });
+    try { localStorage.setItem(FLAG_KEY, JSON.stringify({ model, at: Date.now() })); } catch { /* flag best-effort */ }
+    setState({ status: 'ready', model, progress: 100 });
     return true;
   } catch (e: any) {
     if (gen === generation) {
@@ -182,8 +149,6 @@ export async function downloadSemanticModel(model: string): Promise<boolean> {
 /** Remove the downloaded model + vectors from the phone. */
 export async function removeSemanticModel(): Promise<void> {
   generation += 1; // an in-flight download must not resurrect it
-  semanticRequestSeq += 1; // queued recalls bail instead of re-loading it
-  semanticCooldownUntil = 0;
   extractorCache = null;
   try { await extractorInstance?.dispose?.(); } catch { /* ignore */ }
   extractorInstance = null;
@@ -196,14 +161,9 @@ export async function removeSemanticModel(): Promise<void> {
 }
 
 export function cosine(a: number[], b: number[]): number {
-  // Dimension mismatch (stale vectors from another model build) is
-  // no similarity, never a truncated-prefix score.
-  if (!a?.length || a.length !== b?.length) return 0;
   let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) {
-    if (!Number.isFinite(a[i]) || !Number.isFinite(b[i])) return 0;
-    dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i];
-  }
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
   return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
 }
 
@@ -225,19 +185,16 @@ export function blendMemoryRank(
 ): string[] {
   const keyword = relevantMemory(memory, question, memory.length);
   const kwRank = new Map(keyword.map((t, i) => [t, keyword.length - i]));
-  const seen = new Set<string>();
   return [...memory]
     .map((m, idx) => {
-      const rawSem = semanticScores?.get(m.text);
-      const sem = Number.isFinite(rawSem) ? Math.max(0, rawSem as number) : 0; // NaN score poisoned the sort (round-2)
+      const sem = Math.max(0, semanticScores?.get(m.text) ?? 0);
       const kw = (kwRank.get(m.text) || 0) / Math.max(memory.length, 1);
       const boost = m.kind === 'correction' || m.kind === 'preference' ? 0.15 : m.kind === 'decision' ? 0.08 : 0;
       return { m, score: sem * 2 + kw + boost + idx / Math.max(memory.length, 1) * 0.1 };
     })
     .sort((a, b) => b.score - a.score)
-    .map(x => x.m.text)
-    .filter(t => { if (seen.has(t)) return false; seen.add(t); return true; })
-    .slice(0, Math.max(0, Math.floor(limit) || 0));
+    .slice(0, limit)
+    .map(x => x.m.text);
 }
 
 interface StoredVectors { model: string; items: Record<string, number[]> }
@@ -248,16 +205,8 @@ async function embedTexts(model: string, texts: string[]): Promise<number[][]> {
   // on the phone; 32 at a time keeps the WASM session bounded.
   const vecs: number[][] = [];
   for (let i = 0; i < texts.length; i += 32) {
-    const chunk = texts.slice(i, i + 32);
-    const out = await extractor(chunk, { pooling: 'mean', normalize: true });
-    const rows = out.tolist() as number[][];
-    // A shape surprise must fail the recall, never misalign vectors
-    // onto the wrong memories (team 18, 2026-12-21).
-    if (!Array.isArray(rows) || rows.length !== chunk.length
-      || rows.some(r => !Array.isArray(r) || !r.length || r.some(n => !Number.isFinite(n)))) {
-      throw new Error('semantic-embed-shape');
-    }
-    vecs.push(...rows);
+    const out = await extractor(texts.slice(i, i + 32), { pooling: 'mean', normalize: true });
+    vecs.push(...(out.tolist() as number[][]));
   }
   return vecs;
 }
@@ -275,28 +224,12 @@ let semanticChain: Promise<unknown> = Promise.resolve();
 export async function semanticMemoryTexts(
   memory: MemoryEntry[], question: string, limit = 12, timeoutMs = 4000,
 ): Promise<string[] | null> {
-  const entries = (memory || []).filter(m => m && typeof m.text === 'string' && m.text.trim());
-  if (!entries.length) {
-    // All memories forgotten/deleted: their vectors must not linger
-    // in Dexie just because recall short-circuits (team 18).
-    void dexieCacheDelete(VECTORS_KEY).catch(() => false);
-    return null;
-  }
-  if (!String(question || '').trim()) return null;
   // Ready only: while downloading/removing/errored, recall stays
   // keyword instead of competing with the download or resurrecting
   // a removed model from the flag.
   const model = state.status === 'ready' ? state.model : null;
-  if (!model) return null;
-  if (Date.now() < semanticCooldownUntil) return null;
-  const gen = generation;
-  const seq = ++semanticRequestSeq;
+  if (!model || !memory.length) return null;
   const run = async (): Promise<string[] | null> => {
-    // Superseded by a newer ask, removed, or in failure cooldown:
-    // bail before embedding anything (stale work used to back up the
-    // serial chain and re-download a just-removed model).
-    if (seq !== semanticRequestSeq || gen !== generation) return null;
-    if (Date.now() < semanticCooldownUntil) return null;
     if (!(await modelCachePresent(model))) {
       // Flag survived but the model files did not (cache eviction):
       // never silently re-download — surface the download choice.
@@ -305,62 +238,36 @@ export async function semanticMemoryTexts(
       }
       return null;
     }
-    if (gen !== generation || state.status !== 'ready' || state.model !== model) return null;
     const stored = await dexieCacheGet<StoredVectors>(VECTORS_KEY).catch(() => null);
-    if (gen !== generation) return null;
     const items: Record<string, number[]> = {};
     if (stored && stored.model === model && stored.items) {
       for (const [k, v] of Object.entries(stored.items)) {
         if (Array.isArray(v) && v.length && v.every((n) => Number.isFinite(n))) items[k] = v;
       }
     }
-    // Vectors from a different-dimension build are stale: drop them
-    // so they are re-embedded instead of scoring 0 forever.
-    const dims = new Map<number, number>();
-    Object.values(items).forEach(v => dims.set(v.length, (dims.get(v.length) || 0) + 1));
-    if (dims.size > 1) {
-      const keepDim = [...dims.entries()].sort((a, b) => b[1] - a[1])[0][0];
-      Object.keys(items).forEach(k => { if (items[k].length !== keepDim) delete items[k]; });
-    }
-    const live = new Set(entries.map(m => hashText(m.text)));
-    const hadStale = Object.keys(items).some(k => !live.has(k));
-    Object.keys(items).forEach(k => { if (!live.has(k)) delete items[k]; });
-    const missing = entries.filter(m => !items[hashText(m.text)]);
+    const missing = memory.filter(m => !items[hashText(m.text)]);
     if (missing.length) {
-      if (gen !== generation) return null;
       const vecs = await embedTexts(model, missing.map(m => m.text));
-      if (gen !== generation) return null; // removed mid-embed: write nothing
       missing.forEach((m, i) => { if (vecs[i]) items[hashText(m.text)] = vecs[i]; });
-      void dexieCachePut(VECTORS_KEY, { model, items } satisfies StoredVectors).catch(() => false);
-    } else if (hadStale) {
-      // Prune forgotten vectors even when nothing new was embedded.
+      // Prune vectors of forgotten memories, persist in Dexie.
+      const live = new Set(memory.map(m => hashText(m.text)));
+      Object.keys(items).forEach(k => { if (!live.has(k)) delete items[k]; });
       void dexieCachePut(VECTORS_KEY, { model, items } satisfies StoredVectors).catch(() => false);
     }
-    if (gen !== generation) return null;
     const [qVec] = await embedTexts(model, [question]);
     if (!qVec) return null;
-    const scores = new Map(entries.map(m => [m.text, cosine(qVec, items[hashText(m.text)] || [])]));
-    return blendMemoryRank(entries, question, scores, limit);
+    const scores = new Map(memory.map(m => [m.text, cosine(qVec, items[hashText(m.text)] || [])]));
+    return blendMemoryRank(memory, question, scores, limit);
   };
   const work = semanticChain.then(run, run);
   semanticChain = work.then(() => undefined, () => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await Promise.race([
+    return await Promise.race([
       work,
-      new Promise<null>(resolve => {
-        timer = setTimeout(() => {
-          // Too slow once = keyword instantly for a minute, not a
-          // fresh 4s stall on every following message.
-          semanticCooldownUntil = Date.now() + SEMANTIC_COOLDOWN_MS;
-          resolve(null);
-        }, Math.max(250, timeoutMs));
-      }),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
     ]);
-    if (result) semanticCooldownUntil = 0;
-    return result;
   } catch {
-    semanticCooldownUntil = Date.now() + SEMANTIC_COOLDOWN_MS;
     return null;
   } finally {
     if (timer) clearTimeout(timer);

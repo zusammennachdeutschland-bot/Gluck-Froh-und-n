@@ -37,9 +37,9 @@
  * quota-guarded helper the parent-portal publisher uses.
  */
 import { doc, setDoc } from 'firebase/firestore';
-// Bundle team E: firebaseCloudSync loads on publish, not in entry.
+import { db, executeSafeFirestoreWrite } from '../shared/firebaseCloudSync';
 import type { FinanceAccount, FinanceTransaction } from '../types';
-import { getSignedTransactionAmount, parseFinanceTransactionAmount } from './financeService';
+import { getSignedTransactionAmount } from './financeService';
 import {
   FINANCE_SNAPSHOTS_COLLECTION,
   type FinanceAccountSnapshot,
@@ -59,13 +59,13 @@ export function resolveSnapshotOpeningBalance(account: FinanceAccount): number {
   // Review21: coerce like computeAccountBalance (army12 #7) — a
   // string baseline from a legacy restore concatenated with the
   // transaction sum ('1000' + 500) instead of adding.
-  // R23R17: Number() also booked true as 1 and 'Infinity' as
-  // Infinity (Firestore rejects the whole doc). The strict finance
-  // amount parser is the reader; junk falls through to the opening.
-  const initial = parseFinanceTransactionAmount(account?.initialBalance);
-  if (Number.isFinite(initial)) return initial;
-  const opening = parseFinanceTransactionAmount(account?.openingBalance);
-  return Number.isFinite(opening) ? opening : 0;
+  if (account.initialBalance !== undefined && account.initialBalance !== null) {
+    return Number(account.initialBalance) || 0;
+  }
+  if (account.openingBalance !== undefined && account.openingBalance !== null) {
+    return Number(account.openingBalance) || 0;
+  }
+  return 0;
 }
 
 /**
@@ -78,8 +78,8 @@ export function resolveSnapshotOpeningBalance(account: FinanceAccount): number {
  * so a check built on it can never see a doubled account.
  */
 export function resolveSnapshotTrueOpeningBalance(account: FinanceAccount): number | null {
-  if (account?.openingBalance === undefined || account?.openingBalance === null) return null;
-  const num = parseFinanceTransactionAmount(account.openingBalance);
+  if (account.openingBalance === undefined || account.openingBalance === null) return null;
+  const num = Number(account.openingBalance);
   return Number.isFinite(num) ? num : null;
 }
 
@@ -121,29 +121,12 @@ export function buildFinanceSnapshot(
   transactions: FinanceTransaction[],
   getDisplayedBalance: (account: FinanceAccount) => number
 ): FinanceSnapshot {
-  const rawAccounts = Array.isArray(accounts) ? accounts : [];
-  const rawTxs = Array.isArray(transactions) ? transactions : [];
-  // R23R17: mirror computeAccountBalance's dedupe (round6) — a sync
-  // echo of the same transaction row summed twice here, so the MCP
-  // computed balance disagreed with the displayed ledger balance.
-  // Duplicate account rows likewise listed (and summed) twice.
-  const seenTxIds = new Set<string>();
-  const safeTxs = rawTxs.filter((tx) => {
-    if (!tx || tx.deleted || !tx.id) return true;
-    if (seenTxIds.has(tx.id)) return false;
-    seenTxIds.add(tx.id);
-    return true;
-  });
-  const seenAccountIds = new Set<string>();
-  const safeAccounts = rawAccounts.filter((acc) => {
-    if (!acc || acc.deleted || typeof acc.id !== 'string' || !acc.id.trim()) return false;
-    if (seenAccountIds.has(acc.id)) return false;
-    seenAccountIds.add(acc.id);
-    return true;
-  });
+  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+  const safeTxs = Array.isArray(transactions) ? transactions : [];
   return {
     ownerUid,
     accounts: safeAccounts
+      .filter((acc) => acc && !acc.deleted)
       .map((acc) => {
         // P1: publish the stored baseline AND the true opening as
         // separate fields. `computedBalance` stays initialBalance +
@@ -166,9 +149,8 @@ export function buildFinanceSnapshot(
           transactionCount += 1;
           transactionSum += getSignedTransactionAmount(tx, acc.id, acc.type);
         }
-        transactionSum = Number.isFinite(transactionSum) ? round2(transactionSum) : 0;
-        const computedRaw = round2(initialBalance + transactionSum);
-        const computedBalance = Number.isFinite(computedRaw) ? computedRaw : 0;
+        transactionSum = round2(transactionSum);
+        const computedBalance = round2(initialBalance + transactionSum);
         const displayedRaw = getDisplayedBalance(acc);
         // Defensive only: in the app the getter always returns the
         // finite currentBalance. A non-finite value must never be written
@@ -179,12 +161,10 @@ export function buildFinanceSnapshot(
           : computedBalance;
         return {
           id: acc.id,
-          // R23R17: junk-typed fields from a restore published as
-          // objects/numbers and corrupted the MCP read shape.
-          name: typeof acc.name === 'string' ? acc.name : '',
+          name: acc.name || '',
           // Review16 #25: type + currency travel with the amounts.
-          type: typeof acc.type === 'string' && acc.type.trim() ? acc.type : 'bank',
-          currency: typeof acc.currency === 'string' && acc.currency.trim() ? acc.currency : 'EGP',
+          type: acc.type || 'bank',
+          currency: acc.currency || 'EGP',
           initialBalance,
           openingBalance,
           transactionSum,
@@ -199,8 +179,7 @@ export function buildFinanceSnapshot(
 }
 
 /** Default Firestore write: setDoc(finance_snapshots/{ownerUid}, snapshot). */
-async function defaultWriteSnapshot(snapshot: FinanceSnapshot): Promise<void> {
-  const { db } = await import('../shared/firebaseCloudSync');
+function defaultWriteSnapshot(snapshot: FinanceSnapshot): Promise<void> {
   return setDoc(doc(db, FINANCE_SNAPSHOTS_COLLECTION, snapshot.ownerUid), snapshot);
 }
 
@@ -218,7 +197,6 @@ export async function publishFinanceSnapshot(
 ): Promise<boolean> {
   if (!snapshot?.ownerUid) return false;
   try {
-    const { executeSafeFirestoreWrite } = await import('../shared/firebaseCloudSync');
     await executeSafeFirestoreWrite(() => writeSnapshot(snapshot));
     return true;
   } catch (err) {
@@ -295,23 +273,9 @@ export function createFinanceSnapshotScheduler(
   retryDelaysMs: readonly number[] = FINANCE_SNAPSHOT_RETRY_DELAYS_MS,
   slowRetryDelayMs: number = FINANCE_SNAPSHOT_SLOW_RETRY_MS
 ): FinanceSnapshotScheduler {
-  // R23R17: junk delays (Infinity/NaN) fired immediately or never.
-  const safeDelayMs = Number.isFinite(delayMs)
-    ? Math.min(60_000, Math.max(0, delayMs))
-    : FINANCE_SNAPSHOT_DEBOUNCE_MS;
-  const safeRetryDelaysMs = (Array.isArray(retryDelaysMs) ? retryDelaysMs : [])
-    .filter((d) => Number.isFinite(d) && d >= 0)
-    .map((d) => Math.min(10 * 60_000, d));
-  const safeSlowRetryDelayMs = Number.isFinite(slowRetryDelayMs) && slowRetryDelayMs >= 0
-    ? Math.min(24 * 60 * 60_000, slowRetryDelayMs)
-    : FINANCE_SNAPSHOT_SLOW_RETRY_MS;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: FinanceSnapshot | null = null;
   let lastPublishedKey: string | null = null;
-  // R23R17: bumped by every schedule()/cancel(). An attempt that
-  // started before the bump must not clear a newer retry or arm a
-  // retry of its own stale content once it settles.
-  let epoch = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retrySnapshot: FinanceSnapshot | null = null;
   let slowRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -346,11 +310,7 @@ export function createFinanceSnapshotScheduler(
    * newer snapshot is already pending — the pending debounced publish
    * supersedes the retry and starts its own chain if it fails).
    */
-  const attemptPublishNow = async (
-    snapshot: FinanceSnapshot,
-    attempt: number,
-    attemptEpoch: number
-  ): Promise<boolean> => {
+  const attemptPublishNow = async (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> => {
     const key = snapshotContentKey(snapshot);
     if (key === lastPublishedKey) return true;
     let ok = false;
@@ -361,19 +321,11 @@ export function createFinanceSnapshotScheduler(
     }
     if (ok) {
       lastPublishedKey = key;
-      // A success makes any retry for older content moot — unless a
-      // newer schedule/cancel landed while this attempt was in
-      // flight, whose retry state is not this attempt's to clear.
-      if (attemptEpoch === epoch) clearRetry();
+      // A success makes any retry for older content moot.
+      clearRetry();
       return true;
     }
-    if (attemptEpoch !== epoch) {
-      // Superseded or cancelled while in flight: never re-arm a
-      // retry of stale content behind the newer state.
-      return false;
-    }
-    if (attempt < safeRetryDelaysMs.length && latest === null) {
-      if (retryTimer) clearTimeout(retryTimer);
+    if (attempt < retryDelaysMs.length && latest === null) {
       retrySnapshot = snapshot;
       retryTimer = setTimeout(() => {
         retryTimer = null;
@@ -383,7 +335,7 @@ export function createFinanceSnapshotScheduler(
         latest = null;
         retrySnapshot = null;
         if (toPublish) void attemptPublish(toPublish, attempt + 1);
-      }, safeRetryDelaysMs[attempt]);
+      }, retryDelaysMs[attempt]);
     } else if (latest === null) {
       // P15: terminal give-up — all bounded retries exhausted and no
       // newer snapshot is pending. Log it distinctly from a transient
@@ -395,18 +347,17 @@ export function createFinanceSnapshotScheduler(
       retrySnapshot = null;
       console.warn(
         '[finance-snapshot] publish failed after all retries — giving up for now; ' +
-          `will retry in the background in ${Math.round(safeSlowRetryDelayMs / 1000)}s. ` +
+          `will retry in the background in ${Math.round(slowRetryDelayMs / 1000)}s. ` +
           'If this repeats, the snapshot publish is failing persistently (e.g. finance_snapshots rules not deployed, or offline at boot) — the MCP will keep answering snapshotMissing:true until a retry lands.'
       );
       const toPublish = snapshot;
-      if (slowRetryTimer) clearTimeout(slowRetryTimer);
       slowRetryTimer = setTimeout(() => {
         slowRetryTimer = null;
         // Publish the newest content, not the stale snapshot that failed.
         const latestNow = latest ?? toPublish;
         latest = null;
         if (latestNow) void attemptPublish(latestNow, 0);
-      }, safeSlowRetryDelayMs);
+      }, slowRetryDelayMs);
     } else {
       retrySnapshot = null;
     }
@@ -416,27 +367,15 @@ export function createFinanceSnapshotScheduler(
   // Every attempt (initial, retry, slow retry) goes through the
   // serial chain (#8) — retry timers inside attemptPublishNow call
   // this wrapper, never the raw attempt.
-  const attemptPublish = (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> => {
-    const attemptEpoch = epoch;
-    return enqueuePublish(() => attemptPublishNow(snapshot, attempt, attemptEpoch));
-  };
+  const attemptPublish = (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> =>
+    enqueuePublish(() => attemptPublishNow(snapshot, attempt));
 
   const publishNow = (snapshot: FinanceSnapshot): Promise<boolean> => attemptPublish(snapshot, 0);
 
   return {
     schedule(snapshot: FinanceSnapshot): void {
       if (!snapshot?.ownerUid) return;
-      epoch += 1;
-      if (snapshotContentKey(snapshot) === lastPublishedKey) {
-        // R23R17: finance reverted to the published content while a
-        // different snapshot was still pending — the pending stale
-        // snapshot must be dropped, not published over the revert.
-        if (timer) clearTimeout(timer);
-        timer = null;
-        latest = null;
-        clearRetry();
-        return;
-      }
+      if (snapshotContentKey(snapshot) === lastPublishedKey) return;
       latest = snapshot;
       // A new schedule supersedes any pending retry of older content:
       // the debounced publish below carries the latest snapshot, and a
@@ -448,17 +387,15 @@ export function createFinanceSnapshotScheduler(
         const pending = latest;
         latest = null;
         if (pending) void publishNow(pending);
-      }, safeDelayMs);
+      }, delayMs);
     },
     cancel(): void {
-      epoch += 1;
       if (timer) clearTimeout(timer);
       timer = null;
       latest = null;
       clearRetry();
     },
     async flush(): Promise<boolean> {
-      epoch += 1;
       if (timer) clearTimeout(timer);
       timer = null;
       // A retry-pending snapshot is pending too: flush publishes it now.

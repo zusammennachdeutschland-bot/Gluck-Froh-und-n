@@ -52,64 +52,17 @@ function utf8ByteSize(data: string): number {
  * entry and dropped the other, and the caller then deleted the
  * dropped entry's data key — the same key the kept entry lists —
  * leaving a listed-but-unrestorable snapshot. */
-/** Round8: a corrupt index date ('9999-99-99', 'junk') sorted
- * lexicographically NEWEST, so pruning kept the phantom and deleted
- * the real snapshots' data keys. Only a real calendar date not in
- * the future (48h of timezone/clock slack) is a snapshot date. */
-export function isValidAutoBackupSnapshotDate(date: unknown): boolean {
-  if (typeof date !== 'string') return false;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!m) return false;
-  const probe = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  if (probe.getUTCFullYear() !== Number(m[1]) || probe.getUTCMonth() !== Number(m[2]) - 1
-    || probe.getUTCDate() !== Number(m[3])) return false;
-  return probe.getTime() <= Date.now() + 48 * 60 * 60 * 1000;
-}
-
 export function dedupeAutoBackupSnapshotMetas(
   metas: AutoBackupSnapshotMeta[]
 ): AutoBackupSnapshotMeta[] {
   const seen = new Set<string>();
   const out: AutoBackupSnapshotMeta[] = [];
   for (const m of metas || []) {
-    if (!m || !isValidAutoBackupSnapshotDate(m.date) || seen.has(m.date)) continue;
+    if (!m || typeof m.date !== 'string' || seen.has(m.date)) continue;
     seen.add(m.date);
     out.push(m);
   }
-  // Team25: prune/save assume newest-first, but a corrupt or
-  // hand-edited index in any other order made pruning keep the
-  // OLDEST snapshots and delete the newest data keys. Sort here,
-  // at the one choke point every index read flows through.
-  out.sort((a, b) =>
-    b.date.localeCompare(a.date) ||
-    String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
   return out;
-}
-
-/** Team25: a stored snapshot only counts as restorable when it
- * parses to an object carrying at least one known backup section
- * (legacy 'null'/'{}'/'[]' payloads listed as good snapshots). */
-export function isUsableAutoBackupSnapshotData(data: unknown): boolean {
-  if (typeof data !== 'string' || !data.trim()) return false;
-  try {
-    const parsed = JSON.parse(data);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-    const sections = ['students', 'groups', 'lessons', 'payments', 'profile',
-      'notifications', 'certificates', 'schoolNotes', 'lernstudioSets',
-      'financeAccounts', 'homeworkAssignments', 'recentlyDeleted'];
-    const root = parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
-      ? parsed.data : parsed;
-    // R23R8: presence is not shape — '{"students":"junk"}' or
-    // '{"profile":null}' listed (and could overwrite a good
-    // same-day snapshot) as a restorable backup.
-    return sections.some((key) => {
-      const v = root[key];
-      return Array.isArray(v) || (key === 'profile' && !!v && typeof v === 'object')
-        || (key === 'recentlyDeleted' && !!v && typeof v === 'object' && !Array.isArray(v));
-    });
-  } catch {
-    return false;
-  }
 }
 
 // R20-syncfix: a NaN/Infinity/negative byteSize (corrupt or hand-edited
@@ -181,14 +134,7 @@ async function readAutoBackupSnapshotIndexDetailedUnlocked(): Promise<{
     const seenDates = new Set<string>();
     let allPayloadsStored = true;
     for (const entry of parsed as any[]) {
-      if (!entry || !isValidAutoBackupSnapshotDate(entry.date)) {
-        // Round8: an entry carrying its payload inline but no valid
-        // date was skipped while allPayloadsStored stayed true, so
-        // the index rewrite destroyed the sole copy of that
-        // snapshot. Keep the legacy blob intact and retry later.
-        if (entry && typeof entry.data === 'string' && entry.data) allPayloadsStored = false;
-        continue;
-      }
+      if (!entry || typeof entry.date !== 'string') continue;
       // Duplicate dates share one per-date key: keep the first (newest)
       // entry only, or a later duplicate would overwrite its payload.
       if (seenDates.has(entry.date)) continue;
@@ -235,7 +181,7 @@ async function readAutoBackupSnapshotIndexDetailedUnlocked(): Promise<{
         // Per-date keys are written; index rewrite retries next read.
       }
     }
-    return { metas: dedupeAutoBackupSnapshotMetas(metas), corrupt: false };
+    return { metas, corrupt: false };
   }
 
   // R19-43: dedupe on read too — a duplicated date must never
@@ -274,19 +220,7 @@ export async function saveAutoBackupSnapshot(params: {
   timestamp: string;
   data: string;
   retentionCount: number;
- }): Promise<AutoBackupSnapshotMeta[]> {
-  // Team25: defense in depth behind the hook's guard — never store
-  // (or overwrite a good same-day snapshot with) an unusable or
-  // over-the-restore-cap payload.
-  if (!isValidAutoBackupSnapshotDate(params?.date)) {
-    throw new Error('Auto-backup snapshot date is invalid — not saved.');
-  }
-  if (!isUsableAutoBackupSnapshotData(params.data)) {
-    throw new Error('Auto-backup snapshot payload is empty or unusable — not saved.');
-  }
-  if (utf8ByteSize(params.data) > 25 * 1024 * 1024) {
-    throw new Error('Auto-backup snapshot exceeds the 25MB restore limit — not saved.');
-  }
+}): Promise<AutoBackupSnapshotMeta[]> {
   return withAutoBackupIndexLock(async () => {
     const { metas: existingMetas, corrupt } =
       await readAutoBackupSnapshotIndexDetailedUnlocked();
@@ -300,64 +234,15 @@ export async function saveAutoBackupSnapshot(params: {
       timestamp: params.timestamp,
       byteSize: utf8ByteSize(params.data)
     };
-    // R23R8: overwriting a good same-day snapshot before verifying
-    // meant a failed read-back/index write destroyed the previous
-    // restorable copy while the index still listed it. Capture it
-    // and put it back on any failure below.
-    const previousData = await storage.getItem(autoBackupSnapshotKey(params.date));
-    const restorePrevious = async () => {
-      try {
-        if (typeof previousData === 'string' && previousData) {
-          await storage.setItem(autoBackupSnapshotKey(params.date), previousData);
-        } else {
-          await storage.removeItem(autoBackupSnapshotKey(params.date));
-        }
-      } catch { /* best effort; the throw below still surfaces */ }
-    };
-    try {
-      await storage.setItem(autoBackupSnapshotKey(params.date), params.data);
-    } catch (err) {
-      await restorePrevious();
-      throw err;
-    }
-    // Verified save (same rule as the legacy migration above and the
-    // Grain storage fix): never point the index at — or report success
-    // for — a payload that does not read back byte-identical. On
-    // mismatch the index is untouched and the throw records the
-    // failure flag, so the day is retried instead of marked done.
-    const storedData = await storage.getItem(autoBackupSnapshotKey(params.date));
-    if (storedData !== params.data) {
-      await restorePrevious();
-      throw new Error(
-        'Auto-backup snapshot did not read back intact after saving — refusing to list it as a restorable backup. Free up storage and try again.'
-      );
-    }
+    await storage.setItem(autoBackupSnapshotKey(params.date), params.data);
     const mergedMetas = [newMeta, ...existingMetas.filter((m) => m.date !== params.date)];
     const keptMetas = pruneAutoBackupSnapshotMetas(mergedMetas, params.retentionCount);
-    // R23R9: a snapshot pruning drops immediately (future-dated
-    // entries filling the retention window, clock set back) was
-    // reported as a successful save — payload deleted below, index
-    // rewritten without it, hook marked the day backed up. Refuse
-    // before touching the index and put the previous payload back,
-    // so the failure flag surfaces and the day is retried.
-    if (!keptMetas.some((m) => m.date === params.date)) {
-      await restorePrevious();
-      throw new Error(
-        'Auto-backup snapshot falls outside the retention window and would be pruned immediately — not saved. Check the device date and backup retention setting.'
-      );
-    }
     // R19-43: never delete a date the kept index still lists.
     const keptDates = new Set(keptMetas.map((m) => m.date));
     const droppedMetas = mergedMetas.filter(
       (m) => !keptMetas.includes(m) && !keptDates.has(m.date)
     );
-    try {
-      await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
-    } catch (err) {
-      // Index still lists the old meta — restore its payload too.
-      await restorePrevious();
-      throw err;
-    }
+    await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
     for (const dropped of droppedMetas) {
       try {
         await storage.removeItem(autoBackupSnapshotKey(dropped.date));
@@ -387,9 +272,7 @@ export async function listAutoBackupSnapshots(): Promise<AutoBackupSnapshotMeta[
   const listed: AutoBackupSnapshotMeta[] = [];
   for (const meta of metas) {
     const data = await storage.getItem(autoBackupSnapshotKey(meta.date));
-    // Team25: presence is not restorability — 'null'/'{}'/corrupt
-    // payloads must not list as snapshots.
-    if (isUsableAutoBackupSnapshotData(data)) listed.push(meta);
+    if (data !== null && data !== undefined && data !== '') listed.push(meta);
   }
   return listed;
 }

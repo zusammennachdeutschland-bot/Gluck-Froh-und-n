@@ -299,11 +299,8 @@ html {
   }
   @keyframes wxSceneDrift { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(14px); } }
   @keyframes wxSceneDriftR { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-18px); } }
-  /* Hang hunt 2026-12-22: blurred (13-17px) full-width layers drift
-     forever; will-change promotes each to its own compositor layer
-     so the blur rasterizes once instead of repainting per frame. */
-  .wx-cloud-layer-1 { animation: wxSceneDrift 26s ease-in-out infinite; will-change: transform; }
-  .wx-cloud-layer-2 { animation: wxSceneDriftR 34s ease-in-out infinite; will-change: transform; }
+  .wx-cloud-layer-1 { animation: wxSceneDrift 26s ease-in-out infinite; }
+  .wx-cloud-layer-2 { animation: wxSceneDriftR 34s ease-in-out infinite; }
   .wx-cloud-layer-3 { animation: wxSceneDrift 44s ease-in-out infinite reverse; }
   /* Natural clouds (Abdo 2026-12-19: ellipse layers looked artificial
      and clipped): blurred radial puffs along the bottom only, bleeding

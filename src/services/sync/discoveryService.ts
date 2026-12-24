@@ -8,44 +8,10 @@ import { presenceRoom } from './presenceRoom';
 const REDISCOVERY_INTERVAL_MS = 30000;
 
 export function resolvePeerP2pTarget(peer: PairedPeer | null | undefined): string | null {
-  // Review23 round13: a whitespace id formatted to the bare
-  // `glueck-dev-` prefix (whoever squats it) and a non-string id
-  // (corrupt import) crashed on .trim().
-  const deviceId = typeof peer?.deviceId === 'string' || typeof peer?.deviceId === 'number' ? String(peer.deviceId).trim() : ''; // R45
-  if (!peer || !deviceId || isLegacyLanOnlyPeer(peer)) {
+  if (!peer || !peer.deviceId || isLegacyLanOnlyPeer(peer)) {
     return null;
   }
-  return formatDevicePeerId(deviceId);
-}
-
-// Round13: the 30s loop, an `online` event, a visibility return and
-// a manual refresh could all probe the same peer at once — duplicate
-// authenticated heartbeats, and the older probe finishing last
-// overwrote presence with staler truth. Coalesce in-flight probes
-// per peer (token included: a re-paired row must probe afresh).
-const inFlightProbes = new Map<string, Promise<boolean>>();
-
-function probePeerOnce(peer: PairedPeer): Promise<boolean> {
-  const deviceId = String(peer.deviceId).trim();
-  const key = `${deviceId}\u0000${peer.pairingToken || ''}`;
-  const existing = inFlightProbes.get(key);
-  if (existing) return existing;
-  const probe = (async (): Promise<boolean> => {
-    try {
-      const res = await sendHeartbeat(peer);
-      presenceService.updatePresenceManually(deviceId, res.ok, res.latencyMs);
-      return res.ok;
-    } catch {
-      presenceService.updatePresenceManually(deviceId, false);
-      return false;
-    }
-  })();
-  inFlightProbes.set(key, probe);
-  const cleanup = () => {
-    if (inFlightProbes.get(key) === probe) inFlightProbes.delete(key);
-  };
-  void probe.then(cleanup, cleanup);
-  return probe;
+  return formatDevicePeerId(peer.deviceId);
 }
 
 /**
@@ -54,28 +20,26 @@ function probePeerOnce(peer: PairedPeer): Promise<boolean> {
 export async function rediscoverPairedPeers(
   pairedPeers: PairedPeer[]
 ): Promise<{ onlinePeerIds: string[]; checkedCount: number }> {
-  // Review23 round6: duplicate paired rows probed/reported the same
-  // device twice (checkedCount + online list inflated).
-  const seenPeerIds = new Set<string>();
-  const validPeers = (pairedPeers || []).filter((p) => {
-    const id = typeof p?.deviceId === 'string' || typeof p?.deviceId === 'number' ? String(p.deviceId).trim() : '';
-    if (!id || isLegacyLanOnlyPeer(p) || seenPeerIds.has(id)) return false;
-    seenPeerIds.add(id);
-    return true;
-  });
+  const validPeers = (pairedPeers || []).filter((p) => p?.deviceId && !isLegacyLanOnlyPeer(p));
   const onlinePeerIds: string[] = [];
 
   await Promise.all(
     validPeers.map(async (peer) => {
-      // R20-syncfix (army15 #5): paired-peer rediscovery must be
-      // AUTHENTICATED. The anonymous ping returns ok for whoever
-      // currently holds the deterministic peer id on the public
-      // broker — a squatter read as "device online", triggered
-      // auto-sync, failed auth, and counted toward the quarantine
-      // of the real device. sendHeartbeat proves the responder
-      // with the pairing token first (fail-closed without one).
-      if (await probePeerOnce(peer)) {
-        onlinePeerIds.push(String(peer.deviceId).trim());
+      try {
+        // R20-syncfix (army15 #5): paired-peer rediscovery must be
+        // AUTHENTICATED. The anonymous ping returns ok for whoever
+        // currently holds the deterministic peer id on the public
+        // broker — a squatter read as "device online", triggered
+        // auto-sync, failed auth, and counted toward the quarantine
+        // of the real device. sendHeartbeat proves the responder
+        // with the pairing token first (fail-closed without one).
+        const res = await sendHeartbeat(peer);
+        presenceService.updatePresenceManually(peer.deviceId, res.ok, res.latencyMs);
+        if (res.ok) {
+          onlinePeerIds.push(peer.deviceId);
+        }
+      } catch {
+        presenceService.updatePresenceManually(peer.deviceId, false);
       }
     })
   );
@@ -92,16 +56,10 @@ export async function rediscoverPairedPeers(
 export function discoverNewDevices(pairedPeers: PairedPeer[] = []): DiscoveredRoomDevice[] {
   const activePairedIds = new Set(
     (pairedPeers || [])
-      .filter((p) => (typeof p?.deviceId === 'string' || typeof p?.deviceId === 'number') && String(p.deviceId).trim() && !isLegacyLanOnlyPeer(p))
-      .map((p) => String(p.deviceId).trim())
+      .filter((p) => p?.deviceId && !isLegacyLanOnlyPeer(p))
+      .map((p) => p.deviceId)
   );
-  const seen = new Set<string>();
-  return presenceRoom.getDiscoveredDevices().filter((d) => {
-    const id = typeof d?.deviceId === 'string' || typeof d?.deviceId === 'number' ? String(d.deviceId).trim() : '';
-    if (!id || activePairedIds.has(id) || seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
+  return presenceRoom.getDiscoveredDevices().filter((d) => !activePairedIds.has(d.deviceId));
 }
 
 export interface DiscoveryRefreshResult {
@@ -140,27 +98,10 @@ export async function refreshDiscovery(
  * Starts the automatic background rediscovery loop (startup, online, visibilitychange, and every 30s).
  */
 export function startRediscoveryLoop(getPeers: () => PairedPeer[]): () => void {
-  let probeRunning = false;
-  let lastProbeStartedAt = 0;
   const runProbe = () => {
-    // Round13: a throwing getPeers crashed loop startup (and every
-    // interval tick); overlapping ticks stacked probes. Skip both.
-    if (probeRunning) return;
-    // Hang hunt 2026-12-24 (resume burst): visibility + online +
-    // overdue 30s tick all probed in the same second on resume.
-    if (Date.now() - lastProbeStartedAt < 5000) return;
-    let peers: PairedPeer[] = [];
-    try {
-      peers = getPeers() || [];
-    } catch {
-      return;
-    }
+    const peers = getPeers() || [];
     if (peers.length > 0) {
-      probeRunning = true;
-      lastProbeStartedAt = Date.now();
-      void rediscoverPairedPeers(peers)
-        .catch(() => {})
-        .finally(() => { probeRunning = false; });
+      void rediscoverPairedPeers(peers);
     }
   };
 
@@ -168,7 +109,7 @@ export function startRediscoveryLoop(getPeers: () => PairedPeer[]): () => void {
 
   const onOnline = () => runProbe();
   const onVisibility = () => {
-    if (typeof document !== 'undefined' && String(document.visibilityState).trim().toLowerCase() === 'visible') {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
       runProbe();
     }
   };

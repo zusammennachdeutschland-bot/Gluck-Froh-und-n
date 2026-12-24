@@ -40,7 +40,6 @@ import {
   AndroidApkSigningInfo,
   AndroidAuthDiagnostic
 } from '../shared/firebaseCloudSync';
-import { isDeletedRecord } from '../utils/studentGroupGuards'; // Round33
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import {
   mergeEntities,
@@ -113,18 +112,15 @@ export function verifyWorkspaceOwnership(
   }
 
   if (docData) {
-    // Review23 round6: non-string owner fields from a poisoned doc
-    // crashed .trim() instead of failing ownership closed.
-    const docOwnerEmail = typeof docData.ownerEmail === 'string' ? docData.ownerEmail : '';
     if (docData.ownerUid && docData.ownerUid !== current.uid) {
-      const docEmail = docOwnerEmail.trim().toLowerCase();
+      const docEmail = (docData.ownerEmail || '').trim().toLowerCase();
       const userEmail = (current.email || '').trim().toLowerCase();
       if (!docEmail || !userEmail || docEmail !== userEmail) {
         return false;
       }
     }
-    if (docOwnerEmail && current.email) {
-      const docEmail = docOwnerEmail.trim().toLowerCase();
+    if (docData.ownerEmail && current.email) {
+      const docEmail = docData.ownerEmail.trim().toLowerCase();
       const userEmail = current.email.trim().toLowerCase();
       if (docEmail !== userEmail) {
         return false;
@@ -134,34 +130,6 @@ export function verifyWorkspaceOwnership(
 
   return true;
 }
-
-
-// R40: cloud doc stamps/seq/flags in variant shapes (ISO, epoch-s,
-// {seconds}, Arabic/fullwidth digits, 'false'/'نعم') read 0/true via
-// Number()/Boolean() — stale chunks/deltas won, sync paused itself.
-const foldFbDigits40 = (s: string): string => s.replace(/[\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g,
-  (d) => String(d.charCodeAt(0) - (d.charCodeAt(0) >= 0xFF10 ? 0xFF10 : d.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660)));
-const fbNum40 = (v: unknown): number | null => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(foldFbDigits40(v.trim()))) return Number(foldFbDigits40(v.trim()));
-  return null;
-};
-const fbStampMs40 = (v: unknown): number => {
-  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
-    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
-  const direct = fbNum40(v);
-  if (direct !== null) return norm(direct);
-  if (typeof v === 'string' && v.trim()) { const ms = Date.parse(foldFbDigits40(v.trim())); return Number.isFinite(ms) ? norm(ms) : 0; }
-  if (v && typeof v === 'object') {
-    const sec = fbNum40((v as any).seconds) ?? fbNum40((v as any)._seconds);
-    if (sec !== null && sec > 0) return norm(sec * 1000 + ((fbNum40((v as any).nanoseconds) ?? fbNum40((v as any)._nanoseconds) ?? 0) / 1e6));
-  }
-  return 0;
-};
-const fbBool40 = (v: unknown): boolean =>
-  v === true || v === 1 || (typeof v === 'string' &&
-    ['true','yes','on','y','1','١','نعم','أيوه','ايوه']
-      .includes(v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()));
 
 const AUTO_SYNC_KEY = 'gluck_google_auto_sync_enabled';
 const LAST_SYNC_TIME_KEY = 'gluck_google_last_sync_time';
@@ -234,11 +202,9 @@ export function nextDeviceOperationMetadata(
   let currentSeq = inMemoryOpSeqByKey.get(storageKey) || 0;
   if (typeof window !== 'undefined') {
     try {
-      const stored = Math.floor(fbNum40(localStorage.getItem(storageKey)) ?? 0); // R41 Arabic opSeq reset
-      // Review23 round6: a huge stored seq (1e21) lost precision so
-      // +1 never advanced and opIds repeated; cap at safe range.
-      if (Number.isSafeInteger(stored) && stored > currentSeq) {
-        currentSeq = Math.min(stored, Number.MAX_SAFE_INTEGER - 1);
+      const stored = parseInt(localStorage.getItem(storageKey) || '0', 10);
+      if (!isNaN(stored) && stored > currentSeq) {
+        currentSeq = stored;
       }
     } catch {
       // Ignore storage access errors
@@ -254,15 +220,12 @@ export function nextDeviceOperationMetadata(
     }
   }
   const rand = Math.random().toString(36).substring(2, 8);
-  // Review23 round6: NaN/future nowMs stamped opId/timestampMs verbatim.
-  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0
-    ? Math.min(Math.floor(nowMs), Date.now() + 5 * 60 * 1000) : Date.now();
-  const opId = `op_${safeDev}_${nextSeq}_${safeNowMs.toString(36)}_${rand}`;
+  const opId = `op_${safeDev}_${nextSeq}_${nowMs.toString(36)}_${rand}`;
   return {
     opId,
     opSeq: nextSeq,
     deviceId,
-    timestampMs: safeNowMs
+    timestampMs: nowMs
   };
 }
 
@@ -331,7 +294,7 @@ export async function getCloudSyncControlState(workspaceId: string): Promise<{
       }
     }
     return {
-      isPaused: fbBool40(parsedPayload.isPaused), // R40 'false' paused sync
+      isPaused: Boolean(parsedPayload.isPaused),
       syncGeneration: parsedPayload.syncGeneration || 'gen_initial',
       rawDoc: d
     };
@@ -568,11 +531,9 @@ for (const s of DEFAULT_LERNSTUDIO_SETS) {
 }
 
 /**
- * Filters built-in sets out of a set list. NOTE: teacher-created sets
- * are P2P-only and are NOT uploaded to Firestore workspace sync at
- * all any more (partitionBackupPayload/computeWorkspaceDelta skip
- * them) — this helper only identifies the custom subset; it is not
- * an upload list.
+ * Strictly filters sets so built-in sets (DEFAULT_LERNSTUDIO_SETS) are NEVER uploaded.
+ * Only custom teacher-created sets (!BUILTIN_LERNSTUDIO_MAP.has(id)) are synced.
+ * Also preserves tombstones for custom sets when deleted: true.
  */
 export function filterCustomOrModifiedLernstudioSets(sets: any[]): any[] {
   if (!Array.isArray(sets)) return [];
@@ -591,33 +552,6 @@ export function filterCustomOrModifiedLernstudioSets(sets: any[]): any[] {
  * On download/restore, preserves all bundled DEFAULT_LERNSTUDIO_SETS
  * and layers custom sets (and updates) on top.
  */
-/**
- * Review22 partial guard (2026-12-21): teacher-created sets that an
- * OLD build already wrote into Firestore workspace categories/deltas
- * are NOT deleted live (that is Abdo's explicit call, and a cloud
- * copy might be the only copy) — but they must never come BACK in
- * through a download either: importing them resurrects sets deleted
- * since (P2P tombstones never reached Firestore) and overwrites
- * newer P2P state with a stale cloud copy. So every cloud-read path
- * strips non-builtin sets and REPORTS how many were ignored
- * (`_legacyFirestoreTeacherSetsIgnored` on the snapshot), while the
- * Firestore documents themselves stay untouched. Local/P2P sets are
- * unaffected: the import layer merges local custom sets with the
- * (now builtin-only) incoming list. Builtin-id entries pass through
- * (mergeWithBuiltinLernstudioSets re-seeds pristine defaults).
- */
-export function stripLegacyFirestoreTeacherSets(sets: any[]): {
-  kept: any[];
-  ignoredTeacherSets: number;
-} {
-  const incoming = Array.isArray(sets) ? sets : [];
-  const kept = incoming.filter((s) => s && s.id && BUILTIN_LERNSTUDIO_MAP.has(s.id));
-  const ignoredTeacherSets = incoming.filter(
-    (s) => s && s.id && !BUILTIN_LERNSTUDIO_MAP.has(s.id) && !isDeletedRecord(s)
-  ).length;
-  return { kept, ignoredTeacherSets };
-}
-
 export function mergeWithBuiltinLernstudioSets(customSets: any[]): any[] {
   const incoming = Array.isArray(customSets) ? customSets : [];
   const byId = new Map<string, any>();
@@ -665,7 +599,7 @@ function mergeSharedLernstudioSets(localSets: any[], sharedSets: any[]): any[] {
     if (!set || !set.id || BUILTIN_LERNSTUDIO_MAP.has(set.id)) continue;
     byId.set(String(set.id), set);
   }
-  return Array.from(byId.values()).filter((set) => !isDeletedRecord(set));
+  return Array.from(byId.values()).filter((set) => !set.deleted);
 }
 
 async function writeSharedLernstudioSetChanges(_changedSets: any[]): Promise<void> {
@@ -902,20 +836,23 @@ export function computeChunkRevisionToken(docData: any): string {
   const payloadDigest = fastHash(payloadStr);
 
   let opId = typeof docData.opId === 'string' ? docData.opId : '';
-  let opSeq = fbNum40(docData.opSeq) !== null ? String(fbNum40(docData.opSeq)) : ''; // R40 Arabic seq
+  let opSeq = typeof docData.opSeq === 'number' ? String(docData.opSeq) : '';
   if (!opId && categoryKey === 'delta_log' && payloadStr.length > 0 && payloadStr.length < 300000) {
     try {
       const parsed = JSON.parse(payloadStr);
       if (parsed && typeof parsed === 'object') {
         if (typeof parsed.opId === 'string') opId = parsed.opId;
-        if (fbNum40(parsed.opSeq) !== null) opSeq = String(fbNum40(parsed.opSeq));
+        if (typeof parsed.opSeq === 'number') opSeq = String(parsed.opSeq);
       }
     } catch {
       // Ignore
     }
   }
 
-  const updatedAtMsStr = fbStampMs40(docData.updatedAtMs) > 0 ? String(fbStampMs40(docData.updatedAtMs)) : ''; // R40 ISO/seconds stamp
+  const updatedAtMsStr =
+    typeof docData.updatedAtMs === 'number' && Number.isFinite(docData.updatedAtMs)
+      ? String(docData.updatedAtMs)
+      : '';
 
   return `${id}|${categoryKey}|${deviceId}|${opId}|${opSeq}|${payloadDigest}|${updatedAtMsStr}`;
 }
@@ -930,14 +867,15 @@ export function parseChunkRevisionToken(token: string): ParsedChunkRevisionToken
   const payloadDigest = parts[5] || '';
   const rawUpdatedAt = parts[6] || '';
 
-  let opSeq: number | null = fbNum40(rawSeq);
+  let opSeq: number | null = rawSeq !== '' && Number.isFinite(Number(rawSeq)) ? Number(rawSeq) : null;
   if (opSeq === null && opId) {
-    const m = foldFbDigits40(opId).match(/_(\d+)$/); // R40 Arabic seq in opId
+    const m = opId.match(/_(\d+)$/);
     if (m) {
       opSeq = Number(m[1]);
     }
   }
-  const updatedAtMs: number | null = fbStampMs40(rawUpdatedAt) > 0 ? fbStampMs40(rawUpdatedAt) : null;
+  const updatedAtMs: number | null =
+    rawUpdatedAt !== '' && Number.isFinite(Number(rawUpdatedAt)) ? Number(rawUpdatedAt) : null;
 
   return {
     id,
@@ -1111,7 +1049,7 @@ export function evaluateRemoteSnapshotChanges(
     const token = computeChunkRevisionToken(d);
     if (!token) continue;
 
-    const docUpdatedAt = fbStampMs40(d.updatedAtMs); // R44 ISO/Arabic/epoch-s doc stamp
+    const docUpdatedAt = typeof d.updatedAtMs === 'number' ? d.updatedAtMs : 0;
     if (docUpdatedAt > maxRemoteUpdatedAtMs) {
       maxRemoteUpdatedAtMs = docUpdatedAt;
     }
@@ -1290,9 +1228,6 @@ export interface CloudSyncSummary {
   paymentsCount: number;
   financeTransactionsCount: number;
   lernstudioSetsCount: number;
-  /** Old Firestore teacher sets seen on download and ignored (not
-   * imported, not deleted live) — see stripLegacyFirestoreTeacherSets. */
-  legacyFirestoreTeacherSetsIgnored?: number;
   hodRecordsCount: number;
   updatedAtIso: string | null;
 }
@@ -1315,10 +1250,7 @@ export function isAutoCloudSyncEnabled(): boolean {
   if (typeof window === 'undefined') return true;
   try {
     const val = localStorage.getItem(AUTO_SYNC_KEY);
-    if (val === null) return true;
-    const t44 = val.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase(); // R44
-    if (['false','no','off','n','0','٠','لا'].includes(t44)) return false;
-    return ['true','yes','on','y','1','١','نعم','أيوه','ايوه'].includes(t44);
+    return val === null ? true : val === 'true';
   } catch {
     return true;
   }
@@ -1371,17 +1303,14 @@ export function utf8ByteLength(str: string): number {
  */
 export function splitStringIntoChunks(str: string, maxBytes: number): string[] {
   if (!str) return ['{}'];
-  // Review23 round6: NaN/<=0 maxBytes never split (comparisons
-  // false) and one oversized chunk broke the Firestore doc limit.
-  const cap = Number.isFinite(maxBytes) && maxBytes >= 4 ? Math.floor(maxBytes) : CHUNK_MAX_BYTES;
-  if (utf8ByteLength(str) <= cap) return [str];
+  if (utf8ByteLength(str) <= maxBytes) return [str];
   const chunks: string[] = [];
   let current = '';
   let currentBytes = 0;
   for (const ch of str) {
     const cp = ch.codePointAt(0) || 0;
     const chBytes = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (currentBytes + chBytes > cap && current) {
+    if (currentBytes + chBytes > maxBytes && current) {
       chunks.push(current);
       current = '';
       currentBytes = 0;
@@ -1618,8 +1547,8 @@ export function mergeDeltaPayloads(existingDelta: any, incomingDelta: any): any 
   }
 
   const maxUpdatedAtMs = Math.max(
-    fbStampMs40(existingDelta.updatedAtMs),
-    fbStampMs40(incomingDelta.updatedAtMs),
+    Number(existingDelta.updatedAtMs) || 0,
+    Number(incomingDelta.updatedAtMs) || 0,
     Date.now()
   );
 
@@ -1628,7 +1557,7 @@ export function mergeDeltaPayloads(existingDelta: any, incomingDelta: any): any 
   baseClone.updatedAtIso = incomingDelta.updatedAtIso || new Date(maxUpdatedAtMs).toISOString();
   baseClone.deviceId = incomingDelta.deviceId || existingDelta.deviceId;
   baseClone.opId = incomingDelta.opId || existingDelta.opId;
-  baseClone.opSeq = Math.max(fbNum40(existingDelta.opSeq) || 0, fbNum40(incomingDelta.opSeq) || 0);
+  baseClone.opSeq = Math.max(Number(existingDelta.opSeq) || 0, Number(incomingDelta.opSeq) || 0);
   baseClone.appliedOpIds = combinedOpIds;
   baseClone.operations = Array.from(opsById.values()).slice(-100);
 
@@ -1711,7 +1640,7 @@ export async function executeTransactionalDeltaWrite(
           throw new Error('DELTA_COMPACTION_REQUIRED: Merged delta exceeds single-chunk threshold.');
         }
 
-        const nowMs = fbStampMs40(mergedDelta.updatedAtMs) || Date.now();
+        const nowMs = Number(mergedDelta.updatedAtMs) || Date.now();
         const nowIso = mergedDelta.updatedAtIso || new Date(nowMs).toISOString();
         const chunkObj = {
           id: deltaDocId,
@@ -2067,15 +1996,15 @@ function reassembleCategoryChunks(chunkDocs: any[]): any | null {
   let latestHeaderDoc: any = null;
 
   for (const docData of validDocs) {
-    const idx = fbNum40(docData.chunkIndex) ?? NaN;
+    const idx = Number(docData.chunkIndex);
     if (!Number.isInteger(idx) || idx < 0) continue;
     const existing = newestByIndex.get(idx);
-    if (!existing || fbStampMs40(docData.updatedAtMs) >= fbStampMs40(existing.updatedAtMs)) {
+    if (!existing || (Number(docData.updatedAtMs) || 0) >= (Number(existing.updatedAtMs) || 0)) {
       newestByIndex.set(idx, docData);
     }
     if (
       !latestHeaderDoc ||
-      fbStampMs40(docData.updatedAtMs) > fbStampMs40(latestHeaderDoc.updatedAtMs)
+      (Number(docData.updatedAtMs) || 0) > (Number(latestHeaderDoc.updatedAtMs) || 0)
     ) {
       latestHeaderDoc = docData;
     }
@@ -2084,7 +2013,7 @@ function reassembleCategoryChunks(chunkDocs: any[]): any | null {
   const chunkZero = newestByIndex.get(0);
   const expectedTotalChunks = Math.max(
     1,
-    fbNum40(latestHeaderDoc?.totalChunks) || fbNum40(chunkZero?.totalChunks) || 1
+    Number(latestHeaderDoc?.totalChunks) || Number(chunkZero?.totalChunks) || 1
   );
 
   const orderedParts: string[] = [];
@@ -2147,9 +2076,9 @@ export function reassembleDeltaLogDocuments(deltaDocs: any[]): {
   }
 
   deltas.sort((a, b) => {
-    const timeDiff = fbStampMs40(a.updatedAtMs) - fbStampMs40(b.updatedAtMs);
+    const timeDiff = (Number(a.updatedAtMs) || 0) - (Number(b.updatedAtMs) || 0);
     if (timeDiff !== 0) return timeDiff;
-    const seqDiff = (fbNum40(a.opSeq) || 0) - (fbNum40(b.opSeq) || 0);
+    const seqDiff = (Number(a.opSeq) || 0) - (Number(b.opSeq) || 0);
     if (seqDiff !== 0) return seqDiff;
     const devCmp = String(a.deviceId || '').localeCompare(String(b.deviceId || ''));
     if (devCmp !== 0) return devCmp;
@@ -2214,12 +2143,12 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
             {
               id: 'singleton_teacher_settings',
               profile: baseObj.profile,
-              updatedAt: fbStampMs40(baseObj.updatedAtMs) || 1
+              updatedAt: Number(baseObj.updatedAtMs) || 1
             } as any,
             {
               id: 'singleton_teacher_settings',
               profile: deltaObj.profile,
-              updatedAt: fbStampMs40(deltaObj.updatedAtMs) || Date.now()
+              updatedAt: Number(deltaObj.updatedAtMs) || Date.now()
             } as any
           );
           baseObj.profile = mergedSettings.profile;
@@ -2240,8 +2169,8 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
           deltaObj.activeLessonSessionState &&
           typeof deltaObj.activeLessonSessionState === 'object'
         ) {
-          const baseTs = fbStampMs40(baseObj.activeLessonSessionState.updatedAt);
-          const deltaTs = fbStampMs40(deltaObj.activeLessonSessionState.updatedAt);
+          const baseTs = Number(baseObj.activeLessonSessionState.updatedAt) || 0;
+          const deltaTs = Number(deltaObj.activeLessonSessionState.updatedAt) || 0;
           if (deltaTs >= baseTs) {
             baseObj.activeLessonSessionState = deltaObj.activeLessonSessionState;
           }
@@ -2258,18 +2187,6 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
 
   // 3. Process entity collections with centralized purge tombstone protection
   for (const colKey of ENTITY_COLLECTION_KEYS) {
-    // Teacher sets are P2P-only: an old Firestore delta carrying them
-    // must not merge them back in (see stripLegacyFirestoreTeacherSets).
-    // Count them on the snapshot so the ignore is reported, not silent.
-    if (colKey === 'lernstudioSets') {
-      const ignored = stripLegacyFirestoreTeacherSets(deltaObj[colKey] || [])
-        .ignoredTeacherSets;
-      if (ignored > 0) {
-        baseObj._legacyFirestoreTeacherSetsIgnored =
-          Math.max(0, fbNum40(baseObj._legacyFirestoreTeacherSetsIgnored) ?? 0) + ignored; // R43
-      }
-      continue;
-    }
     const incomingItems = deltaObj[colKey];
     const existingItems = Array.isArray(baseObj[colKey]) ? baseObj[colKey] : [];
     if (Array.isArray(incomingItems) && incomingItems.length > 0) {
@@ -2387,11 +2304,7 @@ export function reassembleWorkspaceSnapshot(
       const parsedProfileCat = reassembleCategoryChunks(profileChunks);
       if (parsedProfileCat && typeof parsedProfileCat === 'object') {
         Object.assign(reassembled, parsedProfileCat);
-        // R43: recentlyDeleted 'false'/[]/bool claimed complete +
-        // authoritative tombstones for a partial snapshot.
-        hasCompleteProfileSettings = !!parsedProfileCat.recentlyDeleted
-          && typeof parsedProfileCat.recentlyDeleted === 'object'
-          && !Array.isArray(parsedProfileCat.recentlyDeleted);
+        hasCompleteProfileSettings = Boolean(parsedProfileCat.recentlyDeleted);
       } else {
         skippedIncompleteCategories.push('profile_settings');
       }
@@ -2458,9 +2371,7 @@ export function reassembleWorkspaceSnapshot(
     }
     for (const parsedDelta of deltas) {
       if (parsedDelta && typeof parsedDelta === 'object') {
-        if (parsedDelta.recentlyDeleted
-          && typeof parsedDelta.recentlyDeleted === 'object'
-          && !Array.isArray(parsedDelta.recentlyDeleted)) { // R43
+        if (parsedDelta.recentlyDeleted) {
           hasCompleteProfileSettings = true;
         }
         applyDeltaOnWorkspace(reassembled, parsedDelta);
@@ -2506,16 +2417,8 @@ export function reassembleWorkspaceSnapshot(
   // 5. Enforce reverse-direction tombstones and cascade integrity across the entire reassembled snapshot
   enforcePurgedTombstonesOnWorkspace(reassembled, activePurged);
 
-  // 6. Re-attach built-in Lernstudio sets so the full 297+ curriculum is preserved locally.
-  // Old Firestore teacher sets are stripped + counted, never imported
-  // and never deleted live (stripLegacyFirestoreTeacherSets).
-  const strippedSets = stripLegacyFirestoreTeacherSets(reassembled.lernstudioSets || []);
-  if (strippedSets.ignoredTeacherSets > 0) {
-    reassembled._legacyFirestoreTeacherSetsIgnored =
-      Math.max(0, fbNum40(reassembled._legacyFirestoreTeacherSetsIgnored) ?? 0) // R43
-      + strippedSets.ignoredTeacherSets;
-  }
-  reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(strippedSets.kept);
+  // 6. Re-attach built-in Lernstudio sets so the full 297+ curriculum is preserved locally
+  reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(reassembled.lernstudioSets || []);
 
   const flatDeferredIds = Object.values(deferredEntityIds).flat();
   return {
@@ -2621,7 +2524,7 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
     for (const rDoc of relayDocs) {
       if (!rDoc || !rDoc.id || isSyncControlDocument(rDoc)) continue;
       const existing = rawDocsMap.get(rDoc.id);
-      if (!existing || fbStampMs40(rDoc.updatedAtMs) >= fbStampMs40(existing.updatedAtMs)) {
+      if (!existing || (Number(rDoc.updatedAtMs) || 0) >= (Number(existing.updatedAtMs) || 0)) {
         rawDocsMap.set(rDoc.id, rDoc);
       }
     }
@@ -2653,9 +2556,9 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
       if (data.id && token) {
         downloadedDocTokens[data.id] = token;
       }
-      if (fbStampMs40(data.updatedAtMs) > maxUpdatedAtMs) { // R40 variant stamp
-        maxUpdatedAtMs = fbStampMs40(data.updatedAtMs);
-        maxUpdatedAtIso = data.updatedAtIso || new Date(maxUpdatedAtMs).toISOString();
+      if (typeof data.updatedAtMs === 'number' && data.updatedAtMs > maxUpdatedAtMs) {
+        maxUpdatedAtMs = data.updatedAtMs;
+        maxUpdatedAtIso = data.updatedAtIso || new Date(data.updatedAtMs).toISOString();
       }
     });
 
@@ -2696,15 +2599,7 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
         error: 'النسخة السحابية ناقصة (أجزاء منها مش موجودة) — مش هعرضها كنسخة صالحة. جرّب تاني لما النت/الحد اليومي يسمح.'
       };
     }
-    // Belt over reassemble's strip: never let a teacher set ride the
-    // download snapshot into import, whatever path produced it.
-    const strippedDownloadSets = stripLegacyFirestoreTeacherSets(reassembled.lernstudioSets || []);
-    if (strippedDownloadSets.ignoredTeacherSets > 0) {
-      reassembled._legacyFirestoreTeacherSetsIgnored =
-        Math.max(0, fbNum40(reassembled._legacyFirestoreTeacherSetsIgnored) ?? 0) // R43
-        + strippedDownloadSets.ignoredTeacherSets;
-    }
-    reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(strippedDownloadSets.kept);
+    reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(reassembled.lernstudioSets || []);
 
     // Attach downloaded revision tokens and workspaceId inside the snapshot envelope
     // so downstream import coordinators can acknowledge the exact revisions ONLY after durable import succeeds.
@@ -2712,19 +2607,19 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
     reassembled._cloudWorkspaceId = primaryId;
 
     const activeStudents = Array.isArray(reassembled.students)
-      ? reassembled.students.filter((s: any) => s && !isDeletedRecord(s))
+      ? reassembled.students.filter((s: any) => s && !s.deleted)
       : [];
     const activeGroups = Array.isArray(reassembled.groups)
-      ? reassembled.groups.filter((g: any) => g && !isDeletedRecord(g))
+      ? reassembled.groups.filter((g: any) => g && !g.deleted)
       : [];
     const activeLessons = Array.isArray(reassembled.lessons)
-      ? reassembled.lessons.filter((l: any) => l && !isDeletedRecord(l))
+      ? reassembled.lessons.filter((l: any) => l && !l.deleted)
       : [];
     const activePayments = Array.isArray(reassembled.payments)
-      ? reassembled.payments.filter((p: any) => p && !isDeletedRecord(p))
+      ? reassembled.payments.filter((p: any) => p && !p.deleted)
       : [];
     const activeFinanceTx = Array.isArray(reassembled.financeTransactions)
-      ? reassembled.financeTransactions.filter((t: any) => t && !isDeletedRecord(t))
+      ? reassembled.financeTransactions.filter((t: any) => t && !t.deleted)
       : [];
 
     const summary: CloudSyncSummary = {
@@ -2736,8 +2631,6 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
       lernstudioSetsCount: Array.isArray(reassembled.lernstudioSets)
         ? reassembled.lernstudioSets.length
         : 0,
-      legacyFirestoreTeacherSetsIgnored:
-        Math.max(0, fbNum40(reassembled._legacyFirestoreTeacherSetsIgnored) ?? 0), // R43
       hodRecordsCount:
         (Array.isArray(reassembled.hodStudents) ? reassembled.hodStudents.length : 0) +
         (Array.isArray(reassembled.hodComplaints) ? reassembled.hodComplaints.length : 0) +

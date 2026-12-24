@@ -103,48 +103,19 @@ const MAX_STORED_RECORDS = 350;
  * Sanitizes a filename so it is safe across Android, Windows, macOS, and Linux filesystems.
  */
 export function sanitizeStorageFileName(rawName: string, ext?: string): string {
-  // R23 R11: dot-only names ('..', '...') survived as traversal/hidden
-  // filenames, and a junk ext ('../../evil') injected path segments.
-  let cleaned = String(rawName || 'File')
+  const cleaned = (rawName || 'File')
     .trim()
     .replace(/[/\\?%*:|"<>]/g, '_')
-    .replace(/\s+/g, '_')
-    .replace(/^\.+/, '')
-    // R23R17: trailing dots/spaces are stripped by Windows/Android
-    // filesystems, so 'Report.' + '.pdf' became 'Report..pdf' on disk
-    // and 'Report. ' collided with 'Report'.
-    .replace(/[. ]+$/, '');
-  if (!cleaned) cleaned = 'File';
+    .replace(/\s+/g, '_');
 
-  let result = cleaned;
   if (ext) {
-    const cleanExt = String(ext).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-    if (cleanExt && !cleaned.toLowerCase().endsWith(`.${cleanExt}`)) {
-      result = `${cleaned}.${cleanExt}`;
+    const cleanExt = ext.replace(/^\./, '').toLowerCase();
+    if (cleaned.toLowerCase().endsWith(`.${cleanExt}`)) {
+      return cleaned;
     }
+    return `${cleaned}.${cleanExt}`;
   }
-  // R23R17: reserved Windows device names (CON/PRN/AUX/NUL/COM1-9/
-  // LPT1-9, with or without extension) cannot be created at all.
-  const dotIdx = result.indexOf('.');
-  const stem = dotIdx >= 0 ? result.slice(0, dotIdx) : result;
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem)) {
-    result = `${stem}_${dotIdx >= 0 ? result.slice(dotIdx) : ''}`;
-  }
-  // R23R17: one filename component caps at 255 BYTES — a long Arabic
-  // title (2 bytes/char) passed a char check and the native write
-  // failed. Truncate the stem, preserving the extension.
-  const encoder = new TextEncoder();
-  if (encoder.encode(result).length > 255) {
-    const lastDot = result.lastIndexOf('.');
-    const suffix = lastDot > 0 && result.length - lastDot <= 11 ? result.slice(lastDot) : '';
-    const budget = 255 - encoder.encode(suffix).length;
-    let stemPart = suffix ? result.slice(0, lastDot) : result;
-    while (stemPart && encoder.encode(stemPart).length > budget) {
-      stemPart = stemPart.slice(0, -1);
-    }
-    result = `${stemPart.replace(/[. ]+$/, '') || 'File'}${suffix}`;
-  }
-  return result;
+  return cleaned;
 }
 
 /**
@@ -155,29 +126,14 @@ export function sanitizeStorageFileName(rawName: string, ext?: string): string {
  * until the name is free among the taken names.
  */
 export function uniqueStorageFileName(fileName: string, takenNames: Iterable<string>): string {
-  // R23R17: a bare string taken-list iterated char-by-char, a junk
-  // fileName crashed, and 'Report.pdf ' (trailing space the
-  // filesystem strips) did not count as taken — the "unique" name
-  // then overwrote the existing file.
-  const name = typeof fileName === 'string' && fileName.trim()
-    ? fileName.trim().replace(/[. ]+$/, '') || 'File'
-    : 'File';
-  const fold = (n: unknown) => (typeof n === 'string'
-    ? n.trim().replace(/[. ]+$/, '').toLowerCase()
-    : '');
-  const taken = new Set(
-    Array.from(
-      takenNames && typeof takenNames !== 'string' ? takenNames : [],
-      fold
-    )
-  ); // R23 R11 junk taken rows crashed on toLowerCase
-  if (!taken.has(fold(name))) return name;
-  const dot = name.lastIndexOf('.');
-  const base = (dot > 0 ? name.slice(0, dot) : name).replace(/ \(\d+\)$/, '');
-  const ext = dot > 0 ? name.slice(dot) : '';
+  const taken = new Set(Array.from(takenNames, (n) => n.toLowerCase()));
+  if (!taken.has(fileName.toLowerCase())) return fileName;
+  const dot = fileName.lastIndexOf('.');
+  const base = (dot > 0 ? fileName.slice(0, dot) : fileName).replace(/ \(\d+\)$/, '');
+  const ext = dot > 0 ? fileName.slice(dot) : '';
   for (let i = 2; ; i++) {
     const candidate = `${base} (${i})${ext}`;
-    if (!taken.has(fold(candidate))) return candidate;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
   }
 }
 
@@ -293,52 +249,13 @@ function readLocalRegistryMirror(): DownloadedFileRecord[] {
   }
 }
 
-// R41: P2P/stored registry shapes — padded ids duplicated the
-// local file, enum variants fell to defaults, Arabic size/revision
-// dropped, epoch/{seconds} createdAt sorted oldest.
-const dlTrimId41 = (v: unknown): string =>
-  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
-const dlNum41 = (v: unknown): number | null => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v !== 'string') return null;
-  const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-    (c) => String(c.charCodeAt(0) - (c.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
-  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
-};
-const dlStampMs41 = (v: unknown): number => {
-  const norm = (n: number): number => !Number.isFinite(n) || n <= 0 ? 0
-    : n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
-  const direct = dlNum41(v);
-  if (direct !== null) return norm(direct);
-  if (typeof v === 'string' && v.trim()) {
-    const t = v.normalize('NFKC').replace(/[\u0660-\u0669\u06F0-\u06F9]/g,
-      (c) => String(c.charCodeAt(0) - (c.charCodeAt(0) >= 0x06F0 ? 0x06F0 : 0x0660))).trim();
-    const ms = Date.parse(t);
-    return Number.isFinite(ms) ? norm(ms) : 0;
-  }
-  if (v && typeof v === 'object') {
-    const sec = dlNum41((v as any).seconds) ?? dlNum41((v as any)._seconds);
-    if (sec !== null && sec > 0) return norm(sec * 1000);
-  }
-  return 0;
-};
-const dlTok41 = (v: unknown): string => typeof v === 'string'
-  ? v.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '').trim().toLowerCase()
-      .replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '')
-  : '';
-const dlCreatedIso41 = (v: unknown): string => {
-  const ms = dlStampMs41(v);
-  return ms > 0 ? new Date(ms).toISOString() : (typeof v === 'string' ? v : '');
-};
-
 function unionRegistryRecords(
   primary: DownloadedFileRecord[],
   secondary: DownloadedFileRecord[]
 ): DownloadedFileRecord[] {
   const byId = new Map<string, DownloadedFileRecord>();
   for (const r of [...primary, ...secondary]) {
-    const id41 = dlTrimId41(r?.id); // R41
-    if (r && id41 && !byId.has(id41)) byId.set(id41, { ...r, id: id41 });
+    if (r && typeof r.id === 'string' && r.id && !byId.has(r.id)) byId.set(r.id, r);
   }
   return Array.from(byId.values()).slice(0, MAX_STORED_RECORDS);
 }
@@ -358,28 +275,6 @@ export function hydrateDownloadedFilesRegistry(): Promise<DownloadedFileRecord[]
       } catch { durable = []; }
       const known = registryFullCache ?? readLocalRegistryMirror();
       registryFullCache = unionRegistryRecords(known, durable);
-      registryLocalCache = registryFullCache;
-      // Integrator: registryHydrated flips only at the END (below).
-      // Setting it here let a concurrent save take the early-return
-      // path and finish BEFORE this hydration's migration write +
-      // 'hydrated' event — the event clobbered the save's
-      // droppedCount, and the migration could write the pre-save
-      // union over the just-saved registry.
-      // Team 2 (2026-12-21) migration: the registry's localStorage
-      // mirror (previews ~90 KB each) is dropped once IndexedDB
-      // provably holds the union — verified durable read-back first,
-      // remove the mirror only then. If IndexedDB cannot confirm,
-      // the mirror stays as the sole readable copy.
-      let legacyMirrorPresent = false;
-      try { legacyMirrorPresent = localStorage.getItem(STORAGE_KEY_DOWNLOADED_FILES) !== null; } catch { /* blocked store */ }
-      if (legacyMirrorPresent) {
-        try {
-          await storage.setItem(STORAGE_KEY_DOWNLOADED_FILES, registryFullCache);
-          if (await storage.verifyDurableReadBackValue(STORAGE_KEY_DOWNLOADED_FILES, registryFullCache)) {
-            try { localStorage.removeItem(STORAGE_KEY_DOWNLOADED_FILES); } catch { /* mirror stays; IDB is authoritative */ }
-          }
-        } catch { /* keep the localStorage mirror; never lose the registry */ }
-      }
       registryHydrated = true;
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('gluck_downloaded_files_updated', { detail: { hydrated: true, saved: true, droppedCount: 0, quotaDroppedCount: 0 } }));
@@ -410,25 +305,25 @@ export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
 export function toDownloadedFileSyncMeta(
   record: DownloadedFileRecord
 ): import('../types').DownloadedFileSyncMeta | null {
-  if (!record || !dlTrimId41(record.id)) return null; // R41
+  if (!record || typeof record.id !== 'string' || !record.id) return null;
   return {
-    id: dlTrimId41(record.id),
+    id: record.id,
     title: record.title || record.fileName || '',
     fileName: record.fileName || '',
     category: record.category,
     subFolder: record.subFolder || '',
     actionType: record.actionType,
     format: record.format,
-    createdAt: dlCreatedIso41(record.createdAt), // R41
+    createdAt: record.createdAt || '',
     dateStr: record.dateStr || '',
     studentId: record.studentId,
     studentName: record.studentName,
     groupId: record.groupId,
     groupName: record.groupName,
-    fileSizeBytes: dlNum41(record.fileSizeBytes) ?? undefined,
-    updatedAt: dlStampMs41(record.createdAt),
+    fileSizeBytes: record.fileSizeBytes,
+    updatedAt: Date.parse(record.createdAt || '') || 0,
     ...(record.originDeviceId ? { originDeviceId: record.originDeviceId } : {}),
-    ...(dlNum41(record.originRevision) !== null ? { originRevision: dlNum41(record.originRevision) as number } : {})
+    ...(typeof record.originRevision === 'number' ? { originRevision: record.originRevision } : {})
   };
 }
 
@@ -446,41 +341,33 @@ export function mergeDownloadedFilesMetadata(
 ): DownloadedFileRecord[] {
   const byId = new Map<string, DownloadedFileRecord>();
   for (const r of Array.isArray(local) ? local : []) {
-    const id41 = dlTrimId41(r?.id); // R41
-    if (r && id41) byId.set(id41, { ...r, id: id41 });
+    if (r && typeof r.id === 'string' && r.id) byId.set(r.id, r);
   }
   for (const m of Array.isArray(incoming) ? incoming : []) {
-    const mid41 = dlTrimId41(m?.id); // R41
-    if (!m || !mid41 || byId.has(mid41)) continue;
-    byId.set(mid41, {
-      id: mid41,
+    if (!m || typeof m.id !== 'string' || !m.id || byId.has(m.id)) continue;
+    byId.set(m.id, {
+      id: m.id,
       title: m.title || m.fileName || '',
       fileName: m.fileName || '',
-      // R23 R11: peer-supplied enum junk ('__proto__', 'exe') was cast
-      // verbatim into the registry; whitelist against the known sets.
-      category: (Object.prototype.hasOwnProperty.call(SUBFOLDER_BY_CATEGORY, dlTok41(m.category)) // R41
-        ? dlTok41(m.category) : 'parent_reports') as DownloadedFileCategory,
-      subFolder: typeof m.subFolder === 'string' ? m.subFolder : '',
+      category: (m.category as DownloadedFileCategory) || 'parent_reports',
+      subFolder: m.subFolder || '',
       fullStoragePath: '',
-      actionType: (['whatsapp', 'print', 'download_pdf', 'download_image', 'export_data'].includes(dlTok41(m.actionType)) // R41
-        ? dlTok41(m.actionType) : 'download_pdf') as DownloadedFileActionType,
-      format: (['pdf', 'png', 'jpg', 'txt', 'html', 'ics', 'json', 'csv', 'vcf'].includes(dlTok41(m.format))
-        ? dlTok41(m.format) : 'pdf') as DownloadedFileFormat,
-      createdAt: dlCreatedIso41(m.createdAt),
+      actionType: (m.actionType as DownloadedFileActionType) || 'download_pdf',
+      format: (m.format as DownloadedFileFormat) || 'pdf',
+      createdAt: m.createdAt || '',
       dateStr: m.dateStr || '',
       studentId: m.studentId,
       studentName: m.studentName,
       groupId: m.groupId,
       groupName: m.groupName,
-      fileSizeBytes: (dlNum41(m.fileSizeBytes) ?? -1) >= 0 // R41
-        ? (dlNum41(m.fileSizeBytes) as number) : undefined,
+      fileSizeBytes: m.fileSizeBytes,
       remoteOnly: true,
       ...(m.originDeviceId ? { originDeviceId: m.originDeviceId } : {}),
-      ...(dlNum41(m.originRevision) !== null ? { originRevision: dlNum41(m.originRevision) as number } : {})
+      ...(typeof m.originRevision === 'number' ? { originRevision: m.originRevision } : {})
     });
   }
   return Array.from(byId.values())
-    .sort((a, b) => dlStampMs41(b.createdAt) - dlStampMs41(a.createdAt)) // R41
+    .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
     .slice(0, MAX_STORED_RECORDS);
 }
 
@@ -521,54 +408,59 @@ async function saveRegistryNow(records: DownloadedFileRecord[]): Promise<SaveReg
       `Downloaded files registry capped at ${MAX_STORED_RECORDS} entries — dropped ${droppedCount} oldest entr${droppedCount === 1 ? 'y' : 'ies'} (their files stay on disk, unregistered).`
     );
   }
-  // Team 2 (2026-12-21): IndexedDB is the registry's only durable
-  // home (the key is localforage-only heavy in storageService, so no
-  // localStorage mirror is written). Synchronous readers use the
-  // in-memory caches below, updated in the same tick. The old
-  // localStorage ladder (strip previews, then keep newest 150 and
-  // report quotaDroppedCount) now runs ONLY when IndexedDB itself
-  // fails — e.g. no IndexedDB in this runtime — so the registry is
-  // never lost, and a full localStorage can no longer truncate it.
-  registryFullCache = trimmed;
-  registryLocalCache = trimmed;
-  let durableSaved = false;
-  try {
-    // Heavy key: no localStorage mirror is ever written, so setItem
-    // resolving means the primary DB holds it (it throws otherwise).
-    // (verifyDurableReadBackValue would flush unrelated pending
-    // writes and could fail this save for another key's problem.)
-    await storage.setItem(STORAGE_KEY_DOWNLOADED_FILES, trimmed);
-    durableSaved = true;
-  } catch (err) {
-    console.error('Failed to persist downloaded files registry to IndexedDB:', err);
-  }
   let localSaved = false;
   let quotaDroppedCount = 0;
-  if (durableSaved) {
-    // Hand the quota back: drop any legacy mirror now that IndexedDB
-    // holds the full registry.
-    try { localStorage.removeItem(STORAGE_KEY_DOWNLOADED_FILES); } catch { /* mirror stays; IDB authoritative */ }
-  } else {
+  let localWrittenForm: DownloadedFileRecord[] = trimmed;
+  try {
+    localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(trimmed));
+    localSaved = true;
+  } catch (e) {
+    // F8 (fourth-pass review 2026-12-07): the old fallback retried with
+    // only the newest 150 records and previews stripped — silently
+    // discarding the oldest ~200 entries from the list (their files stay
+    // on disk, unlisted and undeletable from the app). Previews are the
+    // bulk (~90 KB each), so strip them FIRST and keep every entry; only
+    // if the preview-stripped registry still does not fit, evict oldest —
+    // and report exactly how many were dropped so the caller can tell the
+    // user instead of dropping silently. (The IndexedDB write below still
+    // persists the full 350-entry list, so the durable copy never loses
+    // entries to this fallback.)
+    console.warn('Quota exceeded while saving downloaded files registry, pruning previewDataUrls:', e);
     try {
-      const lightweight = trimmed.map(r => ({ ...r, previewDataUrl: undefined }));
+      const lightweight = trimmed.map(r => ({
+        ...r,
+        previewDataUrl: undefined
+      }));
       localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(lightweight));
       localSaved = true;
-      registryLocalCache = lightweight;
+      localWrittenForm = lightweight;
     } catch {
       try {
-        const newestKept = trimmed.slice(0, 150).map(r => ({ ...r, previewDataUrl: undefined }));
+        const newestKept = trimmed.slice(0, 150).map(r => ({
+          ...r,
+          previewDataUrl: undefined
+        }));
         localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(newestKept));
         localSaved = true;
-        registryLocalCache = newestKept;
+        localWrittenForm = newestKept;
         quotaDroppedCount = trimmed.length - newestKept.length;
         console.warn(
           `Downloaded files registry still over quota after stripping previews — kept the newest 150 entries, dropped ${quotaDroppedCount} oldest (their files stay on disk, unregistered).`
         );
       } catch {
-        // Nowhere durable: in-memory copy serves this session only.
+        // Both localStorage attempts failed — the IndexedDB write below is the last chance.
       }
     }
   }
+  let durableSaved = false;
+  try {
+    await storage.setItem(STORAGE_KEY_DOWNLOADED_FILES, trimmed);
+    durableSaved = true;
+  } catch (err) {
+    console.error('Failed to persist downloaded files registry to IndexedDB:', err);
+  }
+  registryFullCache = trimmed;
+  registryLocalCache = localWrittenForm;
   const saved = localSaved || durableSaved;
   if (!saved) {
     console.error(
@@ -957,7 +849,7 @@ export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory):
   const optimistic = category ? current.filter(r => r.category !== category) : [];
   registryLocalCache = optimistic;
   registryFullCache = optimistic;
-  try { localStorage.removeItem(STORAGE_KEY_DOWNLOADED_FILES); } catch {}
+  try { localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(optimistic)); } catch {}
   return (async () => {
     const toClear = await enqueueRegistryOp(async () => {
       const full = await hydrateDownloadedFilesRegistry();

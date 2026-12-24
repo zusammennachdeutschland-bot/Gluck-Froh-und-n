@@ -1,4 +1,3 @@
-import { lookupAr34RecordedToken } from '../shared/recordedTokenSynonyms';
 import {
   Group,
   Lesson,
@@ -16,36 +15,15 @@ import {
   pickAuthoritativeLesson,
   resequenceScheduledLessonsAfterChange,
   resolveLessonCycleNumber,
-  shouldRetainLessonInActiveWindow,
-  isGoneLessonRow,
-  recordedStamp
+  shouldRetainLessonInActiveWindow
 } from '../utils/lessonUtils';
-import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
-// R34: Arabic/variant tokens, human money, padded ids and future
-// stamps on every merge read — مكتملة ranked 0 and downgraded,
-// deleted:'نعم' resurrected on a tie, مدفوع reverted to pending,
-// boolean amountPaid invented 1, year-2999 stamp won forever.
-// Bundle team C: AR34 subset now lives in shared/recordedTokenSynonyms
-// (lookupAr34RecordedToken); only this consumer's delta stays here.
-const AR34_DELTA: Record<string, string> = { "مكتمل": "completed", "قيد_التنفيذ": "in_progress", "مدفوع": "paid", "جزئي": "partial", "معفي": "exempted", "معفى": "exempted", "غير_مدفوع": "not_paid", "حاضر": "present", "غائب": "absent", "متأخر": "late", "أونلاين": "online", "حضوري": "offline", "نشط": "active", "نشطة": "active", "إعفاء": "exemption", "اعفاء": "exemption", "مقدم": "advance_payment", "canceled": "cancelled" };
-const tok34 = (v: unknown): string => {
-  const t = String(v ?? '').normalize('NFKC').trim().toLowerCase().replace(/[\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]/g, '').replace(/[\s-]+/g, '_').replace(/^[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+/u, '').replace(/[^a-z0-9\u00C0-\u024F\u0600-\u06FF]+$/u, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
-  return lookupAr34RecordedToken(t, AR34_DELTA) || t;
-};
-const money34 = (v: unknown): number => {
-  const n = parseHumanNumber(v);
-  return Number.isFinite(n) ? n : 0;
-};
-const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim()
-  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
-const trueFlag34 = (v: unknown): boolean => v === true || v === 1
-  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { isTombstonedLessonStillPrunable } from './lessonCleanupService';
 
 export type LessonMergeMode = 'react_sync' | 'cloud_sync';
 
 function getLessonStatusRank(status?: LessonStatus | string): number {
-  switch (tok34(status)) { // R34 Arabic/variant rank
+  switch (status) {
     case 'completed':
       return 100;
     case 'cancelled':
@@ -62,7 +40,12 @@ function getLessonStatusRank(status?: LessonStatus | string): number {
 }
 
 function getNumericTimestamp(val: unknown): number {
-  return recordedStamp(val); // R34 numeric/Arabic/seconds/Firestore/future-clamped
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
 }
 
 /**
@@ -80,35 +63,24 @@ export function normalizeStudentPaymentsForLesson(
   students: Student[],
   fallbackAmountDue = 0
 ): Record<string, StudentPaymentDetail> | undefined {
-  // Review23 round12: an array's indices became student ids.
-  if (!rawPayments || typeof rawPayments !== 'object' || Array.isArray(rawPayments)) return undefined;
-  const safeFallback = money34(fallbackAmountDue) > 0 ? money34(fallbackAmountDue) : 0; // R34
+  if (!rawPayments || typeof rawPayments !== 'object') return undefined;
   const entries = Object.entries(rawPayments);
   if (entries.length === 0) return undefined;
 
   const result: Record<string, StudentPaymentDetail> = {};
-  for (const [rawKey, raw] of entries) {
+  for (const [stId, raw] of entries) {
     if (!raw || typeof raw !== 'object') continue;
-    const stId = trimId34(rawKey); // R34 padded key
-    if (!stId) continue;
-    const stObj = students.find((s) => trimId34(s.id) === stId);
-    // Round12: bogus status strings, negative amounts, a NaN
-    // fallback, and a studentId disagreeing with its map key all
-    // rode into money math / per-student lookups verbatim.
-    const rawStatus = tok34(raw.paymentStatus || raw.status); // R34 مدفوع
+    const stObj = students.find((s) => s.id === stId);
     const paymentStatus: PaymentStatus =
-      (['paid', 'pending', 'partial', 'exempted', 'not_paid', 'due'] as const)
-        .includes(rawStatus as any) ? rawStatus as PaymentStatus : 'pending';
-    const amountPaid = money34(raw.amountPaid ?? raw.amount); // R34 Arabic/boolean
-    const amountDue = raw.amountDue === undefined || raw.amountDue === null
-      ? safeFallback : money34(raw.amountDue);
+      raw.paymentStatus || raw.status || 'pending';
+    const amountPaid = Number(raw.amountPaid ?? raw.amount ?? 0);
+    const amountDue = Number(raw.amountDue ?? fallbackAmountDue);
     result[stId] = {
-      studentId: stId,
-      studentName: typeof raw.studentName === 'string' && raw.studentName
-        ? raw.studentName : stObj?.name || 'Schüler',
+      studentId: raw.studentId || stId,
+      studentName: raw.studentName || stObj?.name || 'Schüler',
       paymentStatus,
-      amountPaid: amountPaid > 0 ? amountPaid : 0,
-      amountDue: amountDue >= 0 ? amountDue : safeFallback,
+      amountPaid: Number.isFinite(amountPaid) ? amountPaid : 0,
+      amountDue: Number.isFinite(amountDue) ? amountDue : fallbackAmountDue,
       ...(raw.paidAt ? { paidAt: raw.paidAt } : {})
     };
   }
@@ -144,9 +116,9 @@ export function mergeLessonRecordMonotonically(
     // Even if timestamps are equal (e.g. same millisecond rapid completions A + B),
     // never downgrade a completed/cancelled/deleted lesson back to scheduled!
     if (existingTs === incomingTs) {
-      if (isGoneLessonRow(existing) && !isGoneLessonRow(incoming)) return existing; // R34
+      if (existing.deleted && !incoming.deleted) return existing;
       if (existingRank > incomingRank) return existing;
-      if (tok34(existing.status) === 'completed' && !incoming.report && existing.report) {
+      if (existing.status === 'completed' && !incoming.report && existing.report) {
         return existing;
       }
     }
@@ -159,7 +131,7 @@ export function mergeLessonRecordMonotonically(
   const existingStatusTs = getNumericTimestamp((existing as any).fieldTimestamps?.status) || existingTs;
   const incomingStatusTs = getNumericTimestamp((incoming as any).fieldTimestamps?.status) || incomingTs;
 
-  if (tok34(existing.status) === 'completed' && tok34(incoming.status) === 'scheduled' && incomingStatusTs <= existingStatusTs) { // R34
+  if (existing.status === 'completed' && incoming.status === 'scheduled' && incomingStatusTs <= existingStatusTs) {
     return existing;
   }
 
@@ -170,10 +142,10 @@ export function mergeLessonRecordMonotonically(
   // restore/un-cancel carries a strictly newer timestamp.
   // CROSS A: an explicit restore stamp after the purge wins even
   // when updatedAt ties (the restore is the newer teacher intent).
-  const incomingRestored = !isGoneLessonRow(incoming) // R34
+  const incomingRestored = !incoming.deleted
     && getNumericTimestamp((incoming as any).restoredAt) > existingTs;
   if (incomingTs === existingTs && !incomingRestored) {
-    if (isGoneLessonRow(existing) && !isGoneLessonRow(incoming)) return existing; // R34
+    if (existing.deleted && !incoming.deleted) return existing;
     if (existingRank > incomingRank) return existing;
     if (existing.report && !incoming.report) return existing;
   }
@@ -185,23 +157,13 @@ export function mergeLessonRecordMonotonically(
       report: existing.report || incoming.report,
       recordingLink: existing.recordingLink || incoming.recordingLink,
       recordingLink2: existing.recordingLink2 || incoming.recordingLink2,
-      zoomMeetingLink: existing.zoomMeetingLink || incoming.zoomMeetingLink,
-      // Round12: explicit undefined on the newer record spread over
-      // (erased) the older side's payment map / Grain meta — the
-      // same local-only fields the incoming-newer branch preserves.
-      studentPayments: mergeLessonStudentPaymentsPreservingPaid(
-        incoming.studentPayments,
-        existing.studentPayments,
-        incomingTs,
-        existingTs,
-      ),
-      grainMeta: existing.grainMeta || incoming.grainMeta
+      zoomMeetingLink: existing.zoomMeetingLink || incoming.zoomMeetingLink
     };
     return merged;
   }
 
   // Incoming is newer or equal: keep incoming, but preserve paid/report data if incoming lacked them
-  if (tok34(incoming.status) === 'completed' && tok34(existing.status) === 'completed') { // R34
+  if (incoming.status === 'completed' && existing.status === 'completed') {
     return pickAuthoritativeLesson(incoming, existing).survivor as Lesson;
   }
 
@@ -213,10 +175,10 @@ export function mergeLessonRecordMonotonically(
   // the valuable local-only fields it lacks. Paid state is sticky, like
   // pickAuthoritativeLesson: a newer remote record that simply lacks
   // payment data must never revert a locally recorded payment.
-  const existingPaid = // R34 مدفوع sticky
-    tok34(existing.paymentStatus) === 'paid' || tok34(existing.report?.paymentStatus) === 'paid';
+  const existingPaid =
+    existing.paymentStatus === 'paid' || existing.report?.paymentStatus === 'paid';
   const incomingPaid =
-    tok34(incoming.paymentStatus) === 'paid' || tok34(incoming.report?.paymentStatus) === 'paid';
+    incoming.paymentStatus === 'paid' || incoming.report?.paymentStatus === 'paid';
   return {
     ...incoming,
     report: incoming.report || existing.report,
@@ -237,8 +199,8 @@ export function mergeLessonRecordMonotonically(
           // newer non-zero amount wins over the stale max, so a deliberate
           // downward correction is not reverted by the peer's older copy.
           amountPaid: newerPaymentAmountWins(
-            money34(existing.amountPaid), // R34 Arabic/boolean
-            money34(incoming.amountPaid),
+            existing.amountPaid || 0,
+            incoming.amountPaid || 0,
             existingTs,
             incomingTs,
           )
@@ -293,31 +255,24 @@ function mergeLessonStudentPaymentsPreservingPaid(
 ): Lesson['studentPayments'] {
   const existing = existingPayments || {};
   const incoming = incomingPayments || {};
-  const byTrimmed = (m: Record<string, any>) => {
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(m)) { const id = trimId34(k); if (id) out[id] = v; }
-    return out;
-  };
-  const existingById = byTrimmed(existing as Record<string, any>); // R34 padded keys
-  const incomingById = byTrimmed(incoming as Record<string, any>);
-  const allIds = new Set([...Object.keys(existingById), ...Object.keys(incomingById)]);
+  const allIds = new Set([...Object.keys(existing), ...Object.keys(incoming)]);
   if (allIds.size === 0) return incomingPayments;
   const merged: Record<string, any> = {};
   for (const stId of allIds) {
-    const spExisting = existingById[stId];
-    const spIncoming = incomingById[stId];
+    const spExisting = (existing as Record<string, any>)[stId];
+    const spIncoming = (incoming as Record<string, any>)[stId];
     if (spExisting && spIncoming) {
-      const isPaid = // R34 مدفوع
-        tok34(spExisting.paymentStatus) === 'paid' || tok34(spExisting.status) === 'paid' ||
-        tok34(spIncoming.paymentStatus) === 'paid' || tok34(spIncoming.status) === 'paid';
+      const isPaid =
+        spExisting.paymentStatus === 'paid' || spExisting.status === 'paid' ||
+        spIncoming.paymentStatus === 'paid' || spIncoming.status === 'paid';
       merged[stId] = {
         ...spExisting,
         ...spIncoming,
         paymentStatus: isPaid ? 'paid' : (spIncoming.paymentStatus || spExisting.paymentStatus || 'pending'),
         status: isPaid ? 'paid' : (spIncoming.status || spExisting.status || 'pending'),
         amountPaid: newerPaymentAmountWins(
-          money34(spExisting.amountPaid ?? spExisting.amount), // R34
-          money34(spIncoming.amountPaid ?? spIncoming.amount),
+          spExisting.amountPaid || spExisting.amount || 0,
+          spIncoming.amountPaid || spIncoming.amount || 0,
           paymentEntryTimestamp(spExisting, existingLessonTs),
           paymentEntryTimestamp(spIncoming, incomingLessonTs),
         )
@@ -353,22 +308,21 @@ export function mergeLessonListsMonotonically(
   // projector then re-created it fresh/scheduled/empty ("مسح و تسجيل الحصة
   // نفسها"). A tombstone may only suppress an id present on ONE side only
   // (a stale snapshot trying to resurrect pruned bloat/history).
-  const prunedTrimmed = new Set([...(prunedIds || [])].map((x) => trimId34(x))); // R34 padded
   const existingIds = new Set<string>();
-  for (const l of safeExisting) if (l && trimId34(l.id)) existingIds.add(trimId34(l.id));
+  for (const l of safeExisting) if (l && l.id) existingIds.add(l.id);
   const incomingIds = new Set<string>();
-  for (const l of safeIncoming) if (l && trimId34(l.id)) incomingIds.add(trimId34(l.id));
+  for (const l of safeIncoming) if (l && l.id) incomingIds.add(l.id);
   const bothSidesIds = new Set<string>(
     [...existingIds].filter((id) => incomingIds.has(id))
   );
   const isSuppressedByTombstone = (id: string): boolean =>
-    prunedTrimmed.has(trimId34(id)) && !bothSidesIds.has(trimId34(id));
+    prunedIds.has(id) && !bothSidesIds.has(id);
 
   const incomingMap = new Map<string, Lesson>();
   for (const item of safeIncoming) {
-    if (item && trimId34(item.id) && !isSuppressedByTombstone(item.id)) {
-      const prev = incomingMap.get(trimId34(item.id));
-      incomingMap.set(trimId34(item.id), prev ? mergeLessonRecordMonotonically(prev, item, mode) : item);
+    if (item && item.id && !isSuppressedByTombstone(item.id)) {
+      const prev = incomingMap.get(item.id);
+      incomingMap.set(item.id, prev ? mergeLessonRecordMonotonically(prev, item, mode) : item);
     }
   }
 
@@ -376,11 +330,11 @@ export function mergeLessonListsMonotonically(
   const merged: Lesson[] = [];
 
   for (const existing of safeExisting) {
-    if (!existing || !trimId34(existing.id) || isSuppressedByTombstone(existing.id)) continue;
-    if (seen.has(trimId34(existing.id))) continue;
-    seen.add(trimId34(existing.id));
+    if (!existing || !existing.id || isSuppressedByTombstone(existing.id)) continue;
+    if (seen.has(existing.id)) continue;
+    seen.add(existing.id);
 
-    const inc = incomingMap.get(trimId34(existing.id));
+    const inc = incomingMap.get(existing.id);
     if (inc) {
       merged.push(mergeLessonRecordMonotonically(existing, inc, mode));
     } else {
@@ -423,18 +377,18 @@ export function filterActiveLessonsList(
   );
 
   const getSlotKey = (lesson: Lesson): string | null => {
-    if (!trimId34(lesson.groupId) || trimId34(lesson.groupId) === 'quick_group') return null; // R34 padded
+    if (!lesson.groupId || lesson.groupId === 'quick_group') return null;
     const normDate = normalizeDateToISO(lesson.date) || (lesson.date || '').trim();
     const normTime = normalizeTime(lesson.time);
     // Only collapse lessons that share the EXACT same group, normalized date, AND non-empty normalized time.
     // Distinct times (or untimed distinct records) must NEVER be collapsed into each other.
     if (!normDate || !normTime) return null;
-    return `${trimId34(lesson.groupId)}_${normDate}_${normTime}`; // R34
+    return `${lesson.groupId}_${normDate}_${normTime}`;
   };
 
   const bestBySlot = new Map<string, Lesson>();
   for (const lesson of filtered) {
-    if (!lesson || !trimId34(lesson.id)) continue; // R34
+    if (!lesson || !lesson.id) continue;
     const key = getSlotKey(lesson);
     if (!key) continue;
     const existingBest = bestBySlot.get(key);
@@ -448,16 +402,16 @@ export function filterActiveLessonsList(
   const seenIds = new Set<string>();
   const result: Lesson[] = [];
   for (const lesson of filtered) {
-    if (!lesson || !trimId34(lesson.id) || seenIds.has(trimId34(lesson.id))) continue; // R34 padded dup
+    if (!lesson || !lesson.id || seenIds.has(lesson.id)) continue;
     const key = getSlotKey(lesson);
     if (key) {
       const winner = bestBySlot.get(key);
-      if (!winner || trimId34(winner.id) !== trimId34(lesson.id)) continue;
-      seenIds.add(trimId34(winner.id));
+      if (!winner || winner.id !== lesson.id) continue;
+      seenIds.add(winner.id);
       result.push(winner);
       continue;
     }
-    seenIds.add(trimId34(lesson.id));
+    seenIds.add(lesson.id);
     result.push(lesson);
   }
 
@@ -509,9 +463,8 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
       // M-G2 (2026-12-08, lesson flip-back): same rule as AppContext's
       // startup load — a tombstoned id is dropped ONLY while the stored
       // record is still prunable; a tombstoned-but-live lesson loads.
-      const prunedTrimmed = new Set([...(prunedIds || [])].map((x) => trimId34(x))); // R34
       const filtered = raw.filter(
-        (l) => l && trimId34(l.id) && !(prunedTrimmed.has(trimId34(l.id)) && isTombstonedLessonStillPrunable(l))
+        (l) => l && l.id && !(prunedIds.has(l.id) && isTombstonedLessonStillPrunable(l))
       );
       const { deduplicated } = deduplicateLessonList(dedupeStrictById(filtered), deps.getStudents());
       fullLessons = deduplicated;
@@ -759,7 +712,7 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
       // explicit-edit flipped an auto series lesson to manual on a
       // no-op date/time/status write; a series move
       // (isAutoGenerated:true) is not a manual reschedule either.
-      const isSeriesMove = trueFlag34(sanitizedUpdates.isAutoGenerated); // R34 'true'
+      const isSeriesMove = sanitizedUpdates.isAutoGenerated === true;
       // CROSS A: format-variant same value ('19.12.2026' vs ISO,
       // '5:00:00 PM' vs '17:00') is still a no-op, not a manual move.
       const sameDateValue = (a?: string, b?: string) =>
@@ -772,7 +725,7 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         sanitizedUpdates.time !== undefined && !sameTimeValue(sanitizedUpdates.time, prevTime);
       const isExplicitFieldEditFor = (prev: Lesson) =>
         !isSeriesMove && (
-        (sanitizedUpdates.status !== undefined && tok34(sanitizedUpdates.status) !== tok34(prev.status)) || // R34 variant no-op
+        (sanitizedUpdates.status !== undefined && sanitizedUpdates.status !== prev.status) ||
         dateChanged(prev.date) ||
         timeChanged(prev.time) ||
         sanitizedUpdates.report !== undefined);
@@ -785,13 +738,9 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
           previousTime = l.time;
           previousGroupId = l.groupId;
           previousGroupName = l.groupName;
-          // Team10 replacement: completed cannot be cancelled via
-          // the generic update (see AppContext twin).
-          const effectiveUpdates = tok34(l.status) === 'completed' && tok34(sanitizedUpdates.status) === 'cancelled' // R34
-            ? { ...sanitizedUpdates, status: undefined } : sanitizedUpdates;
           const nextRaw = {
             ...l,
-            ...effectiveUpdates,
+            ...sanitizedUpdates,
             ...(isExplicitFieldEditFor(l) ? { isAutoGenerated: false } : {})
           } as Lesson;
           const mutated = deps.stampFieldTimestamps(l, deps.wrapMutation(nextRaw));
@@ -808,11 +757,9 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         previousTime = base.time;
         previousGroupId = base.groupId;
         previousGroupName = base.groupName;
-        const effectiveUpdates = tok34(base.status) === 'completed' && tok34(sanitizedUpdates.status) === 'cancelled' // R34
-          ? { ...sanitizedUpdates, status: undefined } : sanitizedUpdates;
         const nextRaw = {
           ...base,
-          ...effectiveUpdates,
+          ...sanitizedUpdates,
           ...(isExplicitFieldEditFor(base) ? { isAutoGenerated: false } : {})
         } as Lesson;
         const mutated = deps.stampFieldTimestamps(base, deps.wrapMutation(nextRaw));
@@ -827,7 +774,7 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         !isSeriesMove && targetItem && previousDate && previousTime &&
         params.lessonId.startsWith('l_auto_') &&
         (dateChanged(previousDate) || timeChanged(previousTime)) &&
-        !updated.some(l => isGoneLessonRow(l) && trimId34(l.groupId) === trimId34(targetItem!.groupId) // R34
+        !updated.some(l => l.deleted && l.groupId === targetItem!.groupId
           && sameDateValue(l.date, previousDate) && sameTimeValue(l.time, previousTime))
       ) {
         updated = [deps.wrapMutation({
@@ -844,11 +791,9 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         } as Lesson), ...updated];
       }
 
-      const effectiveStatusUpdate = tok34(previousStatus) === 'completed' && tok34(sanitizedUpdates.status) === 'cancelled' // R34
-        ? undefined : (sanitizedUpdates.status === undefined ? undefined : tok34(sanitizedUpdates.status));
       const requiresResequence =
-        effectiveStatusUpdate === 'cancelled' ||
-        (tok34(previousStatus) === 'cancelled' && Boolean(effectiveStatusUpdate)) || // R34
+        sanitizedUpdates.status === 'cancelled' ||
+        (previousStatus === 'cancelled' && Boolean(sanitizedUpdates.status)) ||
         dateChanged(previousDate) ||
         timeChanged(previousTime) ||
         sanitizedUpdates.groupId !== undefined ||
@@ -859,13 +804,9 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
           const prevGrp = groups.find(
             (g) => g.id === previousGroupId || (previousGroupName && g.name === previousGroupName)
           );
-          const cancelGroupMovePivot = tok34(previousStatus) !== 'cancelled' // R34
-            && effectiveStatusUpdate === 'cancelled' && targetItem
-            ? { ...targetItem, groupId: previousGroupId, groupName: previousGroupName, date: previousDate || targetItem.date, time: previousTime || targetItem.time }
-            : null;
           updated = resequenceScheduledLessonsAfterChange(
             updated,
-            cancelGroupMovePivot || { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
+            { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
             { group: prevGrp, students, wrapMutation: deps.wrapMutation }
           );
         }
@@ -883,30 +824,15 @@ export function createLessonPersistenceController(deps: LessonPersistenceControl
         // lesson (un-cancel) takes its old number back and shifts the tail
         // back UP by one. A plain reschedule / group move never passes this.
         const isUncancel =
-          tok34(previousStatus) === 'cancelled' && // R34
-          Boolean(effectiveStatusUpdate) &&
-          effectiveStatusUpdate !== 'cancelled';
-        // Team10 2026-12-21: cancel+move compacts from the ORIGINAL
-        // slot, not the moved row's new position (see AppContext).
-        const isCancelMove =
-          tok34(previousStatus) !== 'cancelled' && // R34
-          effectiveStatusUpdate === 'cancelled' &&
-          (dateChanged(previousDate) || timeChanged(previousTime)) &&
-          Boolean(previousDate);
-        const resequencePivot = isCancelMove
-          ? { ...targetItem, date: previousDate!, time: previousTime || targetItem.time }
-          : targetItem;
-        updated = resequenceScheduledLessonsAfterChange(updated, resequencePivot, {
+          previousStatus === 'cancelled' &&
+          Boolean(sanitizedUpdates.status) &&
+          sanitizedUpdates.status !== 'cancelled';
+        updated = resequenceScheduledLessonsAfterChange(updated, targetItem, {
           group: grp,
           student: st,
           students,
           wrapMutation: deps.wrapMutation,
-          uncancelShiftUp: isUncancel,
-          suppressCancelCompaction: (tok34(previousStatus) === 'cancelled' // R34
-            && (!effectiveStatusUpdate || effectiveStatusUpdate === 'cancelled'))
-            || (tok34(previousStatus) !== 'cancelled' && effectiveStatusUpdate === 'cancelled'
-              && sanitizedUpdates.groupId !== undefined && Boolean(previousGroupId)
-              && sanitizedUpdates.groupId !== previousGroupId)
+          uncancelShiftUp: isUncancel
         });
       }
 

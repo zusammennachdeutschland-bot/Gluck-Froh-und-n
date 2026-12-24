@@ -16,7 +16,7 @@
  * typed text — confirmation card + Zod unchanged.
  */
 import { auth } from '../shared/firebaseCloudSync';
-import { groqProxyUrl, GROQ_TRANSCRIBE_PATH, GroqError, readBoundedProxyJson, cancelProxyBody } from './groqService';
+import { groqProxyUrl, GROQ_TRANSCRIBE_PATH, GroqError } from './groqService';
 
 // Under the Vercel function's 60s maxDuration (proxy upstream cap is
 // 45s), so the client gets the proxy's honest error, not a bare abort.
@@ -27,25 +27,6 @@ const TRANSCRIBE_TIMEOUT_MS = 55_000;
 export const BOODY_AUDIO_MAX_BYTES = 1_100_000;
 
 type FetchLike = typeof fetch;
-
-/** Whisper on silence/noise hallucinates YouTube outros («شكراً لكم
- *  على المشاهدة», «اشتركوا في القناة») — that text must never enter
- *  ask() as if Abdo said it. Whole-transcript match only: a real
- *  command that merely contains «شكرا» passes untouched. */
-export function isBoodySilenceHallucination(text: string): boolean {
-  const t = String(text || '').toLowerCase()
-    .replace(/[ً-ٰٟـ]/g, '').replace(/[إأآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه').replace(/ى/g, 'ي')
-    .replace(/[.!؟?،,؛:«»"']/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!t) return true;
-  // Team 4 (2026-12-22): more whole-transcript outros Whisper
-  // emits on silence («شكرا على حسن استماعكم», «إلى اللقاء في
-  // فيديو جديد», the «ترجمة نانسي قنقر» credit, Quran-intro
-  // hallucination). Still whole-match only — a real command
-  // containing any of these words passes untouched.
-  return /^(شكرا (لكم |لك )?علي المشاهده|شكرا للمشاهده|شكرا علي المتابعه|شكرا (لكم )?علي حسن (استماعكم|المتابعه|المشاهده)|اشتركوا في القناه( وفعلوا زر الجرس)?|لا تنسوا الاشتراك( في القناه)?|فعلوا زر الجرس|الي اللقاء( في (فيديو|حلقه) (جديد|جديده|قادم|قادمه))?|نراكم في الحلقه القادمه|مع السلامه|ترجمه \S+ قنقر|اعوذ بالله من الشيطان الرجيم بسم الله الرحمن الرحيم|thank you for watching|thanks for watching|please subscribe|subscribe to (the|my) channel|music|موسيقي)$/.test(t)
-    || /^(\[.*\]|\*.*\*)$/.test(t);
-}
 
 async function firebaseIdToken(): Promise<string> {
   try {
@@ -93,19 +74,14 @@ export async function transcribeBoodyAudio(
       },
       body: JSON.stringify({
         audioBase64: await blobToBase64(blob),
-        mimeType: (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase(),
+        mimeType: (blob.type || 'audio/webm').split(';')[0],
       }),
-      credentials: 'omit',
-      redirect: 'error',
-      cache: 'no-store',
       ...(controller ? { signal: controller.signal } : {}),
     });
-    if (!res.ok) { cancelProxyBody(res); throw new GroqError(res.status, `transcribe-proxy-${res.status}`); }
-    // A transcript of <=60s speech is a few KB; 64KB is generous.
-    const data: any = await readBoundedProxyJson(res, 64 * 1024);
+    if (!res.ok) throw new GroqError(res.status, `transcribe-proxy-${res.status}`);
+    const data: any = await res.json();
     const text = String(data?.text || '').trim();
     if (!text) throw new GroqError(res.status, 'transcribe-empty');
-    if (isBoodySilenceHallucination(text)) throw new GroqError(0, 'transcribe-silence');
     return text;
   } finally {
     if (timer) clearTimeout(timer);
@@ -116,14 +92,11 @@ export async function transcribeBoodyAudio(
  *  dropping markdown/emoji noise the voice would read aloud. */
 export function splitSpeechSentences(text: string): string[] {
   const clean = String(text || '')
-    // Never read a URL/token aloud letter by letter (round-2).
-    .replace(/https?:\/\/\S+/gi, ' الرابط ')
     .replace(/[*_`#>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return [];
-  // Decimal point (200.5) is not a sentence stop.
-  const parts = clean.replace(/(\d)\.(\d)/g, '$1٫$2').match(/[^.!؟?…\n]+[.!؟?…]*/g) || [clean];
+  const parts = clean.match(/[^.!؟?…\n]+[.!؟?…]*/g) || [clean];
   // Device TTS cuts long utterances off mid-sentence (Chrome ~15s,
   // Android similar), so chunk any long sentence at word boundaries.
   const chunks: string[] = [];
