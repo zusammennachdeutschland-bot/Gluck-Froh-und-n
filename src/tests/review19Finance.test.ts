@@ -163,8 +163,7 @@ check('#7: transfer receiving account is active + EGP, never silently redirected
     suggestTransferAccountId({ source: 'instapay' }, accounts.slice(0, 2)), undefined,
     'no eligible account -> no suggestion');
   const card = read('src/components/finance/AutoPaymentDetectionCard.tsx');
-  // Integrator: active check sanitized (isActive21 + not deleted).
-  assert.ok(card.includes('isActive21(a.isActive)'), 'picker offers active accounts only');
+  assert.ok(card.includes("a.isActive !== false"), 'picker offers active accounts only');
   assert.ok(!card.includes('— الحساب الافتراضي —'), 'no hidden default destination option');
   assert.ok(card.includes('financeAccounts !== undefined && !accountFor(transfer)'),
     'confirm blocks when no eligible account is shown');

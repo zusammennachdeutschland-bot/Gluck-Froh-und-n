@@ -1534,9 +1534,7 @@ function scoreBand(score: unknown): 'excellent' | 'very_good' | 'good' | 'develo
 }
 
 function pick<T>(arr: T[], avoidIndex?: number): { item: T; index: number } {
-  // Review23 R8: a junk band key ('__proto__'/'constructor' from a
-  // corrupt restored report) resolved to a non-array and crashed pick.
-  if (!Array.isArray(arr) || arr.length === 0) return { item: '' as any, index: -1 };
+  if (!arr || arr.length === 0) return { item: '' as any, index: -1 };
   let pool = arr;
   if (avoidIndex !== undefined && avoidIndex >= 0 && avoidIndex < arr.length && arr.length > 1) {
     pool = arr.filter((_, i) => i !== avoidIndex);
@@ -1550,37 +1548,13 @@ function pick<T>(arr: T[], avoidIndex?: number): { item: T; index: number } {
 // GENERATOR FUNCTION
 // ==========================================
 
-const optsFor = (
-  dict: Record<string, string[]>,
-  key: unknown
-): string[] =>
-  typeof key === 'string' &&
-  Object.prototype.hasOwnProperty.call(dict, key) &&
-  Array.isArray(dict[key])
-    ? dict[key]
-    : [];
-
 export const generateFeedback = (
   performance: StudentSessionPerformance,
   language: 'ar' | 'en' | 'de' = 'ar',
   avoidVariantId?: string,
-  genderArg?: 'male' | 'female'
+  gender: 'male' | 'female' = performance.gender || 'male'
 ): { feedback: { short: string; parent: string; detailed: string }; variantId: string } => {
-  // Review23 R8: null/junk performance (corrupt restored report)
-  // crashed on the gender default; junk language/gender fell through
-  // to Arabic-male silently. Normalize all three up front.
-  const perf: StudentSessionPerformance =
-    performance && typeof performance === 'object' ? performance : {};
-  const lang: 'ar' | 'en' | 'de' =
-    language === 'en' || language === 'de' ? language : 'ar';
-  const gender: 'male' | 'female' =
-    genderArg === 'female' || (genderArg !== 'male' && perf.gender === 'female')
-      ? 'female'
-      : 'male';
-  const prevIndices =
-    typeof avoidVariantId === 'string' && avoidVariantId
-      ? avoidVariantId.split('-').map(Number)
-      : [];
+  const prevIndices = avoidVariantId ? avoidVariantId.split('-').map(Number) : [];
 
   let bases: Record<string, string[]>;
   let parts: Record<string, string[]>;
@@ -1595,7 +1569,7 @@ export const generateFeedback = (
   let openers: string[] = [];
   let closers: Record<string, string[]> = {};
 
-  if (lang === 'de') {
+  if (language === 'de') {
     bases = germanBase;
     parts = germanParticipation;
     unders = germanUnderstanding;
@@ -1606,7 +1580,7 @@ export const generateFeedback = (
     memos = germanMemorization;
     listens = germanListening;
     progs = germanProgress;
-  } else if (lang === 'en') {
+  } else if (language === 'en') {
     bases = englishBase;
     parts = englishParticipation;
     unders = englishUnderstanding;
@@ -1649,26 +1623,21 @@ export const generateFeedback = (
     }
   }
 
-  // Review23 R8: an unknown level dealt an empty base, so the parent
-  // message read '<opener>: .' — fall back to the 'good' band.
-  const currentLevel =
-    typeof perf.level === 'string' && optsFor(bases, perf.level).length > 0
-      ? perf.level
-      : 'good';
-  const baseOpts = optsFor(bases, currentLevel);
-  const partOpts = optsFor(parts, perf.participation);
-  const underOpts = optsFor(unders, perf.understanding);
-  const speakOpts = optsFor(speaks, perf.speaking);
-  const readOpts = optsFor(reads, perf.reading);
-  const writeOpts = optsFor(writes, perf.writing);
-  const focusOpts = optsFor(focus, perf.focus);
+  const currentLevel = performance.level || 'good';
+  const baseOpts = bases[currentLevel] || [];
+  const partOpts = performance.participation ? parts[performance.participation] || [] : [];
+  const underOpts = performance.understanding ? unders[performance.understanding] || [] : [];
+  const speakOpts = performance.speaking ? speaks[performance.speaking] || [] : [];
+  const readOpts = performance.reading ? reads[performance.reading] || [] : [];
+  const writeOpts = performance.writing ? writes[performance.writing] || [] : [];
+  const focusOpts = performance.focus ? focus[performance.focus] || [] : [];
   // Numeric-only skills: the sentence band comes from the 0-10 slider score.
-  const memoBand = scoreBand(perf.memorizationScore);
-  const memoOpts = memoBand ? optsFor(memos, memoBand) : [];
-  const listenBand = scoreBand(perf.listeningScore);
-  const listenOpts = listenBand ? optsFor(listens, listenBand) : [];
-  const progOpts = optsFor(progs, perf.progress);
-  const closeOpts = optsFor(closers, currentLevel);
+  const memoBand = scoreBand(performance.memorizationScore);
+  const memoOpts = memoBand ? memos[memoBand] || [] : [];
+  const listenBand = scoreBand(performance.listeningScore);
+  const listenOpts = listenBand ? listens[listenBand] || [] : [];
+  const progOpts = performance.progress ? progs[performance.progress] || [] : [];
+  const closeOpts = closers[currentLevel] || [];
 
   const op = pick(openers, prevIndices[0]);
   const b = pick(baseOpts, prevIndices[1]);
@@ -1695,25 +1664,25 @@ export const generateFeedback = (
   if (m.item) coreBodyParts.push(m.item);
   if (li.item) coreBodyParts.push(li.item);
 
-  let bodyText = coreBodyParts.join(lang === 'ar' ? '، ' : ' ');
+  let bodyText = coreBodyParts.join(language === 'ar' ? '، ' : ' ');
   
   if (pr.item) {
-    bodyText += (bodyText ? (lang === 'ar' ? '، ' : ' ') : '') + pr.item;
+    bodyText += (bodyText ? (language === 'ar' ? '، ' : ' ') : '') + pr.item;
   }
 
   let parentText = '';
-  if (lang === 'ar') {
+  if (language === 'ar') {
     // Natural Egyptian Teacher Message Structure
     const hasDetailedSkills = Boolean(p.item || u.item || s.item || r.item || w.item || m.item || li.item);
-    if (hasDetailedSkills && bodyText) {
+    if (hasDetailedSkills) {
       parentText = `${bodyText}.`;
-    } else if (b.item) {
+    } else {
       parentText = `${b.item}.`;
     }
 
     // The picked opener (greeting) previously only fed variantId and never
     // reached the parent message — prepend it (openers already end with ': ').
-    if (op.item && parentText) {
+    if (op.item) {
       parentText = `${op.item}${parentText}`;
     }
 
@@ -1730,33 +1699,33 @@ export const generateFeedback = (
   }
 
   let shortText = '';
-  if (lang === 'ar') {
+  if (language === 'ar') {
     const levelLabel =
-      currentLevel === 'excellent'
+      performance.level === 'excellent'
         ? (gender === 'female' ? 'ممتازة وشاطرة جداً' : 'ممتاز وشاطر جداً')
-        : currentLevel === 'very_good'
+        : performance.level === 'very_good'
         ? (gender === 'female' ? 'شغالة كويس جداً' : 'شغال كويس جداً')
-        : currentLevel === 'good'
+        : performance.level === 'good'
         ? (gender === 'female' ? 'ماشية تمام ومستواها طيب' : 'ماشي تمام ومستواه طيب')
         : (gender === 'female' ? 'محتاجة شوية تدريب' : 'محتاج شوية تدريب');
     shortText = `أداء ${levelLabel} في حصة النهارده. 👍`;
-  } else if (lang === 'de') {
+  } else if (language === 'de') {
     shortText = `Heute eine ${
-      currentLevel === 'excellent'
+      performance.level === 'excellent'
         ? 'hervorragende'
-        : currentLevel === 'very_good'
+        : performance.level === 'very_good'
         ? 'sehr gute'
-        : currentLevel === 'good'
+        : performance.level === 'good'
         ? 'gute'
         : 'entwicklungsfähige'
     } Leistung! 👍`;
   } else {
     shortText = `${
-      currentLevel === 'excellent'
+      performance.level === 'excellent'
         ? 'Excellent'
-        : currentLevel === 'very_good'
+        : performance.level === 'very_good'
         ? 'Very good'
-        : currentLevel === 'good'
+        : performance.level === 'good'
         ? 'Good'
         : 'Developing'
     } performance today! 👍`;

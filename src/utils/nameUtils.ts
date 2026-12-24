@@ -1,10 +1,149 @@
-import { unpackStringDict } from './packedTables.js';
 /**
  * Utility functions for student Arabic-to-English name transliteration and Two-Part Name formatting.
  * Useful for automated certificate name generation, internal student records, and English contacts.
  */
 
-const COMMON_ARABIC_NAME_MAP: Record<string, string> = unpackStringDict("~^محمد~Mohamed^محمود~Mahmoud^أحمد~Ahmed^احمد~Ahmed^علي~Ali^إبراهيم~Ibrahim^ابراهيم~Ibrahim^عمر~Omar^عمرو~Amr^يوسف~Youssef^خالد~Khaled^كريم~Karim^طارق~Tarek^يحيى~Yahia^مصطفى~Mostafa^حسن~Hassan^حسين~Hussein^سيف~Saif^مالك~Malek^آدم~Adam^ادم~Adam^حمزة~Hamza^اسامة~Osama^أسامة~Osama^زياد~Ziad^ياسين~Yassin^أنس~Anas^انس~Anas^بلال~Belal^معاذ~Moaaz^مروان~Marwan^عبدالرحمن~Abdelrahman^عبد الرحمن~Abdelrahman^عبدالله~Abdallah^عبد الله~Abdallah^عبدالعزيز~Abdelaziz^مريم~Mariam^نور~Nour^سارة~Sara^ساره~Sara^فريدة~Farida^ملك~Malak^حبيبة~Habiba^جنى~Jana^سلمى~Salma^ليلى~Laila^شهد~Shahd^روان~Rowan^رنا~Rana^ندى~Nada^منى~Mona^نهى~Noha^هند~Hend^يارا~Yara^تسنيم~Tasneem^جودي~Joudy^كنزي~Kenzy^نادين~Nadine^كارما~Karma^ريتال~Rital^سما~Sama^فاطمة~Fatma^فاطمه~Fatma^عائشة~Aisha^خديجة~Khadija^هاجر~Hagar^إسراء~Esraa^اسراء~Esraa^شيماء~Shaimaa^دعاء~Doaa^وفاء~Wafaa^ولاء~Walaa^حنين~Haneen^ريماس~Remas^حسام~Hossam^عبد العزيز~Abdelaziz^كندا~Kinda^جوليا~Julia^لارا~Lara^مليكة~Malika^ماليكا~Malika^آسر~Asser^اسر~Asser^ياسمين~Yasmin^ليان~Layan^بانا~Bana^أروى~Arwa^اروى~Arwa^لجين~Lojain^فيروز~Fairoz^تالين~Taleen^تالا~Tala^تيم~Tim^تاليا~Talia^بسملة~Basmala^زينة~Zeina^ريم~Reem^هانا~Hannah^ليندا~Linda^سيلا~Sila^فؤاد~Fouad^عثمان~Osman^إسلام~Islam^اسلام~Islam^سيد~Sayed^السيد~El-Sayed^الشريف~El-Sherif^النجار~El-Naggar^عادل~Adel^سامي~Samy^هاني~Hany^رامي~Ramy^شريف~Sherif^نادر~Nader^باسم~Basem^تامر~Tamer^عماد~Emad^جهاد~Gehad^فارس~Fares^سليم~Selim^نبيل~Nabil^يمنى~Yomna^وليد~Waleed^وائل~Wael^وسام~Wessam^وسيم~Waseem^وحيد~Wahid^وجيه~Wagih^وداد~Wedad^وردة~Warda^ورد~Ward^وعد~Waad^وصال~Wesal");
+const COMMON_ARABIC_NAME_MAP: Record<string, string> = {
+  'محمد': 'Mohamed',
+  'محمود': 'Mahmoud',
+  'أحمد': 'Ahmed',
+  'احمد': 'Ahmed',
+  'علي': 'Ali',
+  'إبراهيم': 'Ibrahim',
+  'ابراهيم': 'Ibrahim',
+  'عمر': 'Omar',
+  'عمرو': 'Amr',
+  'يوسف': 'Youssef',
+  'خالد': 'Khaled',
+  'كريم': 'Karim',
+  'طارق': 'Tarek',
+  'يحيى': 'Yahia',
+  'مصطفى': 'Mostafa',
+  'حسن': 'Hassan',
+  'حسين': 'Hussein',
+  'سيف': 'Saif',
+  'مالك': 'Malek',
+  'آدم': 'Adam',
+  'ادم': 'Adam',
+  'حمزة': 'Hamza',
+  'اسامة': 'Osama',
+  'أسامة': 'Osama',
+  'زياد': 'Ziad',
+  'ياسين': 'Yassin',
+  'أنس': 'Anas',
+  'انس': 'Anas',
+  'بلال': 'Belal',
+  'معاذ': 'Moaaz',
+  'مروان': 'Marwan',
+  'عبدالرحمن': 'Abdelrahman',
+  'عبد الرحمن': 'Abdelrahman',
+  'عبدالله': 'Abdallah',
+  'عبد الله': 'Abdallah',
+  'عبدالعزيز': 'Abdelaziz',
+  'مريم': 'Mariam',
+  'نور': 'Nour',
+  'سارة': 'Sara',
+  'ساره': 'Sara',
+  'فريدة': 'Farida',
+  'ملك': 'Malak',
+  'حبيبة': 'Habiba',
+  'جنى': 'Jana',
+  'سلمى': 'Salma',
+  'ليلى': 'Laila',
+  'شهد': 'Shahd',
+  'روان': 'Rowan',
+  'رنا': 'Rana',
+  'ندى': 'Nada',
+  'منى': 'Mona',
+  'نهى': 'Noha',
+  'هند': 'Hend',
+  'يارا': 'Yara',
+  'تسنيم': 'Tasneem',
+  'جودي': 'Joudy',
+  'كنزي': 'Kenzy',
+  'نادين': 'Nadine',
+  'كارما': 'Karma',
+  'ريتال': 'Rital',
+  'سما': 'Sama',
+  'فاطمة': 'Fatma',
+  'فاطمه': 'Fatma',
+  'عائشة': 'Aisha',
+  'خديجة': 'Khadija',
+  'هاجر': 'Hagar',
+  'إسراء': 'Esraa',
+  'اسراء': 'Esraa',
+  'شيماء': 'Shaimaa',
+  'دعاء': 'Doaa',
+  'وفاء': 'Wafaa',
+  'ولاء': 'Walaa',
+  'حنين': 'Haneen',
+  'ريماس': 'Remas',
+  // Group-name Englishization (2026-12-21): common student names that the
+  // letter-by-letter fallback mangled (كندا -> Knda, حسام -> Hsam, ...).
+  // NOTE: 'جودي' intentionally stays 'Joudy' here — certificates keep the
+  // established spelling; only group names override it to 'Judy' below.
+  'حسام': 'Hossam',
+  'عبد العزيز': 'Abdelaziz',
+  'كندا': 'Kinda',
+  'جوليا': 'Julia',
+  'لارا': 'Lara',
+  'مليكة': 'Malika',
+  'ماليكا': 'Malika',
+  'آسر': 'Asser',
+  'اسر': 'Asser',
+  'ياسمين': 'Yasmin',
+  'ليان': 'Layan',
+  'بانا': 'Bana',
+  'أروى': 'Arwa',
+  'اروى': 'Arwa',
+  'لجين': 'Lojain',
+  'فيروز': 'Fairoz',
+  'تالين': 'Taleen',
+  'تالا': 'Tala',
+  'تيم': 'Tim',
+  'تاليا': 'Talia',
+  'بسملة': 'Basmala',
+  'زينة': 'Zeina',
+  'ريم': 'Reem',
+  'هانا': 'Hannah',
+  'ليندا': 'Linda',
+  'سيلا': 'Sila',
+  'فؤاد': 'Fouad',
+  'عثمان': 'Osman',
+  'إسلام': 'Islam',
+  'اسلام': 'Islam',
+  'سيد': 'Sayed',
+  'السيد': 'El-Sayed',
+  'الشريف': 'El-Sherif',
+  'النجار': 'El-Naggar',
+  'عادل': 'Adel',
+  'سامي': 'Samy',
+  'هاني': 'Hany',
+  'رامي': 'Ramy',
+  'شريف': 'Sherif',
+  'نادر': 'Nader',
+  'باسم': 'Basem',
+  'تامر': 'Tamer',
+  'عماد': 'Emad',
+  'جهاد': 'Gehad',
+  'فارس': 'Fares',
+  'سليم': 'Selim',
+  'نبيل': 'Nabil',
+  'يمنى': 'Yomna',
+  // و-initial names, so the group converter's attached-و ("und") split
+  // never eats a real name (وليد is Waleed, not "und Leed").
+  'وليد': 'Waleed',
+  'وائل': 'Wael',
+  'وسام': 'Wessam',
+  'وسيم': 'Waseem',
+  'وحيد': 'Wahid',
+  'وجيه': 'Wagih',
+  'وداد': 'Wedad',
+  'وردة': 'Warda',
+  'ورد': 'Ward',
+  'وعد': 'Waad',
+  'وصال': 'Wesal'
+};
 
 const ARABIC_CHAR_MAP: Record<string, string> = {
   'ا': 'a', 'أ': 'a', 'إ': 'e', 'آ': 'aa', 'ء': '', 'ئ': 'e', 'ؤ': 'o',
@@ -134,7 +273,28 @@ type GroupNameStudent = { name?: string; nameAr?: string; certificateName?: stri
 /** Group-only word overrides/keywords. 'جودي' -> 'Judy' here only; the
  * certificate map above keeps 'Joudy', so student certificate names are
  * never changed by group conversion. */
-const GROUP_WORD_MAP: Record<string, string> = unpackStringDict("~^جودي~Judy^الدين~El-Din^و~und^مجموعة~Group^مجموعه~Group^المجموعة~Group^جروب~Group^الجروب~Group^الصف~Grade^برايفت~Private^برايفيت~Private^خاص~Private^الخاص~Private^أونلاين~Online^اونلاين~Online^الأونلاين~Online^أوفلاين~Offline^اوفلاين~Offline^حضوري~Offline^الحضوري~Offline^الأول~1^الاول~1^أول~1^اول~1^الثاني~2^ثاني~2^الثالث~3^ثالث~3^الرابع~4^رابع~4^الخامس~5^خامس~5^السادس~6^سادس~6^السابع~7^سابع~7^الثامن~8^ثامن~8^التاسع~9^تاسع~9^العاشر~10^عاشر~10^حصص~Lessons^حصة~Lesson^حصه~Lesson^دروس~Lessons^درس~Lesson^كورس~Course^الكورس~Course^السبت~Saturday^سبت~Saturday^الأحد~Sunday^الاحد~Sunday^أحد~Sunday^احد~Sunday^الإثنين~Monday^الاثنين~Monday^الاتنين~Monday^الأتنين~Monday^الثلاثاء~Tuesday^ثلاثاء~Tuesday^الأربعاء~Wednesday^الاربعاء~Wednesday^أربعاء~Wednesday^الخميس~Thursday^خميس~Thursday^الجمعة~Friday^الجمعه~Friday^جمعة~Friday^يوم~Day^ابتدائي~Primary^الإبتدائي~Primary^الابتدائي~Primary^إعدادي~Prep^الإعدادي~Prep^الاعدادي~Prep^اعدادي~Prep^ثانوي~Secondary^الثانوي~Secondary^أولى~1^اولى~1^الأولى~1^ثانية~2^تانية~2^الثانية~2^ثالثة~3^الثالثة~3^رابعة~4^الرابعة~4^خامسة~5^الخامسة~5^سادسة~6^السادسة~6^مراجعة~Revision^المراجعة~Revision^بنات~Girls^البنات~Girls^أولاد~Boys^الأولاد~Boys^اولاد~Boys^مساء~Evening^مساءً~Evening^المساء~Evening^صباح~Morning^صباحاً~Morning^الصباح~Morning^مدرسة~School^المدرسة~School");
+const GROUP_WORD_MAP: Record<string, string> = {
+  'جودي': 'Judy',
+  'الدين': 'El-Din',
+  'و': 'und',
+  'مجموعة': 'Group',
+  'مجموعه': 'Group',
+  'المجموعة': 'Group',
+  'جروب': 'Group',
+  'الجروب': 'Group',
+  'الصف': 'Grade',
+  'برايفت': 'Private',
+  'برايفيت': 'Private',
+  'خاص': 'Private',
+  'الخاص': 'Private',
+  'أونلاين': 'Online',
+  'اونلاين': 'Online',
+  'الأونلاين': 'Online',
+  'أوفلاين': 'Offline',
+  'اوفلاين': 'Offline',
+  'حضوري': 'Offline',
+  'الحضوري': 'Offline'
+};
 
 /** Built-in multi-word phrases, longest first at match time. The exact
  * 'جودي حسام الدين' -> 'Judy Hossam El-Din' holds even with no student
@@ -145,9 +305,7 @@ const GROUP_PHRASE_MAP: Record<string, string> = {
   'أون لاين': 'Online',
   'اون لاين': 'Online',
   'أوف لاين': 'Offline',
-  'اوف لاين': 'Offline',
-  'الحادي عشر': '11',
-  'الثاني عشر': '12'
+  'اوف لاين': 'Offline'
 };
 
 interface GroupPhraseMapping {
@@ -312,15 +470,7 @@ export function englishizeGroupNames<T extends { id: string; name: string; delet
 ): { groups: T[]; changes: Array<{ id: string; from: string; to: string }> } {
   const list = groups || [];
   const mappings = buildGroupPhraseMappings(students);
-  // R37: deleted:'نعم'/مؤرشف reserved a live name; deleted:'false' freed it.
-  const flag37 = (v: unknown): boolean => v === true || v === 1
-    || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
-  const stamp37 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
-    || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
-  const gone37 = (x: any): boolean => !!x && (flag37(x.deleted) || flag37(x.isDeleted)
-    || flag37(x.archived) || flag37(x.isArchived) || stamp37(x.deletedAt) || stamp37(x.archivedAt)
-    || ['deleted', 'archived', 'محذوف', 'محذوفه', 'مؤرشف', 'مؤرشفه'].includes(typeof x.status === 'string' ? x.status.trim().toLowerCase() : ''));
-  const isInactive = (g: T) => gone37(g); // R37
+  const isInactive = (g: T) => g.deleted === true || g.status === 'archived' || g.status === 'deleted';
   const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
 
   const taken = new Set<string>();
@@ -356,14 +506,9 @@ export function englishizeGroupNames<T extends { id: string; name: string; delet
  * schon, ß -> ss; review 14 #63), converts Eastern Arabic digits (٠-٩)
  * and Persian digits (۰-۹) to standard ASCII (0-9), and lowercases.
  */
-// Perf 2026-12-22: search filters re-normalize every name/word per
-// keystroke; cache by raw string (bounded, cleared whole).
-const normalizeSearchTextCache = new Map<string, string>();
 export function normalizeSearchText(text?: string | null): string {
   if (!text) return '';
-  const hit = normalizeSearchTextCache.get(text);
-  if (hit !== undefined) return hit;
-  const out = text
+  return text
     .toString()
     .trim()
     .toLowerCase()
@@ -386,9 +531,6 @@ export function normalizeSearchText(text?: string | null): string {
     .replace(/[ؤ]/g, 'و')
     .replace(/[ئ]/g, 'ي')
     .replace(/[\u064B-\u065F\u0670]/g, '');
-  if (normalizeSearchTextCache.size >= 4096) normalizeSearchTextCache.clear();
-  normalizeSearchTextCache.set(text, out);
-  return out;
 }
 
 /** Fix165-L: digit-only phone key with EG prefix equivalence
@@ -406,9 +548,8 @@ export function normalizePhoneSearchDigits(text?: string | null): string {
 export function matchesSearchTokens(fields: Array<string | null | undefined>, query?: string | null): boolean {
   const words = normalizeSearchText(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const safeFields = Array.isArray(fields) ? fields : [];
-  const hay = safeFields.map(f => normalizeSearchText(f));
-  const phoneHay = safeFields.map(f => normalizePhoneSearchDigits(f)).filter(Boolean);
+  const hay = fields.map(f => normalizeSearchText(f));
+  const phoneHay = fields.map(f => normalizePhoneSearchDigits(f)).filter(Boolean);
   return words.every(w => {
     if (hay.some(h => h.includes(w))) return true;
     const digits = normalizePhoneSearchDigits(w);
@@ -420,7 +561,7 @@ export function normalizeStudentNameForUniqueness(name?: string | null): string 
   return normalizeSearchText(name).replace(/\s+/g, ' ').trim();
 }
 
-export function findDuplicateStudentByName<T extends { id: string; name?: string; deleted?: boolean; status?: string }>(
+export function findDuplicateStudentByName<T extends { id: string; name?: string; deleted?: boolean }>(
   students: T[],
   candidateName: string,
   excludeStudentId?: string
@@ -430,15 +571,7 @@ export function findDuplicateStudentByName<T extends { id: string; name?: string
   return (students || []).find(
     s =>
       s &&
-      // R37: live deleted:'false' hid a duplicate; مؤرشف/archived:'نعم' blocked a new student.
-      !((s as any).deleted === true || (s as any).deleted === 1
-        || (typeof (s as any).deleted === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes((s as any).deleted.trim().toLowerCase()))
-        || (s as any).isDeleted === true || (s as any).archived === true || (s as any).isArchived === true
-        || (typeof (s as any).archived === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes((s as any).archived.trim().toLowerCase()))
-        || (typeof (s as any).isDeleted === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes((s as any).isDeleted.trim().toLowerCase()))
-        || (typeof (s as any).deletedAt === 'string' && (s as any).deletedAt.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes((s as any).deletedAt.trim().toLowerCase()))
-        || (typeof (s as any).archivedAt === 'string' && (s as any).archivedAt.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes((s as any).archivedAt.trim().toLowerCase()))
-        || ['archived', 'deleted', 'مؤرشف', 'مؤرشفه', 'محذوف', 'محذوفه'].includes(typeof s.status === 'string' ? s.status.trim().toLowerCase() : '')) &&
+      !s.deleted &&
       s.id !== excludeStudentId &&
       normalizeStudentNameForUniqueness(s.name) === normalizedTarget
   );

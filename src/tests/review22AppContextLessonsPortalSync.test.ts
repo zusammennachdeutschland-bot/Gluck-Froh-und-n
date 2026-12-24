@@ -43,7 +43,7 @@ check('heal: teacher delete / tombstone / purge never resurrect; Judy pre-audit 
   assert.equal(findMissingStandingLessons([group], [], { today, horizonDays: 0, automaticDeletedIds: new Set([slotId]), teacherDeletedIds: new Set([slotId]) }).length, 0);
   // Caller wiring: audit chain awaited, latest-reason split, teacher set passed.
   assert.ok(app.includes('await lessonDeletionAuditChainRef.current'), 'heal awaits audit chain');
-  assert.ok(app.includes('classifyLessonDeletionAudit(auditRaw)'), 'deliberate reasons split out (2026-12-22: incl. group-deleted/archived sweeps)');
+  assert.ok(app.includes("reason.startsWith('teacher-')"), 'teacher reasons split out');
   assert.ok(app.includes('automaticDeletedIds, teacherDeletedIds'), 'teacher set passed to heal');
 });
 
@@ -115,29 +115,22 @@ check('cascade portal + calendar sync + revoke retry wiring', () => {
   const cascade = app.slice(app.indexOf('const cascadeDeleteGroup'), app.indexOf('// Student operations'));
   assert.ok(cascade.includes("status: 'archived' as const"), 'cascade stamps archived');
   assert.ok(cascade.includes("groupId: ''"), 'cascade clears groupId');
-  assert.ok(cascade.includes('revokePortalAccessForArchivedStudents('), 'cascade revokes each (Team30 one-list bulk helper)');
+  assert.ok(cascade.includes('revokePortalAccessForArchivedStudent(s.id)'), 'cascade revokes each');
   assert.ok(cascade.includes('requestPortalRepublish()'), 'cascade republishes for sweep retry');
   // Calendar series removal after session soft-delete: delete/archive/cascade (+ updateGroup).
   assert.ok((app.match(/triggerAutoCalendarSync\(\[id\]\)/g) || []).length >= 4, 'calendar sync in delete/archive/cascade/updateGroup');
   // Archive/delete student revokes republish (failed revoke retry).
-  // Team30: bulk sites use the plural helper and restore sites chain
-  // republish after the revoke lands (.then) — count every revoke site
-  // (singular or bulk) instead of one exact shape.
-  assert.ok((app.match(/void revokePortalAccessForArchivedStudents?\(/g) || []).length >= 8, 'revoke sites (singular + Team30 bulk)');
+  assert.ok((app.match(/void revokePortalAccessForArchivedStudent\((id|studentId|s\.id)\);\s*\n\s*(requestPortalRepublish\(\)|}\);)/g) || []).length >= 3, 'revoke+republish sites');
   const publisher = src('hooks/useParentPortalSnapshotPublisher.ts');
-  // Pin updated (R38): isPortalStudentGoneRecord sweeps deleted +
-  // archived (status or legacy flag, any spelling) alike.
-  assert.ok(publisher.includes('if (isPortalStudentGoneRecord(student))'), 'publisher sweeps deleted like archived');
+  assert.ok(publisher.includes('student.deleted || student.status ==='), 'publisher sweeps deleted like archived');
   assert.ok(publisher.includes('clean = await deleteParentPortalSnapshot(student.id)'), '!live branch deletes snapshot before clean');
   assert.ok(publisher.includes('noteRetryAt(Date.now() + 60 * 1000)'), 'failed revoke arms retry');
   const service = src('shared/parentPortalService.ts');
   assert.ok(service.includes('export async function deleteParentPortalSnapshot(studentId: string): Promise<boolean>'), 'snapshot delete returns boolean');
   assert.ok(service.includes('return deleteParentPortalSnapshot(cleanId)'), 'revoke propagates snapshot failure');
   const mgmt = src('pages/ParentPortalManagementPage.tsx');
-  // Stale pins: canonical isLiveActiveRecord (deleted + archived,
-  // every spelling) replaced the raw comparisons — stronger.
-  assert.ok(mgmt.includes('filter((s) => isLiveActiveRecord(s))'), 'management lists exclude deleted');
-  assert.ok(mgmt.includes('if (!student || !isLiveActiveRecord(student) || !uid)'), 'management publish guard');
+  assert.ok(mgmt.includes("!s.deleted && s.status !== 'archived'"), 'management lists exclude deleted');
+  assert.ok(mgmt.includes('student.deleted || student.status'), 'management publish guard');
 });
 
 check('sync: audit serialized + durable-write banner + money top-level', () => {

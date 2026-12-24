@@ -72,8 +72,7 @@ function readSrc(rel: string): string {
   })) as any;
   const capped = mergeLernstudioGameResults(manyLocal, manyIncoming);
   assert.equal(capped.length, 200, 'cap stays 200 per device as before');
-  // Fixture playedAt values are epoch seconds; sanitiser canonicalises to ms (R30).
-  assert.equal(capped[0].playedAt, 2149000, 'cap keeps the newest 200');
+  assert.equal(capped[0].playedAt, 2149, 'cap keeps the newest 200');
   pass('S7: mergeLernstudioGameResults unions by id (append-only) and caps at 200 newest');
 }
 

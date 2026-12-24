@@ -24,7 +24,6 @@ const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'ut
 async function run() {
   const merge = await import('../services/sync/mergeEngine');
   const delta = await import('../services/sync/deltaBuilder');
-  await delta.preloadSyncDeltaModules(); // Bundle E
   const safety = await import('../services/sync/backupSafetyService');
   const backup = await import('../utils/backupEngine');
   const { storage } = await import('../services/storageService');
@@ -156,10 +155,7 @@ async function run() {
     const src = read('src/services/sync/syncHistoryService.ts');
     assert.ok(src.includes('private loadFailed = false'));
     assert.ok(src.includes('if (this.loadFailed)'));
-    // Stale pin 2026-12-21: histTs maps NaN/Infinity to 0 (stronger:
-    // also ISO/epoch-s forms), prune then drops !r.timestamp rows.
-    assert.ok(src.includes('timestamp: histTs((r as any).timestamp)'));
-    assert.ok(src.includes('if (!r || !r.timestamp'));
+    assert.ok(src.includes('!Number.isFinite(r.timestamp)'));
   });
 
   await check('SmartBackupCenter: dispatched-marker restore failure is loud, not swallowed (source)', () => {
@@ -227,9 +223,7 @@ async function run() {
       { date: '2026-12-18', timestamp: 'x', byteSize: 7 },
       { date: '2026-12-17', timestamp: 'x', byteSize: 7 }
     ]));
-    // Integrator: Team25 usable-data rule — payload needs a known
-    // backup section to count as restorable.
-    await storage.setItem(autoBackup.autoBackupSnapshotKey('2026-12-18'), '{"students":[]}');
+    await storage.setItem(autoBackup.autoBackupSnapshotKey('2026-12-18'), '{"a":1}');
     const metas = await autoBackup.listAutoBackupSnapshots();
     assert.deepEqual(metas.map((m) => m.date), ['2026-12-18']);
   });

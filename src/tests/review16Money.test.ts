@@ -50,13 +50,10 @@ ok(instModal.includes('مقدم قسط'), '#3 Arabic down-payment note');
 
 // #4 count <= paid completes, count > paid reactivates, count < paid blocked
 assert.equal(resolveInstallmentStatusAfterEdit(6, 6, 0), 'completed');
-// Integrator: Team7 — remaining debt is never 'completed' (a live
-// remainder hid with no pay button); count==paid completes only at 0.
-assert.equal(resolveInstallmentStatusAfterEdit(6, 6, 500), 'active', 'count==paid with remainder stays active');
+assert.equal(resolveInstallmentStatusAfterEdit(6, 6, 500), 'completed', 'count==paid completes even with remainder mismatch');
 assert.equal(resolveInstallmentStatusAfterEdit(6, 12, 3000), 'active');
 assert.equal(resolveInstallmentStatusAfterEdit(12, 18, 3000), 'active', 'raising count reactivates completed plan');
-// Integrator: paid count sanitized via money21.
-ok(instModal.includes('count < (money21(existingInstallment.paidInstallments))'), '#4 count<paid blocked');
+ok(instModal.includes('count < (existingInstallment.paidInstallments || 0)'), '#4 count<paid blocked');
 ok(instModal.includes('resolveInstallmentStatusAfterEdit'), '#4 status resolved on edit');
 
 // #5 second same-price cycle same day records; retry with no open record skips
@@ -121,8 +118,6 @@ const unsorted = [
 assert.deepEqual(sortTransactionsByDateDesc(unsorted).map(t => t.id), ['newer-same-day', 'new', 'mid', 'old']);
 assert.equal(unsorted[0].id, 'old', 'original array untouched');
 const dash = src('../components/finance/FinanceDashboard.tsx');
-// Integrator: deleted flag sanitized via boolish21.
-// Integrator finisher: deleted check via isDeletedFinanceRecord (boolish variants).
-  ok(dash.includes('sortTransactionsByDateDesc(financeTransactions.filter(tx => !isDeletedFinanceRecord(tx))).slice(0, 5)'), '#27 recentTxs sorted');
+ok(dash.includes('sortTransactionsByDateDesc(financeTransactions.filter(tx => !tx.deleted)).slice(0, 5)'), '#27 recentTxs sorted');
 
 console.log(`review16Money: all ${n + 24} checks passed`);

@@ -44,22 +44,14 @@ const app = read('src/App.tsx');
 check('#2 one shell: tab view keeps position/key across 768px breakpoint', () => {
   assert.ok(!app.includes('mobile-${activeTab}'), 'no layout-specific key (remount)');
   assert.ok(!app.includes('desktop-${activeTab}'));
-  // Tab keep-alive (2026-12-23): tabs keep one stable key each and
-  // stay mounted hidden; no key={activeTab} remount wrapper.
-  assert.ok(!app.includes('key={activeTab}'));
-  assert.ok(app.includes('data-kept-alive-tab={tab}'));
+  assert.ok(app.includes('key={activeTab}'));
   assert.equal((app.match(/<ScheduleView \/>/g) || []).length, 1, 'tab views rendered once');
   assert.equal((app.match(/<SettingsView \/>/g) || []).length, 1);
-  assert.ok(app.includes('isDesktopLayout ? <React.Suspense fallback={null}><DesktopSidebar /></React.Suspense> : <Header />'));
+  assert.ok(app.includes('isDesktopLayout ? <DesktopSidebar /> : <Header />'));
 });
 check('#6 OTA banner renders in the unified shell (both layouts)', () => {
-  assert.ok(app.includes("{activeTab === 'home' && <React.Suspense fallback={null}><OtaApprovalBanner /></React.Suspense>}"));
-  // 2026-12-23 home-overlap fix deliberately moved the fixed banner OUT of
-  // the animated space-y tab wrapper (async mount shifted the prayer card
-  // and `fixed` was relative to the tall tab page during the entrance).
-  // It now sits after </PullToRefresh>, still home-gated and outside the
-  // desktop/mobile home branch, so both layouts see it.
-  assert.ok(app.indexOf('<OtaApprovalBanner />') > app.indexOf('</PullToRefresh>'));
+  assert.ok(app.includes("{activeTab === 'home' && <OtaApprovalBanner />}"));
+  assert.ok(app.indexOf('<OtaApprovalBanner />') < app.indexOf('<DesktopDashboard />'));
 });
 check('#4 calendar integrations deep-link asks for Zoom tab explicitly', () => {
   assert.ok(app.includes("__glueckPendingSettingsCategory = 'zoom'"));
@@ -85,10 +77,8 @@ check('visual16 white swatches visible (strong border, slate ring)', () => {
 
 const sidebar = read('src/components/desktop/DesktopSidebar.tsx');
 check('#5 sidebar due cycles memoized', () => {
-  // Hang hunt 2026-12-24: memoized+deferred via useDuePaymentCycles
-  // (identity cache peek, idle derivation) instead of useMemo.
-  assert.ok(sidebar.includes('const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);'));
-  assert.ok(!sidebar.includes('calculateDuePaymentCycles('));
+  assert.ok(sidebar.includes('const dueCycles = useMemo('));
+  assert.ok(!sidebar.includes('const dueCycles = calculateDuePaymentCycles'));
 });
 check('visual10 badges inline with label, footer cannot clip', () => {
   assert.ok(sidebar.includes('flex-1 min-h-0 py-3 overflow-y-auto'));

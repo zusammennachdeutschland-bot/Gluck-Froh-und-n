@@ -31,13 +31,7 @@ check('filter selects are 44px and group select spans mobile row', () => {
 check('top action row wraps with 44px icon buttons', () => {
   assert.ok(view.includes('flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 max-w-full'));
   const icons = view.match(/p-1\.5 bg-(primary|surface-hover)/g) || [];
-  // Stale pin: min-h-[44px] now legitimately sizes the filter
-  // selects/search (44px targets, asserted above). The compact
-  // intent is the top icon buttons — none of their class lines
-  // carries a 44px expansion.
-  const iconLines = view.split('\n').filter(l => /p-1\.5 bg-(primary|surface-hover)/.test(l));
-  assert.ok(iconLines.length >= 6 && iconLines.every(l => !l.includes('[44px]')),
-    'Lernstudio compact: top icons no 44px expansion');
+  assert.ok(!view.includes('[44px]'), 'Lernstudio compact: no 44px expansion');
   assert.ok(icons.length >= 6);
 });
 

@@ -179,10 +179,7 @@ async function runTests() {
   const orphanTs = '1700000000001';
   await fastSet(emergencyBackupStorageKey(orphanTs, 'dl_groups'), [{ id: 'gOrphan' }]);
   const n10fallback = await withFastFlush(() => restoreEmergencyBackup(orphanTs));
-  // Team40: partial restore reports complete/restored=false but the
-  // orphaned per-key entry still comes back.
-  assert.equal(n10fallback.complete, false, 'N10 fallback: partial restore is not complete');
-  assert.ok(n10fallback.restoredKeys.includes('dl_groups'), 'N10 fallback: orphaned per-key entry still restores');
+  assert.equal(n10fallback.restored, true, 'N10 fallback: orphaned per-key entry still restores');
   assert.ok(n10fallback.missingKeys.length > 0, 'N10 fallback: without an index entry the full list is the candidate set');
   console.log('✓ N10 emergency restore uses the index entry keys (full list only as fallback)');
 

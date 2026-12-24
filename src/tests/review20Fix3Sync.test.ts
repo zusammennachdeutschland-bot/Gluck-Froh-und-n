@@ -168,7 +168,6 @@ async function run() {
   // ---- broad-sync #6: pending outbox origin bucket ----
   await check('calculatePendingOutbox agrees with delta builder without originDeviceId', async () => {
     const delta = await import('../services/sync/deltaBuilder');
-    await delta.preloadSyncDeltaModules(); // Bundle E
     const record: any = { id: 'r1', name: 'Rec', originRevision: 5, updatedAt: 1_000_000 };
     const watermarks: any = { peer1: { myphone: 5 } };
     const peers: any = [{ deviceId: 'peer1', deviceName: 'P', lastSyncedTimestamp: 2_000_000 }];
@@ -186,22 +185,20 @@ async function run() {
   });
 
   // ---- broad-sync #7: auto-backup index lock ----
-  // Integrator: payloads carry a known backup section — Team25 now
-  // refuses unusable snapshot data ('{"a":1}' listed as restorable).
   await check('save/delete auto-backup race: index stays consistent', async () => {
     const snaps = await import('../services/autoBackupSnapshots');
     await snaps.saveAutoBackupSnapshot({
-      date: '2026-12-01', timestamp: 't1', data: '{"students":[]}', retentionCount: 10
+      date: '2026-12-01', timestamp: 't1', data: '{"a":1}', retentionCount: 10
     });
     await snaps.saveAutoBackupSnapshot({
-      date: '2026-12-02', timestamp: 't2', data: '{"groups":[]}', retentionCount: 10
+      date: '2026-12-02', timestamp: 't2', data: '{"b":2}', retentionCount: 10
     });
     // Fire delete + save concurrently; either order must leave a
     // listed snapshot restorable and the new one listed.
     await Promise.all([
       snaps.deleteAutoBackupSnapshot('2026-12-01'),
       snaps.saveAutoBackupSnapshot({
-        date: '2026-12-03', timestamp: 't3', data: '{"lessons":[]}', retentionCount: 10
+        date: '2026-12-03', timestamp: 't3', data: '{"c":3}', retentionCount: 10
       })
     ]);
     const metas = await snaps.listAutoBackupSnapshots();
@@ -213,9 +210,7 @@ async function run() {
     await storage.setItem(snaps.AUTO_BACKUP_HISTORY_INDEX_KEY, '{corrupt');
     await storage.flushPendingWrites();
     await assert.rejects(() => snaps.saveAutoBackupSnapshot({
-      // Integrator: usable payload, so the corrupt-index refusal is
-      // what rejects (Team25 unusable-data guard fires first on '{}').
-      date: '2026-12-04', timestamp: 't4', data: '{"students":[]}', retentionCount: 10
+      date: '2026-12-04', timestamp: 't4', data: '{}', retentionCount: 10
     }), /corrupt/);
     await assert.rejects(() => snaps.deleteAutoBackupSnapshot('2026-12-02'), /corrupt/);
   });
@@ -264,7 +259,7 @@ async function run() {
     assert.ok(ctx.includes('writeSyncedPickerNames(preImport.pickerNames ?? [], false)'), 'P2-1 picker []');
     assert.ok(ctx.includes('writeLocalAssignmentsForScope(preImport.homeworkAssignments'), 'P2-1 restore hw');
     assert.ok(ctx.includes('writeLocalSubmissionsForScope(preImport.homeworkSubmissions'), 'P2-1 restore subs');
-    assert.ok(ctx.includes("syncState.localDeviceId,"), 'broad6 caller passes device id');
+    assert.ok(ctx.includes("syncState.localDeviceId\n    );"), 'broad6 caller passes device id');
 
     const gc = read('src/components/GoogleCloudSyncCard.tsx');
     assert.ok(gc.includes('eraseBusyOwnerRef'), 'P3-2 owner ref');

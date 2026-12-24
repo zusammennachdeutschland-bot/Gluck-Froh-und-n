@@ -77,11 +77,10 @@ const ok = (name: string) => { n++; console.log(`✓ ${name}`); };
 // 03-P2a: re-archive is a no-op (batch stamps preserved) + UI hides option
 {
   const ctx = src('../context/AppContext.tsx');
-  // Integrator: effective-archived isArchivedRecord (legacy flag too).
-  assert.ok(ctx.includes("if (!targetGroup || targetGroup.deleted || isArchivedRecord(targetGroup)) return;"), 'archiveGroup guard');
-  assert.ok(ctx.includes("if (!targetStudent || targetStudent.deleted || isArchivedRecord(targetStudent)) return;"), 'archiveStudent guard');
-  assert.ok(ctx.includes("g.id === id && !g.deleted && !isArchivedRecord(g)"), 'inner group guard');
-  assert.ok(ctx.includes("s.id === id && !s.deleted && !isArchivedRecord(s)"), 'inner student guard');
+  assert.ok(ctx.includes("if (!targetGroup || targetGroup.deleted || targetGroup.status === 'archived') return;"), 'archiveGroup guard');
+  assert.ok(ctx.includes("if (!targetStudent || targetStudent.deleted || targetStudent.status === 'archived') return;"), 'archiveStudent guard');
+  assert.ok(ctx.includes("g.id === id && !g.deleted && g.status !== 'archived'"), 'inner group guard');
+  assert.ok(ctx.includes("s.id === id && !s.deleted && s.status !== 'archived'"), 'inner student guard');
   const del = src('../components/DeleteConfirmModal.tsx');
   assert.ok(del.includes('alreadyArchived?: boolean') && del.includes('{!alreadyArchived && ('), 'archive option hidden when archived');
   for (const f of ['../components/StudentsView.tsx', '../components/GroupProfileModal.tsx', '../components/StudentProfileModal.tsx']) {

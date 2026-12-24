@@ -5,12 +5,10 @@
 
 export function getCairoHour(): number {
   try {
-    const cairoStr = new Date().toLocaleString('en-US', { timeZone: 'Africa/Cairo', hour: '2-digit', hourCycle: 'h23' });
+    const cairoStr = new Date().toLocaleString('en-US', { timeZone: 'Africa/Cairo', hour: '2-digit', hour12: false });
     const parsed = parseInt(cairoStr, 10);
-    // Review23 R8: h24 locales report midnight as '24' — that read
-    // as invalid and fell back to the device-local hour.
-    if (!isNaN(parsed) && parsed >= 0 && parsed <= 24) {
-      return parsed % 24;
+    if (!isNaN(parsed) && parsed >= 0 && parsed <= 23) {
+      return parsed;
     }
   } catch {
     // Fallback to local system time
@@ -41,13 +39,7 @@ export function getTimeBasedGreeting(
   const isMorning = hour < 12;
   const isAfternoon = hour >= 12 && hour < 17;
   const isLateEvening = hour >= 17;
-  const safeOptions = options && typeof options === 'object' ? options : {};
-  const style = safeOptions.style === 'standard' ? 'standard' : 'egyptian';
-  const recipientName =
-    typeof safeOptions.recipientName === 'string' && safeOptions.recipientName.trim()
-      ? safeOptions.recipientName.trim()
-      : undefined;
-  const isGroup = safeOptions.isGroup === true;
+  const { style = 'egyptian', recipientName, isGroup = false } = options;
 
   if (lang === 'de') {
     const timeWord = isMorning ? 'Guten Morgen' : (hour < 18 ? 'Guten Tag' : 'Guten Abend');

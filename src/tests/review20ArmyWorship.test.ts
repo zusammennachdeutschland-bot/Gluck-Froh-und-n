@@ -90,7 +90,7 @@ await check('pending prev names persist across restarts', () => {
   assert.deepEqual(loadRacePrevNames(storage), ['بودا']);
   const view = read('src/components/WorshipView.tsx');
   assert.ok(view.includes('loadRacePrevNames()'));
-  assert.ok(view.includes('saveRacePrevNames([])'));
+  assert.ok(view.includes('saveRacePrevNames(prevNamesRef.current)'));
   assert.ok(view.includes('fetchRaceBoard(who)'), 'merge-before-push in sync');
   assert.ok(view.indexOf('mergeRaceBoardIntoStore(latest, before')
     < view.indexOf('pushRaceBoard(storeRef.current, who, prev)'),

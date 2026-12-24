@@ -259,10 +259,7 @@ const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
   assert.ok(cal.includes('a stored event id skipped the lookup'), 'stored-id duplicate lookup');
   assert.ok(cal.includes('fallback duplicates were never assigned'), '404 fallback duplicates');
   assert.ok(cal.includes('same for the 409 conflict lookup'), '409 duplicates');
-  // Integrator: Team29 resolves deleted-session ownership first
-  // (deterministic id + property), covering duplicates there.
-  assert.ok(cal.includes('covers'), 'deleted-session duplicates');
-  assert.ok(cal.includes('duplicates (army21 P3-3)'), 'deleted-session duplicates');
+  assert.ok(cal.includes('duplicates of a deleted session'), 'deleted-session duplicates');
   ok('army21 P3-3 duplicate paths');
 }
 

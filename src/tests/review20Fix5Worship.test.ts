@@ -60,7 +60,7 @@ await check('P3-1 trailing rename prev survives checklist replacement', async ()
   g.release();
   assert.deepEqual(await Promise.all([p1, p2, p3]), [true, true, true]);
   assert.equal(g.bodies.length, 2, 'running + one coalesced trailing');
-  assert.equal(g.bodies[1].name, 'بودا', 'forced race name on the wire');
+  assert.equal(g.bodies[1].name, 'بودا5b');
   assert.equal(g.bodies[1].prev, 'بودا5a',
     'old board row must still be deleted');
 });
@@ -89,13 +89,11 @@ await check('P3-1 double rename A→B→C deletes both old rows', async () => {
   g.release();
   assert.deepEqual(await Promise.all([p1, p2, p3]), [true, true, true]);
   const trailing = g.bodies.slice(1);
-  assert.deepEqual(trailing.map((b) => b.name), ['بودا', 'بودا'], 'forced race name on the wire');
+  assert.deepEqual(trailing.map((b) => b.name), ['بودا5g', 'بودا5g']);
   assert.deepEqual(trailing.map((b) => b.prev).sort(), ['بودا5e', 'بودا5f']);
 });
 
 // P3-1: rename back B→A must not delete the (again current) A row.
-// Under the forced «بودا» name both legacy names are owed prev
-// deletions and the current row is never a prev.
 await check('P3-1 rename back never prevs the current name', async () => {
   const g = gatedFetch();
   const p1 = pushRaceBoard({ [key]: day(1) }, 'بودا5h', '', g.fetchFn);
@@ -105,8 +103,8 @@ await check('P3-1 rename back never prevs the current name', async () => {
   g.release();
   assert.deepEqual(await Promise.all([p1, p2, p3]), [true, true, true]);
   const trailing = g.bodies.slice(1);
-  assert.deepEqual(trailing.map((b) => b.prev).sort(), ['بودا5h', 'بودا5i']);
-  assert.equal(trailing[0].name, 'بودا', 'forced race name on the wire');
+  assert.deepEqual(trailing.map((b) => b.prev), ['بودا5i']);
+  assert.equal(trailing[0].name, 'بودا5h');
 });
 
 // P3-2: banner hides under drill-in pages + deferred tab switch.

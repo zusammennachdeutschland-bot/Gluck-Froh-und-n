@@ -93,16 +93,14 @@ check('F1: suspended group default resolves visibly to default cash', () => {
   const form = read('src/components/GroupForm.tsx');
   assert.ok(!form.includes('financeAccounts.filter(a => !a.deleted).map'));
   assert.ok(read('src/components/LessonControlModal.tsx').includes('resolveGroupDefaultFinanceAccountId'));
-  // Integrator: active check sanitized via isActive21.
-  assert.ok(read('src/components/finance/FinanceStudentPayments.tsx').includes('isActive21(a.isActive)'));
+  assert.ok(read('src/components/finance/FinanceStudentPayments.tsx').includes('a.isActive !== false'));
 });
 
 // ---- broad F3: EGP hardcode ----
 check('F3: dashboard account history labels the account currency', () => {
   const dash = read('src/components/finance/FinanceDashboard.tsx');
   assert.ok(!dash.includes("signed.toLocaleString('en-US')} EGP"));
-  // Integrator: currency trimmed before upper-case.
-  assert.ok(dash.includes("String(account?.currency || 'EGP').trim().toUpperCase()"));
+  assert.ok(dash.includes("(account?.currency || 'EGP').toUpperCase()"));
 });
 
 // ---- broad F4: negative/zero recurring contribution ----
@@ -115,8 +113,7 @@ check('F4: invalid money fields block the account save', () => {
   assert.equal(invalidFinanceAccountMoneyField({ type: 'bank' }), null);
   // Legacy negative contribution never mints in the generation loop.
   assert.ok(read('src/components/finance/FinanceView.tsx')
-    // Integrator: contribution sanitized via money21.
-    .includes('((money21(acc.recurringContributionAmount)) > 0 && acc.nextContributionDate)'));
+    .includes('(acc.recurringContributionAmount || 0) > 0 && acc.nextContributionDate'));
 });
 
 // ---- army13 I2: duplicate period-key in return base ----
@@ -283,13 +280,8 @@ check('P3: overdue = latest lesson date before today', () => {
 // ---- army14 P4: profile payments tab ----
 check('P4: profile payments are id-matched, non-deleted, net/collected amounts', () => {
   const profile = read('src/components/StudentProfileModal.tsx');
-  // Stale pin updated: selection moved to selectStudentProfilePayments
-  // — id-matched via matchesProfileStudent26 (trimmed id, else
-  // normalized name) and !isGone26 (deleted AND archived variants,
-  // not just !p.deleted) — same rule, stronger.
-  assert.ok(profile.includes('selectStudentProfilePayments(payments || [], currentStudent)'));
-  assert.ok(profile.includes('p && !isGone26(p) && matchesProfileStudent26(p, student)'));
-  assert.ok(profile.includes('if (sid) return sid === trimId26(student?.id);'));
+  assert.ok(profile.includes('p.studentId ? p.studentId === student.id : p.studentName === student.name'));
+  assert.ok(profile.includes('(payments || []).filter(p => !p.deleted'));
   assert.ok(!profile.includes('{p.amountDue} {profile.currency}'));
   assert.ok(!profile.includes("(p.lessonDates && p.lessonDates.length > 0)"));
 });

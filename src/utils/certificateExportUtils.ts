@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { loadJsPdf } from './loadJsPdf';
+import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Toast } from '@capacitor/toast';
@@ -11,8 +11,6 @@ import { CertificateRenderer } from '../components/certificates/templates/Certif
 import { buildWhatsAppUrl, openWhatsAppUrl } from './phoneUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, APP_ROOT_FOLDER } from '../services/downloadedFilesService';
 import { renderWithHtml2Canvas } from './html2canvasColorSanitize';
-import { captureElementToCanvas } from './domCapture';
-import { resolveCertificateTeacherName, TEACHER_BRAND_NAME } from './teacherUtils';
 // Color conversion/sanitization lives in html2canvasColorSanitize (shared by
 // every canvas exporter); re-exported here for existing importers.
 export {
@@ -26,12 +24,8 @@ export const CERTIFICATES_FOLDER_NAME = `${APP_ROOT_FOLDER}/Certificates`;
 
 /** Review20 fix26 #6: whitespace-only title/recipient counts as empty. */
 export function nonEmptyCertText(value: string | undefined | null, fallback: string): string {
-  // R23 R26: a junk-typed stored title/recipient crashed the export.
-  // R23 R38b: invisible-only (ZWSP/tatweel) title/recipient passed
-  // as non-empty and printed blank — branding must always show.
-  const trimmed = typeof value === 'string'
-    ? value.replace(/[\u200b-\u200f\u2060\ufeff\u0640\u061c]/g, '').trim() : '';
-  return trimmed || (typeof fallback === 'string' ? fallback : '');
+  const trimmed = (value || '').trim();
+  return trimmed || fallback;
 }
 
 /**
@@ -108,26 +102,17 @@ export function sanitizeCertificateFilename(raw: string, ext: string): string {
   // saveFileToNativeFolder's filename parsing) reintroduced a path.
   const cleanExt =
     String(ext || '')
-      .normalize('NFKC')
       .replace(/^\./, '')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')
       .slice(0, 10) || 'bin';
-  let base = String(raw || 'Certificate').normalize('NFKC')
-    // R23R20: bidi-override / isolate / zero-width chars spoofed
-    // the visible extension (Ahmed<RLO>fdp.pdf reads reversed).
-    // R23R21: ALM, deprecated format chars and C1 controls too.
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u00AD\u061C\uFFF9-\uFFFB]/g, '')
-    .replace(/[/\\?%*:|"<>\u0000-\u001F\u007F-\u009F]/g, '_')
+  let base = String(raw || 'Certificate')
+    .replace(/[/\\?%*:|"<>\u0000-\u001F\u007F]/g, '_')
     .replace(/\s+/g, '_')
     .replace(/[. _]+$/g, '')
     .replace(/^\.+/, '');
   if (!base) base = 'Certificate';
-  // R23 R13: Windows reserves the stem before the FIRST dot too —
-  // 'con.txt' (saved as con.txt.pdf) was still a reserved name.
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(base)) {
-    base = base.replace(/^[^.]+/, (stem) => `${stem}_cert`);
-  }
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `${base}_cert`;
   // Cap by UTF-8 bytes (Arabic = 2 bytes/char), keeping the extension.
   const enc = new TextEncoder();
   const budget = 200 - cleanExt.length - 1;
@@ -375,26 +360,6 @@ function sanitizeClonedDocument(clonedDoc: Document, targetEl?: HTMLElement | nu
   }
 }
 
-
-/**
- * Team34: wait until every <img> in the capture subtree actually has
- * pixels (crest logo, custom background, signature image). Polling —
- * not one-shot onload/onerror — because the crest swaps webp -> png on
- * error and a broken image is `complete` with naturalWidth 0; settling
- * early captured a PDF without the logo.
- */
-async function waitForCertificateImages(container: HTMLElement): Promise<void> {
-  const images = Array.from(container.querySelectorAll('img'));
-  if (images.length === 0) return;
-  const deadline = Date.now() + 2500;
-  await Promise.all(images.map(async img => {
-    while (Date.now() < deadline) {
-      if (img.complete && img.naturalWidth > 0) return;
-      await new Promise(res => setTimeout(res, 60));
-    }
-  }));
-}
-
 /**
  * Robust helper to render any certificate to an HTMLCanvasElement.
  * Automatically mounts an offscreen container if the target element is hidden or not present in DOM.
@@ -463,7 +428,22 @@ export async function renderCertificateToCanvas(
         // Wait for React 19 render pass and layout measurement
         await new Promise(resolve => setTimeout(resolve, 250));
 
-        await waitForCertificateImages(tempContainer);
+        // Wait for all images inside to load
+        const images = Array.from(tempContainer.querySelectorAll('img'));
+        if (images.length > 0) {
+          // Review21: poll until each image actually has pixels. The
+          // crest <img> swaps webp -> png on error; the old one-shot
+          // onload/onerror wait settled on the webp error and captured
+          // before the png logo arrived (PDF without the logo), and a
+          // broken image is `complete` with naturalWidth 0.
+          const deadline = Date.now() + 2500;
+          await Promise.all(images.map(async img => {
+            while (Date.now() < deadline) {
+              if (img.complete && img.naturalWidth > 0) return;
+              await new Promise(res => setTimeout(res, 60));
+            }
+          }));
+        }
 
         elementToCapture = (tempContainer.firstElementChild as HTMLElement) || tempContainer;
       } else {
@@ -487,10 +467,6 @@ export async function renderCertificateToCanvas(
         if (!isElementUsable || !elementToCapture) {
           throw new Error('عنصر الشهادة غير متوفر في الصفحة للمعالجة (Certificate element not found in DOM)');
         }
-        // Team34: element-id exports never waited for images — a crest
-        // still loading (or mid webp->png swap) captured as a blank
-        // medallion. Same wait as the record path.
-        await waitForCertificateImages(elementToCapture);
       }
 
       await ensureDecorativeFonts();
@@ -508,18 +484,9 @@ export async function renderCertificateToCanvas(
       const captureWidth = elementToCapture.offsetWidth || 1200;
       const captureHeight = elementToCapture.offsetHeight || 848;
 
-      // Primary: modern-screenshot (browser-painted clone, identical
-      // look incl. Arabic RTL + teacher crest). Any failure falls
-      // back to the html2canvas path below, unchanged — see
-      // domCapture.ts for the safety contract.
-      const canvas = await captureElementToCanvas(elementToCapture, {
-        scale: chosenScale,
-        width: captureWidth,
-        height: captureHeight,
-        backgroundColor: '#ffffff',
-        fallback: async () => {
+      let canvas: HTMLCanvasElement;
       try {
-        return await renderWithHtml2Canvas(elementToCapture, {
+        canvas = await renderWithHtml2Canvas(elementToCapture, {
           scale: chosenScale,
           useCORS: true,
           allowTaint: false,
@@ -540,7 +507,7 @@ export async function renderCertificateToCanvas(
           // appended duplicate stylesheet clones and baked inline styles
           // into the on-screen preview, with no restore. The retry's
           // onclone below already sanitizes the html2canvas clone.
-          return await renderWithHtml2Canvas(elementToCapture, {
+          canvas = await renderWithHtml2Canvas(elementToCapture, {
             scale: Math.min(chosenScale, 1.5),
             useCORS: true,
             allowTaint: true,
@@ -558,8 +525,6 @@ export async function renderCertificateToCanvas(
           throw secondErr;
         }
       }
-        }
-      });
 
       return canvas;
     } finally {
@@ -655,7 +620,6 @@ export async function exportCertificateAsPdf(
     const canvas = await renderCertificateToCanvas(target, undefined, options.elementId);
     const imgData = canvas.toDataURL('image/jpeg', 0.96);
 
-    const jsPDF = await loadJsPdf();
     const pdf = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',
@@ -829,14 +793,9 @@ export async function saveAllCertificatesToPhoneFolder(
  * (same student/title, new score) was downloaded again.
  */
 export function buildCertificateDownloadFilename(cert: Partial<CertificateRecord>): string {
-  // R23 R27: a null cert or numeric id (synced record) crashed the
-  // download before the sanitizer ever ran.
-  const safe: Partial<CertificateRecord> = cert && typeof cert === 'object' ? cert : {};
-  const recipient = nonEmptyCertText(safe.recipientName, nonEmptyCertText(safe.studentName, 'Student'));
-  const title = nonEmptyCertText(safe.courseOrLevelTitle, nonEmptyCertText(safe.title, 'Certificate'));
-  const idText = typeof safe.id === 'string' || (typeof safe.id === 'number' && Number.isFinite(safe.id))
-    ? String(safe.id).trim() : '';
-  const idSuffix = idText ? `_${idText.slice(-4)}` : '';
+  const recipient = nonEmptyCertText(cert.recipientName, nonEmptyCertText(cert.studentName, 'Student'));
+  const title = nonEmptyCertText(cert.courseOrLevelTitle, nonEmptyCertText(cert.title, 'Certificate'));
+  const idSuffix = cert.id ? `_${cert.id.slice(-4)}` : '';
   const stamp = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '_').replace('Z', '');
   return `${recipient}_${title}${idSuffix}_${stamp}`.replace(/\s+/g, '_');
 }
@@ -880,7 +839,6 @@ export async function shareCertificate(
     if (format === 'pdf') {
       const canvas = await renderCertificateToCanvas(target, undefined, elementId);
       const imgData = canvas.toDataURL('image/jpeg', 0.96);
-      const jsPDF = await loadJsPdf();
       const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       pdf.addImage(imgData, 'JPEG', 0, 0, pdf.internal.pageSize.getWidth(), pdf.internal.pageSize.getHeight(), undefined, 'FAST');
       const safeFilename = sanitizeCertificateFilename(safeBase, 'pdf');
@@ -960,35 +918,35 @@ export async function sendCertificateWhatsApp(
   firstArg: string | Partial<CertificateRecord>,
   secondArg?: string,
   thirdArg?: string,
-  fourthArg = TEACHER_BRAND_NAME
+  fourthArg = 'Deutschlehrer'
 ): Promise<boolean> {
   let recipientName = 'Student';
   let title = 'Certificate';
   let phoneNumber: string | undefined;
-  let teacherName = TEACHER_BRAND_NAME;
+  let teacherName = 'Deutschlehrer';
   let certRecord: Partial<CertificateRecord> | undefined;
 
   if (typeof firstArg === 'string') {
     recipientName = firstArg || 'Student';
     title = secondArg || 'Certificate';
     phoneNumber = thirdArg;
-    teacherName = fourthArg || TEACHER_BRAND_NAME;
+    teacherName = fourthArg || 'Deutschlehrer';
   } else if (firstArg && typeof firstArg === 'object') {
     certRecord = firstArg;
     recipientName = firstArg.recipientName || firstArg.studentName || 'Student';
     title = firstArg.courseOrLevelTitle || firstArg.title || 'Zertifikat';
-    teacherName = resolveCertificateTeacherName(firstArg, firstArg.language);
+    teacherName = firstArg.teacherName || firstArg.instructorName || 'Deutschlehrer';
     phoneNumber = secondArg || (firstArg as any).parentPhone || (firstArg as any).studentPhone;
   }
 
   recipientName = nonEmptyCertText(recipientName, 'Student');
   title = nonEmptyCertText(title, 'Zertifikat');
-  teacherName = resolveCertificateTeacherName({ teacherName }, certRecord?.language);
+  teacherName = nonEmptyCertText(teacherName, 'Deutschlehrer');
   const isArabic = /[\u0600-\u06FF]/.test(recipientName) || /[\u0600-\u06FF]/.test(title) || certRecord?.language === 'ar';
   
   let message = '';
   if (isArabic) {
-    message = `🎓 *تهانينا للطالب/ـة: ${recipientName}* 🎉\n\nنبارك لك حصولك على شهادة التقدير والتميز:\n✨ *"${title}"* ✨\n\nمع أطيب التمنيات بدوام التفوق والنجاح دائماً 👏\nمع تحيات: *${/^(أ\.|أ\/|أستاذ|الأستاذ)/.test(teacherName) ? teacherName : `أ/ ${teacherName}`}*`;
+    message = `🎓 *تهانينا للطالب/ـة: ${recipientName}* 🎉\n\nنبارك لك حصولك على شهادة التقدير والتميز:\n✨ *"${title}"* ✨\n\nمع أطيب التمنيات بدوام التفوق والنجاح دائماً 👏\nمع تحيات: *أ/ ${teacherName}*`;
   } else if (certRecord?.language === 'en') {
     message = `🎓 *Congratulations ${recipientName}!* 🎉\n\nYou have successfully earned the certificate: *"${title}"* 🌟\n\nBest wishes for continued success,\n*${teacherName}*`;
   } else {

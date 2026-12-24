@@ -86,10 +86,7 @@ check('59 certificate validation: arabic name / date / archived', () => {
   const base = { language: 'de' as const, student: { status: 'active' }, recipientName: 'Ahmed Ali', issueDate: '2026-12-01', today: '2026-12-16' };
   assert.equal(validateCertificateForm(base), null);
   assert.equal(validateCertificateForm({ ...base, recipientName: 'أحمد علي' }), 'arabic_name_in_latin_certificate');
-  // Integrator: a blank name is now 'recipient_name_required' in any
-  // language; 'latin_name_required' is only for a non-Latin name on a
-  // Latin-script certificate.
-  assert.equal(validateCertificateForm({ ...base, recipientName: '  ' }), 'recipient_name_required');
+  assert.equal(validateCertificateForm({ ...base, recipientName: '  ' }), 'latin_name_required');
   assert.equal(validateCertificateForm({ ...base, language: 'ar', recipientName: 'أحمد علي' }), null);
   assert.equal(validateCertificateForm({ ...base, issueDate: '' }), 'issue_date_required');
   assert.equal(validateCertificateForm({ ...base, issueDate: '2026-02-31' }), 'issue_date_invalid');

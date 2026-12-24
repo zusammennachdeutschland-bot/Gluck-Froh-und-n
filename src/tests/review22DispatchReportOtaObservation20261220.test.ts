@@ -67,8 +67,7 @@ check('morning: explicit attendance snapshot keeps off-week member', () => {
 
 check('dispatch expansion applies same recurrence+snapshot filter (pin)', () => {
   const src = read('src/components/WhatsAppDispatchQueueModal.tsx');
-  // Stale pin 2026-12-21: snapshot lookup now trims ids (stronger).
-  assert.ok(src.includes('snapshotIdSet.has(trimId26(s.id)) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date)'));
+  assert.ok(src.includes('snapshotIdSet.has(s.id) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date)'));
 });
 
 function datePlusDays(days: number): string {
@@ -104,12 +103,8 @@ check('portal next lesson skips biweekly off-week projected lesson', () => {
 
 check('report modal: archived/deleted portal link nulled at resolver + UI (pin)', () => {
   const src = read('src/components/ArabicParentReportModal.tsx');
-  // Review23 round10: legacy archived:true nulled too.
-  // Integrator: effective-archived helper isArchived21 (legacy too).
-  // Stale pins 2026-12-21: isGone21 covers deleted+archived flag/stamp/
-  // status variants, stronger than known.deleted || isArchived21.
-  assert.ok(src.includes('if (known && isGone21(known)) return null;'));
-  assert.ok(src.includes('(isGone21(activeStudent))'), 'archived UI branch hides link/create');
+  assert.ok(src.includes('if (known && (known.deleted || known.status === \'archived\')) return null;'));
+  assert.ok(src.includes("activeStudent?.deleted || activeStudent?.status === 'archived'"), 'archived UI branch hides link/create');
   assert.ok(src.includes('رابط متابعة ولي الأمر ملغى ولن يُضاف للتقرير'), 'revoked copy shown');
   // Both send paths resolve through the guarded resolver.
   assert.equal(src.split('portalTokenForStudent(activeStudent.id)').length - 1, 2);

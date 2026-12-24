@@ -206,7 +206,7 @@ function lesson(overrides: Partial<Lesson>): Lesson {
   assert.equal((dash.match(/dedupeInvestmentPeriodTransactions\(/g) || []).length, 2,
     '#3: this-month and last-6-months income both dedupe');
   const acctModal = src('../components/finance/modals/AddFinanceAccountModal.tsx');
-  assert.ok(acctModal.includes('existingAccount ? String(money21(existingAccount.currentBalance))'), // Integrator: money21 seed
+  assert.ok(acctModal.includes('existingAccount ? existingAccount.currentBalance.toString()'),
     'below-threshold: edit "Current Balance" seeds currentBalance, not opening');
   assert.ok(!acctModal.includes('existingAccount?.initialBalance?.toString()'),
     'below-threshold: opening balance no longer seeds the current field');

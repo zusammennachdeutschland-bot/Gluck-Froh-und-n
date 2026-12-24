@@ -20,7 +20,7 @@ check('worship tab wired in context, nav, drawer, desktop, reorder', () => {
 check('home card + view route + sync init in App', () => {
   const app = read('src/App.tsx');
   assert.ok(app.includes('<PrayerHomeCard />'));
-  assert.ok(app.includes("case 'worship': return <WorshipView />"), 'worship route in keep-alive switch (2026-12-23)');
+  assert.ok(app.includes("activeTab === 'worship'"));
   assert.ok(app.includes('initWorshipSync()'));
   assert.ok(app.includes('extra?.worship'));
 });

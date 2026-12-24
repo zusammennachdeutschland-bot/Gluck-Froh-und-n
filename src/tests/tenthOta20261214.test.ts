@@ -65,7 +65,7 @@ console.log('✓ 15/16/prune workflow guards');
 
 const otaSrc = readFileSync(new URL('../shared/otaUpdate.ts', import.meta.url), 'utf8');
 assert.ok(otaSrc.includes('return enqueueOta(async (): Promise<boolean>'), 'P2 apply runs on the shared OTA queue');
-assert.ok(otaSrc.includes('enqueueOta(() => initOtaUpdatesInner(manual, wifiResume))'), 'P2 check/download runs on the same queue (no prune-under-apply)');
+assert.ok(otaSrc.includes('enqueueOta(() => initOtaUpdatesInner(manual))'), 'P2 check/download runs on the same queue (no prune-under-apply)');
 assert.ok(otaSrc.includes('initOtaInFlightManual'), 'P2 manual tap not swallowed by throttled/wifi-wait boot check');
 assert.ok(
   (otaSrc.match(/shouldWaitForWifi\(readWifiOnlyUpdateSetting\(\)/g) || []).length >= 2,

@@ -305,9 +305,7 @@ async function run(): Promise<void> {
     rules.includes('&& hasPortalTokenProof(studentId, incoming())'),
     '#20 create requires proof'
   );
-  // Integrator: Team30 extended proof to update (comment now reads
-  // 'covers squat recovery'); pin the update rule itself.
-  assert.ok(rules.includes('covers squat recovery'), '#20 squat recovery update path');
+  assert.ok(rules.includes('Squat recovery'), '#20 squat recovery update path');
 
   console.log('reviewFixC20261214: all checks passed');
 }

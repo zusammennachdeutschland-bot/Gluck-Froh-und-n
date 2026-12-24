@@ -54,7 +54,7 @@ await check('16-P3 board validation clamps seen, caps days', () => {
 
 // --- team16 P2: merged push never lowers the board -------------------------
 await check('16-P2 pushRaceBoardMerged pushes superset, adopts merged', async () => {
-  const name = 'بودا'; // forced race name (team36 pin fix)
+  const name = 'بودا-fix165k-a';
   const posts: Array<Record<string, any>> = [];
   const fetchFn = (async (url: string, init?: RequestInit) => {
     if (String(url).includes('board?')) {
@@ -95,13 +95,13 @@ await check('16-P2 board fetch failure skips the push entirely', async () => {
     return { ok: true, json: async () => ({}) };
   }) as unknown as typeof fetch;
   const ok = await pushRaceBoardMerged(
-    () => ({ [today]: emptyRaceDay() }), 'بودا', { fetchFn });
+    () => ({ [today]: emptyRaceDay() }), 'بودا-fix165k-b', { fetchFn });
   assert.equal(ok, false);
   assert.equal(posts, 0, 'no blind push that could lower the board');
 });
 
 await check('16-P3 tap during fetch is not regressed (getter re-read)', async () => {
-  const name = 'بودا';
+  const name = 'بودا-fix165k-c';
   const posts: Array<Record<string, any>> = [];
   let releaseBoard: (() => void) | null = null;
   const fetchFn = (async (url: string, init?: RequestInit) => {

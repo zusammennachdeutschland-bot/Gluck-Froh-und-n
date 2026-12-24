@@ -318,17 +318,11 @@ async function main(): Promise<void> {
     await check('#35 Grain free fields bounded before upstream', () => {
       const filter = sanitizeGrainRecordingFilter({ title_search: 'x'.repeat(500) });
       assert.equal(filter?.title_search.length, 200);
-      // R43 dedupes identical sections, so use distinct ones to pin
-      // the 20-count cap itself (50 identical now correctly -> 1).
       const include = sanitizeGrainRecordingInclude({
-        ai_template_sections: { allowed_sections: Array.from({ length: 50 }, (_, i) => `${String(i).padStart(3, '0')}${'y'.repeat(300)}`) }
+        ai_template_sections: { allowed_sections: Array.from({ length: 50 }, () => 'y'.repeat(300)) }
       });
       assert.equal(include?.ai_template_sections.allowed_sections.length, 20);
       assert.equal(include?.ai_template_sections.allowed_sections[0].length, 100);
-      const dupes = sanitizeGrainRecordingInclude({
-        ai_template_sections: { allowed_sections: Array.from({ length: 50 }, () => 'y'.repeat(300)) }
-      });
-      assert.equal(dupes?.ai_template_sections.allowed_sections.length, 1, 'identical sections dedupe');
       const target = buildWhitelistedGrainTarget({
         operation: 'list_recordings',
         bodyPayload: { cursor: 'c'.repeat(600) },

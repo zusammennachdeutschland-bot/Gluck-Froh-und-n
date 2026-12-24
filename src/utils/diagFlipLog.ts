@@ -69,10 +69,7 @@ function diagFlipWho(lesson: any): string {
 
 /** Core logger: one `[diag-flip] +Nms <msg>` line to console + ring buffer. */
 export function diagFlipLog(msg: string): void {
-  // Round18: one call = one physical line — a group name/status with
-  // a newline forged extra [diag-flip] lines in the exported log.
-  const flat = String(msg ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
-  const line = `${DIAG_FLIP_PREFIX} +${diagFlipNowMs()}ms ${flat}`;
+  const line = `${DIAG_FLIP_PREFIX} +${diagFlipNowMs()}ms ${msg}`;
   diagFlipBuffer.push(line);
   if (diagFlipBuffer.length > DIAG_FLIP_MAX_LINES) {
     diagFlipBuffer.splice(0, diagFlipBuffer.length - DIAG_FLIP_MAX_LINES);
@@ -108,17 +105,7 @@ export function diagFlipRefAssign(site: string, list: any[]): void {
     (l) => l && l.id && l.date && String(l.date).slice(0, 10) === today
   );
   const now = new Map<string, string>();
-  for (const l of todays) {
-    // Round18: duplicate-id twins — a completed/cancelled copy must
-    // not be hidden by a scheduled copy seen first (that twin loss is
-    // exactly what this log exists to catch).
-    const id = String(l.id);
-    const status = String(l.status);
-    const prev = now.get(id);
-    if (!prev || ((status === 'completed' || status === 'cancelled') && prev !== 'completed' && prev !== 'cancelled')) {
-      now.set(id, status);
-    }
-  }
+  for (const l of todays) now.set(String(l.id), String(l.status));
   for (const [id, prevStatus] of diagFlipPrevToday) {
     const cur = now.get(id);
     if (
@@ -204,19 +191,6 @@ export function diagFlipMergeDecisions(
   const ex = byId(existingList);
   const inc = byId(incomingList);
   const mg = byId(mergedList);
-  // Hang hunt 2026-12-24: this used to console.log one line per
-  // completed/cancelled lesson on EVERY lessons-effect run (measured
-  // 300 log calls for a 450-lesson active window; each console.log
-  // crosses the WebView bridge on device) and flooded the 300-line
-  // ring buffer, evicting the lines that matter. Aggregate: one
-  // summary line per merge that has anything interesting (a merge
-  // with nothing completed/cancelled/downgraded stays silent, as
-  // before — otherwise the summary itself floods the buffer) +
-  // individual lines only for downgrades / one-side-only completed
-  // lessons (the flip-back signal), capped.
-  let interestingCount = 0;
-  let downgradeCount = 0;
-  const detailLines: string[] = [];
   const logOne = (id: string, e: any, i: any): void => {
     const m = mg.get(id);
     const eTs = e ? diagFlipToTs(e.updatedAt) : 0;
@@ -231,12 +205,9 @@ export function diagFlipMergeDecisions(
             : 'incoming-newer';
     const downgrade =
       e && m && m.status !== e.status ? ` DOWNGRADE->${m.status}` : '';
-    if (downgrade) downgradeCount++;
-    if ((downgrade || branch === 'one-side-only') && detailLines.length < 20) {
-      detailLines.push(
-        `MERGE ${mode} id=${diagFlipShortId(id)} ex=${e ? `${e.status}@${eTs}` : 'ABSENT'} inc=${i ? `${i.status}@${iTs}` : 'ABSENT'} branch=${branch} merged=${m ? m.status : 'MISSING'}${downgrade}`
-      );
-    }
+    diagFlipLog(
+      `MERGE ${mode} id=${diagFlipShortId(id)} ex=${e ? `${e.status}@${eTs}` : 'ABSENT'} inc=${i ? `${i.status}@${iTs}` : 'ABSENT'} branch=${branch} merged=${m ? m.status : 'MISSING'}${downgrade}`
+    );
   };
   for (const [id, e] of ex) {
     const i = inc.get(id);
@@ -247,19 +218,12 @@ export function diagFlipMergeDecisions(
       i.status === 'completed' ||
       i.status === 'cancelled' ||
       (mg.get(id) && mg.get(id).status !== e.status);
-    if (interesting) { interestingCount++; logOne(id, e, i); }
+    if (interesting) logOne(id, e, i);
   }
   for (const [id, i] of inc) {
     if (!ex.has(id) && (i.status === 'completed' || i.status === 'cancelled')) {
-      interestingCount++;
       logOne(id, undefined, i);
     }
-  }
-  for (const line of detailLines) diagFlipLog(line);
-  if (interestingCount > 0) {
-    diagFlipLog(
-      `MERGE ${mode} summary interesting=${interestingCount} downgrades=${downgradeCount} ex=${ex.size} inc=${inc.size} merged=${mg.size}`
-    );
   }
 }
 

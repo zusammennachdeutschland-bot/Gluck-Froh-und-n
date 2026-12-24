@@ -89,7 +89,7 @@ const prayerWidget = readFileSync(
   'android/app/src/main/java/com/glueck/app/PrayerTimesWidget.java', 'utf8');
 
 check('card: guard passed + not-due row aria-disabled with honest label', () => {
-  assert.match(card, /canMarkRacePrayer\(dayKey, raceIndex, now, opts\)/);
+  assert.match(card, /canMarkRacePrayer\(cairoDateKey\(\), raceIndex, new Date\(\), opts\)/);
   assert.match(card, /aria-disabled=\{notDueYet \|\| undefined\}/);
   assert.match(card, /لسه ما جاش وقتها/);
 });
@@ -113,8 +113,7 @@ check('wipe: prayer widget DE copy cleared via native bridge', () => {
 });
 
 check('prayer widget: rollover refresh armed at next prayer, cancelled on disable', () => {
-  // 2026-12-21 partial: alarm capped at 15 min so countdown never freezes.
-  assert.match(prayerWidget, /scheduleRollover\(context, at > now\s*\? Math\.min\(at \+ 1000, now \+ 15L \* 60 \* 1000\) : 0\)/);
+  assert.match(prayerWidget, /scheduleRollover\(context, at > now \? at \+ 1000 : 0\)/);
   assert.match(prayerWidget, /onDisabled/);
   assert.match(prayerWidget, /ACTION_APPWIDGET_UPDATE/);
   // CrossD: exact grant revoked between check and set falls back to

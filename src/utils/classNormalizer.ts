@@ -36,40 +36,15 @@ export function convertArabicDigitsToEnglish(str: string): string {
  * Normalizes any freeform or imported class string into the strict standard code: [Number][Letter] (e.g., "1A", "11B", "10A", "7B", "5C").
  */
 export function normalizeClassCode(rawClass: string, defaultGrade?: string): string {
-  // R23 R14: a junk/out-of-range defaultGrade ('13', '99', 'abc')
-  // invented a class that does not exist; only a real grade 1-12
-  // (leading zeros canonicalized) may fill an unknown class.
-  const safeDefault = (() => {
-    const m = String(defaultGrade ?? '').trim().match(/^(\d{1,2})$/);
-    const n = m ? Number(m[1]) : NaN;
-    return n >= 1 && n <= 12 ? String(n) : '';
-  })();
-  // Team35: an empty class is unknown, not 10A — inventing 10A put
-  // class-less students/complaints/schedule rows into Grade 10A
-  // filters and exports. Only an explicit defaultGrade may fill it.
-  if (!rawClass || !String(rawClass).trim()) return safeDefault ? `${safeDefault}A` : '';
+  if (!rawClass) return defaultGrade ? `${defaultGrade}A` : '10A';
 
   let s = convertArabicDigitsToEnglish(String(rawClass)).trim();
-
-  // Team35: Egyptian "grade/section-number" form (10/2 = 10B). The
-  // embedded-number branch below read only the grade and forced A.
-  const slashMatch = s.match(/^(?:grade|class|فصل|الصف|صف)?\s*(\d{1,2})\s*\/\s*(\d{1,2})$/i);
-  if (slashMatch) {
-    const section = Number(slashMatch[2]);
-    const gradeNum = Number(slashMatch[1]);
-    // R23 R9: '10/27' fell through and became 10A; '13/1' invented
-    // grade 13. Out-of-range is unknown, not a guessed class.
-    if (gradeNum < 1 || gradeNum > 12 || section < 1 || section > 26) return '';
-    return `${gradeNum}${String.fromCharCode(64 + section)}`; // R23 R14: '01/2' is 1B, not a second class '01B'
-  }
 
   // Remove common prefix noise like "الفصل", "فصل", "Class", "Section", "Room", "الصف", "سنة"
   s = s.replace(/^(?:الفصل|فصل|مجموعة|صف|الصف|سنة|قاعة|class|section|room|sec|grade|g)\s*[:\-\/]?\s*/i, '').trim();
 
   // S8-150: KG before the number+letter patterns — 'KG1'/'KG1A' used to
   // fall through to the embedded-number branch and become '1A'.
-  // R23 R9: 'KG3A' is not a class — it fell through to grade 3A.
-  if (/(?:kg|كي\s*جي)\s*\d/i.test(s) && !/(?:kg|كي\s*جي)\s*[12](?!\d)/i.test(s)) return '';
   const kgMatch = s.match(/(?:kg|كي\s*جي)\s*([12])\s*([a-zA-Z\u0621-\u064A])?/i);
   if (kgMatch) {
     let kgLetter = (kgMatch[2] || 'A').toUpperCase();
@@ -80,8 +55,7 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
   // 1. Direct standard patterns like "1A", "10A", "11B", "11-B", "10 A", "1 a", "11ب", "10 أ"
   const directMatch = s.match(/^(\d{1,2})\s*[\-_/.\s]*([a-zA-Z\u0621-\u064A])$/i);
   if (directMatch) {
-    if (Number(directMatch[1]) < 1 || Number(directMatch[1]) > 12) return '';
-    const num = String(Number(directMatch[1])); // R23 R14: '01A' === '1A'
+    const num = directMatch[1];
     let letter = directMatch[2].toUpperCase();
     if (ARABIC_SECTION_MAP[letter]) {
       letter = ARABIC_SECTION_MAP[letter];
@@ -92,8 +66,7 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
   // 2. Embedded number + letter pattern anywhere in string (e.g. "Grade 10A", "10-A", "Class 1A")
   const numLetterMatch = s.match(/(\d{1,2})\s*[\-_/.\s]*([a-zA-Z\u0621-\u064A])\b/i);
   if (numLetterMatch) {
-    if (Number(numLetterMatch[1]) < 1 || Number(numLetterMatch[1]) > 12) return '';
-    const num = String(Number(numLetterMatch[1]));
+    const num = numLetterMatch[1];
     let letter = numLetterMatch[2].toUpperCase();
     if (ARABIC_SECTION_MAP[letter]) {
       letter = ARABIC_SECTION_MAP[letter];
@@ -111,11 +84,8 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
   const isSecondPrep = /(?:second|2nd|2|الثاني|ثانية)\s+(?:prep|preparatory|إعدادي|اعدادي|إعدادية)/i.test(s);
   const isThirdPrep = /(?:third|3rd|3|الثالث|ثالثة)\s+(?:prep|preparatory|إعدادي|اعدادي|إعدادية)/i.test(s);
 
-  // Extract the section letter: a STANDALONE trailing letter only.
-  // Team35: the old last-letter match read the final letter of the
-  // stage word itself — "First Secondary" -> 10Y, "أولى ثانوي" -> 10J.
-  const sectionMatch = s.match(/(?:^|[\s\-_/])([a-zA-Z\u0621-\u064A])[\s\-_]*$/i)
-    || s.match(/\b([A-Fa-f])\b/i);
+  // Extract letter from the string (last letter or section)
+  const sectionMatch = s.match(/([a-zA-Z\u0621-\u064A])(?:[\s\-_]*)$/i) || s.match(/\b([A-Fa-f\u0621-\u064A])\b/i);
   let secLetter = 'A';
   if (sectionMatch) {
     let rawLetter = sectionMatch[1].toUpperCase();
@@ -135,14 +105,13 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
   // Check if an explicit number exists anywhere (e.g., "10", "11", "12", "7", "8", "9", "5", "1")
   const embeddedNumMatch = s.match(/\b(\d{1,2})\b/);
   if (embeddedNumMatch) {
-    if (Number(embeddedNumMatch[1]) < 1 || Number(embeddedNumMatch[1]) > 12) return '';
-    return `${Number(embeddedNumMatch[1])}${secLetter}`;
+    return `${embeddedNumMatch[1]}${secLetter}`;
   }
 
   // If we have a single letter and a defaultGrade was supplied
-  if (/^[A-Za-z\u0621-\u064A]$/.test(s) && safeDefault) {
+  if (/^[A-Za-z\u0621-\u064A]$/.test(s) && defaultGrade) {
     const l = ARABIC_SECTION_MAP[s.toUpperCase()] || s.toUpperCase();
-    return `${safeDefault}${l}`;
+    return `${defaultGrade}${l}`;
   }
 
   // Fallback: clean up spaces and uppercase
@@ -153,11 +122,10 @@ export function normalizeClassCode(rawClass: string, defaultGrade?: string): str
 
   // If pure number like "10" or "1"
   if (/^\d+$/.test(cleaned)) {
-    const n = Number(cleaned);
-    return n >= 1 && n <= 12 ? `${n}A` : '';
+    return `${cleaned}A`;
   }
 
-  return cleaned || (safeDefault ? `${safeDefault}A` : '');
+  return cleaned || (defaultGrade ? `${defaultGrade}A` : '10A');
 }
 
 /**
@@ -183,15 +151,8 @@ export function compareClassCodes(a: string, b: string): number {
   if (!a) return 1;
   if (!b) return -1;
 
-  // R23 R14: KG1/KG2 come before grade 1 — reading their digit as a
-  // grade number sorted KG2 after 1A in every class list.
-  const rank = (code: string) => {
-    const kg = code.trim().match(/^KG\s*([12])/i);
-    if (kg) return Number(kg[1]) - 3; // KG1=-2, KG2=-1, grade 1 = 1
-    return parseInt(code.replace(/\D/g, ''), 10);
-  };
-  const numA = rank(a);
-  const numB = rank(b);
+  const numA = parseInt(a.replace(/\D/g, ''), 10);
+  const numB = parseInt(b.replace(/\D/g, ''), 10);
 
   if (!isNaN(numA) && !isNaN(numB) && numA !== numB) {
     return numA - numB;

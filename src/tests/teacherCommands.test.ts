@@ -94,7 +94,6 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
   add_lesson: { groupId: 'g1', date: '2026-12-05', time: '17:00' },
   delete_lesson: { lessonId: 'l1' },
   edit_group: { groupId: 'g1', sessionCount: 8 },
-  set_lesson_session_number: { lessonId: 'l1', sessionNumber: 3 },
 };
 
 function makeDoc(
@@ -109,7 +108,7 @@ function makeDoc(
     status: 'pending',
     createdAt: '2026-12-03T05:00:00.000Z',
     expiresAt: '2026-12-04T05:00:00.000Z',
-    createdBy: 'muse',
+    createdBy: 'mcp-server',
     ownerUid: 'teacher-uid-1',
     ...overrides,
   };
@@ -176,14 +175,14 @@ async function main(): Promise<void> {
     // ------------------------------------------------------------ validator
     console.log('\n[validator]');
 
-    await check('all 30 whitelisted types have an Arabic label', () => {
+    await check('all 29 whitelisted types have an Arabic label', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         assert.ok(TYPE_LABELS_AR[type], `missing label for ${type}`);
         assert.ok(TYPE_LABELS_AR[type].trim().length > 0);
       }
     });
 
-    await check('valid command accepted for every one of the 30 types', () => {
+    await check('valid command accepted for every one of the 31 types', () => {
       for (const type of TEACHER_COMMAND_TYPES) {
         const v = validateTeacherCommand(makeDoc(type, VALID_PAYLOADS[type]));
         assert.deepEqual(v, { ok: true }, `type ${type} should validate: ${JSON.stringify(v)}`);
@@ -535,7 +534,6 @@ async function main(): Promise<void> {
         makeDoc('change_group_time', VALID_PAYLOADS.change_group_time, {
           id: 'cmd-old',
           createdAt: '2026-12-03T04:00:00.000Z',
-          expiresAt: '2026-12-04T04:00:00.000Z',
         }),
       ]);
       await flush();
@@ -568,7 +566,7 @@ async function main(): Promise<void> {
       const inbox = new TeacherCommandInbox(fakeCtx, { store, executor: exec.fn });
       inbox.start();
       store.emit([
-        makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { id: 'cmd-1', createdAt: '2026-12-03T04:00:00.000Z', expiresAt: '2026-12-04T04:00:00.000Z' }),
+        makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { id: 'cmd-1', createdAt: '2026-12-03T04:00:00.000Z' }),
         makeDoc('cancel_lesson', VALID_PAYLOADS.cancel_lesson, { id: 'cmd-2', createdAt: '2026-12-03T05:00:00.000Z' }),
       ]);
       await flush();

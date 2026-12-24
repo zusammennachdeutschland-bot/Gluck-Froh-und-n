@@ -81,9 +81,7 @@ check('E7 editor conjugation 1-col mobile, flush footer, labels paired', () => {
 
 check('E8/E12 view verb level 3-col, filter bar stacks until lg', () => {
   assert.ok(view.includes('grid grid-cols-3 gap-1.5 text-xs font-bold'));
-  // Stale pin: lg:flex-wrap joined the bar (wraps instead of crushing
-  // selects at lg) — still stacks until lg, same intent.
-  assert.ok(view.includes('lg:space-y-0 lg:flex lg:flex-wrap lg:items-center'));
+  assert.ok(view.includes('lg:space-y-0 lg:flex lg:items-center'));
   assert.ok(!view.includes('sm:flex sm:items-center sm:gap-2.5'));
 });
 

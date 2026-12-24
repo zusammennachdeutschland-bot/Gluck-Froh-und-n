@@ -281,9 +281,7 @@ check('S7-57 import remints duplicate ids and repairs inconsistent fields', () =
   // Verb keeps no article.
   assert.equal(items[1].article, undefined);
   assert.deepEqual(items[1].syllables, ['spie', 'len']);
-  // Integrator: 'B_ch' hides the vowel 'u' — the consonant-mask rule
-  // regenerates it to a mask hiding a consonant of Buch.
-  assert.equal(items[2].missingLetterWord, 'Bu_h');
+  assert.equal(items[2].missingLetterWord, 'B_ch');
 });
 
 // S7-58: editor save keeps English-only items, counts truly dropped ones.

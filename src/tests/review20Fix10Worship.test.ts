@@ -126,11 +126,8 @@ const count = (s: string, re: RegExp) => (s.match(re) || []).length;
   }
   assert.ok(!search.includes('search-target'), 'coarse search kind gone');
   const deferred = read('src/shared/deferredTabSwitch.ts');
-  // Tab keep-alive (2026-12-23): hiding a kept tab is an attribute
-  // flip, so the filtered observer also flushes on those — still
-  // never on unrelated childList mutations.
-  assert.ok(deferred.includes('|| mutationsRemoveDrillInPage(records)) flushIfPagesClosed();'),
-    'deferred observer filtered to page removals + keep-alive hide flips');
+  assert.ok(deferred.includes('if (mutationsRemoveDrillInPage(records)) flushIfPagesClosed();'),
+    'deferred observer filtered to page removals');
   assert.ok(!deferred.includes('new MutationObserver(flushIfPagesClosed)'),
     'unfiltered observer gone');
 }

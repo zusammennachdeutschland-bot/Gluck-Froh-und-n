@@ -132,12 +132,9 @@ await check('certificates: counts, deleted, latin name, instructor, bulk guard',
   assert.ok(center.includes('countableStudents'));
   assert.ok(center.includes('activeGroups'));
   const create = read('src/components/certificates/CreateCertificateModal.tsx');
-  // Stale pin 2026-12-21: isCertificateRecordGone covers deleted/archived
-  // flag+stamp+status variants, stronger than raw !s.deleted && s.status.
-  assert.ok(create.includes('students.filter(s => !isCertificateRecordGone(s))'));
+  assert.ok(create.includes('!s.deleted && s.status'));
   assert.ok(create.includes("language === 'ar'\n          ? (selectedStudent.certificateName"));
-  // Integrator: currentTeacherName joined the fallback chain.
-  assert.ok(create.includes("instructorName.trim() || currentTeacherName || profile.displayName"));
+  assert.ok(create.includes("instructorName.trim() || profile.displayName"));
   const bulk = read('src/components/certificates/BulkCertificateModal.tsx');
   assert.ok(bulk.includes('issuingRef'));
   const exp = read('src/utils/certificateExportUtils.ts');

@@ -176,12 +176,8 @@ async function main() {
     const src = readSrc('components/LessonControlModal.tsx');
     assert.ok(!src.includes("'01012345678'"), 'fake phone fallback must be gone');
     assert.ok(!src.includes("'abdulrahman@instapay'"), 'fake InstaPay fallback must be gone');
-    // Integrator: R2-B superseded the غير محدد placeholder — only
-    // CONFIGURED destinations are listed via the shared builder, and
-    // with none configured there is no transfer block at all.
-    assert.ok(src.includes("buildPaymentMethodLines(profile, 'ar')"), 'reminder lists configured destinations via the shared builder');
-    assert.ok(!src.includes("profile.phone ||"), 'no phone placeholder fallback');
-    assert.ok(!src.includes("profile.instaPayId ||"), 'no InstaPay placeholder fallback');
+    assert.ok(src.includes("profile.phone || 'غير محدد'"), 'phone falls back to the honest غير محدد');
+    assert.ok(src.includes("profile.instaPayId || 'غير محدد'"), 'InstaPay falls back to the honest غير محدد');
   });
 
   // ========================================================================
@@ -354,9 +350,7 @@ async function main() {
   // ========================================================================
   await check('G6: all three report filenames append formatLocalTimeCompact()', () => {
     const src = readSrc('components/ArabicParentReportModal.tsx');
-    // Pin updated: normalizeDateToISO joined the same import after
-    // formatLocalTimeCompact, so it is no longer the last specifier.
-    assert.ok(/import \{[^}]*\bformatLocalTimeCompact\b[^}]*\} from '\.\.\/utils\/timeUtils'/.test(src), 'helper must be imported');
+    assert.ok(src.includes('formatLocalTimeCompact }'), 'helper must be imported');
     assert.ok(src.includes('Student_Report_${activeStudent?.name || \'Student\'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt'), 'student report filename has time');
     assert.ok(src.includes('Group_Report_${lesson.groupName || lesson.title || \'Group\'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt'), 'group report filename has time');
     assert.ok(src.includes('Parent_Report_${activeStudent?.name || \'Student\'}_${lesson.date || getLocalDateStr()}_${formatLocalTimeCompact()}.txt'), 'parent report filename has time');
@@ -376,8 +370,7 @@ async function main() {
   // ========================================================================
   // G8 — second live lesson must not silently abandon the first timer
   // ========================================================================
-  // Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
-await check('G8: startActiveLessonTimer refuses a second session; call sites warn', () => {
+  await check('G8: startActiveLessonTimer refuses a second session; call sites warn', () => {
     const ctx = readSrc('context/AppContext.tsx');
     assert.ok(ctx.includes('activeLessonSession.lessonId !== lesson.id'), 'guard on a different running session must exist');
     assert.ok(ctx.includes('startActiveLessonTimer refused'), 'refusal must be logged');
@@ -387,7 +380,7 @@ await check('G8: startActiveLessonTimer refuses a second session; call sites war
     assert.ok(start.includes('if (!startActiveLessonTimer(addedLesson))'), 'new-lesson start_live warns on refusal');
     assert.ok(start.includes('في حصة تانية شغالة دلوقتي'), 'teacher gets an Arabic warning toast');
     const control = readSrc('components/LessonControlModal.tsx');
-    assert.ok(control.includes("normTok22(selectedLesson.status) === 'in_progress' && !activeLessonSession"), 'auto-start still only fires with no session at all');
+    assert.ok(control.includes("selectedLesson.status === 'in_progress' && !activeLessonSession"), 'auto-start still only fires with no session at all');
   });
 
   // ========================================================================

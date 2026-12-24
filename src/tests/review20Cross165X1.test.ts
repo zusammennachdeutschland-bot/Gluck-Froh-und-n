@@ -178,8 +178,7 @@ async function main(): Promise<void> {
     }
     assert.ok(read('src/components/ExportMonthlyCalendarModal.tsx').includes('isPhantomLesson(l, students, groups)'),
       'ICS export skips phantoms');
-    // Integrator: reminders pass sanitized safeStudents/safeGroups.
-    assert.ok(read('src/services/notificationService.ts').includes('isPhantomLesson(l, safeStudents, safeGroups)'),
+    assert.ok(read('src/services/notificationService.ts').includes('isPhantomLesson(l, students, groups)'),
       'native reminders skip phantoms');
     const app = read('src/context/AppContext.tsx');
     assert.ok(app.includes('isExplicitFieldEditFor'), 'updateLesson explicit-edit is value-aware');

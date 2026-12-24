@@ -10,8 +10,6 @@ import {
 import type { TeacherCommandServiceOverrides } from '../services/teacherCommandExecutors';
 import type { TeacherCommandContext, TeacherCommandDoc, TeacherCommandStatus, TeacherCommandType } from '../shared/teacherCommands';
 import { validateTeacherCommand, getCreateLearningSetSummary } from '../shared/teacherCommands';
-import { preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
-await preloadHomeworkLinkModule(); // Bundle E: homework chunk on demand
 import type { Group, Lesson, PaymentRecord, Student } from '../types';
 import type { FinanceTransaction } from '../types';
 import type { CertificateRecord } from '../types';
@@ -644,7 +642,7 @@ function makeCmd(type: TeacherCommandType, payload: Record<string, unknown>): Te
     status: 'pending',
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-    createdBy: 'muse',
+    createdBy: 'mcp',
     ownerUid: 'teacher1',
   };
 }

@@ -48,12 +48,9 @@ check('conflicts: no markers left, both batches kept in finance files', () => {
   const txs = read(files[0]);
   assert.ok(txs.includes("displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}"));
   const dash = read(files[3]);
-  // Integrator: dashboard prefixes '+' for income; currency still real.
-  assert.ok(dash.includes("{isIncome ? '+' : ''}{displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}"));
+  assert.ok(dash.includes("displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}"));
   // Calendar-day diff (17) WITH currency-grouped entries (15).
-  // Integrator: due date normalized into dueDateStr first (variant
-  // stored dates diffed wrong); calendar-day diff still used.
-  assert.ok(dash.includes('calendarDayDiff(dueDateStr)'));
+  assert.ok(dash.includes('calendarDayDiff(inst.nextDueDate)'));
   assert.ok(dash.includes('accountCurrencyOf(inst.accountId, financeAccounts)'));
   assert.ok(dash.includes('groupAmountsByCurrency(upcomingEntries)'));
   assert.ok(dash.includes('sortTransactionsByDateDesc'));
@@ -69,11 +66,7 @@ check('conflicts: no markers left, both batches kept in finance files', () => {
   // Publisher: eligibility (15) WITH no-report + exempted (17).
   const pub = read(files[7]);
   assert.ok(pub.includes('if (!isEligiblePastLesson(l) || !isAttended(l)) return false;'));
-  // Integrator: stale top-level exempted stamp no longer settles a
-  // student whose entry says otherwise; entry exempted still owes 0.
-  // Stale pin updated: top-level status is token-normalized
-  // (tok34: padded/capitalised/Arabic exempted spellings) — stronger.
-  assert.ok(pub.includes("if (tok34(l.paymentStatus) === 'exempted' && !entryStatus) return false;"));
+  assert.ok(pub.includes("if (l.paymentStatus === 'exempted') return false;"));
 });
 
 // ------------------------------------------------------------------ #1

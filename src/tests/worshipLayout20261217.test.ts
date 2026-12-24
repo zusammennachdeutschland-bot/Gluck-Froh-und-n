@@ -79,7 +79,7 @@ check('tasbih completion feeds the race tasbih bit (shared tracker store)', () =
   const store = patchRaceDay({}, '2026-12-17', (d) => ({ ...d, t: 1 }));
   assert.equal(raceDayScore(store['2026-12-17'], '2026-12-17'), 1);
   assert.match(view, /tasbihFeedsRace\(next\)\) onRaceBit\(\)/);
-  assert.match(view, /patchRaceDay\(raceStoreRef\.current, dayKey, \(d\) => \(\{ \.\.\.d, t: 1 \}\)\)/, 'R20: ref, not stale closure store');
+  assert.match(view, /patchRaceDay\(raceStoreRef\.current, todayKey, \(d\) => \(\{ \.\.\.d, t: 1 \}\)\)/, 'R20: ref, not stale closure store');
 });
 
 // --- Hisn al-Muslim ----------------------------------------------------------
@@ -183,10 +183,7 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   const home = read('src/components/PrayerHomeCard.tsx');
   assert.match(home, /getNextPrayer/);
   assert.match(home, /next\.labelAr/);
-  // Perf 2026-12-22: seconds tick in the isolated PrayerCountdownText
-  // child (target = next prayer instant), not the whole card.
-  assert.match(home, /<PrayerCountdownText\s+targetMs=\{next\.time\.getTime\(\)\}/);
-  assert.match(home, /formatCountdown\(Math\.max\(0, targetMs - Date\.now\(\)\)\)/);
+  assert.match(home, /formatCountdown\(next\.msUntil\)/);
   assert.match(home, /hijri\.formattedAr/);
   assert.match(home, /data-weather-scene=\{scene\}/); // v2 sky scene, not flat theme colour
   assert.match(home, /setActiveTab\('worship'\)/);
@@ -195,7 +192,7 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   // PC/Vercel uses the separate desktop layout: card + worship route there too.
   const desktop = read('src/components/desktop/DesktopDashboard.tsx');
   assert.match(desktop, /<PrayerHomeCard \/>/, 'desktop dashboard shows prayer card');
-  assert.equal((app.match(/case 'worship': return <WorshipView \/>/g) || []).length, 1, 'R20-ui2: unified shell — one worship route serves mobile + desktop (keep-alive switch, 2026-12-23)');
+  assert.ok((app.match(/activeTab === 'worship'/g) || []).length >= 1, 'R20-ui2: unified shell — one worship route serves mobile + desktop');
 });
 
 check('overlay permission: no false adhan row, no dead permission (pass4 P3-5 + Fix165 K)', () => {

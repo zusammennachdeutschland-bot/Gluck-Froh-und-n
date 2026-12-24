@@ -63,14 +63,8 @@ export interface ContactAuditItem {
  * - Strips whitespace, dashes, dots, brackets
  */
 export function normalizeEgyptianPhone(phone?: string | null): string {
-  if (!phone || typeof phone !== 'string') return '';
-  // Round16: an extension ("01012345678 ext. 99") or an internal/multiple
-  // '+' must never be glued into an invented longer number — refuse it
-  // so no contact match/rename is built on a fabricated phone.
-  const rawTrimmed = normalizeDigits(phone).trim();
-  if (/[a-zA-Z]/.test(rawTrimmed)) return '';
-  if ((rawTrimmed.match(/\+/g) || []).length > 1 || (rawTrimmed.includes('+') && !rawTrimmed.startsWith('+'))) return '';
-  const digitsOnly = rawTrimmed.replace(/[^\d+]/g, '');
+  if (!phone) return '';
+  const digitsOnly = normalizeDigits(phone).trim().replace(/[^\d+]/g, '');
   if (!digitsOnly) return '';
 
   let cleaned = digitsOnly;
@@ -118,7 +112,7 @@ export function normalizeEgyptianPhone(phone?: string | null): string {
  * to already include a country code — phones are never invented.
  */
 export function isPlausiblePhoneNumber(phone?: string | null): boolean {
-  if (!phone || typeof phone !== 'string' || isWhatsAppUsername(phone)) return false;
+  if (!phone || isWhatsAppUsername(phone)) return false;
   const raw = normalizeDigits(phone).trim();
   if (!/^[+\d][\d\s().-]*$/.test(raw)) return false;
   const normalized = normalizeEgyptianPhone(raw);
@@ -135,10 +129,7 @@ export function isPlausiblePhoneNumber(phone?: string | null): boolean {
  * allowing 01012345678, +201012345678, and 00201012345678 to match seamlessly.
  */
 export function getPhoneMatchKey(phone?: string | null): string {
-  if (!phone || typeof phone !== 'string') return '';
-  // Round16: a digit-led value with letters is a phone+extension, not a
-  // WhatsApp username — it must not become a match key.
-  if (/^\s*\+?\d/.test(phone) && /[a-zA-Z]/.test(phone)) return '';
+  if (!phone) return '';
   if (isWhatsAppUsername(phone)) {
     return phone.toLowerCase().replace(/[@\s]/g, '');
   }
@@ -171,9 +162,8 @@ export function getPhoneMatchKey(phone?: string | null): string {
  * Returns null if no English name is stored (e.g. only Arabic name).
  */
 export function getStudentEnglishName(student: Student): string | null {
-  if (!student || typeof student !== 'object') return null;
   // Check certificateName first (explicitly used for English/transliterated names in Glück)
-  if (typeof student.certificateName === 'string' && student.certificateName.trim().length > 0) {
+  if (student.certificateName && student.certificateName.trim().length > 0) {
     const cert = student.certificateName.trim();
     // If it has Latin letters, clean and return
     if (/[a-zA-Z]/.test(cert)) {
@@ -182,7 +172,7 @@ export function getStudentEnglishName(student: Student): string | null {
   }
 
   // If student.name is purely Latin (no Arabic characters at all)
-  if (typeof student.name === 'string' && student.name.trim().length > 0) {
+  if (student.name && student.name.trim().length > 0) {
     const raw = student.name.trim();
     const hasArabic = /[\u0600-\u06FF]/.test(raw);
     const hasLatin = /[a-zA-Z]/.test(raw);
@@ -374,10 +364,7 @@ export function buildStandardizedContactProposal(
   // students sharing one English name (the three Judys) on one phone
   // make "Judy & Judy's Mom" ambiguous — flag, never auto-rename.
   const seenIds = new Set<string>();
-  // Round16: junk rows from a sync/import payload must not crash the audit.
-  students = (Array.isArray(students) ? students : [])
-    .filter(s => s && typeof s === 'object')
-    .filter(s => !s.id || (seenIds.has(s.id) ? false : (seenIds.add(s.id), true)));
+  students = students.filter(s => !s.id || (seenIds.has(s.id) ? false : (seenIds.add(s.id), true)));
 
   // Check English names
   const validStudentsWithEnglishNames: { student: Student; englishName: string }[] = [];
@@ -512,9 +499,6 @@ export interface StudentContactProposal {
  * Example: "Ahmed Ali - Klasse 4"
  */
 export function buildStudentContactProposal(student: Student): StudentContactProposal {
-  if (!student || typeof student !== 'object') {
-    return { standardizedName: '', studentName: '', klasseLabel: '', formattedPhone: '' };
-  }
   // Review21: no English name stored = keep the student's own name
   // as-is (cleanEnglishName strips Arabic to ''/raw); no grade = no
   // dangling "- Klasse" suffix.
@@ -535,7 +519,7 @@ export function buildStudentContactProposal(student: Student): StudentContactPro
  * If true, it means studentPhone was entered as parent's phone (erroneous duplicate).
  */
 export function isStudentPhoneIdenticalToParent(studentPhone?: string | null, parentPhone?: string | null): boolean {
-  if (!studentPhone || !parentPhone || typeof studentPhone !== 'string' || typeof parentPhone !== 'string') return false;
+  if (!studentPhone || !parentPhone) return false;
   const sTrim = studentPhone.trim();
   const pTrim = parentPhone.trim();
   if (!sTrim || !pTrim) return false;

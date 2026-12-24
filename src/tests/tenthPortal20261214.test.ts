@@ -42,7 +42,7 @@ async function run() {
   );
   const hook = src('../hooks/useParentPortalSnapshotPublisher.ts');
   assert.ok(
-    hook.indexOf('snapshot.portalToken = token;') < hook.indexOf('const hash = hashParentPortalSnapshot(snapshot)'),
+    hook.indexOf('snapshot.portalToken = token;') < hook.indexOf('hashParentPortalSnapshot(snapshot)'),
     'publisher hook stamps portalToken BEFORE hashing'
   );
   const svc = src('../shared/parentPortalService.ts');
@@ -120,15 +120,10 @@ async function run() {
 
   // ---- Source pins: management create/regenerate publish + search label ----
   const mgmt = src('../pages/ParentPortalManagementPage.tsx');
-  // Integrator: create/regenerate pass status + isDeletedRecord /
-  // isArchivedRecord (covers deleted/archived variants, stronger than
-  // raw .deleted / .archived===true) so a gone student cannot get a
-  // link, and publish immediately (ok checked, republish on failure).
-  assert.ok(mgmt.includes('const token = await createFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));') &&
-    mgmt.includes('const { ok } = await publishNow(studentId, token);'),
+  assert.ok(mgmt.includes('const token = await createFor(studentId);') &&
+    mgmt.includes('await publishNow(studentId, token)'),
     'creating a link publishes the snapshot immediately');
-  assert.ok(mgmt.includes('const token = await regenerateFor(studentId, currentStudent(studentId)?.status, isDeletedRecord(currentStudent(studentId)), isArchivedRecord(currentStudent(studentId)));') &&
-    mgmt.includes('const { ok } = await publishNow(studentId, token);'),
+  assert.ok(mgmt.includes('const token = await regenerateFor(studentId);'),
     'regenerate re-stamps via publish');
   assert.ok(mgmt.includes('aria-label={t(\'search\')'), 'search input has a label, not placeholder-only');
 

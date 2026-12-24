@@ -138,19 +138,15 @@ check('audit: duplicate rows in one sweep write one entry', () => {
   assert.equal(audit.length, 1);
 });
 
-// Integrator finisher: pin updated to sanitised/normalised form; rule unchanged.
 check('source pins: archived choke point, no invented quick price, reschedule same-group conflict', () => {
   const app = src('context/AppContext.tsx');
-  // Round12 pin reconciliation: Round11 routed the guard through
-  // isArchivedRecord (status OR legacy archived:true — stronger).
-  assert.ok(app.includes('(targetGroup && isArchivedRecord(targetGroup))'), 'addLesson archived guard');
-  assert.ok(app.includes('(lessonStudent && (lessonStudent.deleted || isArchivedRecord(lessonStudent)))'), 'addLesson archived student guard');
+  assert.ok(app.includes('targetGroup.status === \'archived\''), 'addLesson archived guard');
   assert.ok(app.includes("!(l.status === 'completed' && candidate.status !== 'completed')"), 'completed duplicate guard');
   assert.ok(!src('components/AddQuickLessonModal.tsx').includes('useState(250)'), 'no invented 250');
   const schedule = src('components/ScheduleView.tsx');
   assert.ok(schedule.includes('checkOverlapIncludingSameGroup(dummy, l)'), 'same-group reschedule conflict');
   assert.ok(schedule.includes('useLocalDateKey()'), 'midnight rollover');
-  assert.ok(src('components/AddLessonModal.tsx').includes("draftStudent && !isGone22(draftStudent)"), 'draft archived student');
+  assert.ok(src('components/AddLessonModal.tsx').includes("draftStudent.status !== 'archived'"), 'draft archived student');
 });
 
 // --- Review21 CROSS A neighbours ---
@@ -217,25 +213,21 @@ async function asyncChecks(): Promise<void> {
   (globalThis as any).window = globalThis;
   __setSimulatePrimaryDbForTests(true);
   const oldLesson: any = {
-    id: 'l_old', groupId: 'g1', groupName: 'G', date: '2026-09-01', time: '17:00',
+    id: 'l_old', groupId: 'g1', groupName: 'G', title: 'L', date: '2026-09-01', time: '17:00',
     status: 'completed', paymentStatus: 'paid', amountDue: 100, amountPaid: 100,
-    // Team40: execute revalidates — notes are user content and would
-    // protect the row, so the current-row marker is the title.
-    title: 'current title',
+    notes: 'current notes',
   };
-  await storage.setItem(PRUNED_LESSONS_BACKUP_KEY, [{ ...oldLesson, title: 'stale title' }]);
+  await storage.setItem(PRUNED_LESSONS_BACKUP_KEY, [{ ...oldLesson, notes: 'stale notes' }]);
   await storage.flushPendingWrites();
   const analysis: any = {
     financialInvarianceVerified: true,
     historicalEligibleToPrune: [oldLesson, { id: 'l_missing' }],
     futureBloatToPrune: [],
-    thirtyDaysAgoStr: '2026-11-21',
-    fourteenDaysAheadStr: '2027-01-04',
   };
   const res = await executeLessonCleanup([oldLesson], analysis);
   assert.equal(res.prunedCount, 1);
   const archive = await storage.getItem<any[]>(PRUNED_LESSONS_BACKUP_KEY);
-  assert.equal(archive?.find((l) => l.id === 'l_old')?.title, 'current title');
+  assert.equal(archive?.find((l) => l.id === 'l_old')?.notes, 'current notes');
   passed += 1; console.log('  ✓ cleanup execute: archive keeps current row, count is actual');
 
   // Persistence engine: no-op edit keeps auto flag; a real move

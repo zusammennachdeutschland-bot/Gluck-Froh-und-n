@@ -131,7 +131,7 @@ export const BOODY_SUB_COVERAGE: readonly BoodyFeatureCoverage[] = [
   sub('payments:installments', 'الأقساط', ['navigate', 'add_finance_installment', 'delete_finance_installment']),
   sub('students:summary', 'ملخص الطلاب', ['navigate', 'open_student', 'add_student', 'update_student']),
   sub('students:students', 'الطلاب', ['navigate', 'add_student', 'update_student', 'archive_student', 'delete_student']),
-  sub('students:groups', 'المجموعات وتحويل أسمائها للإنجليزي وتكرارها كل أسبوع/أسبوعين وأيام مواعيدها الثابتة', ['navigate', 'add_group', 'update_group', 'change_group_time', 'archive_group', 'delete_group', 'duplicate_group', 'app_command']),
+  sub('students:groups', 'المجموعات وتحويل أسمائها للإنجليزي', ['navigate', 'add_group', 'update_group', 'archive_group', 'delete_group', 'duplicate_group', 'app_command']),
   sub('students:archive', 'الأرشيف', ['navigate', 'unarchive_student', 'unarchive_group', 'restore_item']),
   sub('hod:overview', 'نظرة عامة على الإشراف', ['navigate'], 'read', 'ملخص إشراف للقراءة.'),
   sub('hod:timetables', 'جداول الإشراف', ['navigate'], 'open', 'عرض جداول؛ تعديلها الجديد لازم يضيف فعل بودي.'),
@@ -192,41 +192,8 @@ export const BOODY_MODAL_COVERAGE: readonly BoodyFeatureCoverage[] = [
  *   },
  */
 export const BOODY_FEATURE_FILE_COVERAGE: Readonly<Record<string, BoodyFileCoverage>> = {
-  // Student in two groups (2026-12-22): Boody sets extraGroupIds via
-  // update_student (same action as the edit-modal multi-select).
-  'src/services/sync/revisionCounterCoalescer.ts': { labelAr: 'تجميع عدّاد مراجعة المزامنة', actions: ['sync_now', 'app_command'], access: 'execute' },
-  'src/services/sync/trashCount.ts': { labelAr: 'عدّ المحذوفات الموحد', actions: ['open_modal', 'restore_item'], access: 'execute' },
-  'src/utils/studentGroups.ts': { labelAr: 'طالب في مجموعتين (مجموعات إضافية)', actions: ['update_student', 'move_student'], access: 'execute' },
   'src/services/integrationSyncState.ts': { labelAr: 'مزامنة حالة تكاملات جوجل وزوم وGrain', actions: ['app_command', 'sync_now'], access: 'execute' },
   'src/utils/boodyParity.ts': { labelAr: 'أفعال بودي الشاملة app_command', actions: ['app_command'], access: 'execute' },
-  'src/services/backupLocalState.ts': { labelAr: 'حالة محلية داخل النسخة الاحتياطية (عبادة وروح/ذاكرة بودي)', actions: ['backup_now', 'export_backup', 'verify_backup'], access: 'execute' },
-  // Pronunciation/dictation practice (2026-12-21): Boody action
-  // `open_dictation_practice` executes it for a named learning set
-  // (executor bridges via sessionStorage + gluck-open-dictation event
-  // into LernstudioView/WordsModal).
-  'src/shared/germanDictation.ts': {
-    labelAr: 'منطق تدريب النطق والإملاء الألماني للطلاب',
-    actions: ['open_dictation_practice'],
-    access: 'execute',
-  },
-  'src/shared/components/GermanDictationPractice.tsx': {
-    labelAr: 'شاشة تدريب النطق والإملاء الألماني للطلاب',
-    actions: ['open_dictation_practice'],
-    access: 'execute',
-  },
-  // Wake phrase + spoken briefing (2026-12-21): Boody action
-  // `speak_briefing` executes speakMorningBriefing(manual) from the
-  // live snapshot; wake listening is an explicit opt-in toggle in
-  // AiAssistantView (never default, quota/privacy warning shown).
-  // Bundle D (2026-12-23): lazy host for the MCP teacher-command
-  // inbox; Boody's app_command parity surface executes the same
-  // teacher commands, confirmation card stays Abdo's tap.
-  'src/components/TeacherCommandHost.tsx': { labelAr: 'مضيف أوامر المعلم (MCP)', actions: ['app_command'], access: 'execute' },
-  'src/services/boodyWakeBriefing.ts': {
-    labelAr: 'ملخص الصباح المنطوق ومطابقة يا بودي وبوابة الاستماع',
-    actions: ['speak_briefing'],
-    access: 'execute',
-  },
 };
 
 export function findUncoveredBoodyFeatureFiles(

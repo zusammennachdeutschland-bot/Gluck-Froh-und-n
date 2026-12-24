@@ -379,9 +379,7 @@ async function main(): Promise<void> {
       assert.match(block, /allow get: if isTeacher\(\)/);
       assert.ok(!/allow get: if isSignedIn\(\)/.test(block), 'signed-in strangers cannot probe token existence');
       // Teacher collision check at creation still reads the doc.
-      // Integrator: Team30 made creation transactional create-if-absent
-      // (get-then-set could overwrite a doc created in between).
-      assert.match(read('src/shared/parentPortalService.ts'), /const existing = await tx\.get\(ref\);/);
+      assert.match(read('src/shared/parentPortalService.ts'), /const existing = await getDoc\(ref\);/);
     });
 
     // ---- #26 TTS timeout + bounded response

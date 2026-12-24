@@ -58,16 +58,13 @@ async function run() {
 
   // ---------- 5: quota eviction must not delete the newest mirror ----------
   await check('5: diverged mirror survives quota eviction; redundant mirror is evicted', async () => {
-    // Confirm both keys in the primary DB. Heavy keys are no longer
-    // mirrored redundantly while the primary holds them (R46/TEST-FIX1:
-    // mirrors refilled the full localStorage); the mirror appears only
-    // as the sole copy when a primary write fails (below).
+    // Confirm both keys in the primary DB with mirrors present.
     let p = storage.setItem('dl_lernstudio_sets', [{ id: 'old-set' }]);
     await storage.flushPendingWrites(); await p;
     p = storage.setItem('dl_web_scheduled_notifications', [{ id: 1 }]);
     await storage.flushPendingWrites(); await p;
-    assert.ok(!memStorage.has('dl_lernstudio_sets'), 'no redundant mirror while primary holds it');
-    assert.ok(!memStorage.has('dl_web_scheduled_notifications'), 'no redundant mirror while primary holds it');
+    assert.ok(memStorage.has('dl_lernstudio_sets'));
+    assert.ok(memStorage.has('dl_web_scheduled_notifications'));
 
     // Primary write fails, mirror takes the newest value (diverged).
     storageMod.__setSimulatePrimaryDbWriteFailureForTests(true);
@@ -83,9 +80,6 @@ async function run() {
     assert.ok(memStorage.has('__dl_storage_diverged__dl_lernstudio_sets'), 'divergence marker set');
 
     // Quota-full write of another key triggers heavy-key eviction.
-    // Seed a legacy redundant mirror (confirmed in primary, not
-    // diverged) as the eviction control.
-    memStorage.set('dl_web_scheduled_notifications', JSON.stringify([{ id: 1 }]));
     quotaFull = true;
     const saved = storageMod.safeLocalStorageSetItem('dl_some_other_key', 'x'.repeat(64), false);
     quotaFull = false;
@@ -236,7 +230,7 @@ async function run() {
     const java = read('android/app/src/main/java/com/glueck/app/ScheduleDayWidgetFactory.java');
     assert.ok(java.includes('parseTimeToMinutes(a.rawTime)'));
     assert.ok(!java.includes('a.rawTime.compareTo(b.rawTime)'));
-    assert.ok(read('src/services/widgetService.ts').includes('rawTime: formatTime(parseTimeForSort(')); // round5: corrupt time not clamped to 23:00
+    assert.ok(read('src/services/widgetService.ts').includes('rawTime: formatTime(parseTime('));
   });
 
   // ---------- 20: excluded OTA version vs post-download timers ----------
@@ -250,8 +244,8 @@ async function run() {
     );
     assert.deepEqual(
       ota.pickReadyBundleFromDevice(bundles, 'vRunning', 'vExcluded', []),
-      { id: 'b1', version: 'vexcluded' },
-      'control: not excluded parks normally (canonical lowercase SHA key, R38)'
+      { id: 'b1', version: 'vExcluded' },
+      'control: not excluded parks normally'
     );
     const src = read('src/shared/otaUpdate.ts');
     assert.ok(src.includes('excluded after parking'), 'reconcile refuses a discarded parked bundle');
@@ -308,7 +302,7 @@ async function run() {
   await check('18: pair writes merge into fresh state on both sides', () => {
     const server = read('src/services/sync/localServer.ts');
     assert.ok(server.includes('const freshState = getCurrentDataSourceState() || state;'));
-    assert.ok(server.includes("pinShape41(freshState.pairingPin) !== pinShape41(submittedPin)"),
+    assert.ok(server.includes("freshState.pairingPin !== submittedPin"),
       'PIN regenerated during the wait refuses the stale pairing');
     const ctx = read('src/context/AppContext.tsx');
     assert.ok(ctx.includes('const addPairedPeer = useCallback'));

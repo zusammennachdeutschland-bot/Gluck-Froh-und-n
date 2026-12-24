@@ -165,8 +165,8 @@ check('#17: calendarDayDiff is exact at the 7-day boundary', () => {
   assert.equal(calendarDayDiff('2027-01-01', '2026-12-16'), 16);
   assert.equal(calendarDayDiff('', '2026-12-16'), null);
   const dash = read('src/components/finance/FinanceDashboard.tsx');
-  assert.ok(dash.includes('calendarDayDiff(dueDateStr)'), 'obligations use calendar diff (Team14 firstDue fallback)');
-  assert.ok((dash.match(/calendarDayDiff\(dueDateStr\)/g) || []).length >= 2, 'recurring obligations use calendar diff');
+  assert.ok(dash.includes('calendarDayDiff(inst.nextDueDate)'), 'obligations use calendar diff');
+  assert.ok(dash.includes('calendarDayDiff(rec.nextDueDate)'), 'recurring obligations use calendar diff');
 });
 
 // ----------------------------------------------------------------- #18

@@ -58,9 +58,6 @@ assert.ok(hanafi.times.asr.getTime() > cairo.times.asr.getTime(), 'hanafi asr la
 assert.equal(OPEN_METEO_ATTRIBUTION.label, 'Open-Meteo');
 assert.equal(WEATHER_REFRESH_MS, 30 * 60 * 1000);
 const card = readFileSync(new URL('../components/PrayerHomeCard.tsx', import.meta.url), 'utf8');
-// 2026-12-22 device bug: attribution link on the card ejected Abdo
-// to open-meteo.com; card keeps plain text, link lives in About.
-assert.ok(card.includes('OPEN_METEO_ATTRIBUTION.label'), 'attribution text on card');
-assert.ok(!card.includes('OPEN_METEO_ATTRIBUTION.url'), 'no external attribution link on card');
+assert.ok(card.includes('OPEN_METEO_ATTRIBUTION.url'), 'attribution link on card');
 
 console.log('small safe batch ok');

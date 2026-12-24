@@ -37,8 +37,7 @@ check('lesson sort 12h times', () => {
 });
 // 31 P2-1 deleted paid excluded / canonical gains
 check('deleted paid excluded', () => {
-  // Integrator: normalized status + sanitized deleted flag.
-  assert.ok(src('components/finance/FinanceStudentPayments.tsx').includes("normTok21(p.status) === 'paid'"));
+  assert.ok(src('components/finance/FinanceStudentPayments.tsx').includes("p.status === 'paid' && !p.deleted"));
   assert.ok(src('components/SmartDailySummaryWidget.tsx').includes('computeStudentPaymentGains(payments, todayStr).dailyTotal'));
 });
 // 31 P3-1 normalization sites

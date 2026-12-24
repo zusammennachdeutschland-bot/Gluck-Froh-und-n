@@ -82,11 +82,9 @@ export const KNOWN_INSTAPAY_SENDER_IDS: readonly string[] = [
 /** Legacy helper: true when the SMS sender ID is a historical InstaPay sender. Not a gate. */
 export function isKnownInstaPaySender(senderId?: string | null): boolean {
   if (!senderId) return false;
-  // Review23 round6: exact match after removing separators, mirroring
-  // the Vodafone fix — substring let "NotInstaPayPromo" through.
-  const compact = senderId.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const normalized = senderId.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
   return KNOWN_INSTAPAY_SENDER_IDS.some(
-    (known) => compact === known.replace(/[\s_-]+/g, '')
+    (known) => normalized === known || normalized.includes(known)
   );
 }
 
@@ -117,35 +115,19 @@ export function parseAmountText(raw: string | undefined | null): number | null {
   let text = normalizeArabicIndicDigits(raw.trim())
     .replace(/[٬]/g, ',') // Arabic thousands separator
     .replace(/[٫]/g, '.') // Arabic decimal separator
-    .replace(/\s+/g, '')
-    // R29: "300." / "300," (sentence punctuation glued to the amount)
-    // failed the shape check and dropped the whole transfer.
-    .replace(/[,.]+$/, '');
+    .replace(/\s+/g, '');
   if (!/^\d[\d,.]*\d$|^\d$/.test(text)) return null;
   if (text.includes('.') && text.includes(',')) {
-    // Review23 round6: the LAST separator is the decimal one —
-    // 1,200.00 (US) and 1.200,50 (EU) are both 1200.5-ish; stripping
-    // commas read the EU form as 1.2, a 1000x under-read.
-    if (text.lastIndexOf(',') > text.lastIndexOf('.')) {
-      text = text.replace(/\./g, '').replace(',', '.');
-    } else {
-      text = text.replace(/,/g, '');
-    }
-    if ((text.match(/\./g) || []).length > 1) return null;
+    // 1,200.00 — commas are thousands separators.
+    text = text.replace(/,/g, '');
   } else if (text.includes(',')) {
     const parts = text.split(',');
     if (parts.length === 2 && parts[1].length <= 2) {
       // 100,50 — decimal comma.
       text = `${parts[0]}.${parts[1]}`;
-    } else if (parts.slice(1).every(part => part.length === 3)) {
-      // 1,200 / 1,200,000 — thousands groups only.
-      text = text.replace(/,/g, '');
     } else {
-      // 12,34,56 is not a number in either convention — never guess.
-      return null;
+      text = text.replace(/,/g, '');
     }
-  } else if ((text.match(/\./g) || []).length > 1) {
-    return null;
   }
   const value = Number(text);
   if (!Number.isFinite(value) || value < 0) return null;
@@ -155,21 +137,13 @@ export function parseAmountText(raw: string | undefined | null): number | null {
 // Review21: Arabic thousands (٬) / decimal (٫) separators belong in
 // the capture too — parseAmountText already understands them, but the
 // regex stopped before them and the whole transfer failed to parse.
-// R29: space-grouped amounts (1 200), colon after بمبلغ, ج.م./EGP
-// currency spellings; hyphen/underscore/dot references captured whole
-// (truncating AB-123456 to "ab" collided dedup keys across transfers).
-const AMOUNT_RE = /بمبلغ\s*:?\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,٬٫]*(?:\s\d{3})*)\s*(?:جم|جنيه|ج\.م\.?|EGP|LE)(?![A-Za-z])/i;
+const AMOUNT_RE = /بمبلغ\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,٬٫]*)\s*جم/;
 const SENDER_NAME_RE = /من\s+(.+?)\s+برقم مرجعي/;
-const REFERENCE_RE = /برقم مرجعي\s*:?\s*([A-Za-z0-9][A-Za-z0-9\-_./]*)/;
-/** Tatweel/harakat-insensitive copy for wording matches (R29). */
-const stripArabicMarks = (t: string) => t.replace(/[ـً-ٰٟ]/g, '');
-const INBOUND_RE = /(?:إلى|الي)\s+حساب(?:ك|كم)|لحساب(?:ك|كم)/;
-const OUTBOUND_RE = /من\s+حساب(?:ك|كم)/;
+const REFERENCE_RE = /برقم مرجعي\s*([A-Za-z0-9]+)/;
 const DATE_RE = /بتاريخ\s*(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})/;
-const ACCOUNT_LAST4_RE = /المنتهي ب[ـ]?\s*\*+\s*(\d{4})/; // R29: tatweel strip turns بـ into ب
+const ACCOUNT_LAST4_RE = /المنتهي بـ\s*\*+\s*(\d{4})/;
 
 function messageDateToIso(match: RegExpMatchArray | null, fallbackMs: number): string {
-  if (!Number.isFinite(fallbackMs)) fallbackMs = Date.now();
   if (match) {
     const [, dd, mm, yyyy, hh, min] = match;
     // Review21: an impossible date (99-99-2026) must not be stored as
@@ -178,18 +152,10 @@ function messageDateToIso(match: RegExpMatchArray | null, fallbackMs: number): s
     if (probe.getFullYear() === Number(yyyy) && probe.getMonth() === Number(mm) - 1
       && probe.getDate() === Number(dd) && probe.getHours() === Number(hh)
       && probe.getMinutes() === Number(min)) {
-      // Team15: a message date far from the receive time (old SMS,
-      // typo'd year, spoof) must not become the payment's paidDate —
-      // mirror the AI parser's window (-90d / +2d) and fall back.
-      const deltaMs = probe.getTime() - fallbackMs;
-      if (deltaMs <= 2 * 24 * 60 * 60 * 1000 && deltaMs >= -90 * 24 * 60 * 60 * 1000) {
-        return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
-      }
+      return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
     }
   }
-  // Review23 round6: a corrupt receive time (NaN/Infinity from the
-  // SMS plugin) stamped "NaN-NaN-NaNTNaN:NaN:00" as the paidDate.
-  const d = new Date(Number.isFinite(fallbackMs) ? fallbackMs : Date.now());
+  const d = new Date(fallbackMs);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
 }
@@ -208,19 +174,15 @@ export function parseInstaPaySmsBody(
   body: string | undefined | null,
   receivedAtMs: number = Date.now()
 ): InstaPayParseResult {
-  const text = stripArabicMarks((body || '').trim());
+  const text = (body || '').trim();
   if (!text || !/تحويل/.test(text)) {
     return { ok: false, reason: 'not_a_transfer' };
   }
   // Direction is decided by the preposition, never by the word «تحويل»
   // alone (plan §2): «إلى حسابك» = inbound, «من حسابك» = outbound.
-  const inbound = INBOUND_RE.test(text);
-  const outbound = OUTBOUND_RE.test(text);
-  // Team15: «من حسابك» anywhere means money LEFT the teacher's
-  // account (incl. own-account transfers «من حسابك إلى حسابك
-  // الآخر») — never an inbound parent payment, even when «إلى
-  // حسابك» also appears.
-  if (outbound) return { ok: false, reason: 'outbound' };
+  const inbound = /إلى حسابك|الي حسابك/.test(text);
+  const outbound = /من حسابك/.test(text);
+  if (outbound && !inbound) return { ok: false, reason: 'outbound' };
   if (!inbound) return { ok: false, reason: 'unknown_direction' };
 
   const amountMatch = text.match(AMOUNT_RE);
@@ -235,16 +197,11 @@ export function parseInstaPaySmsBody(
   if (!senderName) return { ok: false, reason: 'missing_sender_name' };
 
   const refMatch = text.match(REFERENCE_RE);
-  // Canonical dedup form (separators dropped), matching
-  // normalizeTransferReference on the AI/service side.
-  const reference = (refMatch?.[1] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const reference = (refMatch?.[1] || '').trim().toLowerCase();
   if (!reference) return { ok: false, reason: 'missing_reference' };
 
-  // Team15: date / last-4 may be written in Arabic-Indic digits —
-  // match them on a digit-normalized copy (amount already could).
-  const digitText = normalizeArabicIndicDigits(text);
-  const accountLast4 = digitText.match(ACCOUNT_LAST4_RE)?.[1];
-  const transferDateIso = messageDateToIso(digitText.match(DATE_RE), receivedAtMs);
+  const accountLast4 = text.match(ACCOUNT_LAST4_RE)?.[1];
+  const transferDateIso = messageDateToIso(text.match(DATE_RE), receivedAtMs);
 
   return {
     ok: true,
@@ -270,11 +227,9 @@ export function parseInstaPaySmsBody(
  * AI is unavailable — never the primary path.
  */
 export function hasInstaPayArabicMarkers(body: string | undefined | null): boolean {
-  const text = stripArabicMarks((body || '').trim());
+  const text = (body || '').trim();
   if (!text) return false;
-  // R29: own-account outbound («من حسابك إلى حسابك الآخر») passed the
-  // gate as inbound; a sent-money marker anywhere wins, as in parse.
-  return /تحويل لحظي/.test(text) && INBOUND_RE.test(text) && !OUTBOUND_RE.test(text);
+  return /تحويل لحظي/.test(text) && /إلى حسابك|الي حسابك/.test(text);
 }
 
 /**
@@ -287,9 +242,6 @@ export function hasInstaPayArabicMarkers(body: string | undefined | null): boole
 export function hasInstaPayEnglishMarkers(body: string | undefined | null): boolean {
   const text = (body || '').trim().toLowerCase();
   if (!text) return false;
-  // R29: outbound/failed English notices quoting "to your account
-  // holder" passed as inbound; sent/from/failed wording wins.
-  if (/from your (account|wallet)|you sent|debited|\bfailed\b|reversed|cancelled|canceled/.test(text)) return false;
   return (
     /instant transfer/.test(text) &&
     /to your (account|wallet)/.test(text) &&
