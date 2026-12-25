@@ -231,8 +231,8 @@ export function shouldPlayInAppNotificationSound(
   if (!IN_APP_SOUND_CHANNEL_PREFIXES.some(prefix => channelId.startsWith(prefix))) {
     return false;
   }
-  // Generic system notifications (daily inspiration, past-pending
-  // lessons) ride the lessons_reminders channel but are not lesson
+  // Generic system notifications (e.g. past-pending lessons) ride
+  // the lessons_reminders channel but are not lesson
   // reminders — their short channel sound is enough, no alarm tone.
   if (channelId.startsWith('lessons_reminders')
     && !extra.category && !extra.lessonId && !extra.isAlarm) {

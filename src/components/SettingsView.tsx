@@ -36,11 +36,6 @@ import {
   XCircle,
   Award,
   Sparkles,
-  Star,
-  Plus,
-  Pencil,
-  RotateCcw,
-  Heart,
   Zap,
   Smartphone,
   Palette,
@@ -96,7 +91,6 @@ type SettingsCategory =
   | 'contacts'
   | 'language'
   | 'notifications'
-  | 'inspiration'
   | 'downloaded_files'
   | 'backup'
   | 'about'
@@ -143,15 +137,6 @@ export const SettingsView: React.FC = () => {
     _t,
     clearAllData,
     exportBackupFile,
-    inspirationSettings,
-    inspirationMessages,
-    updateInspirationSettings,
-    addInspirationMessage,
-    updateInspirationMessage,
-    deleteInspirationMessage,
-    toggleFavoriteInspirationMessage,
-    restoreDefaultInspirationMessages,
-    checkAndTriggerInspirationReminder,
     accentColor,
     setAccentColor,
     notificationSettings,
@@ -172,7 +157,7 @@ export const SettingsView: React.FC = () => {
     try {
       const pending = (window as any).__glueckPendingSettingsCategory;
       delete (window as any).__glueckPendingSettingsCategory;
-      return ['sync','zoom','repair','profile','school','payment','grain','cloud','messages','contacts','language','notifications','inspiration','downloaded_files','backup','about','danger'].includes(pending) ? pending : null;
+      return ['sync','zoom','repair','profile','school','payment','grain','cloud','messages','contacts','language','notifications','downloaded_files','backup','about','danger'].includes(pending) ? pending : null;
     } catch {}
     return null;
   });
@@ -295,15 +280,6 @@ export const SettingsView: React.FC = () => {
   const [isColorPickerModalOpen, setIsColorPickerModalOpen] = useState(false);
   const [activeFamilyTab, setActiveFamilyTab] = useState<string>('all');
 
-  // Inspiration Messages UI States
-  const [isManagingMessages, setIsManagingMessages] = useState(false);
-  const [msgFilterSource, setMsgFilterSource] = useState<'all' | 'favorites'>('all');
-  const [isAddMsgModalOpen, setIsAddMsgModalOpen] = useState(false);
-  const [newMsgText, setNewMsgText] = useState('');
-  const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
-  const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
-  const [showRestoreDefaultsConfirm, setShowRestoreDefaultsConfirm] = useState(false);
-
   // Android back button: step back from an open Settings category to the
   // Settings list (same as the visible back button). While one of this
   // view's own modals/confirms is open, do NOT handle the press — App's
@@ -323,16 +299,10 @@ export const SettingsView: React.FC = () => {
         setShowDataHealthCenterModal(false);
         return;
       }
-      // Fix165-L: these overlays/inline states have no X/data-dismissable,
-      // so App's generic fallback cannot close them — returning here used
-      // to dump the user Home and lose the draft. Close topmost one,
-      // preserving newMsgText/editingMsg drafts.
+      // Fix165-L: this overlay has no X/data-dismissable, so App's
+      // generic fallback cannot close it — returning here used to
+      // dump the user Home. Close it directly.
       if (biweeklyCleanupPreview !== null) { event.preventDefault(); setBiweeklyCleanupPreview(null); return; }
-      if (showRestoreDefaultsConfirm) { event.preventDefault(); setShowRestoreDefaultsConfirm(false); return; }
-      if (isAddMsgModalOpen) { event.preventDefault(); setIsAddMsgModalOpen(false); return; }
-      if (deletingMsgId !== null) { event.preventDefault(); setDeletingMsgId(null); return; }
-      if (editingMsg !== null) { event.preventDefault(); setEditingMsg(null); return; }
-      if (isManagingMessages) { event.preventDefault(); setIsManagingMessages(false); return; }
       if (isContactsModalOpen || isColorPickerModalOpen) {
         return; // these have a real dismiss path; generic fallback closes
       }
@@ -350,21 +320,21 @@ export const SettingsView: React.FC = () => {
     return () => {
       window.removeEventListener(BACK_STEP_EVENT, onBackStep);
     };
-  }, [activeCategory, searchQuery, showClearConfirm, showDataHealthCenterModal, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm, isWiping]);
+  }, [activeCategory, searchQuery, showClearConfirm, showDataHealthCenterModal, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isWiping]);
 
   // Pass10 P3-2: desktop Escape cancels this view's overlay confirms
   // exactly like Android Back / their Cancel buttons (the wipe confirm
   // was the odd destructive dialog Escape could not dismiss). Render
-  // order is restore-defaults → wipe → cleanup-preview, so check in
-  // reverse: only the topmost confirm answers, and mid-wipe Escape is
+  // order is wipe → cleanup-preview, so check in reverse: only the
+  // topmost confirm answers, and mid-wipe Escape is
   // a handled no-op, never a cancel under the running wipe.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!showClearConfirm && !showRestoreDefaultsConfirm && biweeklyCleanupPreview === null && !isAddMsgModalOpen) return; // Fix165-L
+    if (!showClearConfirm && biweeklyCleanupPreview === null) return; // Fix165-L
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // A drill-in page over Settings (confirm hidden beneath it) or
-      // any dismissable modal over the confirm (add-modal, search,
+      // any dismissable modal over the confirm (search,
       // Data Health…) owns this press — these confirms have no X, so
       // they never count in getDismissableOverlays themselves. Without
       // this, one Escape would close two layers at once.
@@ -378,17 +348,13 @@ export const SettingsView: React.FC = () => {
         setBiweeklyCleanupPreview(null);
       } else if (showClearConfirm) {
         if (!isWiping && !wipingRef.current) setShowClearConfirm(false);
-      } else if (showRestoreDefaultsConfirm) {
-        setShowRestoreDefaultsConfirm(false);
-      } else if (isAddMsgModalOpen) {
-        setIsAddMsgModalOpen(false); // draft kept in state
       }
     };
     window.addEventListener('keydown', onEscape);
     return () => {
       window.removeEventListener('keydown', onEscape);
     };
-  }, [showClearConfirm, showRestoreDefaultsConfirm, biweeklyCleanupPreview, isWiping, isAddMsgModalOpen]);
+  }, [showClearConfirm, biweeklyCleanupPreview, isWiping]);
 
   // Payment Profile Fields
   const [phone, setPhone] = useState(profile.phone || '');
@@ -688,27 +654,6 @@ export const SettingsView: React.FC = () => {
         : _t('معطّل', 'Off', 'Aus'),
       keywords: 'notifications alerts alarm sound reminder bell إشعارات تنبيهات منبه صوت تذكير'
     },
-    {
-      id: 'inspiration',
-      group: 'appearance',
-      title: _t('التحفيز والامتنان اليومي', 'Motivation & Gratitude', 'Motivation & Dankbarkeit'),
-      description: _t(
-        'تذكيرات التشجيع اليومية وإدارة عباراتك المفضلة',
-        'Daily positive reminders & custom motivational quotes',
-        'Tägliche Motivation & eigene Zitate verwalten'
-      ),
-      icon: Sparkles,
-      metaText:
-        inspirationSettings.frequency === 'disabled'
-          ? _t('معطّل', 'Off', 'Aus')
-          : inspirationSettings.frequency === 'daily'
-          ? _t('يومي', 'Daily', 'Täglich')
-          : inspirationSettings.frequency === 'before_first_lesson'
-          ? _t('قبل الحصة', 'Pre-lesson', 'Vor Stunde')
-          : _t('عشوائي', 'Random', 'Zufällig'),
-      keywords: 'motivation inspiration gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي'
-    },
-
     // 4. Files & Data
     {
       id: 'profile',
@@ -858,10 +803,14 @@ export const SettingsView: React.FC = () => {
               </button>
             )}
           </label>
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-primary-soft/70 border border-primary-border/50 rounded-2xl px-2 py-1 text-[11px] font-bold text-primary">
-            <button type="button" onClick={() => setActiveCategory('sync')} className="min-h-[44px] min-w-0 px-2 flex items-center justify-center gap-1 cursor-pointer text-center">{syncStatusText}</button>
-            <button type="button" onClick={() => setActiveCategory('backup')} className="min-h-[44px] min-w-0 px-2 flex items-center justify-center cursor-pointer text-center">{lastBackupText}</button>
-            <button type="button" onClick={() => setActiveCategory('about')} className="min-h-[44px] min-w-0 px-2 flex items-center justify-center cursor-pointer text-center">{_t('تحديث البرنامج', 'App update', 'App-Update')}</button>
+          {/* Status strip: fixed 3 columns so the three actions always
+              sit in one compact row. The old flex-wrap + justify-between
+              wrapped "App-Update" onto a second row on phone widths and
+              left a tall, mostly-empty card (Abdo screenshot 2026-12-25). */}
+          <div className="grid grid-cols-3 items-stretch divide-x divide-primary-border/40 bg-primary-soft/70 border border-primary-border/50 rounded-2xl px-1 py-1 text-[11px] font-bold text-primary">
+            <button type="button" onClick={() => setActiveCategory('sync')} className="min-h-[44px] min-w-0 px-1.5 py-1 flex items-center justify-center cursor-pointer text-center leading-tight break-words">{syncStatusText}</button>
+            <button type="button" onClick={() => setActiveCategory('backup')} className="min-h-[44px] min-w-0 px-1.5 py-1 flex items-center justify-center cursor-pointer text-center leading-tight break-words">{lastBackupText}</button>
+            <button type="button" onClick={() => setActiveCategory('about')} className="min-h-[44px] min-w-0 px-1.5 py-1 flex items-center justify-center cursor-pointer text-center leading-tight break-words">{_t('تحديث البرنامج', 'App update', 'App-Update')}</button>
           </div>
         </div>
 
@@ -1808,265 +1757,6 @@ export const SettingsView: React.FC = () => {
             )}
 
             {/* ==========================================
-                SUBPAGE: INSPIRATION & GRATITUDE
-            ========================================== */}
-            {activeCategory === 'inspiration' && (
-              <div className="space-y-4 animate-scale-up">
-                {renderSubPageHeader(
-                  t('auto_inspiration_gratitude'),
-                  t('auto_teacher_reminders_motivation'),
-                  Sparkles
-                )}
-
-                {!isManagingMessages ? (
-                  <div className="space-y-3">
-                    <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-3.5 space-y-3">
-                      <h3 className="text-xs font-bold text-text-main flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-primary" />
-                        <span>{t('auto_display_settings')}</span>
-                      </h3>
-
-                      <div className="space-y-2.5">
-                        <div>
-                          <label htmlFor="fld-settingsview-7" className="block text-xs font-bold text-text-main mb-1">
-                            {t('auto_frequency')}
-                          </label>
-                          <select id="fld-settingsview-7"
-                            value={inspirationSettings.frequency}
-                            onChange={(e) => updateInspirationSettings({ frequency: e.target.value as any })}
-                            className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all"
-                          >
-                            <option value="disabled">{t('auto_disabled')}</option>
-                            <option value="daily">{t('auto_once_daily')}</option>
-                            <option value="before_first_lesson">{t('auto_before_first_lesson')}</option>
-                            <option value="random_daily">{t('auto_randomly_during_day')}</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label htmlFor="fld-settingsview-8" className="block text-xs font-bold text-text-main mb-1">
-                            {t('auto_display_method')}
-                          </label>
-                          <select id="fld-settingsview-8"
-                            value={inspirationSettings.displayMethod}
-                            onChange={(e) => updateInspirationSettings({ displayMethod: e.target.value as any })}
-                            className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
-                            disabled={inspirationSettings.frequency === 'disabled'}
-                          >
-                            <option value="in_app">{t('auto_in_app_only_card')}</option>
-                            <option value="notification">{t('auto_system_notification_only')}</option>
-                            <option value="both">{t('auto_in_app_notification')}</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label htmlFor="fld-settingsview-9" className="block text-xs font-bold text-text-main mb-1">
-                            {t('auto_message_source')}
-                          </label>
-                          <select id="fld-settingsview-9"
-                            value={inspirationSettings.source}
-                            onChange={(e) => updateInspirationSettings({ source: e.target.value as any })}
-                            className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
-                            disabled={inspirationSettings.frequency === 'disabled'}
-                          >
-                            <option value="all">{t('auto_all_messages')}</option>
-                            <option value="favorites_only">{t('auto_favorites_only')}</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => checkAndTriggerInspirationReminder('manual')}
-                        className="w-full min-h-[44px] p-2 bg-primary-soft text-primary font-bold rounded-xl flex items-center justify-center gap-1.5 hover:bg-primary/20 border border-primary-border transition-colors cursor-pointer text-xs"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>{t('auto_test_reminder_now')}</span>
-                      </button>
-                    </div>
-
-                    <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-bold text-text-main flex items-center gap-1.5">
-                          <MessageSquare className="w-3.5 h-3.5 text-primary" />
-                          <span>{t('auto_messages')}</span>
-                        </h3>
-                        <span className="text-[11px] font-bold text-primary tabular-nums">
-                          {inspirationMessages.length} {t('auto_messages')}
-                        </span>
-                      </div>
-
-                      <p className="text-[11px] text-text-muted leading-relaxed">
-                        {t('auto_manage_the_motivational_quotes')}
-                      </p>
-
-                      <button
-                        type="button"
-                        onClick={() => setIsManagingMessages(true)}
-                        className="w-full min-h-[44px] p-2 bg-surface hover:bg-primary-soft border border-surface-border hover:border-primary-border text-text-main hover:text-primary font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>{t('auto_manage_messages')}</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-3.5 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsManagingMessages(false);
-                          setEditingMsg(null);
-                          setDeletingMsgId(null);
-                        }}
-                        className="min-h-[44px] px-2 -ms-2 flex items-center gap-1.5 text-xs font-bold text-text-muted hover:text-primary transition-colors cursor-pointer"
-                      >
-                        <BackIcon className="w-3.5 h-3.5" />
-                        <span>{t('auto_back')}</span>
-                      </button>
-                      <div className="flex gap-1 bg-surface p-0.5 rounded-xl border border-surface-border">
-                        <button
-                          type="button"
-                          onClick={() => setMsgFilterSource('all')}
-                          className={`min-h-[44px] px-3 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
-                            msgFilterSource === 'all' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text-main'
-                          }`}
-                        >
-                          {t('auto_all')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setMsgFilterSource('favorites')}
-                          className={`min-h-[44px] px-3 py-1 text-[11px] font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
-                            msgFilterSource === 'favorites' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text-main'
-                          }`}
-                        >
-                          <Star className={`w-3 h-3 ${msgFilterSource === 'favorites' ? 'fill-current' : ''}`} />
-                          <span>{t('auto_favorites')}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMsg(null);
-                          setNewMsgText('');
-                          setIsAddMsgModalOpen(true);
-                        }}
-                        className="flex-1 min-h-[44px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs py-2 rounded-xl shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{t('auto_add_message')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowRestoreDefaultsConfirm(true)}
-                        className="min-h-[44px] min-w-[44px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                        aria-label={t('auto_restore_default_messages')}
-                        title={t('auto_restore_default_messages')}
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 text-primary" />
-                      </button>
-                    </div>
-
-                    {/* Message List */}
-                    <div className="space-y-2 sm:max-h-[50vh] sm:overflow-y-auto pe-1 pb-2">
-                      {inspirationMessages
-                        .filter((m) => msgFilterSource === 'all' || m.isFavorite)
-                        .map((msg) => (
-                          <div
-                            key={msg.id}
-                            className="p-3 bg-surface border border-surface-border rounded-xl flex flex-col gap-2"
-                          >
-                            <p className={`text-xs font-semibold text-text-main ${isRtl ? 'text-right' : 'text-left'}`} dir="auto">
-                              {msg.text}
-                            </p>
-                            <div className="flex items-center justify-between pt-1.5 border-t border-surface-border/70">
-                              <div className="text-[10.5px] font-bold text-primary">
-                                {msg.isCustom ? t('auto_custom') : ''}
-                              </div>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => toggleFavoriteInspirationMessage(msg.id)}
-                                  aria-label={_t('المفضلة', 'Favorite', 'Favorit')}
-                                  aria-pressed={msg.isFavorite}
-                                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                                    msg.isFavorite
-                                      ? 'text-primary bg-primary-soft'
-                                      : 'text-text-muted hover:bg-surface-hover'
-                                  }`}
-                                >
-                                  <Star className={`w-3.5 h-3.5 ${msg.isFavorite ? 'fill-current' : ''}`} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingMsg({ id: msg.id, text: msg.text });
-                                    setIsAddMsgModalOpen(true);
-                                  }}
-                                  aria-label={t('auto_edit_message')}
-                                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-text-muted hover:text-primary hover:bg-primary-soft transition-colors cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeletingMsgId(msg.id)}
-                                  aria-label={t('delete')}
-                                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-text-muted hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {deletingMsgId === msg.id && (
-                              <div className="mt-1 p-2.5 bg-rose-500/10 border border-rose-500/25 rounded-xl flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">
-                                  {t('auto_are_you_sure')}
-                                </span>
-                                <div className="flex gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDeletingMsgId(null)}
-                                    className="min-h-[44px] px-3 py-1 text-[11px] font-bold text-text-muted hover:bg-surface rounded-lg transition-colors cursor-pointer"
-                                  >
-                                    {t('auto_cancel')}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      deleteInspirationMessage(msg.id);
-                                      setDeletingMsgId(null);
-                                    }}
-                                    className="min-h-[44px] px-3 py-1 text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer"
-                                  >
-                                    {t('delete')}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-
-                      {inspirationMessages.filter((m) => msgFilterSource === 'all' || m.isFavorite).length === 0 && (
-                        <div className="text-center py-5 text-text-muted">
-                          <Heart className="w-6 h-6 mx-auto mb-1.5 opacity-50" />
-                          <p className="text-xs">{t('auto_no_messages_found')}</p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* ==========================================
                 SUBPAGE: DATA & BACKUP (INCLUDES DANGER ZONE)
             ========================================== */}
             {activeCategory === 'backup' && (
@@ -2379,92 +2069,6 @@ export const SettingsView: React.FC = () => {
       {/* ==========================================
           MODALS
       ========================================== */}
-      {/* Add/Edit Motivation Message Modal */}
-      {isAddMsgModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
-          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up max-h-[88dvh] overflow-y-auto overscroll-contain">
-            <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
-            <h3 className="text-sm font-black text-text-main">
-              {editingMsg ? t('auto_edit_message') : t('auto_add_new_message')}
-            </h3>
-            <textarea
-              value={editingMsg ? editingMsg.text : newMsgText}
-              onChange={(e) =>
-                editingMsg ? setEditingMsg({ ...editingMsg, text: e.target.value }) : setNewMsgText(e.target.value)
-              }
-              placeholder={t('auto_write_your_message')}
-              className="w-full p-3 bg-surface-hover border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-sm text-text-main min-h-[100px] resize-none"
-              dir="auto"
-            />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsAddMsgModalOpen(false);
-                  setEditingMsg(null);
-                  setNewMsgText('');
-                }}
-                className="flex-1 min-h-[44px] py-2.5 bg-surface-hover hover:bg-surface border border-surface-border text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer"
-              >
-                {t('auto_cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (editingMsg && editingMsg.text.trim()) {
-                    updateInspirationMessage(editingMsg.id, editingMsg.text);
-                  } else if (!editingMsg && newMsgText.trim()) {
-                    addInspirationMessage(newMsgText);
-                  }
-                  setIsAddMsgModalOpen(false);
-                  setEditingMsg(null);
-                  setNewMsgText('');
-                }}
-                disabled={editingMsg ? !editingMsg.text.trim() : !newMsgText.trim()}
-                className="flex-1 min-h-[44px] py-2.5 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl font-bold text-xs transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {t('save')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Restore Default Motivation Messages Confirm Modal */}
-      {showRestoreDefaultsConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
-          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up max-h-[88dvh] overflow-y-auto overscroll-contain">
-            <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
-            <div className="w-11 h-11 bg-primary-soft text-primary border border-primary-border rounded-xl flex items-center justify-center mx-auto">
-              <RotateCcw className="w-5 h-5" />
-            </div>
-            <div className="text-center">
-              <h3 className="text-sm font-black text-text-main mb-1.5">{t('auto_restore_defaults')}</h3>
-              <p className="text-xs text-text-muted">{t('auto_default_messages_will_be_resto')}</p>
-            </div>
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowRestoreDefaultsConfirm(false)}
-                className="flex-1 min-h-[44px] py-2.5 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer"
-              >
-                {t('auto_cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  restoreDefaultInspirationMessages();
-                  setShowRestoreDefaultsConfirm(false);
-                }}
-                className="flex-1 min-h-[44px] py-2.5 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl font-bold text-xs transition-colors cursor-pointer"
-              >
-                {t('auto_restore')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Confirmation Modal for Data Clear */}
       {showClearConfirm && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">

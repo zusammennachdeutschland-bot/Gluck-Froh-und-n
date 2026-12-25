@@ -290,7 +290,7 @@ import {
   const msg = 'messages whatsapp templates parent homework attendance zapfast external app desktop رسائل قوالب واتساب أولياء أمور زاب فاست كمبيوتر';
   const cloud = 'cloud google firebase homework online domain sync sha1 سحابة واجبات أونلاين جوجل دومين';
   const theme = 'theme appearance color accent dark light amoled tinted language arabic english german ثيم لون مظهر داكن فاتح لغة عربي';
-  const motiv = 'motivation inspiration gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
+  const motiv = 'motivation gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
   const profile = 'profile teacher name email schedule hours currency ملف شخصي اسم معلم ساعات عمل عملة';
   const school = 'school hod periods arrival departure schedule مدرسة قسم حصص حضور انصراف جدول';
   const contacts = 'contacts google android unify klasse phone mom جهات اتصال أرقام هواتف توحيد';

@@ -72,14 +72,13 @@ export type AssistantAction =
   | { type: 'clear_notifications' | 'rebuild_notifications' | 'verify_backup'; label: string }
   | { type: 'start_lesson_timer'; lessonId: string; label: string }
   | { type: 'lesson_timer'; op: 'pause' | 'resume' | 'end' | 'cancel'; label: string }
-  | { type: 'add_inspiration'; text: string; label: string }
   | { type: 'set_auto_sync'; enabled: boolean; label: string }
   | { type: 'add_task'; text: string; kind: BoodyTaskKind; dueDate?: string; label: string }
   | { type: 'cancel_task' | 'complete_task'; taskId: string; label: string }
   | { type: 'duplicate_set' | 'archive_set'; setId: string; label: string }
   | { type: 'create_homework'; setId: string; groupId?: string; studentIds?: string[]; title?: string; dueDate?: string; label: string }
   | ({ type: 'app_command'; op: string; label: string } & Record<string, any>);
-export const ALL_ACTION_TYPES = ['navigate','open_student','open_group','open_modal','unarchive_student','unarchive_group','add_todo','cancel_lesson','add_lesson','record_payment','reschedule_lesson','change_group_time','add_student','add_group','update_student','move_student','archive_student','delete_student','update_group','archive_group','delete_group','delete_lesson','complete_lesson','toggle_todo','delete_todo','add_finance','set_appearance','refresh_data','sync_now','backup_now','export_backup','mark_notifications_read','restore_item','delete_set','duplicate_group','add_certificate','add_school_note','advance_payment','exempt_lesson','update_payment_plan','open_lesson','add_finance_account','remember','forget','save_lesson_report','portal_link','add_set_words','update_set_word','delete_set_word','update_set','fetch_grain_recordings','update_todo','add_finance_category','add_finance_recurring','delete_finance_recurring','add_finance_installment','delete_finance_installment','delete_finance_transaction','update_finance_account','delete_certificate','update_school_note','delete_school_note','mark_notification_read','clear_notifications','rebuild_notifications','verify_backup','start_lesson_timer','lesson_timer','add_inspiration','set_auto_sync','add_task','cancel_task','complete_task','duplicate_set','archive_set','create_homework','app_command'] as const;
+export const ALL_ACTION_TYPES = ['navigate','open_student','open_group','open_modal','unarchive_student','unarchive_group','add_todo','cancel_lesson','add_lesson','record_payment','reschedule_lesson','change_group_time','add_student','add_group','update_student','move_student','archive_student','delete_student','update_group','archive_group','delete_group','delete_lesson','complete_lesson','toggle_todo','delete_todo','add_finance','set_appearance','refresh_data','sync_now','backup_now','export_backup','mark_notifications_read','restore_item','delete_set','duplicate_group','add_certificate','add_school_note','advance_payment','exempt_lesson','update_payment_plan','open_lesson','add_finance_account','remember','forget','save_lesson_report','portal_link','add_set_words','update_set_word','delete_set_word','update_set','fetch_grain_recordings','update_todo','add_finance_category','add_finance_recurring','delete_finance_recurring','add_finance_installment','delete_finance_installment','delete_finance_transaction','update_finance_account','delete_certificate','update_school_note','delete_school_note','mark_notification_read','clear_notifications','rebuild_notifications','verify_backup','start_lesson_timer','lesson_timer','set_auto_sync','add_task','cancel_task','complete_task','duplicate_set','archive_set','create_homework','app_command'] as const;
 export type DraftKind = 'lesson_plan' | 'parent_report' | 'parent_message' | 'homework_followup';
 export interface AssistantDraft { kind: DraftKind; title: string; text: string }
 export interface AssistantReply { reply: string; thinking?: string; action?: AssistantAction | null; actions?: AssistantAction[]; draft?: AssistantDraft | null; followUps?: string[] }
@@ -97,7 +96,7 @@ export const TAB_SUBS: Record<string, string[]> = {
   payments: ['dashboard', 'accounts', 'investments', 'transactions', 'student-payments', 'recurring', 'installments'],
   students: ['summary', 'students', 'groups', 'archive'],
   hod: ['overview', 'timetables', 'stage_managers', 'plans', 'term_visit_planner', 'action_plans', 'staff', 'students', 'complaints'],
-  settings: ['sync', 'zoom', 'repair', 'profile', 'school', 'payment', 'grain', 'cloud', 'messages', 'contacts', 'language', 'notifications', 'inspiration', 'downloaded_files', 'backup', 'about', 'danger'],
+  settings: ['sync', 'zoom', 'repair', 'profile', 'school', 'payment', 'grain', 'cloud', 'messages', 'contacts', 'language', 'notifications', 'downloaded_files', 'backup', 'about', 'danger'],
   worship: ['tracker', 'race', 'prayer', 'hisn', 'quran', 'tasbih', 'settings'],
 };
 export const SUB_LABELS_AR: Record<string, string> = {
@@ -108,7 +107,7 @@ export const SUB_LABELS_AR: Record<string, string> = {
   term_visit_planner: 'زيارات الترم', action_plans: 'خطط العمل', staff: 'الطاقم', complaints: 'الشكاوى',
   sync: 'المزامنة', zoom: 'زوم', repair: 'الإصلاح', profile: 'الملف الشخصي', school: 'المدرسة',
   payment: 'الدفع', grain: 'Grain', cloud: 'السحابة', messages: 'الرسائل', contacts: 'جهات الاتصال',
-  language: 'اللغة', notifications: 'الإشعارات', inspiration: 'الإلهام', downloaded_files: 'الملفات المحملة',
+  language: 'اللغة', notifications: 'الإشعارات', downloaded_files: 'الملفات المحملة',
   backup: 'النسخ الاحتياطي', about: 'حول والتحديث', danger: 'منطقة الخطر',
   tracker: 'المتابعة', race: 'السباق', prayer: 'مواقيت الصلاة', hisn: 'حصن المسلم', quran: 'القرآن',
   tasbih: 'التسبيح', settings: 'إعدادات العبادة',
@@ -151,7 +150,7 @@ export function resolveGroupRef(ref:any, snapshot:any, question=''){
   if(qScored.length&&(qScored.length===1||qScored[0].score>qScored[1].score))return qScored[0].g;
   return null;
 }
-const MUTATION_VERBS=/نبدا حصه|ابدا حصه|حصه سريعه|ضيف|اضف|اضيف|اضافه|دخل|ضم|انشئ|انشاء|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|شيل|زود|حط|ارشف|عدل|زامن|نسخه|ثيم|لغه|كمل|خلص|اعمل|نفذ|شهاده|ملاحظه|اعف|قدم|كرر|استرجع|علم|احفظ|بدل|خلي|تقرير|حضور|غياب|غاب|حضر|شرحنا|الواجب|رابط|لينك|بوابه|واتساب|كلمه|سيت|تسجيلات|هات|جيب|اسحب|ابعت|انسخ|اوقف|جدد|ادمج|مؤقت|تايمر|قسط|اقساط|متكرر|تصنيف|اشعارات|الهام|تابع|راقب|فكرني|تحقق|شغل|اقفل|add|create|enroll|register|delete|cancel|change|move/;
+const MUTATION_VERBS=/نبدا حصه|ابدا حصه|حصه سريعه|ضيف|اضف|اضيف|اضافه|دخل|ضم|انشئ|انشاء|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|شيل|زود|حط|ارشف|عدل|زامن|نسخه|ثيم|لغه|كمل|خلص|اعمل|نفذ|شهاده|ملاحظه|اعف|قدم|كرر|استرجع|علم|احفظ|بدل|خلي|تقرير|حضور|غياب|غاب|حضر|شرحنا|الواجب|رابط|لينك|بوابه|واتساب|كلمه|سيت|تسجيلات|هات|جيب|اسحب|ابعت|انسخ|اوقف|جدد|ادمج|مؤقت|تايمر|قسط|اقساط|متكرر|تصنيف|اشعارات|تابع|راقب|فكرني|تحقق|شغل|اقفل|add|create|enroll|register|delete|cancel|change|move/;
 const POLITE_VERB=/^(الغي|امسح|احذف|ضيف|سجل|غير|شيل|ابعت|جيب|افتح|تلغي|تضيف|تسجل|تغير|تمسح|تحذف|تشيل|تبعت|تجيب|تفتح|تحفظ|تاجل|تكمل|تبدل|تزود|تعمل|تخلي|تنقل|تعدل|تارشف|تجدد|توقف|تنسخ|تدمج|تدخل|تضم|تنشئ|تحرك|تخلص|تزامن|تكرر|تسترجع|تعفي|تقدم|تعلم|تحضر|تروح)/;
 /** Polite command («ممكن تلغي…؟» / «تقدر تضيف…؟» / «عايزك تسجل…»)
  * is a command wearing a question mark, never a question-only ask.
@@ -386,7 +385,6 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.enum(['clear_notifications', 'rebuild_notifications', 'verify_backup']), label: zLabel }),
   z.object({ type: z.literal('start_lesson_timer'), lessonId: zId, label: zLabel }),
   z.object({ type: z.literal('lesson_timer'), op: z.enum(['pause', 'resume', 'end', 'cancel']), label: zLabel }),
-  z.object({ type: z.literal('add_inspiration'), text: zName, label: zLabel }),
   z.object({ type: z.literal('set_auto_sync'), enabled: z.boolean(), label: zLabel }),
   z.object({ type: z.literal('add_task'), text: zName, kind: z.enum(['follow', 'remind', 'watch', 'think']), dueDate: zDate.optional(), label: zLabel }),
   z.object({ type: z.enum(['cancel_task', 'complete_task']), taskId: zId, label: zLabel }),
@@ -397,7 +395,7 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
     exceptStudentIds: z.array(zId).max(60).optional(), setId: zId.optional(), assignmentId: zId.optional(),
     recordId: zId.optional(), lessonId: zId.optional(), transactionId: zId.optional(), accountId: zId.optional(),
     categoryId: zId.optional(), recurringId: zId.optional(), installmentId: zId.optional(), certificateId: zId.optional(),
-    notificationId: z.union([zId, z.number().int()]).optional(), messageId: zId.optional(), complaintId: zId.optional(), planId: zId.optional(),
+    notificationId: z.union([zId, z.number().int()]).optional(), complaintId: zId.optional(), planId: zId.optional(),
     visitId: zId.optional(), hodStudentId: zId.optional(), itemId: zId.optional(), itemType: z.string().max(20).optional(),
     name: z.string().max(200).optional(), title: z.string().max(200).optional(), text: z.string().max(2000).optional(),
     reason: z.string().max(1000).optional(), actionTaken: z.string().max(1000).optional(), notes: z.string().max(1000).optional(),
@@ -412,7 +410,7 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
     weeks: z.number().int().min(1).max(52).optional(), minutes: z.number().int().min(0).max(1440).optional(),
     cycleOp: z.enum(['paid','not_yet','exempt']).optional(), all: z.boolean().optional(),
     language: z.enum(['ar','de','en']).optional(), frequency: z.string().max(40).optional(),
-    displayMethod: z.string().max(40).optional(), source: z.string().max(40).optional(), active: z.boolean().optional(),
+    active: z.boolean().optional(),
     nameAr: z.string().max(200).optional(), nameEn: z.string().max(200).optional(), location: z.string().max(200).optional(),
     currency: z.string().max(10).optional(), weeklyIncomeGoal: zMoney.optional(), monthlyIncomeGoal: zMoney.optional(),
     enabled: z.boolean().optional(), reminderMinutes: z.number().int().min(0).max(240).optional(),
@@ -542,7 +540,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   // on first render; a non-array (corrupt sync/import shape) becomes
   // empty instead of throwing Boody — and the whole app — down.
   d = { ...(d || {}) };
-  for (const k of ['lessons','students','groups','payments','todos','homeworkAssignments','financeAccounts','financeTransactions','financeRecurring','financeInstallments','financeCategories','financeNotifications','lernstudioSets','certificates','notifications','schoolNotes','hodStudents','hodComplaints','hodActionPlans','hodVisits','inspirationMessages','devicePresences','pendingScheduledNotifications']) {
+  for (const k of ['lessons','students','groups','payments','todos','homeworkAssignments','financeAccounts','financeTransactions','financeRecurring','financeInstallments','financeCategories','financeNotifications','lernstudioSets','certificates','notifications','schoolNotes','hodStudents','hodComplaints','hodActionPlans','hodVisits','devicePresences','pendingScheduledNotifications']) {
     if (!Array.isArray(d[k])) d[k] = [];
   }
   const today = localDate(now);
@@ -760,8 +758,6 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     studentId: c.studentId, student: c.studentName, group: c.groupName, amountDue: c.amountDue })) : [];
   snapshot.financeNotifications = (d.financeNotifications || []).filter(live).slice(0, 20)
     .map((x: any) => ({ id: x.id, title: x.title, read: !!x.read }));
-  snapshot.inspirationMessages = recs(d.inspirationMessages).slice(0, 30)
-    .map((x: any) => ({ id: x.id, text: String(x.text || '').slice(0, 160), favorite: !!x.isFavorite }));
   snapshot.hodRecords = {
     complaints: (d.hodComplaints || []).filter(live).slice(0, 20).map((x: any) => ({ id: x.id, name: x.studentNameAr, gradeClass: x.gradeClass, reason: String(x.reason || '').slice(0, 120) })),
     actionPlans: (d.hodActionPlans || []).filter(live).slice(0, 20).map((x: any) => ({ id: x.id, name: x.studentNameAr, gradeClass: x.gradeClass, status: x.status })),
@@ -787,7 +783,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
         .map(k => [k, d.notificationSettings[k]?.enabled !== false])) : undefined,
     dailySummaryTime: d.notificationSettings?.dailySummaryTime,
     alarmEnabled: d.notificationSettings?.alarmModeEnabled, alarmTone: d.notificationSettings?.alarmTone,
-    inspiration: d.inspirationSettings, worship: getWorshipSettings(),
+    worship: getWorshipSettings(),
   };
   snapshot.peers = recs(d.devicePresences || d.syncState?.peers).slice(0, 20)
     .map((x: any) => ({ id: x.peerId || x.id || x.deviceId, name: x.deviceName || x.name || '', online: !!x.online }));
@@ -1371,7 +1367,7 @@ export function buildAssistantContext(question: string, s: any, memory: MemoryEn
   else Object.assign(base, {
     upcomingLessons: s.upcomingLessons.slice(0, 25), recentLessons: s.recentLessons.slice(0, 15),
     duePayments: s.duePayments.slice(0, 15), todos: s.todos, homework: s.homework.slice(0, 10), studentProfiles: (s.studentProfiles || []).slice(0, 30),
-    students: s.students.slice(0, 40), groups: s.groups, sets: setsForPrompt(), certificates: s.certificates, notifications: s.notifications, trash: s.trash, financeRecurring: s.financeRecurring, financeInstallments: s.financeInstallments, financeCategories: s.financeCategories, schoolNotes: s.schoolNotes, hod: s.hod, hodRecords: s.hodRecords, paymentRecords: s.paymentRecords, dueCyclesDetail: s.dueCyclesDetail, financeNotifications: s.financeNotifications, inspirationMessages: s.inspirationMessages, settingsSummary: s.settingsSummary, peers: s.peers, scheduledNotifications: s.scheduledNotifications, appearance: s.appearance, sync: s.sync, tasks: s.tasks, activeTimer: s.activeTimer,
+    students: s.students.slice(0, 40), groups: s.groups, sets: setsForPrompt(), certificates: s.certificates, notifications: s.notifications, trash: s.trash, financeRecurring: s.financeRecurring, financeInstallments: s.financeInstallments, financeCategories: s.financeCategories, schoolNotes: s.schoolNotes, hod: s.hod, hodRecords: s.hodRecords, paymentRecords: s.paymentRecords, dueCyclesDetail: s.dueCyclesDetail, financeNotifications: s.financeNotifications, settingsSummary: s.settingsSummary, peers: s.peers, scheduledNotifications: s.scheduledNotifications, appearance: s.appearance, sync: s.sync, tasks: s.tasks, activeTimer: s.activeTimer,
   });
   // An action request may span intents («الغي حصة جودي وسجل دفعها»):
   // whichever intent won, the ids an action needs must be present or the
@@ -1400,7 +1396,6 @@ export function buildAssistantContext(question: string, s: any, memory: MemoryEn
     if (!base.paymentRecords) base.paymentRecords = s.paymentRecords;
     if (!base.dueCyclesDetail) base.dueCyclesDetail = s.dueCyclesDetail;
     if (!base.financeNotifications) base.financeNotifications = s.financeNotifications;
-    if (!base.inspirationMessages) base.inspirationMessages = s.inspirationMessages;
     if (!base.settingsSummary) base.settingsSummary = s.settingsSummary;
     if (!base.peers) base.peers = s.peers;
     if (!base.scheduledNotifications) base.scheduledNotifications = s.scheduledNotifications;
@@ -1463,7 +1458,7 @@ actions لحد 3 خطوات مترابطة بالترتيب، أو فاضية ل
 حقول زيادة: update_student{studentId,name,grade,notes,school اسم المدرسة لو قاله بس ومتخترعش مدرسة أبدًا,curriculumType نوع المنهج لو قاله بس ومتخترعش منهج أبدًا}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,pricePerSession,sessionCount}، open_student{studentId}، open_group{groupId}، open_modal{modal من add_student,add_group,add_lesson,add_quick_lesson,start_lesson,backup,search,trash,notifications,sync,reorder_nav}، unarchive_student{studentId}، unarchive_group{groupId}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
 إجراءات إضافية: set_appearance{theme light|dark|amoled|tinted,language ar|en|de,accent}، refresh_data لفحص واسترجاع الحصص الناقصة، sync_now للمزامنة، backup_now/export_backup للنسخة الاحتياطية، restore_item{itemType student|group|lesson|payment|set,itemId من trash}، delete_set{setId من sets}، duplicate_group{groupId}، add_certificate{studentId,title}، add_school_note{text}، advance_payment{studentId,amount,lessons}، exempt_lesson{lessonId}، update_payment_plan{studentId,plan per_lesson|4_lessons|8_lessons|12_lessons|custom_bundle,bundleSize,price}، open_lesson{lessonId}، add_finance_account{name}، mark_notifications_read.
 إجراءات جديدة: save_lesson_report{lessonId من البيانات,attendance{studentId من roster الحصة: present|absent|late},taught اللي اتشرح,homework الواجب,performance{studentId:{level}}} لحفظ تقرير وحضور حصة بدأت أو خلصت بس — ممنوع تحط فيه دفع أو درجات أو لينك تسجيل، واللي مش مذكور في الحضور بيبقى حاضر. portal_link{op status|copy|whatsapp|open|create|regenerate|revoke|merge_family,studentId} لرابط بوابة ولي الأمر — ممنوع تمامًا تكتب الرابط أو أي كود، البرنامج بيجيبه بنفسه. add_set_words{setId من sets,words[{german,arabic,article der|die|das,sentence,emoji}] لحد 20}، update_set_word{setId,wordId من items,german,arabic,article,sentence,emoji}، delete_set_word{setId,wordId}، update_set{setId,name,lesson} بس — متغيرش الصف/المستوى من هنا. fetch_grain_recordings{lessonId اختياري من recordings.missingLessons} لجلب تسجيلات Grain وربطها.
-أفعال أكتر: update_todo{todoId,text,dueDate} لتعديل مهمة، add_finance_category{name,kind income|expense}، add_finance_recurring{name,kind,amount,frequency daily|weekly|monthly|yearly,dueDayOfMonth,categoryId من financeCategories,accountId من financeAccounts} لمعاملة متكررة، delete_finance_recurring{recurringId}، add_finance_installment{name,originalAmount,installmentAmount,totalInstallments,firstDueDate,downPayment,categoryId,accountId} لقسط جديد، delete_finance_installment{installmentId}، delete_finance_transaction{transactionId من financeTransactions}، update_finance_account{accountId,name} لإعادة تسمية حساب، delete_certificate{certificateId}، update_school_note{noteId,text}، delete_school_note{noteId}، mark_notification_read{notificationId}، clear_notifications لمسح كل الإشعارات، rebuild_notifications لإعادة جدولة تنبيهات الحصص، verify_backup للتحقق من سلامة البيانات والنسخة، start_lesson_timer{lessonId من حصص النهاردة} لبدء مؤقت الحصة، lesson_timer{op pause|resume|end|cancel} للمؤقت الشغال في activeTimer، add_inspiration{text} لرسالة إلهام، set_auto_sync{enabled} للمزامنة التلقائية، add_task{text,kind follow|remind|watch|think,dueDate} لمهمة خلفية تتابعها، cancel_task/complete_task{taskId من tasks}، duplicate_set{setId} لنسخ مجموعة تعليمية، archive_set{setId} لأرشفتها، create_homework{setId من sets,groupId من البيانات أو studentIds من students لنفس المجموعة,title لو قال عنوان,dueDate لو قال ميعاد تسليم بصيغة YYYY-MM-DD} لإنشاء واجب أونلاين كامل من مجموعة تعليمية (كلمات أو قواعد أو أفعال أو مختلط) — لازم مجموعة تعليمية ومستلمين حقيقيين من البيانات، ولو ناقص واحد فيهم اسأله ومتخترعش، وممنوع تكتب رابط الواجب بنفسك البرنامج بيجيبه بعد الإنشاء. set_appearance يقدر كمان يغير reportLanguage ar|en|de وshowAbsentNames true|false (إظهار أسماء الغايبين في تقرير الجروب). أي مبلغ أو عدد أقساط لازم يكون المعلم قاله بنفسه، ومتخترعش حساب أو تصنيف — سيبهم فاضيين لو مقالش.
+أفعال أكتر: update_todo{todoId,text,dueDate} لتعديل مهمة، add_finance_category{name,kind income|expense}، add_finance_recurring{name,kind,amount,frequency daily|weekly|monthly|yearly,dueDayOfMonth,categoryId من financeCategories,accountId من financeAccounts} لمعاملة متكررة، delete_finance_recurring{recurringId}، add_finance_installment{name,originalAmount,installmentAmount,totalInstallments,firstDueDate,downPayment,categoryId,accountId} لقسط جديد، delete_finance_installment{installmentId}، delete_finance_transaction{transactionId من financeTransactions}، update_finance_account{accountId,name} لإعادة تسمية حساب، delete_certificate{certificateId}، update_school_note{noteId,text}، delete_school_note{noteId}، mark_notification_read{notificationId}، clear_notifications لمسح كل الإشعارات، rebuild_notifications لإعادة جدولة تنبيهات الحصص، verify_backup للتحقق من سلامة البيانات والنسخة، start_lesson_timer{lessonId من حصص النهاردة} لبدء مؤقت الحصة، lesson_timer{op pause|resume|end|cancel} للمؤقت الشغال في activeTimer، set_auto_sync{enabled} للمزامنة التلقائية، add_task{text,kind follow|remind|watch|think,dueDate} لمهمة خلفية تتابعها، cancel_task/complete_task{taskId من tasks}، duplicate_set{setId} لنسخ مجموعة تعليمية، archive_set{setId} لأرشفتها، create_homework{setId من sets,groupId من البيانات أو studentIds من students لنفس المجموعة,title لو قال عنوان,dueDate لو قال ميعاد تسليم بصيغة YYYY-MM-DD} لإنشاء واجب أونلاين كامل من مجموعة تعليمية (كلمات أو قواعد أو أفعال أو مختلط) — لازم مجموعة تعليمية ومستلمين حقيقيين من البيانات، ولو ناقص واحد فيهم اسأله ومتخترعش، وممنوع تكتب رابط الواجب بنفسك البرنامج بيجيبه بعد الإنشاء. set_appearance يقدر كمان يغير reportLanguage ar|en|de وshowAbsentNames true|false (إظهار أسماء الغايبين في تقرير الجروب). أي مبلغ أو عدد أقساط لازم يكون المعلم قاله بنفسه، ومتخترعش حساب أو تصنيف — سيبهم فاضيين لو مقالش.
 لو طلب إضافة طالب أو مجموعة أو تغيير ميعاد وناقص معلومة أساسية (الاسم أو المجموعة أو اليوم أو الوقت) اسأله عنها ومتقترحش تنفيذ، ومتخترعش سعر أبدًا — لو مقالش السعر سيبه فاضي.\n${PARITY_CATALOG_AR}`));
 }
 
@@ -1864,7 +1859,6 @@ export function dangerousCardLabelOk(action: any, label: string, snapshot: any):
     [action.planId, byId(snapshot.hodRecords?.actionPlans, action.planId)?.name],
     [action.visitId, byId(snapshot.hodRecords?.visits, action.visitId)?.teacher],
     [action.hodStudentId, byId(snapshot.hodRecords?.students, action.hodStudentId)?.name],
-    [action.messageId, byId(snapshot.inspirationMessages, action.messageId)?.text],
     [action.peerId, byId(snapshot.peers, action.peerId)?.name],
     [action.itemId, (snapshot.trash || []).find((x: any) => x.itemId === action.itemId)?.name],
   ];
@@ -1898,7 +1892,7 @@ export function dangerousCardLabelOk(action: any, label: string, snapshot: any):
     'set_session_anchor', 'update_lesson', 'update_finance_transaction', 'update_finance_category',
     'update_finance_recurring', 'update_finance_installment', 'update_certificate',
     'set_certificate_name', 'update_profile', 'hod_update_complaint', 'hod_update_action_plan',
-    'hod_update_visit', 'hod_update_student', 'update_inspiration', 'set_payment_destination',
+    'hod_update_visit', 'hod_update_student', 'set_payment_destination',
     'update_student_full', 'update_group_full', 'adjust_finance_balance', 'englishize_group_names'];
   if ((UPDATE_TYPES.includes(action.type) || (action.type === 'app_command' && UPDATE_OPS.includes(action.op)))
     && !text.includes('←')) return false;
@@ -2332,10 +2326,6 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         const at = snapshot.activeTimer;
         if (!at || (action.op === 'pause' && !at.running) || (action.op === 'resume' && at.running)) action = null;
       }
-      if (action && action.type === 'add_inspiration') {
-        if (!String(action.text || '').trim()) action = null;
-        else action.text = scrubPortalUrls(scrubPhones(String(action.text))).trim().slice(0, 300);
-      }
       if (action && action.type === 'set_auto_sync'
         && snapshot.sync && snapshot.sync.auto === action.enabled) action = null;
       if (action && action.type === 'add_task') {
@@ -2386,7 +2376,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
             delete_future_group_lessons: /امسح|احذف|شيل|حذف/, permanent_delete: /امسح|احذف|نهائي|حذف/,
             clear_trash: /فرغ|امسح|فضي|سله/, promote_students: /رقي|ترقيه|انقلهم|صف/,
             delete_payment_record: /امسح|احذف|شيل|حذف/, delete_finance_account: /امسح|احذف|شيل|حذف/,
-            delete_finance_category: /امسح|احذف|شيل|حذف/, delete_inspiration: /امسح|احذف|شيل|حذف/,
+            delete_finance_category: /امسح|احذف|شيل|حذف/,
             hod_delete_complaint: /امسح|احذف|شيل|حذف/, hod_delete_action_plan: /امسح|احذف|شيل|حذف/,
             hod_delete_visit: /امسح|احذف|شيل|حذف/, hod_delete_student: /امسح|احذف|شيل|حذف/,
             clear_sync_history: /امسح|احذف|شيل|حذف/, publish_portal_snapshot: /انشر|نشر|بوابه/,
@@ -2533,7 +2523,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         const gr=snapshot.groups?.find((x:any)=>x.id===action.groupId);
         const le=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])].find((x:any)=>x.id===action.lessonId);
         const pay=snapshot.duePayments?.find((x:any)=>x.id===action.paymentId);
-        const verb:any={delete_student:'حذف الطالب',archive_student:'أرشفة الطالب',delete_group:'حذف المجموعة',archive_group:'أرشفة المجموعة',delete_lesson:'حذف حصة',cancel_lesson:'إلغاء حصة',complete_lesson:'إكمال حصة',exempt_lesson:'إعفاء حصة',record_payment:'تسجيل دفع',change_group_time:'تغيير ميعاد مجموعة',reschedule_lesson:'نقل حصة',add_lesson:'إضافة حصة',add_student:'إضافة طالب',add_group:'إضافة مجموعة',duplicate_group:'تكرار مجموعة',move_student:'نقل الطالب',update_student:'تعديل الطالب',update_group:'تعديل المجموعة',add_todo:'إضافة مهمة',toggle_todo:'تعليم مهمة',delete_todo:'حذف مهمة',remember:'حفظ في الذاكرة',forget:'نسيان من الذاكرة',add_certificate:'إصدار شهادة',add_school_note:'إضافة ملاحظة مدرسة',advance_payment:'تسجيل دفع مقدم',update_payment_plan:'تغيير خطة دفع',delete_set:'حذف مجموعة تعليمية',restore_item:'استرجاع',add_finance_account:'إضافة حساب مالي',set_appearance:'تغيير المظهر',open_lesson:'فتح حصة',refresh_data:'فحص واسترجاع الحصص',sync_now:'مزامنة دلوقتي',backup_now:'عمل نسخة احتياطية',export_backup:'تصدير نسخة احتياطية',mark_notifications_read:'تعليم الإشعارات كمقروءة',navigate:'فتح صفحة',open_student:'فتح ملف الطالب',open_group:'فتح ملف المجموعة',open_modal:'فتح',unarchive_student:'إلغاء أرشفة الطالب',unarchive_group:'إلغاء أرشفة المجموعة',save_lesson_report:'حفظ تقرير حصة',portal_link:'رابط بوابة ولي أمر',add_set_words:'إضافة كلمات لمجموعة تعليمية',update_set_word:'تعديل كلمة في مجموعة تعليمية',delete_set_word:'حذف كلمة من مجموعة تعليمية',update_set:'تعديل مجموعة تعليمية',fetch_grain_recordings:'جلب تسجيلات Grain وربطها',update_todo:'تعديل مهمة',add_finance_category:'إضافة تصنيف مالي',add_finance_recurring:'إضافة معاملة متكررة',delete_finance_recurring:'حذف معاملة متكررة',add_finance_installment:'إضافة قسط',delete_finance_installment:'حذف قسط',delete_finance_transaction:'حذف معاملة مالية',update_finance_account:'إعادة تسمية حساب',delete_certificate:'حذف شهادة',update_school_note:'تعديل ملاحظة مدرسة',delete_school_note:'حذف ملاحظة مدرسة',mark_notification_read:'تعليم إشعار كمقروء',clear_notifications:'مسح كل الإشعارات',rebuild_notifications:'إعادة جدولة تنبيهات الحصص',verify_backup:'التحقق من سلامة البيانات',start_lesson_timer:'بدء مؤقت الحصة',lesson_timer:'مؤقت الحصة',add_inspiration:'إضافة رسالة إلهام',set_auto_sync:'المزامنة التلقائية',add_task:'إضافة مهمة خلفية',cancel_task:'إلغاء مهمة خلفية',complete_task:'إنهاء مهمة خلفية',duplicate_set:'نسخ مجموعة تعليمية',archive_set:'أرشفة مجموعة تعليمية',create_homework:'إنشاء واجب أونلاين'};
+        const verb:any={delete_student:'حذف الطالب',archive_student:'أرشفة الطالب',delete_group:'حذف المجموعة',archive_group:'أرشفة المجموعة',delete_lesson:'حذف حصة',cancel_lesson:'إلغاء حصة',complete_lesson:'إكمال حصة',exempt_lesson:'إعفاء حصة',record_payment:'تسجيل دفع',change_group_time:'تغيير ميعاد مجموعة',reschedule_lesson:'نقل حصة',add_lesson:'إضافة حصة',add_student:'إضافة طالب',add_group:'إضافة مجموعة',duplicate_group:'تكرار مجموعة',move_student:'نقل الطالب',update_student:'تعديل الطالب',update_group:'تعديل المجموعة',add_todo:'إضافة مهمة',toggle_todo:'تعليم مهمة',delete_todo:'حذف مهمة',remember:'حفظ في الذاكرة',forget:'نسيان من الذاكرة',add_certificate:'إصدار شهادة',add_school_note:'إضافة ملاحظة مدرسة',advance_payment:'تسجيل دفع مقدم',update_payment_plan:'تغيير خطة دفع',delete_set:'حذف مجموعة تعليمية',restore_item:'استرجاع',add_finance_account:'إضافة حساب مالي',set_appearance:'تغيير المظهر',open_lesson:'فتح حصة',refresh_data:'فحص واسترجاع الحصص',sync_now:'مزامنة دلوقتي',backup_now:'عمل نسخة احتياطية',export_backup:'تصدير نسخة احتياطية',mark_notifications_read:'تعليم الإشعارات كمقروءة',navigate:'فتح صفحة',open_student:'فتح ملف الطالب',open_group:'فتح ملف المجموعة',open_modal:'فتح',unarchive_student:'إلغاء أرشفة الطالب',unarchive_group:'إلغاء أرشفة المجموعة',save_lesson_report:'حفظ تقرير حصة',portal_link:'رابط بوابة ولي أمر',add_set_words:'إضافة كلمات لمجموعة تعليمية',update_set_word:'تعديل كلمة في مجموعة تعليمية',delete_set_word:'حذف كلمة من مجموعة تعليمية',update_set:'تعديل مجموعة تعليمية',fetch_grain_recordings:'جلب تسجيلات Grain وربطها',update_todo:'تعديل مهمة',add_finance_category:'إضافة تصنيف مالي',add_finance_recurring:'إضافة معاملة متكررة',delete_finance_recurring:'حذف معاملة متكررة',add_finance_installment:'إضافة قسط',delete_finance_installment:'حذف قسط',delete_finance_transaction:'حذف معاملة مالية',update_finance_account:'إعادة تسمية حساب',delete_certificate:'حذف شهادة',update_school_note:'تعديل ملاحظة مدرسة',delete_school_note:'حذف ملاحظة مدرسة',mark_notification_read:'تعليم إشعار كمقروء',clear_notifications:'مسح كل الإشعارات',rebuild_notifications:'إعادة جدولة تنبيهات الحصص',verify_backup:'التحقق من سلامة البيانات',start_lesson_timer:'بدء مؤقت الحصة',lesson_timer:'مؤقت الحصة',set_auto_sync:'المزامنة التلقائية',add_task:'إضافة مهمة خلفية',cancel_task:'إلغاء مهمة خلفية',complete_task:'إنهاء مهمة خلفية',duplicate_set:'نسخ مجموعة تعليمية',archive_set:'أرشفة مجموعة تعليمية',create_homework:'إنشاء واجب أونلاين'};
         if (action.type === 'add_finance') verb.add_finance = action.kind === 'income' ? 'تسجيل دخل' : 'تسجيل مصروف';
         let label=action.type==='app_command'?parityLabel(action,snapshot):(verb[action.type]||sanitizeAssistantText(String(action.label||'تنفيذ')));
         const setOf=(snapshot.sets||[]).find((x:any)=>x.id===action.setId);
@@ -2621,7 +2611,6 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         if(action.type==='start_lesson_timer'&&le)label+=` ${le.group} — ${le.time}`;
         if(action.type==='lesson_timer'){const OP:any={pause:'إيقاف مؤقت لمؤقت',resume:'استكمال مؤقت',end:'إنهاء مؤقت',cancel:'إلغاء مؤقت'};
           label=`${OP[action.op]||'مؤقت'} حصة ${snapshot.activeTimer?.group||''}`;}
-        if(action.type==='add_inspiration')label+=`: ${action.text}`;
         if(action.type==='set_auto_sync')label=action.enabled?'تشغيل المزامنة التلقائية':'إيقاف المزامنة التلقائية';
         if(action.type==='add_task')label+=`: ${action.text}${action.dueDate?` — ${weekdayAr(action.dueDate)} ${action.dueDate}`:''}`;
         if(['cancel_task','complete_task'].includes(action.type)){const t=(snapshot.tasks||[]).find((x:any)=>x.id===action.taskId);
@@ -2843,7 +2832,7 @@ const SUB_ALIASES: Record<string, [RegExp,string][]> = {
   payments: [[/دفع الطلاب|مدفوعات الطلاب/,'student-payments'],[/حسابات/,'accounts'],[/استثمارات/,'investments'],[/معاملات/,'transactions'],[/متكرر/,'recurring'],[/اقساط/,'installments'],[/لوحه|ملخص الماليه/,'dashboard']],
   students: [[/ملخص الطلاب/,'summary'],[/المجموعات/,'groups'],[/ارشيف/,'archive'],[/الطلاب/,'students']],
   hod: [[/طلاب الاشراف|طلاب/,'students'],[/خطط العمل/,'action_plans'],[/زيارات الترم/,'term_visit_planner'],[/مسؤولي المراحل|مسئولي المراحل/,'stage_managers'],[/جداول الاشراف|جداول/,'timetables'],[/شكاوى/,'complaints'],[/طاقم|موظفين/,'staff'],[/خطط/,'plans'],[/نظره عامه/,'overview']],
-  settings: [[/نسخ احتياطي|backup/,'backup'],[/جهات الاتصال/,'contacts'],[/ملفات محمله|الملفات/,'downloaded_files'],[/ملف شخصي|الملف/,'profile'],[/مزامنه/,'sync'],[/زوم|zoom/,'zoom'],[/grain/,'grain'],[/اشعارات/,'notifications'],[/لغه/,'language'],[/تحديث|حول/,'about'],[/سحابه|كلاود/,'cloud'],[/رسائل/,'messages'],[/مدرسه/,'school'],[/اصلاح/,'repair'],[/الهام/,'inspiration'],[/خطر/,'danger'],[/دفع/,'payment']],
+  settings: [[/نسخ احتياطي|backup/,'backup'],[/جهات الاتصال/,'contacts'],[/ملفات محمله|الملفات/,'downloaded_files'],[/ملف شخصي|الملف/,'profile'],[/مزامنه/,'sync'],[/زوم|zoom/,'zoom'],[/grain/,'grain'],[/اشعارات/,'notifications'],[/لغه/,'language'],[/تحديث|حول/,'about'],[/سحابه|كلاود/,'cloud'],[/رسائل/,'messages'],[/مدرسه/,'school'],[/اصلاح/,'repair'],[/خطر/,'danger'],[/دفع/,'payment']],
   worship: [[/مواقيت الصلاه|الصلاه/,'prayer'],[/اعدادات العباده|اعدادات/,'settings'],[/حصن المسلم|حصن/,'hisn'],[/سباق/,'race'],[/اذكار|متابعه/,'tracker'],[/قران/,'quran'],[/تسبيح/,'tasbih']],
 };
 function extractPhone(q:string){ const m=arabicDigits(q).match(/(?:\+?20[\s-]?)?01[0125]\d[\s-]?\d{3}[\s-]?\d{4}/); return m?m[0].replace(/[\s-]/g,''):undefined; }

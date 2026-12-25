@@ -57,19 +57,27 @@ export const BOODY_FEATURE_RULE_AR =
  * (SetupWizard, «لا خليه»). SelectParentCallModal also stays: it is
  * the functional who-to-message picker in the lesson card, not a
  * form Boody replaces.
+ *
+ * Restored 2026-12-25: Abdo asked where the Schüler top-row buttons
+ * went («فين باقي الحاجات و الازرار إللي كانت فوق»). The five
+ * StudentsView entry points (ai_import, quick_gender,
+ * student_phone_sync, contacts_unification, group_analytics) are
+ * visible again; the other hidden screens stay hidden.
  */
 export const SHOW_REDUNDANT_SCREENS = false;
+export const RESTORED_STUDENTS_SCREEN_IDS = [
+  'ai_import',
+  'quick_gender',
+  'student_phone_sync',
+  'contacts_unification',
+  'group_analytics',
+] as const;
 export const HIDDEN_REDUNDANT_SCREEN_IDS = [
   'name_transliteration',
-  'quick_gender',
   'free_time',
-  'group_analytics',
   'global_search',
   'custom_color',
-  'ai_import',
   'certificate_background_designer',
-  'contacts_unification',
-  'student_phone_sync',
   'data_health',
   'smart_data_cleanup',
   'grain_matcher',
@@ -77,7 +85,9 @@ export const HIDDEN_REDUNDANT_SCREEN_IDS = [
   'export_screens',
   'downloaded_files',
 ] as const;
-export type HiddenRedundantScreenId = (typeof HIDDEN_REDUNDANT_SCREEN_IDS)[number];
+export type HiddenRedundantScreenId =
+  | (typeof HIDDEN_REDUNDANT_SCREEN_IDS)[number]
+  | (typeof RESTORED_STUDENTS_SCREEN_IDS)[number];
 export const isRedundantScreenHidden = (id: HiddenRedundantScreenId): boolean =>
   !SHOW_REDUNDANT_SCREENS && (HIDDEN_REDUNDANT_SCREEN_IDS as readonly string[]).includes(id);
 
@@ -110,7 +120,7 @@ export const BOODY_TAB_COVERAGE: readonly BoodyFeatureCoverage[] = [
   tab('parentPortal', 'بوابة أولياء الأمور', ['navigate', 'portal_link']),
   tab('payments', 'المالية', ['navigate', 'record_payment', 'advance_payment', 'exempt_lesson', 'update_payment_plan', 'add_finance', 'add_finance_account', 'update_finance_account', 'add_finance_category', 'add_finance_recurring', 'delete_finance_recurring', 'add_finance_installment', 'delete_finance_installment', 'delete_finance_transaction']),
   tab('reports', 'التقارير', ['navigate', 'save_lesson_report', 'fetch_grain_recordings', 'portal_link']),
-  tab('settings', 'الإعدادات', ['navigate', 'set_appearance', 'set_auto_sync', 'sync_now', 'backup_now', 'export_backup', 'verify_backup', 'refresh_data', 'add_inspiration', 'mark_notifications_read', 'clear_notifications', 'rebuild_notifications']),
+  tab('settings', 'الإعدادات', ['navigate', 'set_appearance', 'set_auto_sync', 'sync_now', 'backup_now', 'export_backup', 'verify_backup', 'refresh_data', 'mark_notifications_read', 'clear_notifications', 'rebuild_notifications']),
   tab('worship', 'العبادة', ['navigate'], 'open', 'سطح عبادة شخصي للعرض والمتابعة؛ لا تنفيذ داخل بيانات البرنامج حتى الآن.'),
   tab('freeTime', 'الأوقات الفاضية', ['navigate', 'add_lesson']),
   tab('certificates', 'الشهادات', ['navigate', 'add_certificate', 'delete_certificate']),
@@ -154,7 +164,6 @@ export const BOODY_SUB_COVERAGE: readonly BoodyFeatureCoverage[] = [
   sub('settings:contacts', 'جهات الاتصال', ['navigate', 'open_student', 'update_student']),
   sub('settings:language', 'اللغة والمظهر', ['navigate', 'set_appearance']),
   sub('settings:notifications', 'الإشعارات', ['navigate', 'mark_notifications_read', 'mark_notification_read', 'clear_notifications', 'rebuild_notifications']),
-  sub('settings:inspiration', 'الإلهام', ['navigate', 'add_inspiration']),
   sub('settings:downloaded_files', 'الملفات المحملة', ['navigate'], 'open', 'عرض ملفات محملة؛ أي إجراء جديد عليها لازم يضيف فعل بودي.'),
   sub('settings:backup', 'النسخ الاحتياطي', ['navigate', 'backup_now', 'export_backup', 'verify_backup', 'restore_item']),
   sub('settings:about', 'حول والتحديث', ['navigate', 'refresh_data']),
@@ -254,7 +263,6 @@ export const BOODY_UI_FILE_BASELINE_20261220: readonly string[] = [
   "src/components/HodStudentsView.tsx",
   "src/components/HomeworkFollowUpModal.tsx",
   "src/components/HomeworkFollowUpWidget.tsx",
-  "src/components/InspirationCardWidget.tsx",
   "src/components/LessonControlModal.tsx",
   "src/components/LessonReminderModal.tsx",
   "src/components/LoadingScreen.tsx",

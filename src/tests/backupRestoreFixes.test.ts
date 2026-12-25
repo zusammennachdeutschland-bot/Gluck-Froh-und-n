@@ -89,8 +89,6 @@ function minimalSnapshotInput(overrides: Partial<RestorePointSnapshotInput> = {}
     certificates: [],
     profile: null,
     notificationSettings: {} as any,
-    inspirationSettings: {} as any,
-    inspirationMessages: [],
     todos: [],
     hodStudents: [],
     hodComplaints: [],

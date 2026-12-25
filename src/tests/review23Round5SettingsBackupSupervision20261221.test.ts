@@ -16,7 +16,7 @@ const emptyState = {
 for (const key of [
   'hodStudents', 'hodComplaints', 'hodActionPlans', 'hodVisits',
   'customAiBackgrounds', 'financeCategories', 'financeRecurring',
-  'financeInstallments', 'financeNotifications', 'inspirationMessages',
+  'financeInstallments', 'financeNotifications',
   'zoomMeetingRecords', 'zoomMeetingHistory', 'grainRecordingMatches',
   'groupWeeklySessions', 'grainGroupLearningRecords'
 ]) {

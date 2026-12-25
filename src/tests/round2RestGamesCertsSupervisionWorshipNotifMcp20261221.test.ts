@@ -88,8 +88,7 @@ assert.ok(hodStudents.includes('storedComplaints.filter((c: any) => c && !isHodR
   'deleted complaints filtered at load');
 ok('supervision: tombstoned complaints do not show per-student');
 
-// 6. Notifications (Team37 partials): Cairo 30-min alert + master gate,
-//    inspiration quiet hours + before-first-lesson.
+// 6. Notifications (Team37 partials): Cairo 30-min alert + master gate.
 const app = read('src/context/AppContext.tsx');
 const alertBlock = app.slice(app.indexOf('30-Minute Upcoming Lesson Alert'), app.indexOf('30-Minute Upcoming Lesson Alert') + 2600);
 assert.ok(alertBlock.includes('getCairoNowParts()'), '30-min alert uses Cairo now');
@@ -97,10 +96,7 @@ assert.ok(alertBlock.includes('isValidTimeString'), '30-min alert rejects corrup
 assert.ok(alertBlock.includes('parseTime(lesson.time)'), '30-min alert parses 12h/Arabic times');
 assert.ok(!alertBlock.includes("lesson.time.split(':')"), 'no raw split parse left');
 assert.ok(alertBlock.includes('notificationSettings.masterEnabled === false'), 'master off writes no claim/in-app');
-const insp = app.slice(app.indexOf('checkAndTriggerInspirationReminder ='), app.indexOf('checkAndTriggerInspirationReminder =') + 2600);
-assert.ok(insp.includes('cairoNow.minutes < 390 || cairoNow.minutes >= 1290'), 'inspiration quiet 21:30-06:30 Cairo');
-assert.ok(insp.includes('cairoNow.minutes >= firstStart'), 'before_first_lesson only before first lesson');
-ok('notifications: Cairo alert, master gate, inspiration quiet/before-first-lesson');
+ok('notifications: Cairo alert, master gate');
 
 // 7. Worship invariants re-verified (race بودا forced, quiet suppresses azkar only).
 const { RACE_NAME } = await import('../services/worship/raceTracker.js');

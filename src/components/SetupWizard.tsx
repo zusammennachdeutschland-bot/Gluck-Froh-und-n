@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { 
   User, Globe, Coins, ChevronRight, ChevronLeft, Check, Sparkles, 
   Moon, Sun, Clock, Phone, MessageSquare, CreditCard, Video, Bell, 
-  Heart, Upload, ArrowRight, ArrowLeft, ShieldCheck, Wallet, DollarSign, 
+  Upload, ArrowRight, ArrowLeft, ShieldCheck, Wallet, DollarSign, 
   Award, Calendar, CheckCircle2, RotateCcw, FileText, Volume2, 
   Layers, Palette, Star, Building2, BookOpen, UserCheck, School
 } from 'lucide-react';
@@ -68,7 +68,7 @@ export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ 
   const { 
     profile, updateProfile, theme, toggleTheme, language: currentAppLang, setLanguage, 
     accentColor: currentAccent, setAccentColor, updateNotificationSettings,
-    updateInspirationSettings, financeAccounts, addFinanceAccount,
+    financeAccounts, addFinanceAccount,
     importBackupFile, performBackup, triggerToast, _t
   } = useApp();
 
@@ -313,12 +313,11 @@ export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ 
   const [defaultZoomLink, setDefaultZoomLink] = useState(profile.defaultZoomLink || '');
   const [defaultMeetLink, setDefaultMeetLink] = useState(profile.defaultMeetLink || '');
 
-  // Step 5: Alerts & Inspiration State
+  // Step 5: Alerts State
   const [enableLessonAlerts, setEnableLessonAlerts] = useState(profile.enableLessonAlerts !== false);
   const [alertMinutesBefore, setAlertMinutesBefore] = useState(15);
   const [notificationSound, setNotificationSound] = useState<NotificationSound>('beep');
   const [enableDailySummary, setEnableDailySummary] = useState(true);
-  const [enableInspiration, setEnableInspiration] = useState(true);
 
   // File import ref
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -580,18 +579,13 @@ export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ 
       toggleTheme();
     }
 
-    // 5. Update Notifications & Inspiration
+    // 5. Update Notifications
     await updateNotificationSettings({
       masterEnabled: true,
       lessonReminder: { enabled: enableLessonAlerts, sound: notificationSound, priority: 'high' },
       lessonReminderMinutesBefore: alertMinutesBefore,
       dailySummary: { enabled: enableDailySummary, sound: 'gentle', priority: 'normal' },
       dailySummaryTime: '20:00'
-    });
-
-    updateInspirationSettings({
-      frequency: enableInspiration ? 'daily' : 'disabled',
-      displayMethod: 'both'
     });
 
     // 6. Initialize default finance accounts if requested
@@ -643,7 +637,7 @@ export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ 
     { title: _t('بيانات المدرسة', 'School Profile', 'Schuldaten'), icon: '🏫' },
     { title: _t('طرق التحصيل', 'Payments', 'Zahlungen'), icon: '💳' },
     { title: _t('جدول العمل', 'Schedule', 'Arbeitszeiten'), icon: '⏰' },
-    { title: _t('التنبيهات والبركة', 'Alerts & Quotes', 'Erinnerungen'), icon: '🔔' },
+    { title: _t('التنبيهات', 'Alerts', 'Erinnerungen'), icon: '🔔' },
     { title: _t('المراجعة والبدء', 'Launch', 'Startklar'), icon: '🚀' }
   ];
   const stepTitles = quickMode ? allStepTitles.slice(0, 2) : allStepTitles;
@@ -1699,16 +1693,16 @@ export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ 
                 </div>
               )}
 
-              {/* ================= STEP 5: SMART ALERTS & INSPIRATION ================= */}
+              {/* ================= STEP 5: SMART ALERTS ================= */}
               {currentStep === 5 && (
                 <div className="space-y-3 sm:space-y-3.5">
                   <div className="space-y-0.5">
                     <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-1.5">
                       <span>🔔</span>
-                      <span>{_t('التنبيهات الذكية ورسائل التفاؤل والبركة', 'Smart Alerts & Daily Inspiration', 'Erinnerungen & Inspiration')}</span>
+                      <span>{_t('التنبيهات الذكية', 'Smart Alerts', 'Erinnerungen')}</span>
                     </h2>
                     <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400">
-                      {_t('تنبيهك قبل موعد بدء الحصة ورسائل التفاؤل والبركة اليومية لبداية موفقة.', 'Timely alerts before sessions and daily motivational teacher quotes.', 'Rechtzeitige Erinnerungen und tägliche Inspiration.')}
+                      {_t('تنبيهك قبل موعد بدء الحصة والتقرير المسائي اليومي.', 'Timely alerts before sessions and your daily evening summary.', 'Rechtzeitige Erinnerungen vor Stunden und tägliche Abendübersicht.')}
                     </p>
                   </div>
 
@@ -1773,29 +1767,6 @@ export const SetupWizard: React.FC<{ initialOpenMode?: 'quick' | 'full' }> = ({ 
                           </div>
                         </div>
                       )}
-                    </div>
-
-                    {/* Daily Inspiration card */}
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
-                          <Heart className="w-3.5 h-3.5" />
-                        </div>
-                        <div>
-                          <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                            {_t('رسائل التفاؤل والبركة اليومية', 'Daily Inspiration & Blessing Quotes', 'Tägliche Inspiration & Motivation')}
-                          </h4>
-                          <p className="text-[10px] text-slate-500">
-                            {_t('عرض عبارات تشجيعية وتذكيرية بالخير عند فتح التطبيق يومياً', 'Daily motivating quotes for the teacher', 'Tägliche ermutigende Zitate')}
-                          </p>
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={enableInspiration}
-                        onChange={(e) => setEnableInspiration(e.target.checked)}
-                        className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
-                      />
                     </div>
 
                     {/* Daily Summary card */}

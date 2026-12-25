@@ -8,7 +8,7 @@ export const TAB_SUBS: Record<string, string[]> = {
   payments: ['dashboard', 'accounts', 'investments', 'transactions', 'student-payments', 'recurring', 'installments'],
   students: ['summary', 'students', 'groups', 'archive'],
   hod: ['overview', 'timetables', 'stage_managers', 'plans', 'term_visit_planner', 'action_plans', 'staff', 'students', 'complaints'],
-  settings: ['sync', 'zoom', 'repair', 'profile', 'school', 'payment', 'grain', 'cloud', 'messages', 'contacts', 'language', 'notifications', 'inspiration', 'downloaded_files', 'backup', 'about', 'danger'],
+  settings: ['sync', 'zoom', 'repair', 'profile', 'school', 'payment', 'grain', 'cloud', 'messages', 'contacts', 'language', 'notifications', 'downloaded_files', 'backup', 'about', 'danger'],
   worship: ['tracker', 'race', 'prayer', 'hisn', 'quran', 'tasbih', 'settings'],
 };
 export const SUB_LABELS_AR: Record<string, string> = {
@@ -19,7 +19,7 @@ export const SUB_LABELS_AR: Record<string, string> = {
   term_visit_planner: 'زيارات الترم', action_plans: 'خطط العمل', staff: 'الطاقم', complaints: 'الشكاوى',
   sync: 'المزامنة', zoom: 'زوم', repair: 'الإصلاح', profile: 'الملف الشخصي', school: 'المدرسة',
   payment: 'الدفع', grain: 'Grain', cloud: 'السحابة', messages: 'الرسائل', contacts: 'جهات الاتصال',
-  language: 'اللغة', notifications: 'الإشعارات', inspiration: 'الإلهام', downloaded_files: 'الملفات المحملة',
+  language: 'اللغة', notifications: 'الإشعارات', downloaded_files: 'الملفات المحملة',
   backup: 'النسخ الاحتياطي', about: 'حول والتحديث', danger: 'منطقة الخطر',
   tracker: 'المتابعة', race: 'السباق', prayer: 'مواقيت الصلاة', hisn: 'حصن المسلم', quran: 'القرآن',
   tasbih: 'التسبيح', settings: 'إعدادات العبادة',

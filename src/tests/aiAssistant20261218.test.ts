@@ -1008,7 +1008,6 @@ okW({type:'verify_backup',label:'x'},'اتحقق من سلامة البيانا�
 okW({type:'start_lesson_timer',lessonId:'lToday',label:'x'},'شغل مؤقت الحصة','Judy');
 okW({type:'lesson_timer',op:'pause',label:'x'},'وقف المؤقت','إيقاف مؤقت');
 noW({type:'lesson_timer',op:'resume',label:'x'},'كمل المؤقت','resume while running rejected');
-okW({type:'add_inspiration',text:'كل يوم خطوة',label:'x'},'ضيف رسالة الهام كل يوم خطوة','كل يوم خطوة');
 okW({type:'set_auto_sync',enabled:true,label:'x'},'شغل المزامنة التلقائية','تشغيل');
 noW({type:'set_auto_sync',enabled:false,label:'x'},'اقفل المزامنة التلقائية','already-off auto-sync rejected');
 okW({type:'add_task',text:'راقب الدفعات المستحقة',kind:'watch',label:'x'},'راقب الدفعات المستحقة','الدفعات');
@@ -1027,7 +1026,7 @@ assert.equal((parseLocalCommand('شغل المزامنة التلقائية',wid
 assert.equal((parseLocalCommand('اتحقق من النسخة الاحتياطية',wide) as any)?.actions?.[0]?.type,'verify_backup');
 assert.equal((parseLocalCommand('شغل مؤقت الحصة',wide) as any)?.actions?.[0]?.type,'start_lesson_timer');
 // Executor wiring pins for every new branch.
-for(const pin of ['update_todo','add_finance_category','add_finance_recurring','delete_finance_recurring','add_finance_installment','delete_finance_installment','delete_finance_transaction','update_finance_account','delete_certificate','update_school_note','delete_school_note','mark_notification_read','clear_notifications','rebuild_notifications','verify_backup','start_lesson_timer','lesson_timer','add_inspiration','set_auto_sync','add_task','cancel_task','complete_task','duplicate_set','archive_set','setReportLanguage','setShowAbsentNamesInGroupReport','boodyTasks:bgTasksRef.current'])
+for(const pin of ['update_todo','add_finance_category','add_finance_recurring','delete_finance_recurring','add_finance_installment','delete_finance_installment','delete_finance_transaction','update_finance_account','delete_certificate','update_school_note','delete_school_note','mark_notification_read','clear_notifications','rebuild_notifications','verify_backup','start_lesson_timer','lesson_timer','set_auto_sync','add_task','cancel_task','complete_task','duplicate_set','archive_set','setReportLanguage','setShowAbsentNamesInGroupReport','boodyTasks:bgTasksRef.current'])
  assert.ok(viewSrc.includes(pin),'executor wiring '+pin);
 console.log('boody wider actions ok');
 

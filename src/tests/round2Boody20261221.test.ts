@@ -142,8 +142,8 @@ await rejects({ op: 'delete_finance_account', accountId: 'x' },
   { financeAccounts: [], deleteFinanceAccount: boom }, 'ghost account delete');
 await rejects({ op: 'update_certificate', certificateId: 'x', title: 't' },
   { certificates: [], updateCertificate: boom }, 'ghost certificate');
-await rejects({ op: 'delete_inspiration', messageId: 'x' },
-  { inspirationMessages: [], deleteInspirationMessage: boom }, 'ghost inspiration');
+await rejects({ op: 'delete_finance_category', categoryId: 'x' },
+  { financeCategories: [], deleteFinanceCategory: boom }, 'ghost category');
 await rejects({ op: 'dismiss_lesson', lessonId: 'x' },
   { lessons: [], dismissLessonFromDashboard: boom }, 'ghost dismiss');
 await rejects({ op: 'bulk_certificates', studentIds: ['ghost'], title: 't' },

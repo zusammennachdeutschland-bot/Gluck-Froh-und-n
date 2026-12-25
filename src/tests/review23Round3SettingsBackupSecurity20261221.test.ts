@@ -22,11 +22,6 @@ const r = validateAndSanitizeBackupPayload({
       dailySummaryTime: '25:99',
       alarmTone: 'siren'
     },
-    inspirationSettings: { frequency: 'hourly', displayMethod: 'popup', source: 'mine', lastShownDate: 42 },
-    inspirationMessages: [
-      { id: 'a', text: 'Keep me', isFavorite: true },
-      { text: 42 }, 'junk', null, { id: 7, text: 'Minted id' }
-    ],
     workingHours: { workingDays: 'Mon-Fri', startTime: '9am', endTime: {} },
     profile: {
       id: 99, displayName: 'Abdo', email: { x: 1 }, currency: ['EGP'],
@@ -60,12 +55,6 @@ assert.equal(ns.lessonStart.sound, 'default', 'unknown sound replaced');
 assert.equal(ns.lessonReminderMinutesBefore, 15, 'non-numeric minutes default (no .toString crash)');
 assert.equal(ns.dailySummaryTime, '20:00');
 assert.equal(ns.alarmTone, 'digital');
-assert.deepEqual(
-  [r.data.inspirationSettings.frequency, r.data.inspirationSettings.displayMethod, r.data.inspirationSettings.source],
-  ['daily', 'both', 'all'], 'inspiration enums whitelisted');
-assert.equal(r.data.inspirationSettings.lastShownDate, undefined);
-assert.equal(r.data.inspirationMessages.length, 2, 'inspiration rows objects with text only');
-assert.equal(r.data.inspirationMessages[0].isFavorite, true);
 assert.deepEqual(r.data.workingHours, { workingDays: [], startTime: '09:00', endTime: '21:00' });
 const p = r.data.profile;
 assert.equal(p.email, '', 'object email dropped');
@@ -116,7 +105,6 @@ assert.equal(legit.data.notificationSettings.dailySummaryTime, '21:15');
 assert.deepEqual(legit.data.workingHours, { workingDays: [1, 2, 3], startTime: '10:00', endTime: '22:00' });
 const absent = validateAndSanitizeBackupPayload({ version: '2.5.0', data: { students: [] } });
 assert.equal(absent.data.notificationSettings, undefined);
-assert.equal(absent.data.inspirationMessages, undefined);
 assert.equal(absent.data.workingHours, undefined);
 
 // 2) Profile save must not wipe the avatar.

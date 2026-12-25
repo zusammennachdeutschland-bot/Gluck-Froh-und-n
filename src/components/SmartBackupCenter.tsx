@@ -210,13 +210,13 @@ export function persistRestoreHistoryBestEffort(logs: RestoreHistoryEntry[]): bo
 export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) => {
   const { 
     students, groups, lessons, payments, notifications, 
-    profile, notificationSettings, inspirationSettings, 
-    inspirationMessages, todos, certificates,
+    profile, notificationSettings,
+    todos, certificates,
     hodStudents, hodComplaints, hodActionPlans, hodVisits,
     schoolNotes, lernstudioSets,
     financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments,
     setStudents, setGroups, setLessons, setPayments, setNotifications, setProfile, 
-    setNotificationSettings, setInspirationSettings, setInspirationMessages,
+    setNotificationSettings,
     setTodos, setCertificates,
     setHodStudents, setHodComplaints, setHodActionPlans, setHodVisits,
     setSchoolNotes, setLernstudioSets,
@@ -493,8 +493,6 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       certificates,
       profile,
       notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
       todos,
       hodStudents,
       hodComplaints,
@@ -815,7 +813,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   const stats = calculateBackupStats(selectedCategories, {
     students, groups, lessons, payments, notifications, profile,
-    notificationSettings, inspirationSettings, inspirationMessages, todos,
+    notificationSettings, todos,
     certificates, hodStudents, hodComplaints, hodActionPlans, hodVisits,
     schoolNotes,
     financeAccounts, financeCategories, financeTransactions, financeRecurring, financeInstallments
@@ -879,8 +877,6 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           payloadData.profile = profile;
           payloadData.schoolSettings = profile.schoolSettings;
           payloadData.notificationSettings = notificationSettings;
-          payloadData.inspirationSettings = inspirationSettings;
-          payloadData.inspirationMessages = inspirationMessages;
           payloadData.todos = todos;
           payloadData.lernstudioSets = lernstudioSets;
         }
@@ -1542,8 +1538,6 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let finalSchoolNotes = [...schoolNotes];
         let finalNotifications = [...notifications];
         let finalNotificationSettings = notificationSettings ? { ...notificationSettings } : undefined;
-        let finalInspirationSettings = inspirationSettings ? { ...inspirationSettings } : undefined;
-        let finalInspirationMessages = inspirationMessages ? [...inspirationMessages] : undefined;
         let finalTodos = todos ? [...todos] : undefined;
         let finalHodStudents = [...hodStudents];
         let finalHodComplaints = [...hodComplaints];
@@ -1748,11 +1742,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
         }
 
-        // Process Settings (Profile, working hours, templates, inspiration, todos)
+        // Process Settings (Profile, working hours, templates, todos)
         if (selectedRestoreCategories.includes('settings')) {
           if (data.profile) finalProfile = { ...(finalProfile || profile), ...data.profile };
-          if (data.inspirationSettings) finalInspirationSettings = data.inspirationSettings;
-          if (data.inspirationMessages) finalInspirationMessages = data.inspirationMessages;
           if (data.todos) finalTodos = data.todos;
           if (data.notificationSettings) finalNotificationSettings = data.notificationSettings;
           // F7: theme/accent/language/nav orders/backgrounds — settings
@@ -2010,14 +2002,6 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           }
         }
         if (selectedRestoreCategories.includes('settings')) {
-          if (finalInspirationSettings) {
-            setInspirationSettings(finalInspirationSettings);
-            await storage.setItem('dl_inspiration_settings', finalInspirationSettings);
-          }
-          if (finalInspirationMessages) {
-            setInspirationMessages(finalInspirationMessages);
-            await storage.setItem('dl_inspiration_messages', finalInspirationMessages);
-          }
           if (finalTodos) {
             setTodos(finalTodos);
             await storage.setItem('dl_quick_todos', finalTodos);
@@ -2252,8 +2236,6 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             if (currentSnapshot.schoolNotes) { setSchoolNotes(currentSnapshot.schoolNotes); await tracker.attempt('schoolNotes', () => storage.setItem('dl_school_notes', currentSnapshot.schoolNotes)); }
             if (currentSnapshot.notifications) { setNotifications(currentSnapshot.notifications); await tracker.attempt('notifications', () => storage.setItem('dl_notifications', currentSnapshot.notifications)); }
             if (currentSnapshot.notificationSettings) { setNotificationSettings(currentSnapshot.notificationSettings); await tracker.attempt('notificationSettings', () => storage.setItem('dl_notification_settings', currentSnapshot.notificationSettings)); }
-            if (currentSnapshot.inspirationSettings) { setInspirationSettings(currentSnapshot.inspirationSettings); await tracker.attempt('inspirationSettings', () => storage.setItem('dl_inspiration_settings', currentSnapshot.inspirationSettings)); }
-            if (currentSnapshot.inspirationMessages) { setInspirationMessages(currentSnapshot.inspirationMessages); await tracker.attempt('inspirationMessages', () => storage.setItem('dl_inspiration_messages', currentSnapshot.inspirationMessages)); }
             if (currentSnapshot.hodStudents) { setHodStudents(currentSnapshot.hodStudents); await tracker.attempt('hodStudents', () => storage.setItem('hod_german_students', currentSnapshot.hodStudents)); }
             if (currentSnapshot.hodComplaints) { setHodComplaints(currentSnapshot.hodComplaints); await tracker.attempt('hodComplaints', () => storage.setItem('hod_complaints', currentSnapshot.hodComplaints)); }
             if (currentSnapshot.hodActionPlans) { setHodActionPlans(currentSnapshot.hodActionPlans); await tracker.attempt('hodActionPlans', () => storage.setItem('hod_student_action_plans', currentSnapshot.hodActionPlans)); }
@@ -2409,14 +2391,6 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         if (rp.notificationSettings) {
           setNotificationSettings(rp.notificationSettings);
           await tracker.attempt('notificationSettings', () => storage.setItem('dl_notification_settings', rp.notificationSettings));
-        }
-        if (rp.inspirationSettings) {
-          setInspirationSettings(rp.inspirationSettings);
-          await tracker.attempt('inspirationSettings', () => storage.setItem('dl_inspiration_settings', rp.inspirationSettings));
-        }
-        if (rp.inspirationMessages) {
-          setInspirationMessages(rp.inspirationMessages);
-          await tracker.attempt('inspirationMessages', () => storage.setItem('dl_inspiration_messages', rp.inspirationMessages));
         }
         if (rp.hodStudents) {
           setHodStudents(rp.hodStudents);

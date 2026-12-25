@@ -184,8 +184,6 @@ async function runTests() {
     certificates: [],
     profile: null,
     notificationSettings: {},
-    inspirationSettings: {},
-    inspirationMessages: [],
     todos: [],
     hodStudents: [],
     hodComplaints: [],

@@ -2,7 +2,7 @@
 // program as if he were Abdo himself. One `app_command` action with
 // an op catalog covering everything the 75 named actions did not:
 // online homework, learning-set creation, HOD supervision records,
-// deeper finance, profile/notification/inspiration/worship settings,
+// deeper finance, profile/notification/worship settings,
 // nav order, bulk operations, payment records and cycle payment.
 // Every op still rides the confirmation card + Zod + the semantic
 // validator below (ids must exist in the snapshot, amounts must be
@@ -31,8 +31,7 @@ export const PARITY_OPS = [
   'update_finance_transaction','delete_finance_account','update_finance_category','delete_finance_category',
   'update_finance_recurring','update_finance_installment','finance_notifications_read','delete_finance_notification',
   'update_certificate','bulk_certificates','set_certificate_name',
-  'update_profile','set_notification_settings','set_inspiration_settings','update_inspiration','delete_inspiration',
-  'favorite_inspiration','restore_inspiration_defaults','set_auto_backup','set_bottom_nav','reset_bottom_nav','set_sidebar_nav',
+  'update_profile','set_notification_settings','set_auto_backup','set_bottom_nav','reset_bottom_nav','set_sidebar_nav',
   'set_worship_settings','worship_quiet',
   'hod_add_complaint','hod_update_complaint','hod_delete_complaint',
   'hod_add_action_plan','hod_update_action_plan','hod_delete_action_plan',
@@ -43,13 +42,13 @@ export const PARITY_OPS = [
   // school/templates/payment-destination, integrations, sync/update ops.
   'worship_mark','tasbih','set_school_settings','set_parent_template','set_payment_destination',
   'set_zapfast','set_grain_settings','test_grain','set_mirror_provider','set_zoom_settings',
-  'sync_op','update_op','cancel_scheduled_notifications','trigger_inspiration','cleanup_biweekly',
+  'sync_op','update_op','cancel_scheduled_notifications','cleanup_biweekly',
   'update_student_full','update_group_full','update_lesson_grades',
   'adjust_finance_balance','set_accent_preset',
 ] as const;
 export type ParityOp = typeof PARITY_OPS[number];
 
-export const PARITY_CATALOG_AR = `صلاحية كاملة زي المعلم نفسه: أي حاجة تانية في البرنامج اعملها بـ app_command{op,...} والـop من: create_homework{groupId أو studentIds,setId من sets,dueDate,title} لواجب أونلاين، extend_homework{assignmentId من homework,newDueDate}، create_set{name,grade,lesson} لمجموعة تعليمية جديدة، create_learning_set{name,type vocab|verbs|grammar|mixed,level A1|A2,words[{german,arabic,article}]}، promote_students{exceptStudentIds اختياري} لترقية كل الطلاب صف، block_date{date,reason} لحظر يوم، update_payment_record{recordId من paymentRecords,amount,date}، delete_payment_record{recordId}، publish_portal_snapshot{studentId أو all true}، prepare_parent_reports{groupId,date}، generate_certificate{studentId,language ar|de|en} لشهادة PDF، bulk_move_students{studentIds,groupId}، englishize_group_names لتحويل أسماء كل المجموعات اللي بالعربي للإنجليزي مرة واحدة (أسماء المجموعات دايمًا إنجليزي)، bulk_delete_students{studentIds}، cascade_delete_group{groupId} لحذف مجموعة بكل حصصها وطلابها، delete_future_group_lessons{groupId,date}، permanent_delete{itemType,itemId من trash} لحذف نهائي من السلة، clear_trash لتفريغ السلة نهائيًا، add_quick_lesson{name,date,time,amount,grade} لحصة سريعة لطالب مش مسجل، convert_quick_lesson{lessonId}، toggle_student_payment{studentId}، update_lesson_payment{lessonId,status paid|unpaid|partial|exempted,amount}، cycle_payment{op paid|not_yet|exempt,studentId,amount} لدفع/تأجيل/إعفاء دورة مستحقة، set_session_anchor{lessonId,sessionNumber} لتصحيح رقم الحصة في الدورة، update_lesson{lessonId,title,durationMinutes,type online|offline}، generate_group_lessons{groupId,weeks} لتوليد حصص المجموعة الجاية، update_finance_transaction{transactionId,amount,note,date,categoryId,accountId}، delete_finance_account{accountId}، update_finance_category{categoryId,name,kind}، delete_finance_category{categoryId}، update_finance_recurring{recurringId,name,amount,frequency,active}، update_finance_installment{installmentId,amount,date,status active|completed|paused}، finance_notifications_read{notificationId اختياري}، delete_finance_notification{notificationId}، update_certificate{certificateId,title}، bulk_certificates{studentIds,title}، set_certificate_name{studentId,name}، update_profile{name,nameAr,nameEn,location,currency,weeklyIncomeGoal,monthlyIncomeGoal}، set_notification_settings{enabled,reminderMinutes,dailySummaryTime,alarmEnabled}، set_inspiration_settings{frequency disabled|daily|before_first_lesson|random_daily,displayMethod notification|in_app|both,source all|favorites_only}، update_inspiration{messageId,text}، delete_inspiration{messageId}، favorite_inspiration{messageId}، restore_inspiration_defaults، set_auto_backup{daily,weekly,monthly,retention}، set_bottom_nav{order أسماء تبويبات,count 4-8}، reset_bottom_nav، set_sidebar_nav{order}، set_worship_settings{adhanEnabled,beforePrayerEnabled,beforePrayerMinutes,azkarEnabled,azkarIntervalMinutes,sahoorEnabled,fullAdhanEnabled,weatherAnimationEnabled,asrMethod shafi|hanafi}، worship_quiet{minutes} لكتم الأذكار مؤقتًا (0 للإلغاء)، hod_add_complaint{name,gradeClass,reason,actionTaken,direction}، hod_update_complaint{complaintId,reason,actionTaken,notes}، hod_delete_complaint{complaintId}، hod_add_action_plan{name,gradeClass,weakness,steps}، hod_update_action_plan{planId,status ACTIVE|RESOLVED,weakness,steps}، hod_delete_action_plan{planId}، hod_add_visit{teacherName,className,date,topic,notes}، hod_update_visit{visitId,topic,notes,progress}، hod_delete_visit{visitId}، hod_add_student{name,gradeClass,gender Boy|Girl}، hod_update_student{hodStudentId,name,gradeClass,status}، hod_delete_student{hodStudentId}، rediscover_peers، clear_sync_history، dismiss_lesson{lessonId}، snooze_alarm{lessonId,minutes}، dismiss_alarm. الحذف النهائي والجماعي والترقية وضّح عواقبهم في الوصف. اللي بره صلاحيتك: مسح كل البيانات، استيراد نسخة من ملف، مستندات الطلاب، إرسال واتساب مباشر — دول المعلم يعملهم بنفسه، قول كده بصراحة وافتح الصفحة المناسبة لو طلب. أفعال كمان: worship_mark{item fajr|dhuhr|asr|maghrib|isha|azkar_morning|azkar_evening|quran|tasbih|kahf|fasting,date اختياري لآخر 8 أيام,state on|off|late} لتعليم صلاة/عبادة، tasbih{tasbihOp tap|phrase|target|reset,phraseId,target 33|100|0,count}، set_school_settings{schoolName,departmentName,academicYear,currentTerm,hodName}، set_parent_template{templateKey homework|attendance|absence|payment|exam|summary,text}، set_payment_destination{field phone|instapay|vodafone|bank|paymentLink|whatsapp,value زي ما قاله بالظبط}، set_zapfast{enabled} لفتح واتساب في ZapFast، set_grain_settings{enabled}، test_grain لاختبار Grain، set_mirror_provider{provider youtube|dailymotion|both}، set_zoom_settings{timezone,includeOffline}، sync_op{syncOp force|hosting|regenerate_pin|unpair|homework_flush,peerId من peers}، update_op{updateOp wifi_only|check_online|cancel_apk|setup_wizard,enabled}، cancel_scheduled_notifications{notificationId اختياري من scheduledNotifications، من غيره الكل}، trigger_inspiration، cleanup_biweekly لتنضيف حصص أسبوعية غلط، update_student_full{studentId,level,parentPhone,certificateName}، update_group_full{groupId,groupType,durationMinutes,color}، update_lesson_grades{lessonId,studentId,dictation,exam,homeworkGrade,homeworkDone}، adjust_finance_balance{accountId,amount} لضبط رصيد حساب، set_accent_preset{preset} للون جاهز بالاسم.`;
+export const PARITY_CATALOG_AR = `صلاحية كاملة زي المعلم نفسه: أي حاجة تانية في البرنامج اعملها بـ app_command{op,...} والـop من: create_homework{groupId أو studentIds,setId من sets,dueDate,title} لواجب أونلاين، extend_homework{assignmentId من homework,newDueDate}، create_set{name,grade,lesson} لمجموعة تعليمية جديدة، create_learning_set{name,type vocab|verbs|grammar|mixed,level A1|A2,words[{german,arabic,article}]}، promote_students{exceptStudentIds اختياري} لترقية كل الطلاب صف، block_date{date,reason} لحظر يوم، update_payment_record{recordId من paymentRecords,amount,date}، delete_payment_record{recordId}، publish_portal_snapshot{studentId أو all true}، prepare_parent_reports{groupId,date}، generate_certificate{studentId,language ar|de|en} لشهادة PDF، bulk_move_students{studentIds,groupId}، englishize_group_names لتحويل أسماء كل المجموعات اللي بالعربي للإنجليزي مرة واحدة (أسماء المجموعات دايمًا إنجليزي)، bulk_delete_students{studentIds}، cascade_delete_group{groupId} لحذف مجموعة بكل حصصها وطلابها، delete_future_group_lessons{groupId,date}، permanent_delete{itemType,itemId من trash} لحذف نهائي من السلة، clear_trash لتفريغ السلة نهائيًا، add_quick_lesson{name,date,time,amount,grade} لحصة سريعة لطالب مش مسجل، convert_quick_lesson{lessonId}، toggle_student_payment{studentId}، update_lesson_payment{lessonId,status paid|unpaid|partial|exempted,amount}، cycle_payment{op paid|not_yet|exempt,studentId,amount} لدفع/تأجيل/إعفاء دورة مستحقة، set_session_anchor{lessonId,sessionNumber} لتصحيح رقم الحصة في الدورة، update_lesson{lessonId,title,durationMinutes,type online|offline}، generate_group_lessons{groupId,weeks} لتوليد حصص المجموعة الجاية، update_finance_transaction{transactionId,amount,note,date,categoryId,accountId}، delete_finance_account{accountId}، update_finance_category{categoryId,name,kind}، delete_finance_category{categoryId}، update_finance_recurring{recurringId,name,amount,frequency,active}، update_finance_installment{installmentId,amount,date,status active|completed|paused}، finance_notifications_read{notificationId اختياري}، delete_finance_notification{notificationId}، update_certificate{certificateId,title}، bulk_certificates{studentIds,title}، set_certificate_name{studentId,name}، update_profile{name,nameAr,nameEn,location,currency,weeklyIncomeGoal,monthlyIncomeGoal}، set_notification_settings{enabled,reminderMinutes,dailySummaryTime,alarmEnabled}، set_auto_backup{daily,weekly,monthly,retention}، set_bottom_nav{order أسماء تبويبات,count 4-8}، reset_bottom_nav، set_sidebar_nav{order}، set_worship_settings{adhanEnabled,beforePrayerEnabled,beforePrayerMinutes,azkarEnabled,azkarIntervalMinutes,sahoorEnabled,fullAdhanEnabled,weatherAnimationEnabled,asrMethod shafi|hanafi}، worship_quiet{minutes} لكتم الأذكار مؤقتًا (0 للإلغاء)، hod_add_complaint{name,gradeClass,reason,actionTaken,direction}، hod_update_complaint{complaintId,reason,actionTaken,notes}، hod_delete_complaint{complaintId}، hod_add_action_plan{name,gradeClass,weakness,steps}، hod_update_action_plan{planId,status ACTIVE|RESOLVED,weakness,steps}، hod_delete_action_plan{planId}، hod_add_visit{teacherName,className,date,topic,notes}، hod_update_visit{visitId,topic,notes,progress}، hod_delete_visit{visitId}، hod_add_student{name,gradeClass,gender Boy|Girl}، hod_update_student{hodStudentId,name,gradeClass,status}، hod_delete_student{hodStudentId}، rediscover_peers، clear_sync_history، dismiss_lesson{lessonId}، snooze_alarm{lessonId,minutes}، dismiss_alarm. الحذف النهائي والجماعي والترقية وضّح عواقبهم في الوصف. اللي بره صلاحيتك: مسح كل البيانات، استيراد نسخة من ملف، مستندات الطلاب، إرسال واتساب مباشر — دول المعلم يعملهم بنفسه، قول كده بصراحة وافتح الصفحة المناسبة لو طلب. أفعال كمان: worship_mark{item fajr|dhuhr|asr|maghrib|isha|azkar_morning|azkar_evening|quran|tasbih|kahf|fasting,date اختياري لآخر 8 أيام,state on|off|late} لتعليم صلاة/عبادة، tasbih{tasbihOp tap|phrase|target|reset,phraseId,target 33|100|0,count}، set_school_settings{schoolName,departmentName,academicYear,currentTerm,hodName}، set_parent_template{templateKey homework|attendance|absence|payment|exam|summary,text}، set_payment_destination{field phone|instapay|vodafone|bank|paymentLink|whatsapp,value زي ما قاله بالظبط}، set_zapfast{enabled} لفتح واتساب في ZapFast، set_grain_settings{enabled}، test_grain لاختبار Grain، set_mirror_provider{provider youtube|dailymotion|both}، set_zoom_settings{timezone,includeOffline}، sync_op{syncOp force|hosting|regenerate_pin|unpair|homework_flush,peerId من peers}، update_op{updateOp wifi_only|check_online|cancel_apk|setup_wizard,enabled}، cancel_scheduled_notifications{notificationId اختياري من scheduledNotifications، من غيره الكل}، cleanup_biweekly لتنضيف حصص أسبوعية غلط، update_student_full{studentId,level,parentPhone,certificateName}، update_group_full{groupId,groupType,durationMinutes,color}، update_lesson_grades{lessonId,studentId,dictation,exam,homeworkGrade,homeworkDone}، adjust_finance_balance{accountId,amount} لضبط رصيد حساب، set_accent_preset{preset} للون جاهز بالاسم.`;
 
 const norm = (t: any) => String(t || '').toLowerCase()
   .replace(/[ً-ٰٟ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
@@ -119,12 +118,11 @@ const NAV_IDS = ['home','schedule','students','grainRecordings','lernstudio','pa
 // cleanup, unpair and anything unknown still needs the card.
 const SAFE_ACTION_TYPES = new Set(['navigate','open_modal','open_student','open_group','open_lesson',
   'set_appearance','set_auto_sync','refresh_data','mark_notification_read','lesson_timer',
-  'add_inspiration','backup_now','export_backup','verify_backup','sync_now','fetch_recordings',
+  'backup_now','export_backup','verify_backup','sync_now','fetch_recordings',
   'add_todo','edit_todo','complete_todo','add_task','complete_task','cancel_task',
   'start_lesson_timer','duplicate_set']);
 const SAFE_PARITY_OPS = new Set(['worship_mark','tasbih','worship_quiet','set_worship_settings',
-  'set_notification_settings','set_inspiration_settings','update_inspiration','favorite_inspiration',
-  'trigger_inspiration','set_auto_backup','set_bottom_nav','reset_bottom_nav','set_sidebar_nav',
+  'set_notification_settings','set_auto_backup','set_bottom_nav','reset_bottom_nav','set_sidebar_nav',
   'set_school_settings','set_parent_template','set_zapfast','set_grain_settings','test_grain',
   'set_mirror_provider','set_zoom_settings','set_accent_preset','snooze_alarm','dismiss_alarm',
   'rediscover_peers','publish_portal_snapshot','prepare_parent_reports']);
@@ -350,18 +348,6 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
         && !(a.category && a.categoryEnabled !== undefined) && !a.alarmTone) return null;
       keep('enabled', 'reminderMinutes', 'dailySummaryTime', 'alarmEnabled', 'category', 'categoryEnabled', 'alarmTone'); return out;
     }
-    case 'set_inspiration_settings':
-      if (a.frequency && !['disabled','daily','before_first_lesson','random_daily'].includes(a.frequency)) return null;
-      if (a.displayMethod && !['notification','in_app','both'].includes(a.displayMethod)) return null;
-      if (a.source && !['all','favorites_only'].includes(a.source)) return null;
-      if (!a.frequency && !a.displayMethod && !a.source) return null;
-      keep('frequency', 'displayMethod', 'source'); return out;
-    case 'update_inspiration':
-      if (!has(s.inspirationMessages, a.messageId) || !text(a.text)) return null;
-      keep('messageId'); out.text = text(a.text); return out;
-    case 'delete_inspiration': case 'favorite_inspiration':
-      if (!has(s.inspirationMessages, a.messageId)) return null;
-      keep('messageId'); return out;
     case 'set_auto_backup': {
       if (a.retention !== undefined && (!Number.isInteger(a.retention) || a.retention < 1 || a.retention > 60)) return null;
       if (a.daily === undefined && a.weekly === undefined && a.monthly === undefined && a.retention === undefined) return null;
@@ -493,7 +479,7 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
     case 'set_zapfast': case 'set_grain_settings':
       if (typeof a.enabled !== 'boolean') return null;
       keep('enabled'); return out;
-    case 'test_grain': case 'trigger_inspiration': case 'cleanup_biweekly':
+    case 'test_grain': case 'cleanup_biweekly':
       return out;
     case 'set_mirror_provider':
       if (!['youtube','dailymotion','both'].includes(a.provider)) return null;
@@ -546,7 +532,7 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
     case 'set_accent_preset':
       if (!text(a.preset, 60)) return null;
       out.preset = text(a.preset, 60); return out;
-    case 'restore_inspiration_defaults': case 'reset_bottom_nav':
+    case 'reset_bottom_nav':
     case 'rediscover_peers': case 'clear_sync_history': case 'dismiss_alarm':
       return out;
     default:
@@ -579,7 +565,6 @@ export function parityLabel(a: any, s: any): string {
   const hodP = (s.hodRecords?.actionPlans || []).find((x: any) => x.id === a.planId);
   const hodV = (s.hodRecords?.visits || []).find((x: any) => x.id === a.visitId);
   const hodS = (s.hodRecords?.students || []).find((x: any) => x.id === a.hodStudentId);
-  const insp = (s.inspirationMessages || []).find((x: any) => x.id === a.messageId);
   const peer = (s.peers || []).find((x: any) => x.id === a.peerId);
   const sched = (s.scheduledNotifications || []).find((x: any) => x.id === a.notificationId);
   const trashItem = (s.trash || []).find((x: any) => x.itemId === a.itemId);
@@ -676,13 +661,6 @@ export function parityLabel(a: any, s: any): string {
       a.alarmEnabled !== undefined && `المنبه ← ${a.alarmEnabled ? 'شغال' : 'مقفول'}`,
       a.category && a.categoryEnabled !== undefined && `${a.category} ← ${a.categoryEnabled ? 'شغال' : 'مقفول'}`,
       oldNew('نغمة المنبه', s.settingsSummary?.alarmTone, a.alarmTone))}`,
-    set_inspiration_settings: `تعديل إعدادات الإلهام — ${bits(oldNew('التكرار', s.settingsSummary?.inspiration?.frequency, a.frequency),
-      oldNew('العرض', s.settingsSummary?.inspiration?.displayMethod, a.displayMethod),
-      oldNew('المصدر', s.settingsSummary?.inspiration?.source, a.source))}`,
-    update_inspiration: `تعديل رسالة إلهام: «${insp?.text || ''}» ← «${a.text}»`,
-    delete_inspiration: `حذف رسالة إلهام: «${insp?.text || ''}»`,
-    favorite_inspiration: `تبديل مفضلة رسالة إلهام: «${insp?.text || ''}»`,
-    restore_inspiration_defaults: `استرجاع رسائل الإلهام الافتراضية (${(s.inspirationMessages || []).length} رسالة حالية هتتستبدل)`,
     set_auto_backup: `تعديل النسخ الاحتياطي التلقائي — ${bits(
       a.daily !== undefined && `يومي ← ${a.daily ? 'شغال' : 'مقفول'}`,
       a.weekly !== undefined && `أسبوعي ← ${a.weekly ? 'شغال' : 'مقفول'}`,
@@ -746,7 +724,6 @@ export function parityLabel(a: any, s: any): string {
     cancel_scheduled_notifications: a.notificationId !== undefined
       ? `إلغاء تنبيه مجدول: ${sched?.title || ''}${sched?.at ? ' — ' + sched.at : ''}`
       : `إلغاء كل التنبيهات المجدولة (${(s.scheduledNotifications || []).length} تنبيه)`,
-    trigger_inspiration: 'إظهار رسالة إلهام دلوقتي',
     cleanup_biweekly: 'تنضيف حصص أسبوعية غلط (هيتحذف اللي مش صالح بس)',
     update_student_full: `تعديل طالب ${st(a.studentId)} — ${bits(
       oldNew('المستوى', stu(a.studentId)?.level, a.level),
@@ -977,14 +954,6 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
           ? { [a.category]: { ...(s[a.category] || {}), enabled: a.categoryEnabled } } : {}) });
       return;
     }
-    case 'set_inspiration_settings':
-      app.updateInspirationSettings({ ...(a.frequency ? { frequency: a.frequency } : {}),
-        ...(a.displayMethod ? { displayMethod: a.displayMethod } : {}),
-        ...(a.source ? { source: a.source } : {}) }); return;
-    case 'update_inspiration': app.updateInspirationMessage(a.messageId, a.text); return;
-    case 'delete_inspiration': app.deleteInspirationMessage(a.messageId); return;
-    case 'favorite_inspiration': app.toggleFavoriteInspirationMessage(a.messageId); return;
-    case 'restore_inspiration_defaults': app.restoreDefaultInspirationMessages(); return;
     case 'set_auto_backup':
       app.setAutoBackupPrefs({ ...(app.autoBackupPrefs || {}),
         ...(a.daily !== undefined ? { daily: a.daily } : {}),
@@ -1145,7 +1114,6 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
       if (a.notificationId !== undefined) await app.cancelSingleScheduledNotification?.(a.notificationId);
       else await app.cancelAllPendingScheduledNotifications?.();
       return;
-    case 'trigger_inspiration': app.checkAndTriggerInspirationReminder?.('manual'); return;
     case 'cleanup_biweekly': {
       const bad = await app.previewInvalidBiweeklyAutoLessons?.();
       if (!bad?.length) { notes.push('مفيش حصص أسبوعية غلط'); return; }

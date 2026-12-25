@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   normalizeArchivedState, dedupeById, normalizeTermValue,
-  sanitizeNotificationSettings, sanitizeInspirationSettings,
+  sanitizeNotificationSettings,
   sanitizeSchoolSettings, sanitizeComplaintRecord,
   sanitizeActionPlanRecord, mergeBackupPayloadIntoWorkspace,
   decryptBackupData,
@@ -93,17 +93,11 @@ const host = (...p: string[]) => p.join('.');
 }
 
 // 4) Enum hyphen/space spellings reset settings/supervision enums
-// to defaults (loud-bell, in-app, favorites only, partially-
-// completed, not sent); a padded/hyphenated complaint direction
+// to defaults (loud-bell, partially-completed, not sent); a
+// padded/hyphenated complaint direction
 // flipped TEACHER<->STUDENT.
 {
   assert.equal(sanitizeNotificationSettings({ alarmTone: 'loud-bell' })?.alarmTone, 'loud_bell');
-  const insp = sanitizeInspirationSettings({
-    frequency: 'before first lesson', displayMethod: 'in-app', source: 'favorites only',
-  });
-  assert.equal(insp?.frequency, 'before_first_lesson');
-  assert.equal(insp?.displayMethod, 'in_app');
-  assert.equal(insp?.source, 'favorites_only');
   const school: any = sanitizeSchoolSettings({
     bookletObservations: [{ status: 'partially-completed' }],
     weeklyPlanStatuses: [{ status: 'not sent' }],

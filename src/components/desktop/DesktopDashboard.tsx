@@ -1,5 +1,4 @@
 import React from 'react';
-import { InspirationCardWidget } from '../InspirationCardWidget';
 import { PrayerHomeCard } from '../PrayerHomeCard';
 import { UiMountBoundary } from '../BottomNav';
 import { TodaysProgressTimeline } from '../TodaysProgressTimeline';
@@ -20,9 +19,6 @@ export const DesktopDashboard: React.FC = () => {
       <div className="lg:col-span-7 space-y-6">
         {/* Next prayer + Hijri date (same card as mobile home) */}
         <UiMountBoundary label="prayer-card-desktop"><PrayerHomeCard /></UiMountBoundary>
-
-        {/* Daily Inspiration */}
-        <InspirationCardWidget />
 
         {/* Homework Follow Up Card */}
         <HomeworkFollowUpWidget />

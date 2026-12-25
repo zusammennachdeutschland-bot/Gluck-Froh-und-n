@@ -69,7 +69,6 @@ export function hasAnyWorkspaceData(jsonStr: string | null): boolean {
       'homeworkSubmissions',
       'pickerNames',
       'prunedLessonIds',
-      'inspirationMessages',
       'dismissedDashboardLessons'
     ];
 

@@ -3,7 +3,7 @@ import {
   Student, Group, Lesson, PaymentRecord, CertificateRecord, NotificationItem,
   FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment,
   FinanceNotification, SchoolNote, RecentlyDeletedData, TeacherProfile, NotificationSettings,
-  InspirationSettings, InspirationMessage, TodoItem, HodGermanStudent,
+  TodoItem, HodGermanStudent,
   Complaint, StudentActionPlan, VisitRecord, AICertificateBackground,
   GroupWeeklySession, ZoomMeetingRecord, ZoomMeetingHistory, GrainRecordingMatch,
   GrainGroupLearningRecord, ActiveLessonSessionState, AccentColor, AppLanguage
@@ -53,6 +53,14 @@ export async function loadRestorePointSnapshot(): Promise<RestorePointSnapshot |
       fromLocal = parsed && typeof parsed === 'object' ? (parsed as RestorePointSnapshot) : null;
     }
   } catch {}
+  // Daily inspiration was removed: an old restore point may still
+  // carry its fields — drop them so Undo ignores them.
+  for (const snapshot of [fromStorage, fromLocal]) {
+    if (snapshot && typeof snapshot === 'object') {
+      delete (snapshot as unknown as Record<string, unknown>).inspirationSettings;
+      delete (snapshot as unknown as Record<string, unknown>).inspirationMessages;
+    }
+  }
   return pickNewerRestorePoint(fromStorage, fromLocal);
 }
 
@@ -65,8 +73,6 @@ export interface RestorePointSnapshotInput {
   certificates: CertificateRecord[];
   profile: TeacherProfile | null;
   notificationSettings: NotificationSettings;
-  inspirationSettings: InspirationSettings;
-  inspirationMessages: InspirationMessage[];
   todos: TodoItem[];
   hodStudents: HodGermanStudent[];
   hodComplaints: Complaint[];
@@ -135,8 +141,6 @@ export function buildRestorePointSnapshot(input: RestorePointSnapshotInput): Res
     certificates: input.certificates,
     profile: input.profile,
     notificationSettings: input.notificationSettings,
-    inspirationSettings: input.inspirationSettings,
-    inspirationMessages: input.inspirationMessages,
     todos: input.todos,
     hodStudents: input.hodStudents,
     hodComplaints: input.hodComplaints,

@@ -98,7 +98,7 @@ export const RecordingSkeletonList: React.FC<{ rows: number }> = ({ rows }) => (
   </div>
 );
 
-/** Home layout skeleton: header, inspiration card, today timeline, widgets, stats, dock. */
+/** Home layout skeleton: header, today timeline, widgets, stats, dock. */
 export const HomeSkeleton: React.FC = () => (
   <div aria-busy="true" className="mx-auto flex h-[100dvh] max-w-lg md:max-w-3xl flex-col bg-background">
     <div className="flex items-center gap-3 px-3 py-3">

@@ -505,8 +505,6 @@ export type TranslationKey =
   | 'auto_zoom_link_is_required_for_onli'
   | 'auto_address_location_is_required'
   | 'auto_refresh_data'
-  | 'auto_daily_inspiration'
-  | 'auto_teacher_reminder_motivation'
   | 'auto_another_message'
   | 'auto_dismiss'
   | 'auto_before_starting'
@@ -591,11 +589,8 @@ export type TranslationKey =
   | 'auto_notifications_alerts'
   | 'auto_reminders_lesson_alerts_dai'
   | 'auto_active'
-  | 'auto_disabled'
   | 'auto_appearance_language'
   | 'auto_personalize_the_interface_expe'
-  | 'auto_motivation_gratitude'
-  | 'auto_daily_inspiration_and_positive'
   | 'auto_daily'
   | 'auto_before_lesson'
   | 'auto_random'
@@ -652,36 +647,9 @@ export type TranslationKey =
   | 'auto_available_dynamic_placeholders'
   | 'auto_reset_to_default'
   | 'auto_save_templates'
-  | 'auto_inspiration_gratitude'
-  | 'auto_teacher_reminders_motivation'
-  | 'auto_display_settings'
-  | 'auto_frequency'
-  | 'auto_once_daily'
-  | 'auto_before_first_lesson'
-  | 'auto_randomly_during_day'
-  | 'auto_display_method'
-  | 'auto_in_app_only_card'
-  | 'auto_system_notification_only'
-  | 'auto_in_app_notification'
-  | 'auto_message_source'
-  | 'auto_all_messages'
-  | 'auto_favorites_only'
-  | 'auto_test_reminder_now'
-  | 'auto_messages'
-  | 'auto_manage_the_motivational_quotes'
-  | 'auto_manage_messages'
   | 'auto_all'
-  | 'auto_favorites'
-  | 'auto_add_message'
-  | 'auto_restore_default_messages'
   | 'auto_custom'
   | 'auto_are_you_sure'
-  | 'auto_no_messages_found'
-  | 'auto_edit_message'
-  | 'auto_add_new_message'
-  | 'auto_write_your_message'
-  | 'auto_restore_defaults'
-  | 'auto_default_messages_will_be_resto'
   | 'auto_restore'
   | 'auto_backup_data_management_cente'
   | 'auto_create_full_backups_password'
@@ -1352,8 +1320,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_zoom_link_is_required_for_onli: "رابط زووم مطلوب للمجموعات الأونلاين",
     auto_address_location_is_required: "العنوان / المكان مطلوب للمجموعات الأوفلاين",
     auto_refresh_data: "تحديث البيانات",
-    auto_daily_inspiration: "إلهام اليوم",
-    auto_teacher_reminder_motivation: "تذكير للمعلم وخطوة للبركة",
     auto_another_message: "رسالة أخرى",
     auto_dismiss: "إغلاق",
     auto_before_starting: "قبل بدء الدرس",
@@ -1438,11 +1404,8 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_notifications_alerts: "الإشعارات والتنبيهات",
     auto_reminders_lesson_alerts_dai: "التحكم الشامل بإشعارات الحصص، المواعيد، المستحقات والملخص اليومي",
     auto_active: "مفعلة",
-    auto_disabled: "معطل (عدم الإظهار)",
     auto_appearance_language: "اللغة والمظهر",
     auto_personalize_the_interface_expe: "لغة الواجهة ووضع المظهر الداكن/الفاتح",
-    auto_motivation_gratitude: "الإلهام والامتنان",
-    auto_daily_inspiration_and_positive: "تذكيرات وأدعية للمعلم عن العلم والرزق والتعليم",
     auto_daily: "تذكير يومي",
     auto_before_lesson: "قبل أول حصة",
     auto_random: "عشوائي يومي",
@@ -1499,36 +1462,9 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_available_dynamic_placeholders: "المتغيرات المتاحة للاستخدام تلقائياً:",
     auto_reset_to_default: "استعادة الافتراضي",
     auto_save_templates: "حفظ القوالب",
-    auto_inspiration_gratitude: "الإلهام والامتنان",
-    auto_teacher_reminders_motivation: "تذكيرات وأدعية للمعلم",
-    auto_display_settings: "إعدادات الظهور",
-    auto_frequency: "تكرار التذكير",
-    auto_once_daily: "مرة واحدة يومياً",
-    auto_before_first_lesson: "قبل الحصة الأولى في اليوم",
-    auto_randomly_during_day: "عشوائي خلال اليوم",
-    auto_display_method: "طريقة العرض",
-    auto_in_app_only_card: "داخل التطبيق فقط (بطاقة)",
-    auto_system_notification_only: "إشعار نظام فقط",
-    auto_in_app_notification: "داخل التطبيق + إشعار",
-    auto_message_source: "مصدر الرسائل",
-    auto_all_messages: "جميع الرسائل",
-    auto_favorites_only: "المفضلة فقط",
-    auto_test_reminder_now: "تجربة التذكير الآن",
-    auto_messages: "رسالة",
-    auto_manage_the_motivational_quotes: "إدارة العبارات التحفيزية والأدعية التي تظهر لك. يمكنك إضافة رسائلك الخاصة أو تفضيل الرسائل التي تحبها.",
-    auto_manage_messages: "إدارة الرسائل",
     auto_all: "الكل",
-    auto_favorites: "المفضلة",
-    auto_add_message: "إضافة رسالة",
-    auto_restore_default_messages: "استعادة الرسائل الافتراضية",
     auto_custom: "مخصص",
     auto_are_you_sure: "هل أنت متأكد من الحذف؟",
-    auto_no_messages_found: "لا توجد رسائل",
-    auto_edit_message: "تعديل الرسالة",
-    auto_add_new_message: "إضافة رسالة جديدة",
-    auto_write_your_message: "اكتب رسالتك أو دعاءك هنا...",
-    auto_restore_defaults: "استعادة الرسائل الافتراضية",
-    auto_default_messages_will_be_resto: "سيتم استعادة الرسائل والأدعية الافتراضية. رسائلك المخصصة لن يتم حذفها.",
     auto_restore: "استعادة",
     auto_backup_data_management_cente: "مركز النسخ الاحتياطي وإدارة البيانات",
     auto_create_full_backups_password: "إنشاء نسخ احتياطية شاملة، تشفير بكلمة مرور، استعادة انتقائية، وإدارة التعديلات",
@@ -2199,8 +2135,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_zoom_link_is_required_for_onli: "Zoom link is required for online groups",
     auto_address_location_is_required: "Address / Location is required for offline groups",
     auto_refresh_data: "Refresh Data",
-    auto_daily_inspiration: "Daily Inspiration",
-    auto_teacher_reminder_motivation: "Teacher Reminder & Motivation",
     auto_another_message: "Another Message",
     auto_dismiss: "Dismiss",
     auto_before_starting: "Before Starting",
@@ -2285,11 +2219,8 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_notifications_alerts: "Notifications & Alerts",
     auto_reminders_lesson_alerts_dai: "Reminders, lesson alerts & daily summaries",
     auto_active: "Active",
-    auto_disabled: "Disabled",
     auto_appearance_language: "Appearance & Language",
     auto_personalize_the_interface_expe: "Personalize the interface experience",
-    auto_motivation_gratitude: "Motivation & Gratitude",
-    auto_daily_inspiration_and_positive: "Daily inspiration and positive reminders",
     auto_daily: "Daily",
     auto_before_lesson: "Before Lesson",
     auto_random: "Random",
@@ -2346,36 +2277,9 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_available_dynamic_placeholders: "Available Dynamic Placeholders:",
     auto_reset_to_default: "Reset to Default",
     auto_save_templates: "Save Templates",
-    auto_inspiration_gratitude: "Inspiration & Gratitude",
-    auto_teacher_reminders_motivation: "Teacher reminders & motivation",
-    auto_display_settings: "Display Settings",
-    auto_frequency: "Frequency",
-    auto_once_daily: "Once Daily",
-    auto_before_first_lesson: "Before First Lesson",
-    auto_randomly_during_day: "Randomly During Day",
-    auto_display_method: "Display Method",
-    auto_in_app_only_card: "In-App Only (Card)",
-    auto_system_notification_only: "System Notification Only",
-    auto_in_app_notification: "In-App & Notification",
-    auto_message_source: "Message Source",
-    auto_all_messages: "All Messages",
-    auto_favorites_only: "Favorites Only",
-    auto_test_reminder_now: "Test Reminder Now",
-    auto_messages: "Messages",
-    auto_manage_the_motivational_quotes: "Manage the motivational quotes and prayers. Add your own custom messages or favorite the ones you like.",
-    auto_manage_messages: "Manage Messages",
     auto_all: "All",
-    auto_favorites: "Favorites",
-    auto_add_message: "Add Message",
-    auto_restore_default_messages: "Restore Default Messages",
     auto_custom: "Custom",
     auto_are_you_sure: "Are you sure?",
-    auto_no_messages_found: "No messages found",
-    auto_edit_message: "Edit Message",
-    auto_add_new_message: "Add New Message",
-    auto_write_your_message: "Write your message...",
-    auto_restore_defaults: "Restore Defaults",
-    auto_default_messages_will_be_resto: "Default messages will be restored. Your custom messages will not be deleted.",
     auto_restore: "Restore",
     auto_backup_data_management_cente: "Backup & Data Management Center",
     auto_create_full_backups_password: "Create full backups, password encrypt, selectively restore & manage safety checkpoints",
@@ -3046,8 +2950,6 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_zoom_link_is_required_for_onli: "Zoom-Link ist für Online-Gruppen erforderlich",
     auto_address_location_is_required: "Adresse / Ort ist für Offline-Gruppen erforderlich",
     auto_refresh_data: "Daten aktualisieren",
-    auto_daily_inspiration: "Tägliche Inspiration",
-    auto_teacher_reminder_motivation: "Lehrer-Erinnerung & Motivation",
     auto_another_message: "Andere Nachricht",
     auto_dismiss: "Schließen",
     auto_before_starting: "Vor Unterrichtsbeginn",
@@ -3132,11 +3034,8 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_notifications_alerts: "Benachrichtigungen & Alarme",
     auto_reminders_lesson_alerts_dai: "Umfassende Steuerung für Lektionserinnerungen, Zahlungen & Berichte",
     auto_active: "Aktiv",
-    auto_disabled: "Deaktiviert",
     auto_appearance_language: "Sprache & Erscheinungsbild",
     auto_personalize_the_interface_expe: "Oberflächensprache & Dunkelmodus",
-    auto_motivation_gratitude: "Inspiration & Dankbarkeit",
-    auto_daily_inspiration_and_positive: "Tägliche Motivation & Dankbarkeits-Erinnerungen",
     auto_daily: "Täglich",
     auto_before_lesson: "Vor der Lektion",
     auto_random: "Zufällig",
@@ -3193,36 +3092,9 @@ export const translations: Record<AppLanguage, Record<TranslationKey, string>> =
     auto_available_dynamic_placeholders: "Verfügbare dynamische Platzhalter:",
     auto_reset_to_default: "Auf Standard zurücksetzen",
     auto_save_templates: "Vorlagen speichern",
-    auto_inspiration_gratitude: "Inspiration & Dankbarkeit",
-    auto_teacher_reminders_motivation: "Motivation & Dankbarkeits-Erinnerungen",
-    auto_display_settings: "Anzeigeeinstellungen",
-    auto_frequency: "Häufigkeit",
-    auto_once_daily: "Einmal täglich",
-    auto_before_first_lesson: "Vor der ersten Lektion",
-    auto_randomly_during_day: "Zufällig am Tag",
-    auto_display_method: "Anzeigemethode",
-    auto_in_app_only_card: "Nur in der App (Karte)",
-    auto_system_notification_only: "Nur Systembenachrichtigung",
-    auto_in_app_notification: "App & Benachrichtigung",
-    auto_message_source: "Nachrichtenquelle",
-    auto_all_messages: "Alle Nachrichten",
-    auto_favorites_only: "Nur Favoriten",
-    auto_test_reminder_now: "Erinnerung jetzt testen",
-    auto_messages: "Nachrichten",
-    auto_manage_the_motivational_quotes: "Motivationssprüche und Gebete verwalten. Eigene Nachrichten hinzufügen oder Favoriten markieren.",
-    auto_manage_messages: "Nachrichten verwalten",
     auto_all: "Alle",
-    auto_favorites: "Favoriten",
-    auto_add_message: "Nachricht hinzufügen",
-    auto_restore_default_messages: "Standardnachrichten wiederherstellen",
     auto_custom: "Benutzerdefiniert",
     auto_are_you_sure: "Sind Sie sicher?",
-    auto_no_messages_found: "Keine Nachrichten gefunden",
-    auto_edit_message: "Nachricht bearbeiten",
-    auto_add_new_message: "Neue Nachricht hinzufügen",
-    auto_write_your_message: "Nachricht schreiben...",
-    auto_restore_defaults: "Standards wiederherstellen",
-    auto_default_messages_will_be_resto: "Standardnachrichten werden wiederhergestellt. Eigene Nachrichten werden nicht gelöscht.",
     auto_restore: "Wiederherstellen",
     auto_backup_data_management_cente: "Backup- & Datenverwaltungszentrum",
     auto_create_full_backups_password: "Vollständige Backups erstellen, mit Passwort verschlüsseln, gezielt wiederherstellen & Sicherungspunkte verwalten",
