@@ -12,6 +12,7 @@
 import {
   hasAnyRecordingMirror as hasAnyRecordingMirrorCore,
   loadRecordingMirrors as loadRecordingMirrorsCore,
+  loadRecordingMirrorsDetailed as loadRecordingMirrorsDetailedCore,
   loadRecordingMirrorsForLessons as loadRecordingMirrorsForLessonsCore
 } from './recordingMirrorCore.js';
 import type {
@@ -53,6 +54,7 @@ export type {
   MirrorDocReader,
   ProviderMirror,
   RecordingMirror,
+  RecordingMirrorsDetailed,
   TelegramMirrorStatus
 } from './recordingMirrorCore.js';
 
@@ -77,6 +79,15 @@ export async function loadRecordingMirrors(
   readDoc: MirrorDocReader = readMirrorDocFromFirestore
 ): Promise<Map<string, RecordingMirror>> {
   return loadRecordingMirrorsCore(grainRecordingIds, readDoc);
+}
+
+/** Detailed variant (Cue5): failed reads are reported separately
+ * from known misses so pass caches never cache a failure as null. */
+export async function loadRecordingMirrorsDetailed(
+  grainRecordingIds: readonly string[],
+  readDoc: MirrorDocReader = readMirrorDocFromFirestore
+) {
+  return loadRecordingMirrorsDetailedCore(grainRecordingIds, readDoc);
 }
 
 /**

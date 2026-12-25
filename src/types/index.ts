@@ -1104,6 +1104,8 @@ export interface Student extends SyncableRecord {
   displayNameEn?: string;
   displayNameAr?: string;
   schoolGrade?: string;
+  school?: string; // Free-text school name (optional; absent/empty = not recorded)
+  curriculumType?: string; // Free-text curriculum/book series (optional; absent/empty = not recorded)
   certificateName?: string; // Transliterated/custom name used on certificates (e.g. "Rital Tarek" for "ريتال طارق")
   gender?: 'male' | 'female';
   groupId: string;

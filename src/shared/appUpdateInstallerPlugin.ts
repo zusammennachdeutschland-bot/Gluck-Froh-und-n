@@ -231,10 +231,7 @@ export function watchWifiOnlyDuringDownload(
   }
   Network.addListener('networkStatusChange', (status) => {
     if (stopped) return;
-    const type = !status.connected ? 'unknown'
-      : status.connectionType === 'wifi' ? 'wifi'
-      : status.connectionType === 'cellular' ? 'cellular' : 'other';
-    checkType(type as UpdateConnectionType);
+    checkType(mapNativeConnectionType(status.connected, status.connectionType));
   }).then(async (h) => {
     handle = h;
     if (stopped) { void h.remove().catch(() => {}); return; }
@@ -458,6 +455,24 @@ export function shouldWaitForWifi(wifiOnly: boolean, connectionType: UpdateConne
   return wifiOnly === true && connectionType !== 'wifi' && connectionType !== 'ethernet';
 }
 
+/** Slice D #9 (2026-12-25): native 'ethernet' fell through to
+ * 'other', so Wi-Fi-only blocked wired connections even though
+ * shouldWaitForWifi explicitly allows ethernet. One mapper for
+ * getStatus and the networkStatusChange listener so they cannot
+ * drift apart again. */
+export function mapNativeConnectionType(
+  connected: boolean,
+  rawType: unknown
+): UpdateConnectionType {
+  if (!connected) return 'unknown';
+  const t = String(rawType || '').toLowerCase();
+  if (t === 'wifi') return 'wifi';
+  if (t === 'cellular') return 'cellular';
+  if (t === 'ethernet') return 'ethernet';
+  if (t === 'none' || t === 'unknown' || t === '') return 'unknown';
+  return 'other';
+}
+
 /**
  * Real connection type via Capacitor Network (2026-12-14): the Android
  * WebView does not expose navigator.connection.type, so the sync check
@@ -469,12 +484,7 @@ export async function getNativeConnectionType(): Promise<UpdateConnectionType> {
   try {
     if (Capacitor.isNativePlatform()) {
       const status = await Network.getStatus();
-      if (!status.connected) return 'unknown';
-      const t = String(status.connectionType || '').toLowerCase();
-      if (t === 'wifi') return 'wifi';
-      if (t === 'cellular') return 'cellular';
-      if (t === 'none') return 'unknown';
-      return 'other';
+      return mapNativeConnectionType(status.connected, status.connectionType);
     }
   } catch { /* older APK without plugin: fall through */ }
   return getUpdateConnectionType();
@@ -501,7 +511,7 @@ export async function onWifiConnected(cb: () => void): Promise<void> {
       pending?.();
     };
     const handle = await Network.addListener('networkStatusChange', (status) => {
-      if (status.connected && (status.connectionType === 'wifi' || String(status.connectionType) === 'ethernet')) {
+      if (mapNativeConnectionType(status.connected, status.connectionType) === 'wifi' || mapNativeConnectionType(status.connected, status.connectionType) === 'ethernet') {
         void handle.remove();
         fire();
       }
@@ -512,7 +522,7 @@ export async function onWifiConnected(cb: () => void): Promise<void> {
     // wifi-wait forever. Re-read the current status once registered.
     try {
       const status = await Network.getStatus();
-      if (status.connected && (status.connectionType === 'wifi' || String(status.connectionType) === 'ethernet')) {
+      if (mapNativeConnectionType(status.connected, status.connectionType) === 'wifi' || mapNativeConnectionType(status.connected, status.connectionType) === 'ethernet') {
         void handle.remove();
         fire();
       }

@@ -94,6 +94,7 @@ const VALID_PAYLOADS: Record<TeacherCommandType, PayloadMap> = {
   add_lesson: { groupId: 'g1', date: '2026-12-05', time: '17:00' },
   delete_lesson: { lessonId: 'l1' },
   edit_group: { groupId: 'g1', sessionCount: 8 },
+  set_student_schools: { entries: [{ studentId: 's1', school: 'الألسن' }] },
 };
 
 function makeDoc(

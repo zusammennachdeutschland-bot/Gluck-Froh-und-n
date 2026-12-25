@@ -986,34 +986,61 @@ export type MirrorDocReader = (grainRecordingId: string) => Promise<unknown | nu
  * complete mirror" (a held-only Telegram doc is in the map) — use
  * hasAnyCompleteMirror per value, or hasAnyRecordingMirror.
  */
-export async function loadRecordingMirrors(
+export interface RecordingMirrorsDetailed {
+  mirrors: Map<string, RecordingMirror>;
+  /** Ids whose doc read THREW (network/denied/transient). Cue5
+   * (2026-12-25): these are NOT known misses — callers with a cache
+   * must not cache them as null, or one transient failure poisons
+   * the whole publish pass for every sibling sharing the lesson. */
+  failedIds: string[];
+  /** Ids read successfully with no usable mirror doc (known miss). */
+  missingIds: string[];
+}
+
+export async function loadRecordingMirrorsDetailed(
   grainRecordingIds: readonly string[],
   readDoc: MirrorDocReader
-): Promise<Map<string, RecordingMirror>> {
-  const out = new Map<string, RecordingMirror>();
+): Promise<RecordingMirrorsDetailed> {
+  const mirrors = new Map<string, RecordingMirror>();
+  const failedIds: string[] = [];
+  const missingIds: string[] = [];
   const ids = Array.from(
     new Set((grainRecordingIds || []).map((id) => String(id || '').trim()).filter(Boolean))
   );
-  if (ids.length === 0) return out;
+  if (ids.length === 0) return { mirrors, failedIds, missingIds };
   try {
     const results = await Promise.all(
       ids.map(async (id) => {
         try {
-          return { id, mirror: parseRecordingMirrorDoc(id, await readDoc(id)) };
+          return { id, mirror: parseRecordingMirrorDoc(id, await readDoc(id)), failed: false };
         } catch {
-          return { id, mirror: null as RecordingMirror | null };
+          return { id, mirror: null as RecordingMirror | null, failed: true };
         }
       })
     );
-    for (const { id, mirror } of results) {
-      if (mirror) out.set(id, mirror);
+    for (const { id, mirror, failed } of results) {
+      if (mirror) mirrors.set(id, mirror);
+      else if (failed) failedIds.push(id);
+      else missingIds.push(id);
     }
   } catch {
     // Unreachable in practice (per-doc errors are caught above) — but a
     // mirror lookup must never break a publish, a report, or a page.
-    return out;
+    // Anything not resolved counts as failed, never as a known miss.
+    for (const id of ids) {
+      if (!mirrors.has(id) && !missingIds.includes(id) && !failedIds.includes(id)) {
+        failedIds.push(id);
+      }
+    }
   }
-  return out;
+  return { mirrors, failedIds, missingIds };
+}
+
+export async function loadRecordingMirrors(
+  grainRecordingIds: readonly string[],
+  readDoc: MirrorDocReader
+): Promise<Map<string, RecordingMirror>> {
+  return (await loadRecordingMirrorsDetailed(grainRecordingIds, readDoc)).mirrors;
 }
 
 /**

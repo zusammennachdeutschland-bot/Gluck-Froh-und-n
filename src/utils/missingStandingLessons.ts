@@ -1,6 +1,6 @@
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from './scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
-import { normalizeTime } from './lessonUtils';
+import { lessonTombstoneAt, normalizeTime } from './lessonUtils';
 
 // Review21: the old local regex read "5:00 PM" / Arabic-digit times as
 // 05:00, so the heal looked at (and regenerated) the wrong slot.
@@ -33,6 +33,13 @@ export interface MissingStandingLesson {
  *   deliberately moved off this slot; restoring duplicates it at the
  *   old time) or by a purge tombstone (permanent delete is final),
  *   whatever the audit says.
+ * - Slice C (2026-12-25): a STAMPED tombstone (deleted + deletedAt,
+ *   D16) synced from the other device carries no local audit entry,
+ *   so it read as pre-audit and a deliberate delete there resurrected
+ *   here (and synced back). The stamp itself is deletion evidence:
+ *   skip unless THIS device's audit says the deletion was automatic
+ *   (local sweeps stamp via wrapDeletion too). Legacy unstamped
+ *   pre-audit rows (Judy) still restore.
  * - A deleted CANCELLED row is a handled slot, never restored.
  */
 export function findMissingStandingLessons(
@@ -87,6 +94,12 @@ export function findMissingStandingLessons(
         // teacher-delete audit entry makes the whole slot deliberate
         // — an older duplicate row must not heal around it.
         if (rows.some(l => purged.has(String(l.id)) || teacherDeleted.has(String(l.id)))) continue;
+        // Slice C: stamped tombstone with no local automatic-deletion
+        // evidence = a delete that synced in (or a local teacher
+        // delete whose audit entry is gone) — never heal around it
+        // via an older unstamped duplicate row either.
+        if (rows.some(l => l.deleted && lessonTombstoneAt(l) > 0
+          && !autoDeleted.has(String(l.id)) && !autoDeleted.has(lessonId))) continue;
         // Review21: a deleted CANCELLED row is a handled slot, not a
         // missing scheduled lesson. Prefer a non-cancelled deleted
         // row when both exist; tombstone rows never qualify.

@@ -88,7 +88,7 @@ import {
   getProviderMirror,
   isGrainHostUrl,
   isRecordingHostUrl,
-  loadRecordingMirrors,
+  loadRecordingMirrorsDetailed,
   resolveMirrorPrimaryProvider,
   resolveRecordingUrlWithMirror,
   type RecordingMirror
@@ -343,6 +343,22 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
     skills: snapshot.skills ? snapshot.skills.slice(0, 8) : null,
     taught: clampText(snapshot.taught ?? null, 2000)
   };
+  // Student school (2026-12-25): rules cap student.school at 120
+  // (STUDENT_SCHOOL_MAX_CHARS). Trim+slice a real value; DELETE a blank
+  // one — Firestore rejects explicit undefined, and an empty string
+  // would read as a recorded school.
+  if (String(snapshot.student?.school || '').trim()) {
+    clamped.student.school = String(snapshot.student?.school || '').trim().slice(0, 120);
+  } else {
+    delete clamped.student.school;
+  }
+  // Student curriculum type (2026-12-25): same treatment as school —
+  // trim+cap at 120, DELETE a blank one (never explicit undefined).
+  if (String(snapshot.student?.curriculumType || '').trim()) {
+    clamped.student.curriculumType = String(snapshot.student?.curriculumType || '').trim().slice(0, 120);
+  } else {
+    delete clamped.student.curriculumType;
+  }
   // A2/A4/A5 (sixth-pass 2026-12-07): caps must agree with
   // firestore.rules (certificates ≤ 5, feedbackHistory ≤ 3,
   // taughtHistory ≤ 5) — a snapshot over a cap is rejected whole.
@@ -1594,6 +1610,17 @@ export function buildParentPortalSnapshotForStudent(
           }
         : {}),
       groupName: group?.name || '',
+      // Student school (2026-12-25): own snapshot only, so MCP reads
+      // (list_students/get_student) see it; absent when not recorded
+      // (never invented, never an explicit undefined for Firestore).
+      ...((student.school || '').trim()
+        ? { school: (student.school || '').trim().slice(0, 120) }
+        : {}),
+      // Student curriculum type (2026-12-25): own snapshot only;
+      // absent when not recorded (never invented, never undefined).
+      ...((student.curriculumType || '').trim()
+        ? { curriculumType: (student.curriculumType || '').trim().slice(0, 120) }
+        : {}),
       // Phase 1 (course identity): the student's grade (GradeLevel) travels
       // in the snapshot so the course-identity endpoint can return it
       // without a new Firestore read. Teacher-side local data only.
@@ -1699,8 +1726,10 @@ export async function loadStudentSnapshotMirrors(
   // Hang fix (2026-12-24): one cache shared by the whole publish
   // pass. Group members share lesson recording ids, so siblings used
   // to re-read the same mirror docs student after student. Known
-  // misses (null) are cached too. Omit it (one-shot publish) and
-  // every id is read exactly as before.
+  // misses (null) are cached too — but Cue5 (2026-12-25): a FAILED
+  // read is never cached as null, so the next sibling retries it
+  // instead of inheriting one transient failure for the whole pass.
+  // Omit the cache (one-shot publish) and every id is read as before.
   sharedCache?: Map<string, RecordingMirror | null>
 ): Promise<Map<string, RecordingMirror>> {
   try {
@@ -1724,13 +1753,18 @@ export async function loadStudentSnapshotMirrors(
         : batchIds;
       if (toLoad.length > 0) {
         let batch: Map<string, RecordingMirror>;
+        let missingIds: string[] = [];
         try {
-          batch = await loadRecordingMirrors(toLoad);
+          const detailed = await loadRecordingMirrorsDetailed(toLoad);
+          batch = detailed.mirrors;
+          missingIds = detailed.missingIds;
+          // detailed.failedIds deliberately NOT cached (Cue5).
         } catch {
           break; // keep mirrors already loaded; later batches are a bonus
         }
         if (sharedCache) {
-          for (const id of toLoad) sharedCache.set(id, batch.get(id) ?? null);
+          for (const [id, mirror] of batch) sharedCache.set(id, mirror);
+          for (const id of missingIds) sharedCache.set(id, null);
         }
         for (const [id, mirror] of batch) mirrors.set(id, mirror);
       }

@@ -47,6 +47,12 @@ export interface ResumeCoordinator {
 export function createResumeCoordinator(deps: ResumeCoordinatorDeps): ResumeCoordinator {
   const burstWindowMs = deps.burstWindowMs ?? 2000;
   const tasks = new Map<string, RegisteredTask>();
+  // Cue2 (2026-12-25): lastRunAt survives unregister. React effects
+  // clean up then re-register on dependency changes; deleting the
+  // entry on cleanup erased the throttle, so a minInterval task
+  // re-ran on the very next resume. Tombstones are keyed by task id
+  // (bounded by the fixed set of subsystem ids).
+  const lastRunAtById = new Map<string, number>();
   let lastAcceptedAt = -Infinity;
   let running = false;
   let queuedPass = false;
@@ -69,6 +75,7 @@ export function createResumeCoordinator(deps: ResumeCoordinatorDeps): ResumeCoor
         const now = deps.now();
         if (entry.minIntervalMs > 0 && now - entry.lastRunAt < entry.minIntervalMs) continue;
         entry.lastRunAt = now;
+        lastRunAtById.set(entry.id, now);
         // Stagger: every task gets its own idle slice, sequentially.
         await new Promise<void>((resolve) => deps.scheduleIdle(resolve));
         if (tasks.get(entry.id) !== entry) continue;
@@ -96,13 +103,16 @@ export function createResumeCoordinator(deps: ResumeCoordinatorDeps): ResumeCoor
         id,
         task,
         minIntervalMs: Math.max(0, options?.minIntervalMs ?? 0),
-        // Preserve the throttle across re-registration (React
-        // effects re-register on dependency changes).
-        lastRunAt: tasks.get(id)?.lastRunAt ?? -Infinity
+        // Preserve the throttle across re-registration AND across
+        // an unregister/re-register cycle (effect cleanup first).
+        lastRunAt: tasks.get(id)?.lastRunAt ?? lastRunAtById.get(id) ?? -Infinity
       };
       tasks.set(id, entry);
       return () => {
-        if (tasks.get(id) === entry) tasks.delete(id);
+        if (tasks.get(id) === entry) {
+          lastRunAtById.set(id, entry.lastRunAt);
+          tasks.delete(id);
+        }
       };
     },
     notifyResume() {

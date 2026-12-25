@@ -3,7 +3,7 @@ import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScop
 import type { LessonCycleResolution } from './lessonUtils';
 import { resolveStudentWhatsAppContact } from './phoneUtils';
 import { normalizeDateToISO, formatLocalDate } from './timeUtils';
-import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence, isStudentMatchingLessonWeek } from './scheduleUtils';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 
 export interface CyclePricingResult {
@@ -1520,6 +1520,15 @@ export const calculateDuePaymentCycles = (
       // lessons are bounded the same way via doesLessonIncludeMovedStudent.)
       if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id || st.groupId)) return false;
 
+      // Slice C (2026-12-25): a biweekly student in a weekly group
+      // attends alternate weeks only — off-week group lessons are not
+      // theirs and must not fill/bill their cycle. Explicit recorded
+      // attendance keeps the lesson (teacher recorded they came);
+      // the named student of a private lesson is always in it.
+      if (l.groupId && !(l.studentId && l.studentId === st.id)
+        && l.report?.studentAttendance?.[st.id] === undefined
+        && l.date && !isStudentMatchingLessonWeek(st.scheduleRecurrence, l.date)) return false;
+
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
 
@@ -2025,7 +2034,11 @@ export const calculateDuePaymentCycles = (
       if (rest.length > 0 && rest.some(cl => !cl.isVirtual)) {
         const isLatestSegment = segIdx === cycleSegments.length - 1;
         const completeByNumber = rest.some(cl => (cl.sessionNum || 0) >= cycleLength);
-        const upfrontCurrent = isLatestSegment && rest.length === seg.length
+        // Slice C (2026-12-25): no rest.length === seg.length gate —
+        // a segment running past one cycle without a session-1 reset
+        // (next package started at session 2, session 1 absent) left
+        // the started current package unbilled for upfront students.
+        const upfrontCurrent = isLatestSegment
           && resolvePaymentDueTiming(st) === 'upfront';
         if (!isLatestSegment || completeByNumber || upfrontCurrent) {
           billableChunks.push({ lessons: rest, upfrontCurrent });

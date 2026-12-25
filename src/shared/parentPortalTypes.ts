@@ -189,6 +189,20 @@ export interface ParentPortalSnapshotDoc {
      * snapshots lack it and the page renders exactly as before.
      */
     avatarUrl?: string;
+    /**
+     * Student.school (free-text school name, 2026-12-25). Published in
+     * THIS student's own snapshot only (MCP list_students/get_student
+     * read it from here); absent when none is recorded and on old
+     * snapshots. Never carried in the family-picker list.
+     */
+    school?: string;
+    /**
+     * Student.curriculumType (free-text curriculum/book series,
+     * 2026-12-25). Published in THIS student's own snapshot only;
+     * absent when none is recorded and on old snapshots. Never
+     * carried in the family-picker list.
+     */
+    curriculumType?: string;
   };
   openHomework: ParentPortalHomeworkRow[];
   attendance: {
@@ -311,7 +325,7 @@ export interface ParentPortalHomeworkDtoRow {
 
 /** The ONLY data a parent ever receives (POST /api/parent/resolve). */
 export interface ParentPortalDto {
-  student: { name: string; nameAr?: string; nameEn?: string; groupName: string; grade?: string; avatarUrl?: string };
+  student: { name: string; nameAr?: string; nameEn?: string; groupName: string; grade?: string; avatarUrl?: string; school?: string; curriculumType?: string };
   homework: ParentPortalHomeworkDtoRow[];
   attendance: {
     present: number;
@@ -443,6 +457,8 @@ export function normalizeParentPortalDto(
       ...(str(student.nameEn, 200).trim() ? { nameEn: str(student.nameEn, 200).trim() } : {}),
       groupName: str(student.groupName, 200),
       ...(str(student.grade, 40) ? { grade: str(student.grade, 40) } : {}),
+      ...(str(student.school, 120).trim() ? { school: str(student.school, 120).trim() } : {}),
+      ...(str(student.curriculumType, 120).trim() ? { curriculumType: str(student.curriculumType, 120).trim() } : {}),
       ...(/^https?:\/\//i.test(str(student.avatarUrl, 2048))
         ? { avatarUrl: str(student.avatarUrl, 2048) }
         : {})

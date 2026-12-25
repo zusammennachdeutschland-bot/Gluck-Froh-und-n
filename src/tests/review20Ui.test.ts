@@ -77,7 +77,7 @@ check('visual16 white swatches visible (strong border, slate ring)', () => {
 
 const sidebar = read('src/components/desktop/DesktopSidebar.tsx');
 check('#5 sidebar due cycles memoized', () => {
-  assert.ok(sidebar.includes('const dueCycles = useMemo('));
+  assert.ok(sidebar.includes('const dueCycles = useDuePaymentCycles(')); // Cue1 deferred dues
   assert.ok(!sidebar.includes('const dueCycles = calculateDuePaymentCycles'));
 });
 check('visual10 badges inline with label, footer cannot clip', () => {

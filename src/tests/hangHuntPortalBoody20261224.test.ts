@@ -136,7 +136,8 @@ check('mirror loader honours the shared pass cache incl. known misses', () => {
   const pub = read('src/services/parentPortalSnapshotPublisher.ts');
   assert.ok(pub.includes('sharedCache?: Map<string, RecordingMirror | null>'));
   assert.ok(pub.includes('batchIds.filter((id) => !sharedCache.has(id))'), 'only uncached ids are read');
-  assert.ok(pub.includes('sharedCache.set(id, batch.get(id) ?? null)'), 'misses cached for the pass');
+  assert.ok(pub.includes('for (const id of missingIds) sharedCache.set(id, null)'), 'known misses cached for the pass');
+  assert.ok(!pub.includes('sharedCache.set(id, batch.get(id) ?? null)'), 'Cue5: failures never cached as null');
 });
 
 check('Boody snapshot builds only open/ask/execute; closed reads closed summary', () => {
@@ -150,13 +151,13 @@ check('Boody snapshot builds only open/ask/execute; closed reads closed summary'
   // updating indicator), idle refresh via the refresher controller.
   assert.ok(view.includes('snapshotStaleRef.current=true;\n  scheduleClosedIdle();'), 'closed changes mark stale');
   assert.ok(view.includes('createClosedSummaryRefresher({'), 'view uses the refresher controller');
-  assert.ok(view.includes('const [closedStale,setClosedStale]=useState(false);'), 'stale mirrored into state');
+  assert.ok(view.includes('const [closedStale,setClosedStale]=useState(()=>closedSummary==null);'), 'stale mirrored into state, mount failure stale from first paint');
   assert.ok(view.includes("{closedStale&&<span aria-hidden=\"true\" title=\"الأرقام بتتحدث\""), 'visible updating indicator');
   assert.ok(view.includes("closedStale?'، الأرقام بتتحدث':''"), 'aria-label marks updating');
   assert.ok(!view.includes('if(!openRef.current||!snapshotStaleRef.current)return'), 'idle callback not gated on open');
   // Open / ask build the snapshot; bg check closed defers to idle
   // summary refresh instead of building the snapshot or swallowing.
-  assert.ok(view.includes('if(open){cancelClosedIdle();snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}'), 'open builds snapshot');
+  assert.ok(view.includes('if(open){cancelClosedIdle();setClosedStale(false);snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}'), 'open builds snapshot and clears the UI stale mark');
   assert.ok(view.includes('!snapshotStaleRef.current)?snapshot:buildSnap'), 'ask never acts on stale snapshot');
   assert.ok(view.includes("scheduleClosedIdle(()=>runBgCheckRef.current(force),'bg-check')"), 'closed bg check waits, keyed dedupe');
   assert.ok(view.includes('},[app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.notifications]);'), 'closed deps narrowed');
@@ -212,9 +213,10 @@ check('refresher lifecycle: stale keeps old value, idle updates, bg deferred', (
   assert.equal(refresher.isStale(), true, 'stale flag on (indicator)');
   assert.equal(value.dueTotals.total, 600, 'old value kept, never zeroed early');
   assert.equal(bgRuns, 0, 'background check deferred');
-  // A second change coalesces: previous idle run cancelled.
+  // A second change coalesces WITHOUT rescheduling (slice A maxWait):
+  // the first idle slot stands, so repeated changes cannot starve it.
   refresher.markStale();
-  assert.equal(cancels, 1, 'coalesced reschedule');
+  assert.equal(cancels, 0, 'first schedule wins, no starvation reschedule');
   assert.ok(pendingRun, 'idle run scheduled');
   pendingRun!();
   assert.equal(refresher.isStale(), false, 'stale cleared after idle');

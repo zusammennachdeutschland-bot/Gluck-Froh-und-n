@@ -8,7 +8,7 @@
  *   the change to the teacher's other device; there is NO second sync path.
  *
  * Rules that must never be broken:
- * - Only the 29 types in TEACHER_COMMAND_TYPES exist. Anything else is
+ * - Only the 31 types in TEACHER_COMMAND_TYPES exist. Anything else is
  *   rejected twice: by the MCP server (tool does not exist) and by the app
  *   listener (type not in the whitelist).
  * - A command is single-use (status leaves 'pending' exactly once) and
@@ -59,6 +59,10 @@ export const TEACHER_COMMAND_TYPES = [
   'add_lesson',
   'delete_lesson',
   'edit_group',
+  /** Student school field: backfill schools for existing students, one small batch per confirmation card. */
+  'set_student_schools',
+  /** Student curriculum type field: backfill curriculum types for existing students, one small batch per confirmation card. */
+  'set_student_curriculums',
 ] as const;
 
 export type TeacherCommandType = (typeof TEACHER_COMMAND_TYPES)[number];
@@ -98,7 +102,59 @@ export const TYPE_LABELS_AR: Record<TeacherCommandType, string> = {
   add_lesson: 'إضافة حصة لمرة واحدة',
   delete_lesson: 'حذف حصة واحدة',
   edit_group: 'تعديل مجموعة',
+  set_student_schools: 'تسجيل مدارس الطلبة (دفعة)',
+  set_student_curriculums: 'تسجيل أنواع مناهج الطلبة (دفعة)',
 };
+
+/**
+ * Student school name (Student.school, free text as the teacher writes
+ * it): one shared cap for the MCP schema, this validator and the
+ * executor, so a value the server queues can never fail on-device for
+ * length alone.
+ */
+export const STUDENT_SCHOOL_MAX_CHARS = 120;
+
+/**
+ * set_student_schools batch cap: backfill runs in small batches, never
+ * the whole roster on one card — the teacher reads every name
+ * old -> new before tapping, so one card holds at most this many.
+ * Larger lists are refused (server schema, validator and executor) with
+ * an instruction to split, never silently truncated.
+ */
+export const SET_STUDENT_SCHOOLS_MAX_BATCH = 10;
+
+/** A school value the commands accept: a string within the cap; empty only where clearing is meant (update_student). */
+export function isValidStudentSchool(value: unknown, allowEmpty = false): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length > STUDENT_SCHOOL_MAX_CHARS) return false;
+  return allowEmpty || trimmed.length > 0;
+}
+
+/**
+ * Student curriculum type (Student.curriculumType, free text as the
+ * teacher writes it): one shared cap for the MCP schema, this validator
+ * and the executor, so a value the server queues can never fail
+ * on-device for length alone. Mirrors the school cap above.
+ */
+export const STUDENT_CURRICULUM_TYPE_MAX_CHARS = 120;
+
+/**
+ * set_student_curriculums batch cap: backfill runs in small batches,
+ * never the whole roster on one card — the teacher reads every name
+ * old -> new before tapping, so one card holds at most this many.
+ * Larger lists are refused (server schema, validator and executor) with
+ * an instruction to split, never silently truncated.
+ */
+export const SET_STUDENT_CURRICULUMS_MAX_BATCH = 10;
+
+/** A curriculum type value the commands accept: a string within the cap; empty only where clearing is meant (update_student). */
+export function isValidStudentCurriculumType(value: unknown, allowEmpty = false): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length > STUDENT_CURRICULUM_TYPE_MAX_CHARS) return false;
+  return allowEmpty || trimmed.length > 0;
+}
 
 /**
  * Pure validation of one inbox doc, run by the app listener on receipt
@@ -490,6 +546,8 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       ) {
         return missing('scheduleRecurrence');
       }
+      if (p.school !== undefined && !isValidStudentSchool(p.school)) return missing('school');
+      if (p.curriculumType !== undefined && !isValidStudentCurriculumType(p.curriculumType)) return missing('curriculumType');
       return { ok: true };
     }
     case 'prepare_parent_reports':
@@ -603,7 +661,7 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     case 'update_student': {
       const badId = needStr('studentId');
       if (badId) return badId;
-      const fields = ['name', 'parentPhone', 'packagePrice', 'paymentPlan', 'bundleSize', 'notes'];
+      const fields = ['name', 'parentPhone', 'packagePrice', 'paymentPlan', 'bundleSize', 'notes', 'school', 'curriculumType'];
       if (!fields.some((f) => p[f] !== undefined)) {
         return { ok: false, reason: 'missing_field:updates' };
       }
@@ -622,6 +680,10 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
         return missing('bundleSize');
       }
       if (p.notes !== undefined && typeof p.notes !== 'string') return missing('notes');
+      // school: '' clears the stored school; absent leaves it untouched.
+      if (p.school !== undefined && !isValidStudentSchool(p.school, true)) return missing('school');
+      // curriculumType: '' clears the stored type; absent leaves it untouched.
+      if (p.curriculumType !== undefined && !isValidStudentCurriculumType(p.curriculumType, true)) return missing('curriculumType');
       return { ok: true };
     }
     case 'cancel_pending_command': {
@@ -713,6 +775,44 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       }
       if (p.meetLink !== undefined && !isValidMeetingLink(p.meetLink, 'meet')) {
         return { ok: false, reason: 'invalid_link:meetLink' };
+      }
+      return { ok: true };
+    }
+    case 'set_student_schools': {
+      // Backfill in batches: 1..SET_STUDENT_SCHOOLS_MAX_BATCH entries on
+      // one card. A larger list is refused whole (never truncated) so
+      // the caller splits it into batches the teacher can actually read.
+      if (!Array.isArray(p.entries) || p.entries.length < 1) return missing('entries');
+      if (p.entries.length > SET_STUDENT_SCHOOLS_MAX_BATCH) {
+        return { ok: false, reason: `too_many_entries:set_student_schools_max_${SET_STUDENT_SCHOOLS_MAX_BATCH}` };
+      }
+      const seen = new Set<string>();
+      for (const entry of p.entries as unknown[]) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return missing('entries');
+        const e = entry as Record<string, unknown>;
+        if (!isNonEmptyString(e.studentId)) return missing('entries.studentId');
+        if (!isValidStudentSchool(e.school)) return missing('entries.school');
+        if (seen.has(e.studentId)) return { ok: false, reason: 'duplicate_student:set_student_schools' };
+        seen.add(e.studentId);
+      }
+      return { ok: true };
+    }
+    case 'set_student_curriculums': {
+      // Backfill in batches: 1..SET_STUDENT_CURRICULUMS_MAX_BATCH entries
+      // on one card. A larger list is refused whole (never truncated) so
+      // the caller splits it into batches the teacher can actually read.
+      if (!Array.isArray(p.entries) || p.entries.length < 1) return missing('entries');
+      if (p.entries.length > SET_STUDENT_CURRICULUMS_MAX_BATCH) {
+        return { ok: false, reason: `too_many_entries:set_student_curriculums_max_${SET_STUDENT_CURRICULUMS_MAX_BATCH}` };
+      }
+      const seen = new Set<string>();
+      for (const entry of p.entries as unknown[]) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return missing('entries');
+        const e = entry as Record<string, unknown>;
+        if (!isNonEmptyString(e.studentId)) return missing('entries.studentId');
+        if (!isValidStudentCurriculumType(e.curriculumType)) return missing('entries.curriculumType');
+        if (seen.has(e.studentId)) return { ok: false, reason: 'duplicate_student:set_student_curriculums' };
+        seen.add(e.studentId);
       }
       return { ok: true };
     }
@@ -1008,6 +1108,10 @@ export interface TeacherCommandPayloads {
     gender?: 'male' | 'female';
     scheduleRecurrence?: ScheduleRecurrence;
     notes?: string;
+    /** The student's school (free text), when known at creation. */
+    school?: string;
+    /** The student's curriculum type (free text), when known at creation. */
+    curriculumType?: string;
   };
   prepare_parent_reports: { groupId?: string; date?: string };
   /**
@@ -1067,6 +1171,10 @@ export interface TeacherCommandPayloads {
     paymentPlan?: 'per_lesson' | '4_lessons' | '8_lessons' | '12_lessons' | 'custom_bundle';
     bundleSize?: number;
     notes?: string;
+    /** The student's school (free text); '' clears it, absent leaves it untouched. */
+    school?: string;
+    /** The student's curriculum type (free text); '' clears it, absent leaves it untouched. */
+    curriculumType?: string;
   };
   /** Push 19: cancel a still-pending command before it is confirmed. */
   cancel_pending_command: { targetCommandId: string };
@@ -1114,6 +1222,29 @@ export interface TeacherCommandPayloads {
     lessonDurationMinutes?: number;
     zoomLink?: string;
     meetLink?: string;
+  };
+  /**
+   * Student school backfill: set the school of 1..10 existing students
+   * in ONE confirmation batch (the card lists every student old -> new).
+   * Larger backfills are split by the caller into batches of at most
+   * SET_STUDENT_SCHOOLS_MAX_BATCH; the executor applies all-or-nothing
+   * and refuses the whole batch when any student is unknown or archived.
+   * Clearing a school stays update_student's job (school: '').
+   */
+  set_student_schools: {
+    entries: Array<{ studentId: string; school: string }>;
+  };
+  /**
+   * Student curriculum type backfill: set the curriculum type of 1..10
+   * existing students in ONE confirmation batch (the card lists every
+   * student old -> new). Larger backfills are split by the caller into
+   * batches of at most SET_STUDENT_CURRICULUMS_MAX_BATCH; the executor
+   * applies all-or-nothing and refuses the whole batch when any student
+   * is unknown or archived. Clearing a curriculum type stays
+   * update_student's job (curriculumType: '').
+   */
+  set_student_curriculums: {
+    entries: Array<{ studentId: string; curriculumType: string }>;
   };
 }
 

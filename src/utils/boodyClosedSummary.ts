@@ -77,13 +77,45 @@ export function buildBoodyClosedSummary(app: any, today: string): any {
     .filter((l: any) => l.date < today && visible(l))
     .sort((a: any, b: any) => byWhen(b, a)).slice(0, 40).map(lessonView);
 
-  // Recordings missing, mirroring buildAssistantSnapshot's rule.
+  // Recordings missing, mirroring buildAssistantSnapshot's rule AND
+  // its window/order (slice A 2026-12-25): the snapshot takes the 40
+  // most recent past lessons (any status) first, THEN filters to
+  // completed online ones. Filtering completed first here counted
+  // older lessons the open snapshot never sees, so the closed badge
+  // disagreed with the opened briefing.
   const hasRec = (l: any) => !!(l.report?.recordingLink || l.recordingLink || l.report?.grainMeta || l.grainMeta);
   const recLessons = lessons
-    .filter((l: any) => l.date < today && visible(l) && l.status === 'completed'
-      && (!['offline', 'in_person', 'in-person'].includes(l.type) || l.zoomLink || l.report?.recordingLink || l.recordingLink))
-    .sort((a: any, b: any) => byWhen(b, a)).slice(0, 40);
+    .filter((l: any) => l.date < today && visible(l))
+    .sort((a: any, b: any) => byWhen(b, a)).slice(0, 40)
+    .filter((l: any) => l.status === 'completed'
+      && (!['offline', 'in_person', 'in-person'].includes(l.type) || l.zoomLink || l.report?.recordingLink || l.recordingLink));
   const missingRec = recLessons.filter((l: any) => !hasRec(l));
+
+  // Cheap student profiles so deriveInsights' frequent-absence line
+  // (and studentsWithDue) work while closed too — studentProfiles
+  // used to be [], so the absent line silently vanished closed and
+  // reappeared on open. Absence counts mirror the snapshot's
+  // attendance read; dueRemaining comes from the canonical cycles.
+  const absentByStudent = new Map<string, number>();
+  for (const l of lessons) {
+    const marked = l.report?.studentAttendance || l.attendance;
+    if (!marked || typeof marked !== 'object') continue;
+    for (const [sid, v] of Object.entries(marked)) {
+      const status = typeof v === 'string' ? v : (v as any)?.status;
+      if (status === 'absent') absentByStudent.set(sid, (absentByStudent.get(sid) || 0) + 1);
+    }
+  }
+  const dueByStudent = new Map<string, number>();
+  for (const c of canonDue) {
+    if (c.studentId) dueByStudent.set(c.studentId, (dueByStudent.get(c.studentId) || 0) + (c.amountDue || 0));
+  }
+  const studentProfiles = students
+    .filter((st: any) => !archived(st)).slice(0, 60)
+    .map((st: any) => ({
+      name: st.nameAr || st.name,
+      dueRemaining: dueByStudent.get(st.id) || 0,
+      attendance: { absent: absentByStudent.get(st.id) || 0 },
+    }));
 
   return {
     today,
@@ -119,7 +151,7 @@ export function buildBoodyClosedSummary(app: any, today: string): any {
       id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, archived: archived(s),
     })),
     groups: groups.map((g: any) => ({ id: g.id, name: g.name, archived: archived(g) })),
-    studentProfiles: [],
+    studentProfiles,
     financeTransactions: [],
   };
 }
@@ -128,7 +160,9 @@ export function buildBoodyClosedSummary(app: any, today: string): any {
  * Idle refresher for the closed summary (hang5 hold, Manus): while
  * stale, the previous summary stays on screen WITH a visible
  * updating indicator (the view mirrors isStale into state); one
- * coalesced idle run rebuilds it. Callers that must judge fresh
+ * coalesced idle run rebuilds it, capped by maxWait so repeated
+ * changes cannot starve it, and a failed build retries on backoff
+ * instead of waiting for the next change. Callers that must judge fresh
  * data (background check) pass onDone and are deferred until the
  * refresh lands — never dropped, never run on stale data.
  * The scheduler is injectable so the lifecycle is testable without
@@ -153,45 +187,107 @@ export interface ClosedSummaryRefresher {
   isStale: () => boolean;
 }
 
+export type TimerScheduler = (run: () => void, ms: number) => () => void;
+
+const defaultTimerScheduler: TimerScheduler = (run, ms) => {
+  const id = setTimeout(run, ms);
+  return () => clearTimeout(id);
+};
+
 export function createClosedSummaryRefresher<T>(opts: {
   build: () => T | null;
   onValue: (value: T) => void;
   schedule?: IdleScheduler;
+  /** Hard cap on staleness: if the idle slot has not fired within
+   *  this long (busy main thread, repeated changes), run anyway. */
+  maxWaitMs?: number;
+  /** First failure-retry delay; doubles per consecutive failure. */
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+  setTimer?: TimerScheduler;
 }): ClosedSummaryRefresher {
+  const maxWaitMs = opts.maxWaitMs ?? 2000;
+  const retryBaseMs = opts.retryBaseMs ?? 1000;
+  const retryMaxMs = opts.retryMaxMs ?? 30000;
+  const setTimer = opts.setTimer || defaultTimerScheduler;
   let stale = false;
+  let failures = 0;
+  // One pending run at a time, token-guarded: whichever of the idle
+  // slot / maxWait timer / retry timer fires first wins, the others
+  // are cancelled and a late fire is a no-op.
+  let pendingToken = 0;
   let cancelPending: (() => void) | null = null;
+  let pendingKind: 'idle' | 'retry' | null = null;
   const doneCallbacks = new Map<string, () => void>();
   let anonSeq = 0;
-  const run = () => {
+
+  const clearPending = () => {
+    if (cancelPending) cancelPending();
     cancelPending = null;
+    pendingKind = null;
+  };
+
+  const run = (token: number) => {
+    if (token !== pendingToken) return; // superseded / already fired
+    pendingToken += 1;
+    clearPending();
     if (stale) {
       let value: T | null = null;
       try { value = opts.build(); } catch { value = null; }
       if (value != null) {
         stale = false;
+        failures = 0;
         opts.onValue(value);
+      } else {
+        // Build failed: stay stale, KEEP the deferred callbacks
+        // queued (keyed, so re-registering replaces, never piles
+        // up), and retry on a backoff timer (slice A 2026-12-25).
+        // Before this, a failed build waited for the NEXT data
+        // change — with none, the badge stayed stale-marked forever
+        // and deferred background checks never ran. Running the
+        // callbacks here instead would make runBgCheck reschedule
+        // idle in a loop, so they still wait for a real success.
+        failures += 1;
+        const delay = Math.min(retryBaseMs * 2 ** (failures - 1), retryMaxMs);
+        const retryToken = ++pendingToken;
+        pendingKind = 'retry';
+        cancelPending = setTimer(() => run(retryToken), delay);
+        return;
       }
-      // Build failed: stay stale and KEEP the deferred callbacks
-      // queued (keyed, so re-registering replaces, never piles up).
-      // Running them here would make runBgCheck reschedule idle in
-      // a loop; the next change / check / close schedules a retry.
-      if (stale) return;
     }
     const callbacks = [...doneCallbacks.values()];
     doneCallbacks.clear();
     callbacks.forEach((cb) => { try { cb(); } catch { /* caller guards */ } });
   };
+
+  const scheduleRun = () => {
+    const token = ++pendingToken;
+    pendingKind = 'idle';
+    const cancelIdle = (opts.schedule || defaultIdleScheduler)(() => run(token));
+    // maxWait (slice A 2026-12-25): repeated markStale calls used to
+    // cancel + reschedule the idle slot every change, so a steady
+    // stream of changes could starve the refresh indefinitely (and
+    // the setTimeout fallback has no idle timeout at all). Now the
+    // first schedule wins and this timer caps the wait.
+    const cancelMaxWait = maxWaitMs > 0
+      ? setTimer(() => run(token), maxWaitMs)
+      : () => {};
+    cancelPending = () => { cancelIdle(); cancelMaxWait(); };
+  };
+
   return {
     markStale(onDone, key) {
       stale = true;
       if (onDone) doneCallbacks.set(key || `anon-${++anonSeq}`, onDone);
-      if (cancelPending) cancelPending();
-      cancelPending = (opts.schedule || defaultIdleScheduler)(run);
+      if (pendingKind === 'idle') return; // first schedule wins (maxWait caps it)
+      if (pendingKind === 'retry') clearPending(); // new data: retry now, not after backoff
+      scheduleRun();
     },
     setStale(value) { stale = value; },
     cancel() {
-      if (cancelPending) cancelPending();
-      cancelPending = null;
+      pendingToken += 1;
+      clearPending();
+      failures = 0;
       // Deferred callbacks are dropped on cancel (open/unmount):
       // the open path judges the snapshot, so nothing is owed.
       doneCallbacks.clear();

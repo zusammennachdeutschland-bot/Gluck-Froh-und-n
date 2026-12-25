@@ -462,11 +462,11 @@ async function runMcpServerTests() {
       console.log('✅ [MCP-04] No tokens configured returns 401 for every request');
     }
 
-    // Test 5: initialize handshake + tools/list exposes exactly 44 tools
-    // (17 read + 27 write), read tools readOnly, write tools not.
-    // (29 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
+    // Test 5: initialize handshake + tools/list exposes exactly 46 tools
+    // (17 read + 28 write), read tools readOnly, write tools not.
+    // (30 write types exist in TEACHER_COMMAND_TYPES; the 2 disabled ones
     // in DISABLED_WRITE_TOOLS are not registered as MCP tools.)
-    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 27 write tools...');
+    console.log('Testing [MCP-05] initialize + tools/list exposes 17 read + 28 write tools...');
     {
       const init = await postMcp(
         {
@@ -485,7 +485,7 @@ async function runMcpServerTests() {
       assert.equal(list.status, 200);
       const tools = parseSseJson(list.text).result.tools as any[];
       const names = tools.map((t) => t.name).sort();
-      assert.equal(tools.length, 44, `tools/list must expose exactly 44 tools, got ${tools.length}`);
+      assert.equal(tools.length, 46, `tools/list must expose exactly 46 tools, got ${tools.length}`);
       const expected = [
         ...READ_TOOLS,
         ...TEACHER_COMMAND_TYPES.filter((t) => !(DISABLED_WRITE_TOOLS as readonly string[]).includes(t))
@@ -503,7 +503,7 @@ async function runMcpServerTests() {
           assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} only queues, never destructive`);
         }
       }
-      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 27 write tools');
+      console.log('✅ [MCP-05] initialize + tools/list exposes 17 read + 28 write tools');
     }
 
     // Test 5b: the two disabled write tools are rejected as unknown tools
@@ -526,7 +526,7 @@ async function runMcpServerTests() {
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
-    console.log('Testing [MCP-06] list_students returns only id/name/grade/level/group...');
+    console.log('Testing [MCP-06] list_students returns only id/name/grade/level/group/school...');
     {
       const data = toolJson(await callTool('list_students', {}));
       assert.equal(data.count, 3);
@@ -535,13 +535,14 @@ async function runMcpServerTests() {
         name: 'Adam Ramy',
         grade: 'Grade 4',
         level: 'A2',
-        group: 'Kinda and Judy'
+        group: 'Kinda and Judy',
+        school: null
       });
       const raw = JSON.stringify(data);
       for (const forbidden of ['01001234567', 'parentPhone', 'token', 'amountDue', 'payment']) {
         assert.equal(raw.includes(forbidden), false, `list_students must not contain ${forbidden}`);
       }
-      console.log('✅ [MCP-06] list_students returns only id/name/grade/level/group');
+      console.log('✅ [MCP-06] list_students returns only id/name/grade/level/group/school');
     }
 
     // Test 7: get_student — known id returns the snapshot; unknown id errors.

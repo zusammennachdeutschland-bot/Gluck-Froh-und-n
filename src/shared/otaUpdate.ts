@@ -1240,10 +1240,14 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       }
       return 'throttled';
     }
-    storageSet(LAST_CHECK_KEY, String(Date.now()));
     setOtaState({ phase: 'checking', percent: null, downloadedBytes: null });
     const fetched = await fetchOtaManifest();
+    // Slice D #8 (2026-12-25): stamp the throttle ONLY after a
+    // manifest actually arrived. Stamping before the fetch meant a
+    // failed/offline check still throttled auto-checks for 5 min,
+    // hiding a just-published update behind a check that never ran.
     if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
+    storageSet(LAST_CHECK_KEY, String(Date.now()));
     const manifest = fetched.manifest;
     const bundleUrl = fetched.bundleUrl;
     // Problem 6 downgrade guard: a manifest older than the newest

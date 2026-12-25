@@ -197,7 +197,12 @@ const pendingFull = (amount: number, ids = ['l1', 'l2', 'l3', 'l4']): any => ({
     '../components/finance/FinanceStudentPayments.tsx',
   ]) {
     const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
-    assert.ok(src.includes('selectDuePaymentCycles'), `13 ${rel} uses shared selector`);
+    // Cue1: nav/home render callers use the deferred hook (which
+    // derives through the same shared selector on idle); finance
+    // keeps the synchronous selector.
+    assert.ok(
+      src.includes('selectDuePaymentCycles') || src.includes('useDuePaymentCycles'),
+      `13 ${rel} uses shared selector (directly or via deferred hook)`);
     assert.ok(!/[^a-zA-Z]calculateDuePaymentCycles\(/.test(src),
       `13 ${rel} does not recompute dues directly`);
   }

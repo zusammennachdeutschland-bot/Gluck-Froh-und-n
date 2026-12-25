@@ -54,11 +54,17 @@ import type {
   SetWordInput,
 } from '../shared/teacherCommands';
 import {
+  SET_STUDENT_CURRICULUMS_MAX_BATCH,
+  SET_STUDENT_SCHOOLS_MAX_BATCH,
+  STUDENT_CURRICULUM_TYPE_MAX_CHARS,
+  STUDENT_SCHOOL_MAX_CHARS,
   countKnownCurriculumWords,
   deriveLearningSetKind,
   hasLearningSetGrammarContent,
   isNounLikeLearningSetWord,
   isValidMeetingLink,
+  isValidStudentCurriculumType,
+  isValidStudentSchool,
   isVerbLikeLearningSetWord,
   normalizeLearningSetSeries,
   resolveLearningSetEdition,
@@ -563,6 +569,24 @@ function fail(message: string): TeacherCommandResult {
 
 function findStudent(ctx: TeacherCommandContext, id: string): Student | undefined {
   return ctx.students.find((s) => s.id === id && !s.deleted);
+}
+
+/**
+ * Student.school (free-text school name). Read through this shape so
+ * students saved before the field existed (no school key at all) read
+ * as '' — never undefined leaking into a card or a result message.
+ */
+type StudentWithSchool = Student & { school?: string; curriculumType?: string };
+
+function studentSchoolOf(student: Student): string {
+  const school = (student as StudentWithSchool).school;
+  return typeof school === 'string' ? school.trim() : '';
+}
+
+/** Student.curriculumType, read the same pre-field-safe way as school. */
+function studentCurriculumTypeOf(student: Student): string {
+  const curriculumType = (student as StudentWithSchool).curriculumType;
+  return typeof curriculumType === 'string' ? curriculumType.trim() : '';
 }
 
 function findGroup(ctx: TeacherCommandContext, id: string): Group | undefined {
@@ -1946,6 +1970,12 @@ async function execAddStudent(
   ) {
     return fail('تكرار الحصص غير صحيح — weekly أو biweekly_a أو biweekly_b فقط.');
   }
+  if (payload.school !== undefined && !isValidStudentSchool(payload.school)) {
+    return fail(`اسم المدرسة غير صحيح — نص غير فارغ حتى ${STUDENT_SCHOOL_MAX_CHARS} حرف.`);
+  }
+  if (payload.curriculumType !== undefined && !isValidStudentCurriculumType(payload.curriculumType)) {
+    return fail(`نوع المنهج غير صحيح — نص غير فارغ حتى ${STUDENT_CURRICULUM_TYPE_MAX_CHARS} حرف.`);
+  }
   const duplicate = ctx.students.find(
     (s) => !s.deleted && (s.name || '').trim().toLowerCase() === name.toLowerCase(),
   );
@@ -1984,7 +2014,9 @@ async function execAddStudent(
     ...(payload.gender ? { gender: payload.gender } : {}),
     scheduleRecurrence: recurrenceAlignment.recurrence,
     ...(payload.notes ? { notes: payload.notes.trim() } : {}),
-  });
+    ...(payload.school ? { school: payload.school.trim() } : {}),
+    ...(payload.curriculumType ? { curriculumType: payload.curriculumType.trim() } : {}),
+  } as Omit<StudentWithSchool, 'id' | 'documents' | 'joinedDate'>);
   const alignNote = recurrenceAlignment.aligned
     ? ` تم ضبط نظام حضوره ليتوافق مع نظام مجموعة ${group.name} حتى يظهر في حصصها وتقاريرها. Attendance rhythm aligned to ${group.name}. Teilnahme-Rhythmus an ${group.name} angepasst.`
     : '';
@@ -4145,6 +4177,26 @@ async function execUpdateStudent(
       `عدد حصص الباقة من ${student.bundleSize != null ? String(student.bundleSize) : 'غير محدد'} إلى ${payload.bundleSize}`,
     );
   }
+  if (payload.school !== undefined) {
+    if (!isValidStudentSchool(payload.school, true)) {
+      return fail(`اسم المدرسة غير صحيح — نص حتى ${STUDENT_SCHOOL_MAX_CHARS} حرف (الفارغ يمسح المدرسة).`);
+    }
+    const school = payload.school.trim();
+    (updates as Partial<StudentWithSchool>).school = school;
+    changes.push(
+      `المدرسة من ${studentSchoolOf(student) || 'غير محددة'} إلى ${school || '— (تم المسح)'}`,
+    );
+  }
+  if (payload.curriculumType !== undefined) {
+    if (!isValidStudentCurriculumType(payload.curriculumType, true)) {
+      return fail(`نوع المنهج غير صحيح — نص حتى ${STUDENT_CURRICULUM_TYPE_MAX_CHARS} حرف (الفارغ يمسح نوع المنهج).`);
+    }
+    const curriculumType = payload.curriculumType.trim();
+    (updates as Partial<StudentWithSchool>).curriculumType = curriculumType;
+    changes.push(
+      `نوع المنهج من ${studentCurriculumTypeOf(student) || 'غير محدد'} إلى ${curriculumType || '— (تم المسح)'}`,
+    );
+  }
   if (payload.notes !== undefined) {
     updates.notes = payload.notes;
     changes.push(`الملاحظات من «${truncateNote(student.notes ?? '')}» إلى «${truncateNote(payload.notes)}»`);
@@ -4152,23 +4204,9 @@ async function execUpdateStudent(
   if (Object.keys(updates).length === 0) return fail('لا توجد حقول لتعديلها.');
   ctx.updateStudent(student.id, updates);
   // Best-effort portal republish after a portal-visible change:
-  // a price/plan change propagates to cycles/portal/reminders on the next
-  // computation + republish. A republish failure must NEVER fail the
-  // command — the student edit itself already succeeded.
-  let republishNote = '';
-  try {
-    const overrides = getOverrides(ctx);
-    const republish =
-      overrides.requestPortalRepublish ??
-      (await import('../shared/portalPublishEvents')).requestPortalRepublish;
-    republish({ studentIds: [student.id] });
-  } catch (err) {
-    console.warn(
-      'update_student: portal republish request failed (edit kept, will publish on next save):',
-      err,
-    );
-    republishNote = ' (تعذّر تحديث بوابة ولي الأمر تلقائيًا — سيصل التعديل مع تحديث البيانات التالي.)';
-  }
+  // a price/plan/school/curriculumType change propagates to cycles/portal/reminders on
+  // the next computation + republish.
+  const republishNote = await requestPortalRepublishBestEffort(ctx, [student.id], 'update_student');
   return { ok: true, message: `تم تعديل بيانات الطالب ${student.name}: ${changes.join('، ')}.${republishNote}` };
 }
 
@@ -4756,6 +4794,184 @@ async function execEditGroup(
   };
 }
 
+/**
+ * Best-effort portal republish after a portal-visible student edit.
+ * A republish failure must NEVER fail the command — the edit itself
+ * already succeeded — so this returns the Arabic note to append to the
+ * result message ('' when the request went through).
+ */
+async function requestPortalRepublishBestEffort(
+  ctx: TeacherCommandContext,
+  studentIds: string[],
+  logTag: string,
+): Promise<string> {
+  try {
+    const overrides = getOverrides(ctx);
+    const republish =
+      overrides.requestPortalRepublish ??
+      (await import('../shared/portalPublishEvents')).requestPortalRepublish;
+    republish({ studentIds });
+    return '';
+  } catch (err) {
+    console.warn(
+      `${logTag}: portal republish request failed (edit kept, will publish on next save):`,
+      err,
+    );
+    return ' (تعذّر تحديث بوابة ولي الأمر تلقائيًا — سيصل التعديل مع تحديث البيانات التالي.)';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* set_student_schools (school backfill, small batches)                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Set the school of 1..SET_STUDENT_SCHOOLS_MAX_BATCH existing students
+ * in one confirmed batch. ALL-OR-NOTHING: every entry is resolved and
+ * checked BEFORE any updateStudent call, so an unknown, deleted or
+ * archived student (archived = doesn't exist) refuses the WHOLE batch
+ * and nothing changes — the caller fixes that entry and re-queues the
+ * batch, instead of the teacher discovering a half-applied backfill.
+ * A batch over the cap is refused whole too (never truncated): split
+ * it into batches of at most the cap, one confirmation card each.
+ */
+async function execSetStudentSchools(
+  payload: TeacherCommandPayloads['set_student_schools'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  if (entries.length < 1) return fail('لا توجد طلبة في الدفعة — أضف طالبًا واحدًا على الأقل.');
+  if (entries.length > SET_STUDENT_SCHOOLS_MAX_BATCH) {
+    return fail(
+      `الدفعة كبيرة: ${entries.length} طالب، والحد الأقصى ${SET_STUDENT_SCHOOLS_MAX_BATCH} طلبة في بطاقة تأكيد واحدة — قسّمها إلى دفعات من ${SET_STUDENT_SCHOOLS_MAX_BATCH} أو أقل وأعد الإرسال. لم يتم تغيير أي شيء. ` +
+        `Batch too large: ${entries.length} students, max ${SET_STUDENT_SCHOOLS_MAX_BATCH} per confirmation card — split it into batches of ${SET_STUDENT_SCHOOLS_MAX_BATCH} or fewer and resend. Nothing was changed.`,
+    );
+  }
+  const seen = new Set<string>();
+  const resolved: Array<{ student: Student; school: string }> = [];
+  const unknownIds: string[] = [];
+  const archivedNames: string[] = [];
+  for (const entry of entries) {
+    const studentId = asNonEmptyString(entry?.studentId);
+    if (!studentId) return fail('كل عنصر في الدفعة يحتاج معرّف طالب (studentId). لم يتم تغيير أي شيء.');
+    if (seen.has(studentId)) {
+      return fail(`الطالب ${studentId} مكرر في نفس الدفعة — اذكره مرة واحدة فقط. لم يتم تغيير أي شيء.`);
+    }
+    seen.add(studentId);
+    if (!isValidStudentSchool(entry?.school)) {
+      return fail(`اسم المدرسة للطالب ${studentId} غير صحيح — نص غير فارغ حتى ${STUDENT_SCHOOL_MAX_CHARS} حرف. لم يتم تغيير أي شيء.`);
+    }
+    const student = findStudent(ctx, studentId);
+    if (!student) {
+      unknownIds.push(studentId);
+      continue;
+    }
+    if (student.status === 'archived') {
+      archivedNames.push(student.name);
+      continue;
+    }
+    resolved.push({ student, school: (entry.school as string).trim() });
+  }
+  if (unknownIds.length > 0 || archivedNames.length > 0) {
+    const problems: string[] = [];
+    if (unknownIds.length > 0) problems.push(`طلبة غير موجودين: ${unknownIds.join('، ')}`);
+    if (archivedNames.length > 0) problems.push(`طلبة مؤرشفون: ${archivedNames.join('، ')}`);
+    return fail(`رفض الدفعة كلها (${problems.join('؛ ')}) — صحّح الدفعة وأعد إرسالها. لم يتم تغيير أي شيء.`);
+  }
+  const changes = resolved.map(
+    ({ student, school }) =>
+      `${student.name}: ${studentSchoolOf(student) || 'غير محددة'} ← ${truncateNote(school, 40)}`,
+  );
+  for (const { student, school } of resolved) {
+    ctx.updateStudent(student.id, { school } as Partial<StudentWithSchool>);
+  }
+  const republishNote = await requestPortalRepublishBestEffort(
+    ctx,
+    resolved.map(({ student }) => student.id),
+    'set_student_schools',
+  );
+  return {
+    ok: true,
+    message: `تم تسجيل مدارس ${resolved.length} طالب: ${changes.join('، ')}.${republishNote}`,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* set_student_curriculums (curriculum type backfill, small batches)   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Set the curriculum type of 1..SET_STUDENT_CURRICULUMS_MAX_BATCH
+ * existing students in one confirmed batch. ALL-OR-NOTHING: every entry
+ * is resolved and checked BEFORE any updateStudent call, so an unknown,
+ * deleted or archived student (archived = doesn't exist) refuses the
+ * WHOLE batch and nothing changes — the caller fixes that entry and
+ * re-queues the batch, instead of the teacher discovering a
+ * half-applied backfill. A batch over the cap is refused whole too
+ * (never truncated): split it into batches of at most the cap, one
+ * confirmation card each. Mirrors execSetStudentSchools.
+ */
+async function execSetStudentCurriculums(
+  payload: TeacherCommandPayloads['set_student_curriculums'],
+  ctx: TeacherCommandContext,
+): Promise<TeacherCommandResult> {
+  const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  if (entries.length < 1) return fail('لا توجد طلبة في الدفعة — أضف طالبًا واحدًا على الأقل.');
+  if (entries.length > SET_STUDENT_CURRICULUMS_MAX_BATCH) {
+    return fail(
+      `الدفعة كبيرة: ${entries.length} طالب، والحد الأقصى ${SET_STUDENT_CURRICULUMS_MAX_BATCH} طلبة في بطاقة تأكيد واحدة — قسّمها إلى دفعات من ${SET_STUDENT_CURRICULUMS_MAX_BATCH} أو أقل وأعد الإرسال. لم يتم تغيير أي شيء. ` +
+        `Batch too large: ${entries.length} students, max ${SET_STUDENT_CURRICULUMS_MAX_BATCH} per confirmation card — split it into batches of ${SET_STUDENT_CURRICULUMS_MAX_BATCH} or fewer and resend. Nothing was changed.`,
+    );
+  }
+  const seen = new Set<string>();
+  const resolved: Array<{ student: Student; curriculumType: string }> = [];
+  const unknownIds: string[] = [];
+  const archivedNames: string[] = [];
+  for (const entry of entries) {
+    const studentId = asNonEmptyString(entry?.studentId);
+    if (!studentId) return fail('كل عنصر في الدفعة يحتاج معرّف طالب (studentId). لم يتم تغيير أي شيء.');
+    if (seen.has(studentId)) {
+      return fail(`الطالب ${studentId} مكرر في نفس الدفعة — اذكره مرة واحدة فقط. لم يتم تغيير أي شيء.`);
+    }
+    seen.add(studentId);
+    if (!isValidStudentCurriculumType(entry?.curriculumType)) {
+      return fail(`نوع المنهج للطالب ${studentId} غير صحيح — نص غير فارغ حتى ${STUDENT_CURRICULUM_TYPE_MAX_CHARS} حرف. لم يتم تغيير أي شيء.`);
+    }
+    const student = findStudent(ctx, studentId);
+    if (!student) {
+      unknownIds.push(studentId);
+      continue;
+    }
+    if (student.status === 'archived') {
+      archivedNames.push(student.name);
+      continue;
+    }
+    resolved.push({ student, curriculumType: (entry.curriculumType as string).trim() });
+  }
+  if (unknownIds.length > 0 || archivedNames.length > 0) {
+    const problems: string[] = [];
+    if (unknownIds.length > 0) problems.push(`طلبة غير موجودين: ${unknownIds.join('، ')}`);
+    if (archivedNames.length > 0) problems.push(`طلبة مؤرشفون: ${archivedNames.join('، ')}`);
+    return fail(`رفض الدفعة كلها (${problems.join('؛ ')}) — صحّح الدفعة وأعد إرسالها. لم يتم تغيير أي شيء.`);
+  }
+  const changes = resolved.map(
+    ({ student, curriculumType }) =>
+      `${student.name}: ${studentCurriculumTypeOf(student) || 'غير محدد'} ← ${truncateNote(curriculumType, 40)}`,
+  );
+  for (const { student, curriculumType } of resolved) {
+    ctx.updateStudent(student.id, { curriculumType } as Partial<StudentWithSchool>);
+  }
+  const republishNote = await requestPortalRepublishBestEffort(
+    ctx,
+    resolved.map(({ student }) => student.id),
+    'set_student_curriculums',
+  );
+  return {
+    ok: true,
+    message: `تم تسجيل أنواع مناهج ${resolved.length} طالب: ${changes.join('، ')}.${republishNote}`,
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* Dispatcher                                                          */
 /* ------------------------------------------------------------------ */
@@ -4824,6 +5040,10 @@ export async function executeTeacherCommand(
         return await execDeleteLesson(cmd.payload as unknown as TeacherCommandPayloads['delete_lesson'], ctx);
       case 'edit_group':
         return await execEditGroup(cmd.payload as unknown as TeacherCommandPayloads['edit_group'], ctx);
+      case 'set_student_schools':
+        return await execSetStudentSchools(cmd.payload as unknown as TeacherCommandPayloads['set_student_schools'], ctx);
+      case 'set_student_curriculums':
+        return await execSetStudentCurriculums(cmd.payload as unknown as TeacherCommandPayloads['set_student_curriculums'], ctx);
       default:
         return { ok: false, message: 'unknown command type' };
     }

@@ -22,9 +22,9 @@ export type AssistantAction =
   | { type: 'record_payment'; paymentId: string; amount: number; method: string; label: string }
   | { type: 'reschedule_lesson'; lessonId: string; date: string; time: string; label: string }
   | { type: 'change_group_time'; groupId: string; weekday: number; time: string; moveFromWeekday?: number; label: string }
-  | { type: 'add_student'; name: string; groupId?: string; grade?: string; notes?: string; parentPhone?: string; label: string }
+  | { type: 'add_student'; name: string; groupId?: string; grade?: string; notes?: string; parentPhone?: string; school?: string; curriculumType?: string; label: string }
   | { type: 'add_group'; name: string; grade?: string; groupType?: 'online' | 'offline'; days: number[]; time: string; sessionCount?: number; price?: number; label: string }
-  | { type: 'update_student'; studentId: string; name?: string; grade?: string; notes?: string; level?: string; certificateName?: string; label: string }
+  | { type: 'update_student'; studentId: string; name?: string; grade?: string; notes?: string; level?: string; certificateName?: string; school?: string; curriculumType?: string; label: string }
   | { type: 'move_student'; studentId: string; groupId: string; label: string }
   | { type: 'archive_student'; studentId: string; label: string }
   | { type: 'delete_student'; studentId: string; label: string }
@@ -164,9 +164,18 @@ export const isPoliteCommand=(q:string)=>{
 export const isMutationRequest=(q:string)=>{
   if(isPoliteCommand(q))return true;
   const t=norm(q);
+  // «منهج ريتال هي Dabei» / «خلي منهجها Dabei» records the curriculum
+  // type — a statement, not a question («منهجها إيه؟» stays a question).
+  // Checked before the question gate: منهج starts with من.
+  if(/(^|\s)(منهج|منهجها|منهجه)\s+\S+\s+(هي|هو|تبقي|بقت)\s+\S+/.test(t)
+    ||/^(خلي|غير|عدل|سجل|حط|اكتب|ضيف|بدل|امسح|احذف|شيل)\s+(ال)?(منهج|منهجها|منهجه)(\s|$)/.test(t.trim()))return true;
   // A question is not a command: «مين اللي دفع؟» / «كام المستحق؟» never
   // count as mutation even though they carry دفع/فلوس words.
   if(isQuestionRequest(q)&&!/^(ضيف|اضف|سجل|غير|الغ|احذف|امسح|شيل|ارشف|انقل|احفظ|اعمل|زامن|هات|ابعت|انسخ)/.test(t.trim()))return false;
+  // «مدرسة ريتال هي الألسن» / «خلي مدرستها الألسن» records the school —
+  // a statement, not a question; «جدول المدرسة» stays navigation.
+  if(/(^|\s)(مدرسه|مدرستها|مدرسته)\s+\S+\s+(هي|هو|تبقي|بقت)\s+\S+/.test(t)
+    ||/^(خلي|غير|عدل|سجل|حط|اكتب|ضيف|بدل|امسح|احذف|شيل)\s+(ال)?(مدرسه|مدرستها|مدرسته)(\s|$)/.test(t.trim()))return true;
   return MUTATION_VERBS.test(t)||/(^|\s)دفع(ت|ها|ه)?(\s|$)/.test(t);
 };
 // Egyptian questions often carry NO question mark and the interrogative
@@ -323,9 +332,9 @@ export const boodyActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('record_payment'), paymentId: zId, amount: zMoney, method: z.enum(['cash', 'vodafone_cash', 'instapay', 'bank_transfer']).optional(), label: zLabel }),
   z.object({ type: z.literal('reschedule_lesson'), lessonId: zId, date: zDate, time: zTime, label: zLabel }),
   z.object({ type: z.literal('change_group_time'), ...zGroupRef, weekday: zWeekday, time: zTime, moveFromWeekday: zWeekday.optional(), label: zLabel }),
-  z.object({ type: z.literal('add_student'), name: zName, ...zGroupRef, grade: zGrade.optional(), notes: zText.optional(), parentPhone: z.string().max(30).optional(), label: zLabel }),
+  z.object({ type: z.literal('add_student'), name: zName, ...zGroupRef, grade: zGrade.optional(), notes: zText.optional(), parentPhone: z.string().max(30).optional(), school: z.string().trim().max(120).optional(), curriculumType: z.string().trim().max(120).optional(), label: zLabel }),
   z.object({ type: z.literal('add_group'), name: zName, grade: zGrade.optional(), groupType: z.enum(['online', 'offline']).optional(), days: z.array(zWeekday).min(1).max(7), time: zTime, sessionCount: zSessionCount.optional(), price: zPrice.optional(), label: zLabel }),
-  z.object({ type: z.literal('update_student'), studentId: zId, name: z.string().max(200).optional(), grade: zGrade.optional(), notes: zText.optional(), level: z.string().max(10).optional(), certificateName: z.string().max(200).optional(), label: zLabel }),
+  z.object({ type: z.literal('update_student'), studentId: zId, name: z.string().max(200).optional(), grade: zGrade.optional(), notes: zText.optional(), level: z.string().max(10).optional(), certificateName: z.string().max(200).optional(), school: z.string().trim().max(120).optional(), curriculumType: z.string().trim().max(120).optional(), label: zLabel }),
   z.object({ type: z.literal('move_student'), studentId: zId, ...zGroupRef, label: zLabel }),
   z.object({ type: z.literal('archive_student'), studentId: zId, label: zLabel }),
   z.object({ type: z.literal('delete_student'), studentId: zId, label: zLabel }),
@@ -443,8 +452,10 @@ export const scrubPortalUrls = (t: string) => String(t || '')
   .replace(/\/parent\/[A-Za-z0-9_-]{4,}/g, '[رابط بوابة محجوب]')
   // Non-portal token carriers too: ?token= / ?guest= / access_token=
   // in any URL or bare text never rides into a prompt or chat.
-  .replace(/([?&](?:token|access_token|auth_token|auth|api_key|apikey|key|secret|password|guest)=)[^&\s#]+/gi, '$1[محجوب]')
-  .replace(/\b(?:token|access_token|auth_token|secret)\s*[:=]\s*\S+/gi, '[محجوب]')
+  // sk/sid are the per-student homework secret link (?sid=&sk=):
+  // sk is a credential, sid names the student it belongs to.
+  .replace(/([?&](?:token|access_token|auth_token|auth|api_key|apikey|key|secret|password|guest|sk|sid)=)[^&\s#]+/gi, '$1[محجوب]')
+  .replace(/\b(?:token|access_token|auth_token|secret|sk|sid)\s*[:=]\s*(?!\[محجوب\])\S+/gi, '[محجوب]')
   // Bare portal token (12 chars, token alphabet) pasted without the
   // URL: mixed-case (or digit+case) so ordinary English words survive.
   .replace(/\b(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[a-z])[A-HJ-NP-Za-kmnp-z2-9]{12}\b/g, '[رابط بوابة محجوب]');
@@ -627,7 +638,9 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
         id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, group: groupName.get(s.groupId) || '',
         grade: s.schoolGrade || s.grade, archived: false, level: s.level,
         paymentPlan: s.paymentPlan, bundleSize: s.bundleSize, advanceBalance: s.advanceBalance || 0,
-        certificateName: s.certificateName, paymentPrice: s.paymentPrice ?? s.customPrice,
+        certificateName: s.certificateName, school: s.school ? scrubPortalUrls(scrubPhones(String(s.school))).slice(0, 120) : undefined,
+        curriculumType: s.curriculumType ? scrubPortalUrls(scrubPhones(String(s.curriculumType))).slice(0, 120) : undefined,
+        paymentPrice: s.paymentPrice ?? s.customPrice,
         hasParentPhone: !!(s.parentPhone && String(s.parentPhone).replace(/\D/g, '').length >= 10),
         notes: s.notes ? scrubPortalUrls(scrubPhones(String(s.notes))).slice(0, 120) : undefined,
       }),
@@ -678,6 +691,8 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     const nextL = mine.filter((l: any) => l.date >= today && l.status !== 'cancelled' && !archivedGroupIds.has(l.groupId)).sort(byWhen)[0];
     return {
       name: st.nameAr || st.name, group: groupName.get(st.groupId) || '', grade: st.schoolGrade || st.grade,
+      school: st.school ? scrubPortalUrls(scrubPhones(String(st.school))).slice(0, 120) : undefined,
+      curriculumType: st.curriculumType ? scrubPortalUrls(scrubPhones(String(st.curriculumType))).slice(0, 120) : undefined,
       level: st.level, dueRemaining: dueByStudent.get(st.id) || dueByStudent.get(st.nameAr || st.name) || 0, advanceBalance: st.advanceBalance || 0,
       attendance: att,
       lastLesson: past ? `${past.date} ${past.time}` : null,
@@ -1443,9 +1458,9 @@ export function buildAssistantPrompt(question: string, snapshot: any, memory: an
 لو طلب تحضير حصة أو تقرير أو رسالة ولي أمر أو متابعة واجب، اكتب المسودة كاملة جاهزة للنسخ في draft من البيانات الحقيقية فقط.
 ${actionSchema}رد JSON فقط: {"reply":"...","draft":null أو {"kind":"lesson_plan|parent_report|parent_message|homework_followup","title":"عنوان قصير","text":"المسودة كاملة"},"actions":[{"type":"${ALL_ACTION_TYPES.join('|')}","label":"وصف التنفيذ بالعربي",...الحقول}],"followUps":["متابعة","متابعة"]}
 actions لحد 3 خطوات مترابطة بالترتيب، أو فاضية لو مفيش تنفيذ.
-حقول الإجراء: navigate{tab,sub اختياري} من ${TABS.map(t=>t+'='+TAB_LABELS_AR[t]).join(',')} والـsub بس من: ${Object.entries(TAB_SUBS).map(([t,subs])=>t+':'+subs.join('/')).join('، ')} — navigate للفتح بس لما يطلب فتح صفحة صراحة، وممنوع تستخدمها بديل عن تنفيذ طلب تعديل/إضافة أبدًا، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، reschedule_lesson{lessonId,date,time} لتغيير حصة واحدة بس، change_group_time{groupId من البيانات,weekday رقم اليوم 0=الأحد لحد 6=السبت,time,moveFromWeekday لو بينقل اليوم نفسه} لتغيير ميعاد المجموعة الثابت فيتغير في كل حتة (الجدول والحصص الجاية وزوم والتقويم)، add_lesson{groupId من البيانات,date,time}، add_student{name,groupId من البيانات,grade} مثال: ضيف عبدالرحمن مدحت تاسع لمجموعة مالك فوزان => add_student بالاسم والصف والمجموعة، مش navigate، add_group{name,grade,groupType online|offline,days أرقام أيام الأسبوع,time,sessionCount 1 أو 4 أو 8 أو 12,price لو قال السعر بس}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}، forget{text}.
+حقول الإجراء: navigate{tab,sub اختياري} من ${TABS.map(t=>t+'='+TAB_LABELS_AR[t]).join(',')} والـsub بس من: ${Object.entries(TAB_SUBS).map(([t,subs])=>t+':'+subs.join('/')).join('، ')} — navigate للفتح بس لما يطلب فتح صفحة صراحة، وممنوع تستخدمها بديل عن تنفيذ طلب تعديل/إضافة أبدًا، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، reschedule_lesson{lessonId,date,time} لتغيير حصة واحدة بس، change_group_time{groupId من البيانات,weekday رقم اليوم 0=الأحد لحد 6=السبت,time,moveFromWeekday لو بينقل اليوم نفسه} لتغيير ميعاد المجموعة الثابت فيتغير في كل حتة (الجدول والحصص الجاية وزوم والتقويم)، add_lesson{groupId من البيانات,date,time}، add_student{name,groupId من البيانات,grade,school اسم مدرسته لو قاله بس,curriculumType نوع منهجه لو قاله بس زي Dabei ومتخترعش منهج أبدًا} مثال: ضيف عبدالرحمن مدحت تاسع لمجموعة مالك فوزان => add_student بالاسم والصف والمجموعة، مش navigate، add_group{name,grade,groupType online|offline,days أرقام أيام الأسبوع,time,sessionCount 1 أو 4 أو 8 أو 12,price لو قال السعر بس}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}، forget{text}.
 عندك صلاحية كاملة على البرنامج: إضافة وتعديل ونقل وأرشفة وحذف طلاب ومجموعات، إلغاء وحذف وإكمال وتأجيل حصص وتغيير مواعيد، دفع وفلوس ومهام — كل تنفيذ لازم يعدي على تأكيد المعلم، والحذف بالذات وضّح في وصفه إنه حذف.
-حقول زيادة: update_student{studentId,name,grade,notes}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,pricePerSession,sessionCount}، open_student{studentId}، open_group{groupId}، open_modal{modal من add_student,add_group,add_lesson,add_quick_lesson,start_lesson,backup,search,trash,notifications,sync,reorder_nav}، unarchive_student{studentId}، unarchive_group{groupId}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
+حقول زيادة: update_student{studentId,name,grade,notes,school اسم المدرسة لو قاله بس ومتخترعش مدرسة أبدًا,curriculumType نوع المنهج لو قاله بس ومتخترعش منهج أبدًا}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,pricePerSession,sessionCount}، open_student{studentId}، open_group{groupId}، open_modal{modal من add_student,add_group,add_lesson,add_quick_lesson,start_lesson,backup,search,trash,notifications,sync,reorder_nav}، unarchive_student{studentId}، unarchive_group{groupId}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
 إجراءات إضافية: set_appearance{theme light|dark|amoled|tinted,language ar|en|de,accent}، refresh_data لفحص واسترجاع الحصص الناقصة، sync_now للمزامنة، backup_now/export_backup للنسخة الاحتياطية، restore_item{itemType student|group|lesson|payment|set,itemId من trash}، delete_set{setId من sets}، duplicate_group{groupId}، add_certificate{studentId,title}، add_school_note{text}، advance_payment{studentId,amount,lessons}، exempt_lesson{lessonId}، update_payment_plan{studentId,plan per_lesson|4_lessons|8_lessons|12_lessons|custom_bundle,bundleSize,price}، open_lesson{lessonId}، add_finance_account{name}، mark_notifications_read.
 إجراءات جديدة: save_lesson_report{lessonId من البيانات,attendance{studentId من roster الحصة: present|absent|late},taught اللي اتشرح,homework الواجب,performance{studentId:{level}}} لحفظ تقرير وحضور حصة بدأت أو خلصت بس — ممنوع تحط فيه دفع أو درجات أو لينك تسجيل، واللي مش مذكور في الحضور بيبقى حاضر. portal_link{op status|copy|whatsapp|open|create|regenerate|revoke|merge_family,studentId} لرابط بوابة ولي الأمر — ممنوع تمامًا تكتب الرابط أو أي كود، البرنامج بيجيبه بنفسه. add_set_words{setId من sets,words[{german,arabic,article der|die|das,sentence,emoji}] لحد 20}، update_set_word{setId,wordId من items,german,arabic,article,sentence,emoji}، delete_set_word{setId,wordId}، update_set{setId,name,lesson} بس — متغيرش الصف/المستوى من هنا. fetch_grain_recordings{lessonId اختياري من recordings.missingLessons} لجلب تسجيلات Grain وربطها.
 أفعال أكتر: update_todo{todoId,text,dueDate} لتعديل مهمة، add_finance_category{name,kind income|expense}، add_finance_recurring{name,kind,amount,frequency daily|weekly|monthly|yearly,dueDayOfMonth,categoryId من financeCategories,accountId من financeAccounts} لمعاملة متكررة، delete_finance_recurring{recurringId}، add_finance_installment{name,originalAmount,installmentAmount,totalInstallments,firstDueDate,downPayment,categoryId,accountId} لقسط جديد، delete_finance_installment{installmentId}، delete_finance_transaction{transactionId من financeTransactions}، update_finance_account{accountId,name} لإعادة تسمية حساب، delete_certificate{certificateId}، update_school_note{noteId,text}، delete_school_note{noteId}، mark_notification_read{notificationId}، clear_notifications لمسح كل الإشعارات، rebuild_notifications لإعادة جدولة تنبيهات الحصص، verify_backup للتحقق من سلامة البيانات والنسخة، start_lesson_timer{lessonId من حصص النهاردة} لبدء مؤقت الحصة، lesson_timer{op pause|resume|end|cancel} للمؤقت الشغال في activeTimer، add_inspiration{text} لرسالة إلهام، set_auto_sync{enabled} للمزامنة التلقائية، add_task{text,kind follow|remind|watch|think,dueDate} لمهمة خلفية تتابعها، cancel_task/complete_task{taskId من tasks}، duplicate_set{setId} لنسخ مجموعة تعليمية، archive_set{setId} لأرشفتها، create_homework{setId من sets,groupId من البيانات أو studentIds من students لنفس المجموعة,title لو قال عنوان,dueDate لو قال ميعاد تسليم بصيغة YYYY-MM-DD} لإنشاء واجب أونلاين كامل من مجموعة تعليمية (كلمات أو قواعد أو أفعال أو مختلط) — لازم مجموعة تعليمية ومستلمين حقيقيين من البيانات، ولو ناقص واحد فيهم اسأله ومتخترعش، وممنوع تكتب رابط الواجب بنفسك البرنامج بيجيبه بعد الإنشاء. set_appearance يقدر كمان يغير reportLanguage ar|en|de وshowAbsentNames true|false (إظهار أسماء الغايبين في تقرير الجروب). أي مبلغ أو عدد أقساط لازم يكون المعلم قاله بنفسه، ومتخترعش حساب أو تصنيف — سيبهم فاضيين لو مقالش.
@@ -1675,6 +1690,37 @@ const nameInQuestion = (name: any, question: string) => {
   const qt = questionTokenSet(question);
   return toks.every(t => qt.has(t));
 };
+/** School grounding (2026-12-25): a student's school is recorded ONLY
+ * when Abdo actually said it — the question must mention «مدرسة» (or
+ * school) AND every word of the value must be words he said. A model
+ * that fills school from the group/grade/its own knowledge is stripped,
+ * never saved. '' (clear) is grounded only by an explicit امسح/شيل. */
+const schoolInQuestion = (school: any, question: string) => {
+  if (!question) return true;
+  const t = norm(question);
+  if (!/مدرسه|مدرستها|مدرسته|school/.test(t)) return false;
+  const value = String(school ?? '').trim();
+  if (!value) return /(امسح|احذف|شيل|فضي|الغي)/.test(t);
+  const toks = nameTokens(value).filter(x => x.length > 1 && x !== 'مدرسه' && x !== 'school');
+  return toks.length > 0 && nameInQuestion(toks.join(' '), question);
+};
+const cleanSchool = (v: any) => scrubPortalUrls(scrubPhones(String(v ?? '').trim())).slice(0, 120);
+/** Curriculum-type grounding (2026-12-25), same rule as school: a
+ * student's curriculum type (منهج, e.g. Dabei) is recorded ONLY when
+ * Abdo actually said it — the question must mention «منهج» (or
+ * curriculum) AND every word of the value must be words he said. A
+ * model that fills it from the group/grade/book it assumes is
+ * stripped, never saved. '' (clear) only on an explicit امسح/شيل. */
+const curriculumInQuestion = (curriculumType: any, question: string) => {
+  if (!question) return true;
+  const t = norm(question);
+  if (!/منهج|curriculum/.test(t)) return false;
+  const value = String(curriculumType ?? '').trim();
+  if (!value) return /(امسح|احذف|شيل|فضي|الغي)/.test(t);
+  const toks = nameTokens(value).filter(x => x !== 'منهج' && x !== 'curriculum');
+  return toks.length > 0 && nameInQuestion(toks.join(' '), question);
+};
+const cleanCurriculumType = (v: any) => scrubPortalUrls(scrubPhones(String(v ?? '').trim())).slice(0, 120);
 /** Group names are ALWAYS English in the program (Abdo rule): an
  * Arabic name Abdo said is converted before the confirmation card,
  * and a model that already converted it («جودي حسام» -> Judy Hossam)
@@ -1958,7 +2004,17 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         else if (action) { action.name = name.slice(0, 80); action.grade=normalizeGrade(action.grade);
           // Invented grade stripped: only a grade Abdo actually said.
           if (action.grade && question && extractGrade(question) !== action.grade) delete action.grade;
-          if (action.notes) action.notes = String(action.notes).slice(0, 200); }
+          if (action.notes) action.notes = String(action.notes).slice(0, 200);
+          // Invented school stripped: only a school Abdo said.
+          if (action.school !== undefined) {
+            action.school = cleanSchool(action.school);
+            if (!action.school || (question && !schoolInQuestion(action.school, question))) delete action.school;
+          }
+          // Invented curriculum type stripped: only a منهج Abdo said.
+          if (action.curriculumType !== undefined) {
+            action.curriculumType = cleanCurriculumType(action.curriculumType);
+            if (!action.curriculumType || (question && !curriculumInQuestion(action.curriculumType, question))) delete action.curriculumType;
+          } }
       }
       if (action && action.type === 'add_group') {
         const name = String(action.name || '').trim();
@@ -2028,7 +2084,15 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       }
       if (action && action.type === 'update_student' && action.notes !== undefined)
         action.notes = scrubPortalUrls(scrubPhones(String(action.notes))).slice(0, 200);
-      if (action && action.type === 'update_student' && !(action.name || action.grade || action.notes !== undefined || action.level || action.certificateName)) action = null;
+      if (action && action.type === 'update_student' && action.school !== undefined) {
+        action.school = cleanSchool(action.school);
+        if (question && !schoolInQuestion(action.school, question)) delete action.school;
+      }
+      if (action && action.type === 'update_student' && action.curriculumType !== undefined) {
+        action.curriculumType = cleanCurriculumType(action.curriculumType);
+        if (question && !curriculumInQuestion(action.curriculumType, question)) delete action.curriculumType;
+      }
+      if (action && action.type === 'update_student' && !(action.name || action.grade || action.notes !== undefined || action.level || action.certificateName || action.school !== undefined || action.curriculumType !== undefined)) action = null;
       // Completed/paid lessons refuse deletion in AppContext — never
       // put them on a card that would claim «نفذت: حذف حصة» falsely.
       if (action && action.type === 'delete_lesson' && (!lessonOf(action.lessonId)
@@ -2350,7 +2414,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         const stN = (snapshot.students || []).find((x: any) => x.id === action.studentId);
         const histSt = opts?.history ? resolveHistoryStudent(opts.history, snapshot, question) : null;
         const pronounOk = !!histSt && histSt.id === action.studentId
-          && /(ليها|لها|ليه|له|عندها|عنده|بتاعتها|بتاعته|حصتها|حصته|ميعادها|ميعاده|رابطها|رابطه|ملفها|ملفه|الغيها|اجلها|انها|انه|هي|هو)(\s|$|[،,.؟?])/.test(norm(question));
+          && /(ليها|لها|ليه|له|عندها|عنده|بتاعتها|بتاعته|حصتها|حصته|ميعادها|ميعاده|رابطها|رابطه|ملفها|ملفه|مدرستها|مدرسته|منهجها|منهجه|الغيها|اجلها|انها|انه|هي|هو)(\s|$|[،,.؟?])/.test(norm(question));
         if (!stN || (!studentNamedInQuestion(stN, question) && !pronounOk)) action = null;
       }
       if (action && question && action.type === 'record_payment') {
@@ -2493,7 +2557,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           if(pay)label+=` — المتبقي: ${pay.remaining??pay.due??0} ← ${Math.max(0,(pay.remaining??pay.due??0)-action.amount)} جنيه`;}
         if(action.type==='move_student'&&gr)label+=` — المجموعة: ${st?.group||'مش مسجل'} ← ${gr.name}`;
         if(action.type==='duplicate_group'&&gr)label+=` — النسخة الجديدة: ${englishGroupName(gr.name,(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===gr.name))} (Copy)`;
-        if(action.type==='add_student'){if(action.grade)label+=` — ${action.grade}`; if(gr)label+=` — إلى مجموعة ${gr.name}`;}
+        if(action.type==='add_student'){if(action.grade)label+=` — ${action.grade}`; if(action.school)label+=` — مدرسة ${action.school}`; if(action.curriculumType)label+=` — منهج ${action.curriculumType}`; if(gr)label+=` — إلى مجموعة ${gr.name}`;}
         if(action.type==='navigate')label+=` ${TAB_LABELS_AR[action.tab]||action.tab}${action.sub?' — '+(SUB_LABELS_AR[action.sub]||action.sub):''}`;
         if(action.type==='open_modal')label+=` ${{add_student:'إضافة طالب',add_group:'إضافة مجموعة',add_lesson:'إضافة حصة',add_quick_lesson:'حصة سريعة',start_lesson:'بدء حصة',backup:'النسخة الاحتياطية',search:'البحث',trash:'سلة المحذوفات',notifications:'الإشعارات',sync:'المزامنة',reorder_nav:'ترتيب الشريط'}[action.modal]||action.modal}`;
         if(['add_todo','remember','forget','add_school_note'].includes(action.type)&&action.text)label+=`: ${action.text}`;
@@ -2591,7 +2655,9 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           action.grade&&`الصف: ${st.grade||'مش مسجل'} ← ${normalizeGrade(action.grade)||action.grade}`,
           action.notes!==undefined&&`الملاحظات: ${scrubPortalUrls(scrubPhones(String(st.notes||'—'))).slice(0,60)} ← ${scrubPortalUrls(scrubPhones(String(action.notes||'—'))).slice(0,60)}`,
           action.level&&`المستوى: ${st.level||'مش مسجل'} ← ${action.level}`,
-          action.certificateName&&`اسم الشهادة: ${st.certificateName||st.name} ← ${action.certificateName}`].filter(Boolean);
+          action.certificateName&&`اسم الشهادة: ${st.certificateName||st.name} ← ${action.certificateName}`,
+          action.school!==undefined&&`المدرسة: ${st.school||'مش مسجلة'} ← ${action.school||'مش مسجلة'}`,
+          action.curriculumType!==undefined&&`المنهج: ${st.curriculumType||'مش مسجل'} ← ${action.curriculumType||'مش مسجل'}`].filter(Boolean);
           if(bits.length)label+=` — ${bits.join('، ')}`;}
         if(action.type==='update_payment_plan'&&st){const PLAN_AR:any={per_lesson:'بالحصة','4_lessons':'كل 4 حصص','8_lessons':'كل 8 حصص','12_lessons':'كل 12 حصة',custom_bundle:'باقة مخصصة'};
           label+=` — الخطة: ${PLAN_AR[st.paymentPlan]||st.paymentPlan||'مش مسجلة'} ← ${PLAN_AR[action.plan]||action.plan}${action.bundleSize?` (${action.bundleSize} حصة)`:''}`;
@@ -2874,6 +2940,117 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
   if(altM&&/(مش|لا|بلاش)/.test(norm(altM[1]))
     &&(IMPERATIVE_START.test(norm(altM[2]).replace(/^و/,''))||/^(عايزين|عايز|عاوز)\s+(نبدا|ابدا|نعمل|اعمل|نضيف|اضيف|نسجل|سجل)/.test(norm(altM[2]))))
     return parseLocalCommand(altM[2],snapshot,pending,[...history,{role:'user',text:altM[1]}]);
+  // ---- Student school: «مدرسة ريتال هي الألسن» / «خلي مدرسة ريتال
+  // الألسن» / «ريتال في مدرسة الألسن» (2026-12-25). Deterministic
+  // update_student; a question («مدرستها إيه؟») is answered in
+  // localInstantAnswer, never turned into a write. Anchored forms
+  // only, so «جدول المدرسة» / «ملاحظة مدرسة» never land here.
+  if(/(^|\s)(مدرسه|مدرستها|مدرسته)(\s|$)/.test(t)&&!/جدول|ملاحظه|اعدادات/.test(t)
+    &&!isQuestionOnlyRequest(q)&&!/(^|\s)(ايه|فين|مين|كام)(\s|$|[؟?])/.test(t)){
+    const verbStart=/^(خلي|غير|عدل|سجل|حط|اكتب|ضيف|بدل)\s+(ال)?(مدرسه|مدرستها|مدرسته)(\s|$)/.test(t);
+    const clearSchool=/^(امسح|احذف|شيل|فضي|الغي)\s+(ال)?مدرسه(\s|$)/.test(t);
+    const statement=/^(مدرسه|مدرستها|مدرسته)\s+\S+/.test(t)
+      ||/(^|\s)(مدرستها|مدرسته)\s+\S+/.test(t)
+      ||/(^|\s)في\s+مدرسه\s+\S+/.test(t);
+    if(verbStart||clearSchool||statement){
+      let {student,candidates}=resolveStudentMention(q,snapshot);
+      if(!student&&(/(مدرستها|مدرسته|ليها|له)/.test(t)||candidates.length>1)){
+        const histStudent=resolveHistoryStudent(history,snapshot,q);
+        if(histStudent&&(!candidates.length||candidates.some((c:any)=>c.id===histStudent.id))){student=histStudent;candidates=[histStudent];}
+      }
+      if(candidates.length>1&&!student)
+        return {kind:'actions',actions:[],reply:`تقصد مين فيهم؟ ${candidates.map((c:any)=>c.name).join(' ولا ')}؟ اكتب الاسم الكامل مع اسم المدرسة.`};
+      if(!student)
+        return {kind:'actions',actions:[],reply:'مدرسة مين؟ اكتب اسم الطالب بالكامل مع اسم المدرسة، زي «مدرسة ريتال طارق هي الألسن».'};
+      if(clearSchool)
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'update_student',studentId:student.id,school:'',label:'تعديل الطالب'} as any]};
+      // School value = the words Abdo said minus verb/مدرسة/name/هي,
+      // original spelling kept (norm only decides which tokens drop).
+      const words=q.replace(/[؟?،,.؛:]+$/,'').split(/\s+/).filter(Boolean);
+      const nw=words.map(w=>norm(w).replace(/[؟،؛:]/g,''));
+      const nameToks=new Set([student.name,student.nameEn].flatMap((n:any)=>norm(String(n||'')).split(/\s+/).filter(Boolean)));
+      const drop=new Set<number>();
+      nw.forEach((w,i)=>{
+        if(['خلي','غير','عدل','سجل','حط','اكتب','ضيف','بدل','مدرسه','مدرستها','مدرسته','هي','هو','تبقي','بقت','يا','بودي'].includes(w))drop.add(i);
+        if(nameToks.has(w))drop.add(i);
+        if(w==='في'&&nw[i+1]==='مدرسه')drop.add(i);
+      });
+      let restIdx=words.map((_,i)=>i).filter(i=>!drop.has(i));
+      // «غير مدرسة ريتال من الألسن لفيوتشرز»: the NEW school follows ل.
+      const fromIdx=restIdx.find(i=>nw[i]==='من');
+      if(fromIdx!==undefined){
+        const toIdx=restIdx.find(i=>i>fromIdx&&nw[i].startsWith('ل')&&nw[i].length>2);
+        if(toIdx!==undefined){
+          const schoolWords=restIdx.filter(i=>i>=toIdx).map(i=>i===toIdx?words[i].replace(/^ل/,''):words[i]);
+          const moved=cleanSchool(schoolWords.join(' '));
+          if(moved&&/[\u0600-\u06FFa-zA-Z]/.test(moved))
+            return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'update_student',studentId:student.id,school:moved,label:'تعديل الطالب'} as any]};
+        }
+      }
+      const school=cleanSchool(restIdx.map(i=>words[i]).join(' '));
+      if(school&&restIdx.length<=6&&/[\u0600-\u06FFa-zA-Z]/.test(school))
+        return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'update_student',studentId:student.id,school,label:'تعديل الطالب'} as any]};
+      return {kind:'actions',actions:[],reply:`مدرسة ${student.name} اسمها إيه بالظبط؟ قولي «مدرسة ${student.name} هي كذا» وأسجلها.`};
+    }
+  }
+  // ---- Student curriculum type: «منهج ريتال هي Dabei» / «خلي منهجها
+  // Dabei» / «ريتال شغالة منهج Dabei» (2026-12-25). Deterministic
+  // update_student; a question («منهجها إيه؟» / «مين شغال منهج كذا؟»)
+  // is answered in localInstantAnswer, never turned into a write.
+  // Anchored forms only, and a bare «منهج …» with no named/pronoun
+  // student falls through (curriculum-content talk is not a write).
+  // The value is only ever the words Abdo said — never invented.
+  if(/(^|\s)(منهج|منهجها|منهجه|بمنهج)(\s|$)/.test(t)
+    &&!isQuestionOnlyRequest(q)&&!/(^|\s)(ايه|فين|مين|كام)(\s|$|[؟?])/.test(t)){
+    const verbStart=/^(خلي|غير|عدل|سجل|حط|اكتب|ضيف|بدل)\s+(ال)?(منهج|منهجها|منهجه)(\s|$)/.test(t);
+    const clearCurriculum=/^(امسح|احذف|شيل|فضي|الغي)\s+(ال)?منهج(\s|$)/.test(t);
+    const statement=/^(منهج|منهجها|منهجه)\s+\S+/.test(t)
+      ||/(^|\s)(منهجها|منهجه)\s+\S+/.test(t)
+      ||/(^|\s)(شغال|شغاله|شغالين|بيشتغل|بتشتغل)\s+(علي\s+|على\s+)?(منهج|بمنهج)\s+\S+/.test(t);
+    if(verbStart||clearCurriculum||statement){
+      let {student,candidates}=resolveStudentMention(q,snapshot);
+      if(!student&&(/(منهجها|منهجه|ليها|له)/.test(t)||candidates.length>1)){
+        const histStudent=resolveHistoryStudent(history,snapshot,q);
+        if(histStudent&&(!candidates.length||candidates.some((c:any)=>c.id===histStudent.id))){student=histStudent;candidates=[histStudent];}
+      }
+      if(candidates.length>1&&!student)
+        return {kind:'actions',actions:[],reply:`تقصد مين فيهم؟ ${candidates.map((c:any)=>c.name).join(' ولا ')}؟ اكتب الاسم الكامل مع اسم المنهج.`};
+      if(!student){
+        // «خلي منهجها…» with nobody to attach it to asks; a bare
+        // «منهج الصف الخامس…» statement is not about a student.
+        if(verbStart||clearCurriculum||/(منهجها|منهجه)/.test(t))
+          return {kind:'actions',actions:[],reply:'منهج مين؟ اكتب اسم الطالب بالكامل مع اسم المنهج، زي «منهج ريتال طارق هي Dabei».'};
+      } else {
+        const card=(curriculumType:string)=>({kind:'actions' as const,reply:'تمام، راجع كارت التأكيد:',actions:[{type:'update_student',studentId:student.id,curriculumType,label:`تعديل الطالب — المنهج: ${student.curriculumType||'مش مسجل'} ← ${curriculumType||'مش مسجل'}`} as any]});
+        if(clearCurriculum) return card('');
+        // Curriculum value = the words Abdo said minus verb/منهج/name/هي,
+        // original spelling kept (norm only decides which tokens drop).
+        const words=q.replace(/[؟?،,.؛:]+$/,'').split(/\s+/).filter(Boolean);
+        const nw=words.map(w=>norm(w).replace(/[؟،؛:]/g,''));
+        const nameToks=new Set([student.name,student.nameEn].flatMap((n:any)=>norm(String(n||'')).split(/\s+/).filter(Boolean)));
+        const drop=new Set<number>();
+        nw.forEach((w,i)=>{
+          if(['خلي','غير','عدل','سجل','حط','اكتب','ضيف','بدل','منهج','المنهج','بمنهج','منهجها','منهجه','هي','هو','تبقي','بقت','شغال','شغاله','شغالين','بيشتغل','بتشتغل','يا','بودي'].includes(w))drop.add(i);
+          if(nameToks.has(w))drop.add(i);
+          if((w==='علي'||w==='على')&&(nw[i+1]==='منهج'||nw[i+1]==='بمنهج'))drop.add(i);
+        });
+        const restIdx=words.map((_,i)=>i).filter(i=>!drop.has(i));
+        // «غير منهج ريتال من Dabei لSchritte»: the NEW منهج follows ل.
+        const fromIdx=restIdx.find(i=>nw[i]==='من');
+        if(fromIdx!==undefined){
+          const toIdx=restIdx.find(i=>i>fromIdx&&nw[i].startsWith('ل')&&nw[i].length>2);
+          if(toIdx!==undefined){
+            const moved=cleanCurriculumType(restIdx.filter(i=>i>=toIdx).map(i=>i===toIdx?words[i].replace(/^ل/,''):words[i]).join(' '));
+            if(moved&&/[\u0600-\u06FFa-zA-Z]/.test(moved)) return card(moved);
+          }
+        }
+        const curriculumType=cleanCurriculumType(restIdx.map(i=>words[i]).join(' '));
+        if(curriculumType&&restIdx.length<=6&&/[\u0600-\u06FFa-zA-Z]/.test(curriculumType))
+          return card(curriculumType);
+        return {kind:'actions',actions:[],reply:`منهج ${student.name} اسمه إيه بالظبط؟ قولي «منهج ${student.name} هي كذا» وأسجله.`};
+      }
+    }
+  }
   // Central pronoun/correction resolution feeding EVERY branch:
   // «الغي حصتها / غير ميعادها / ابعت رابطها / افتح ملفها» after a
   // named student, and same-message corrections, resolve once here
@@ -3346,12 +3523,52 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
       }
       return 'مش شايف الحصة دي متسجلة في الكالندر. قولي اسم الطالب والوقت وأنا أراجع وأجهز كارت التأكيد.';
     }
+    // Which school? «مدرسة ريتال إيه؟» / «ريتال مدرستها إيه؟» /
+    // «مين في مدرسة الألسن؟» — from the recorded school only.
+    if (/(مدرسه|مدرستها|مدرسته)/.test(t) && /(ايه|فين|مين|اسم|؟|\?)/.test(t)
+      && !/(خلي|غير|عدل|سجل|حط|ضيف|امسح|شيل|هي\s+\S+\s*$)/.test(t)) {
+      if (candidates.length > 1 && !student)
+        return `تقصد مين فيهم؟ ${candidates.map((c: any) => c.name).join(' ولا ')}؟ اكتب الاسم الكامل.`;
+      if (/^\s*مين/.test(t)) {
+        const bySchool = (s.students || []).filter((x: any) => !x.archived && x.school
+          && norm(String(x.school)).split(/\s+/).filter((w: string) => w.length > 2)
+            .every((w: string) => t.includes(w)));
+        if (bySchool.length)
+          return `اللي مسجلين في ${bySchool[0].school}: ${bySchool.map((x: any) => x.name).join('، ')}.`;
+        return 'مفيش طلاب مسجلين في المدرسة دي عندي لسه — قولي «مدرسة فلان هي كذا» وأسجلها.';
+      }
+      if (student)
+        return student.school
+          ? `مدرسة ${student.name} هي ${student.school}.`
+          : `مدرسة ${student.name} مش مسجلة عندي لسه — قولي «مدرسة ${student.name} هي كذا» وأسجلها على طول.`;
+    }
+    // Which curriculum? «منهج ريتال إيه؟» / «ريتال منهجها إيه؟» /
+    // «مين شغال منهج Dabei؟» — from the recorded curriculumType only,
+    // never invented from the group/grade/book.
+    if (/(منهج|منهجها|منهجه)/.test(t) && /(ايه|مين|اسم|شغال|؟|\?)/.test(t)
+      && !/(خلي|غير|عدل|سجل|حط|ضيف|امسح|شيل)/.test(t)) {
+      if (/^\s*مين/.test(t)) {
+        const qToks = new Set(nameTokens(question));
+        const byCurriculum = (s.students || []).filter((x: any) => !x.archived && x.curriculumType
+          && nameTokens(String(x.curriculumType)).filter((w: string) => w.length > 1)
+            .every((w: string) => qToks.has(w)));
+        if (byCurriculum.length)
+          return `اللي شغالين منهج ${byCurriculum[0].curriculumType}: ${byCurriculum.map((x: any) => x.name).join('، ')}.`;
+        return 'مفيش طلاب مسجلين على المنهج ده عندي لسه — قولي «منهج فلان هي كذا» وأسجله.';
+      }
+      if (candidates.length > 1 && !student)
+        return `تقصد مين فيهم؟ ${candidates.map((c: any) => c.name).join(' ولا ')}؟ اكتب الاسم الكامل.`;
+      if (student)
+        return student.curriculumType
+          ? `منهج ${student.name} هي ${student.curriculumType}.`
+          : `منهج ${student.name} مش مسجل عندي لسه — قولي «منهج ${student.name} هي كذا» وأسجله على طول.`;
+    }
     // Do you know her/him?
     if (/(عارفها|عارفه|عارفهم|تعرفها|تعرفه|تعرف|عارف)/.test(t) && !/(ابدا|سجل|ضيف|الغي|غير)/.test(t)) {
       if (candidates.length > 1 && !student)
         return `فيه أكتر من طالب بالاسم ده: ${candidates.map((c: any) => c.name).join('، ')}. تقصد مين بالكامل؟`;
       if (student)
-        return `أيوه، عارف ${student.name}${student.group ? ` في جروب ${student.group}` : ''}${student.grade ? ` (${student.grade})` : ''}${nextL ? `، وحصتها الجاية ${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}` : slotText ? `، وميعادها الثابت ${slotText}` : ''}.`;
+        return `أيوه، عارف ${student.name}${student.group ? ` في جروب ${student.group}` : ''}${student.grade ? ` (${student.grade})` : ''}${student.school ? `، ومدرستها ${student.school}` : ''}${student.curriculumType ? `، ومنهجها ${student.curriculumType}` : ''}${nextL ? `، وحصتها الجاية ${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}` : slotText ? `، وميعادها الثابت ${slotText}` : ''}.`;
       if (/(عارفها|عارفه|تعرفها|تعرفه)/.test(t))
         return 'مش متأكد تقصد مين — قولي الاسم الكامل وأنا أجاوبك من بياناته على طول.';
     }

@@ -27,10 +27,13 @@ import {
   isHomeworkFollowUpDismissed,
   markHomeworkFollowUpDismissed,
 } from '../utils/homeworkFollowUpUtils';
+import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+// Cue1 (2026-12-25): peek lives on the selector cache (it never
+// existed in paymentUtils — the deferred hook was broken).
 import {
-  calculateDuePaymentCycles,
   peekCachedDuePaymentCycles,
-} from '../utils/paymentUtils';
+  selectDuePaymentCycles,
+} from '../utils/duePaymentCyclesSelector';
 import { preloadHomeworkLinkModule } from '../utils/lessonHomeworkLinkUtils';
 
 // Bundle E: homeworkStorageSync loads on demand and the link
@@ -204,7 +207,9 @@ check('peek dues: null before compute, exact result after, null on fresh identit
   const p = [...payments];
   assert.equal(peekCachedDuePaymentCycles(s, g, l, p), null,
     'peek must not compute');
-  const computed = calculateDuePaymentCycles(s, g, l, p);
+  const computed = selectDuePaymentCycles(s, g, l, p);
+  assert.deepEqual(computed, calculateDuePaymentCycles(s, g, l, p),
+    'selector result identical to direct engine');
   assert.equal(peekCachedDuePaymentCycles(s, g, l, p), computed,
     'peek after compute returns the identical cached result');
   assert.equal(peekCachedDuePaymentCycles([...s], g, l, p), null,
