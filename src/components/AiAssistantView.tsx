@@ -15,7 +15,8 @@ import { executeParityAction,isDangerousBoodyAction } from '../utils/boodyParity
 import {toEnglishGroupName} from '../utils/nameUtils';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
-import {selectDuePaymentCycles,gatedDueCycles} from '../utils/duePaymentCyclesSelector';
+import {selectDuePaymentCycles} from '../utils/duePaymentCyclesSelector';
+import {buildBoodyClosedSummary,createClosedSummaryRefresher,type ClosedSummaryRefresher} from '../utils/boodyClosedSummary';
 import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
 import {goToTabWhenPagesClosed} from '../shared/deferredTabSwitch';
 import {auth,getVercelPublicDomain} from '../shared/firebaseCloudSync';
@@ -229,42 +230,67 @@ export const AiAssistantView:React.FC=()=>{
  const [recording,setRecording]=useState(false);const [transcribing,setTranscribing]=useState(false);const [voiceReply,setVoiceReply]=useState(()=>{try{return localStorage.getItem('gluck_assistant_voice_reply')==='1'}catch{return false}});const recRef=useRef<any>(null);const recStartingRef=useRef(false);const recDiscardRef=useRef(false);const camStartingRef=useRef(false);const tapTimerRef=useRef<any>(null);const msgsRef=useRef<any[]>(msgs);const micStreamRef=useRef<MediaStream|null>(null);const recTimerRef=useRef<any>(null);const speakNextRef=useRef(false);
  const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const openRef=useRef(open);openRef.current=open;
- const computeDueCycles=()=>gatedDueCycles(openRef.current,()=>{try{return selectDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}});
- const dueCycles=useMemo(()=>open?computeDueCycles():[],[open,app.students,app.groups,app.lessons,app.payments]);
+ const todayStr=localDate(new Date());
+ // Canonical dues for OPEN paths only (snapshot build, ask, execute,
+ // transfer scan/confirm — all run with the chat open). The closed
+ // badge/briefing dues come from buildBoodyClosedSummary instead:
+ // tying dues to `open` zeroed dueTotals while closed (hang4 hold).
+ const computeDueCycles=()=>{try{return selectDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}};
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();},[open]);
- // Lazy snapshot (hang 2026-12-24): the snapshot used to rebuild
- // synchronously on EVERY change to ~30 collections even with the
- // chat closed — a resume sync burst meant several full builds on
- // the tap path. Now: initial mount builds synchronously (badge /
- // briefing / mood correct from first paint); a dep change while
- // OPEN rebuilds immediately (display stays live); while CLOSED it
- // only marks stale and coalesces into ONE idle rebuild (2s cap,
- // cancel/reschedule per change, setTimeout fallback). Opening,
- // asking and the background check force a fresh build synchronously
- // (below), so nothing ever acts on a stale snapshot. The execution
- // path still rebuilds its own fresh snapshot before revalidating a
- // confirmation card, exactly as before.
+ // Split closed/open work (hang 2026-12-24): buildAssistantSnapshot
+ // is heavy (profiles/rosters/sets/finance) and used to rebuild
+ // synchronously on EVERY change to ~30 collections even closed —
+ // a resume sync burst meant several full builds on the tap path.
+ // Now the snapshot builds ONLY when Boody opens, on ask, and on
+ // execute-card revalidation. While closed, badge / briefing /
+ // background alerts read the lightweight closed summary (canonical
+ // dues via the identity-cached selector + cheap filters): built
+ // once at mount so the badge is right at first paint, then a dep
+ // change while closed only marks it stale (previous value stays,
+ // never a fabricated zero) and coalesces into ONE idle refresh
+ // (2s cap, cancel/reschedule per change, setTimeout fallback).
  const buildSnapRef=useRef<()=>any>(()=>({today:localDate(new Date())}));
  buildSnapRef.current=()=>{try{return buildAssistantSnapshot({...app,dueCycles:computeDueCycles(),activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});}catch(e){console.error('[boody snapshot]',e);try{return buildAssistantSnapshot({});}catch{return {today:localDate(new Date())};}}};
- const [snapshot,setSnapshot]=useState<any>(()=>buildSnapRef.current());
- const snapshotStaleRef=useRef(false);
- const snapshotIdleRef=useRef<{kind:'idle'|'timeout';id:any}|null>(null);
- const cancelSnapshotIdle=()=>{const pend=snapshotIdleRef.current;if(!pend)return;snapshotIdleRef.current=null;try{if(pend.kind==='idle')(window as any).cancelIdleCallback?.(pend.id);else clearTimeout(pend.id);}catch{}};
- const scheduleSnapshotIdle=()=>{cancelSnapshotIdle();
-  const run=()=>{snapshotIdleRef.current=null;if(!openRef.current||!snapshotStaleRef.current)return;snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());};
-  const ric=(window as any).requestIdleCallback;
-  if(typeof ric==='function')snapshotIdleRef.current={kind:'idle',id:ric.call(window,run,{timeout:2000})};
-  else snapshotIdleRef.current={kind:'timeout',id:setTimeout(run,300)};};
+ const [snapshot,setSnapshot]=useState<any>(()=>({today:localDate(new Date())}));
+ const snapshotStaleRef=useRef(true);
+ const buildClosedRef=useRef<()=>any>(()=>null);
+ const [closedSummary,setClosedSummary]=useState<any>(()=>{try{return buildBoodyClosedSummary({...app,homeworkAssignments:getLocalAssignments()},localDate(new Date()));}catch{return null;}});
+ const closedSummaryRef=useRef(closedSummary);closedSummaryRef.current=closedSummary;
+ // Visible stale state: while the closed summary is refreshing in
+ // idle, Boody's button shows an updating dot + aria note — the old
+ // badge value is never presented as current without a mark.
+ const [closedStale,setClosedStale]=useState(false);
+ buildClosedRef.current=()=>{try{return buildBoodyClosedSummary({...app,homeworkAssignments:getLocalAssignments()},localDate(new Date()));}catch(e){console.error('[boody closed summary]',e);return null;}};
+ const closedRefresherRef=useRef<ClosedSummaryRefresher|null>(null);
+ if(!closedRefresherRef.current)closedRefresherRef.current=createClosedSummaryRefresher({
+  build:()=>buildClosedRef.current(),
+  onValue:(s:any)=>{closedSummaryRef.current=s;setClosedSummary(s);setClosedStale(false);}});
+ const cancelClosedIdle=()=>closedRefresherRef.current?.cancel();
+ const scheduleClosedIdle=(onDone?:()=>void,key?:string)=>{setClosedStale(true);closedRefresherRef.current?.markStale(onDone,key);};
  const snapshotMountedRef=useRef(false);
+ // Closed-summary inputs only: a change here refreshes the badge
+ // summary in idle while closed (and the snapshot while open).
  useEffect(()=>{
   if(!snapshotMountedRef.current){snapshotMountedRef.current=true;return;}
-  if(openRef.current){cancelSnapshotIdle();snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  if(openRef.current){cancelClosedIdle();closedRefresherRef.current?.setStale(true);setClosedStale(true);snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
   snapshotStaleRef.current=true;
-  scheduleSnapshotIdle();
- },[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime]);
- useEffect(()=>{if(open)cancelSnapshotIdle();if(open){snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}},[open]);
- useEffect(()=>()=>cancelSnapshotIdle(),[]);
+  scheduleClosedIdle();
+ },[app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.notifications]);
+ // Snapshot-only inputs: live-rebuild while open; while closed they
+ // only mark the snapshot stale — no closed idle work for data the
+ // badge/briefing/background summary never reads.
+ const snapshotOnlyMountedRef=useRef(false);
+ useEffect(()=>{
+  if(!snapshotOnlyMountedRef.current){snapshotOnlyMountedRef.current=true;return;}
+  if(openRef.current){snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  snapshotStaleRef.current=true;
+ },[app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime]);
+ useEffect(()=>{
+  if(open){cancelClosedIdle();snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  if(closedRefresherRef.current?.isStale()||closedSummaryRef.current?.today!==localDate(new Date()))scheduleClosedIdle();
+ },[open]);
+ useEffect(()=>()=>cancelClosedIdle(),[]);
  // Background tasks + proactive thinking (2026-12-20): persistent task
  // queue in localStorage, periodic LOCAL check (zero Gemini quota)
  // while the app is open and on return/visibility. Fresh alerts join
@@ -275,14 +301,28 @@ export const AiAssistantView:React.FC=()=>{
  const snapshotRef=useRef(snapshot);snapshotRef.current=snapshot;
  const transfersRef=useRef(transfers);transfersRef.current=transfers;
  const saveBgTasks=(t:BoodyTask[])=>{setBgTasks(t);bgTasksRef.current=t;try{localStorage.setItem(BOODY_TASKS_KEY,JSON.stringify(t))}catch{}};
+ const lastBgCheckAtRef=useRef(0);
  const runBgCheck=(force=false)=>{
   try{
+  // Tab-return fires visibility+focus+online together: coalesce
+  // forced checks inside 3s into the one that already ran.
+  if(force&&Date.now()-lastBgCheckAtRef.current<3000)return;
   const st=load(BOODY_BG_STATE_KEY,{at:0,keys:[]});
   if(!force&&!shouldRunBoodyBackgroundCheck(Number(st.at||0)))return;
-  // Background alerts must judge fresh data, never the lazy stale
-  // snapshot (and the forced build also refreshes badge/briefing).
-  if(snapshotStaleRef.current||snapshotRef.current?.today!==localDate(new Date())){snapshotStaleRef.current=false;const fresh=buildSnapRef.current();cancelSnapshotIdle();snapshotRef.current=fresh;setSnapshot(fresh);}
-  const r=boodyBackgroundCheck(snapshotRef.current,bgTasksRef.current,{seenKeys:Array.isArray(st.keys)?st.keys:[],pendingConfirmations:transfersRef.current.length});
+  // Background alerts must judge fresh data. Open: force a fresh
+  // snapshot. Closed: judge the closed summary — if it is stale,
+  // refresh it in idle first and re-run this check then (seen keys
+  // do not advance, so no alert is swallowed by the deferral).
+  let source:any;
+  if(openRef.current){
+   if(snapshotStaleRef.current||snapshotRef.current?.today!==localDate(new Date())||!snapshotRef.current?.upcomingLessons){snapshotStaleRef.current=false;const fresh=buildSnapRef.current();snapshotRef.current=fresh;setSnapshot(fresh);}
+   source=snapshotRef.current;
+  }else{
+   if(closedRefresherRef.current?.isStale()||!closedSummaryRef.current||closedSummaryRef.current?.today!==localDate(new Date())){scheduleClosedIdle(()=>runBgCheckRef.current(force),'bg-check');return;}
+   source=closedSummaryRef.current;
+  }
+  lastBgCheckAtRef.current=Date.now();
+  const r=boodyBackgroundCheck(source,bgTasksRef.current,{seenKeys:Array.isArray(st.keys)?st.keys:[],pendingConfirmations:transfersRef.current.length});
   saveBgTasks(r.tasks);
   if(r.fresh.length)setBgAlerts(prev=>[...new Set([...r.fresh.map(a=>a.text),...prev])].slice(0,6));
   try{localStorage.setItem(BOODY_BG_STATE_KEY,JSON.stringify({at:Date.now(),keys:r.seenKeys}))}catch{}
@@ -294,14 +334,19 @@ export const AiAssistantView:React.FC=()=>{
   document.addEventListener('visibilitychange',vis);window.addEventListener('focus',vis);window.addEventListener('online',vis);
   return ()=>{clearInterval(iv);document.removeEventListener('visibilitychange',vis);window.removeEventListener('focus',vis);window.removeEventListener('online',vis);};},[]);
  const dueBgTasks=isBoodyQuietTime()?[]:bgTasks.filter(t=>t.dueAt&&t.dueAt<=Date.now());
- const brief=useMemo(()=>{let b:string[]=[];try{b=proactiveBriefing(snapshot);}catch{/* briefing is decoration on mount */}
+ const brief=useMemo(()=>{let b:string[]=[];
+  // Open with a built snapshot: full briefing. Closed (or the first
+  // open render before the effect builds): closed-summary briefing,
+  // whose due line carries the canonical count/total.
+  const source=(open&&Array.isArray(snapshot?.upcomingLessons))?snapshot:closedSummary;
+  try{if(source)b=proactiveBriefing(source);}catch{/* briefing is decoration on mount */}
   const head=[...(transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`]:[]),...bgAlerts,
    ...(bgTasks.length?[`عندي ${bgTasks.length} مهمة بتابعها في الخلفية — اسألني «إيه مهامك؟».`]:[])];
-  return [...new Set([...head,...b])].slice(0,6);},[snapshot,transfers.length,bgAlerts,bgTasks.length]);
+  return [...new Set([...head,...b])].slice(0,6);},[open,snapshot,closedSummary,transfers.length,bgAlerts,bgTasks.length]);
  // Fresh background alerts re-light the badge even after today's
  // briefing was dismissed — something changed since he last looked.
- const markBriefRead=()=>{setBriefDay(snapshot.today);try{localStorage.setItem('gluck_assistant_brief_day',snapshot.today);}catch{}};
- const badgeCount=briefDay===snapshot.today?bgAlerts.length+transfers.length:boodyBadgeCount(brief.length,briefDay,snapshot.today);
+ const markBriefRead=()=>{setBriefDay(todayStr);try{localStorage.setItem('gluck_assistant_brief_day',todayStr);}catch{}};
+ const badgeCount=briefDay===todayStr?bgAlerts.length+transfers.length:boodyBadgeCount(brief.length,briefDay,todayStr);
  useEffect(()=>{const el=scrollRef.current;if(!el)return;const go=()=>{el.scrollTop=el.scrollHeight;};requestAnimationFrame(go);const id=setTimeout(go,80);return ()=>clearTimeout(id);},[msgs,busy,open,pending,briefOpen]);
  // --- Boody mood system (28 animations) ---
  const [eventMood,setEventMood]=useState<BoodyMood|null>(null);
@@ -314,10 +359,10 @@ export const AiAssistantView:React.FC=()=>{
  const eventMoodRef=useRef<BoodyMood|null>(null);eventMoodRef.current=eventMood;
  // Event moods from real data changes; first sight is baseline only.
  const countsRef=useRef<BoodyCounts|null>(null);
- useEffect(()=>{const next=boodyCounts(app,snapshot.today);
+ useEffect(()=>{const next=boodyCounts(app,todayStr);
   const m=boodyEventMood(countsRef.current,next);countsRef.current=next;
   if(m&&!open)playMoodRef.current(m);
- },[app.lessons,app.payments,app.homeworkAssignments,snapshot.today]);
+ },[app.lessons,app.payments,app.homeworkAssignments,todayStr]);
  // Online/offline + theme spin + OTA-ready + idle/sleep/wake.
  const [online,setOnline]=useState(()=>typeof navigator==='undefined'||navigator.onLine!==false);
  const [updateReady,setUpdateReady]=useState(()=>{try{return !!localStorage.getItem('dl_ota_ready_bundle')}catch{return false}});
@@ -361,15 +406,15 @@ export const AiAssistantView:React.FC=()=>{
   try{const s=getWorshipSettings();const np=getNextPrayer(now,{cityId:s.cityId,asrMethod:s.asrMethod});
    minutesToPrayer=np?Math.round(np.msUntil/60000):null;}catch{}
   const hijri=getHijriDate(now);
-  const lessonSoon=(app.lessons||[]).some((l:any)=>l.date===snapshot.today&&!['completed','cancelled'].includes(l.status)
+  const lessonSoon=(app.lessons||[]).some((l:any)=>l.date===todayStr&&!['completed','cancelled'].includes(l.status)
    &&(()=>{const [h,m]=String(l.time||'').split(':').map(Number);const start=(h||0)*60+(m||0);return start-mins>=0&&start-mins<=15;})());
   const unread=(app.notifications||[]).filter((n:any)=>n&&!n.read&&!n.deletedAt).length;
   const idleMs=Date.now()-lastActRef.current;
   if(idleMs>=5*60*1000)wasSleepRef.current=true;
-  return boodyAmbientMood({hour:Math.floor(mins/60),weekday:new Date(snapshot.today+'T12:00:00Z').getUTCDay(),
+  return boodyAmbientMood({hour:Math.floor(mins/60),weekday:new Date(todayStr+'T12:00:00Z').getUTCDay(),
    hijriMonth:hijri.month,hijriDay:hijri.day,minutesToPrayer,lessonSoon,
    unread,online,idleMs,busy,updateReady});
- },[eventMood,ambientTick,app.lessons,app.notifications,snapshot.today,online,busy,updateReady]);
+ },[eventMood,ambientTick,app.lessons,app.notifications,todayStr,online,busy,updateReady]);
  const save=(m:any[])=>{const capped=m.slice(-40).map((x:any)=>({...x,text:scrubMsgText(x.text||'')}));msgsRef.current=capped;setMsgs(capped);try{localStorage.setItem(HIST,JSON.stringify(capped))}catch{} const last=capped[capped.length-1];if(speakNextRef.current&&last?.role==='assistant'&&last.text){speakNextRef.current=false;speakBoodyText(last.text);}};
  const dropCache=()=>{try{localStorage.removeItem(CACHE)}catch{}};
 
@@ -471,8 +516,8 @@ export const AiAssistantView:React.FC=()=>{
   // Chat left open across midnight: today/tomorrow must recompute.
   // A lazy-stale snapshot (closed dep changes not yet idle-rebuilt)
   // is likewise forced fresh here — ask never acts on stale data.
-  const buildSnap=()=>{cancelSnapshotIdle();snapshotStaleRef.current=false;const fresh=buildSnapRef.current();snapshotRef.current=fresh;setSnapshot(fresh);return fresh;};
-  const snap={...((snapshot.today===localDate(new Date())&&!snapshotStaleRef.current)?snapshot:buildSnap()),tasks:bgTasksRef.current};
+  const buildSnap=()=>{cancelClosedIdle();snapshotStaleRef.current=false;const fresh=buildSnapRef.current();snapshotRef.current=fresh;setSnapshot(fresh);return fresh;};
+  const snap={...((Array.isArray(snapshot?.upcomingLessons)&&snapshot.today===localDate(new Date())&&!snapshotStaleRef.current)?snapshot:buildSnap()),tasks:bgTasksRef.current};
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
@@ -907,12 +952,13 @@ export const AiAssistantView:React.FC=()=>{
       over Boody's whole body as a solid theme-colour arch with the
       count in its centre (device screenshot 2026-12-20). Character
       already carries w-full h-full itself. */}
-  <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setBgAlerts([]);setOpen(true);},260);}} aria-label={badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي'} title="بودي"
+  <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setBgAlerts([]);setOpen(true);},260);}} aria-label={(badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي')+(closedStale?'، الأرقام بتتحدث':'')} title="بودي"
     className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] md:bottom-24 md:w-16 md:h-16 bg-transparent border-0 shadow-none flex items-center justify-center"
     style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood} nonce={moodNonce}/>
     <Character busy={busy} float mood={mood} nonce={moodNonce}/>
     {badgeCount>0&&<span className="boody-badge-pulse absolute top-3 -start-1 md:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{badgeCount>9?'9+':badgeCount}</span>}
+    {closedStale&&<span aria-hidden="true" title="الأرقام بتتحدث" className="absolute bottom-1 -end-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-surface animate-pulse"/>}
   </button>
   {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping
       it, not cut off by it. Hands-only asset: the torso between the
@@ -966,7 +1012,7 @@ export const AiAssistantView:React.FC=()=>{
      <div className="flex gap-1"><input value={memDraft} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-11 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memory,'remember',scrubMsgText(memDraft.trim()));setMemory(n);dropCache();try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}setMemDraft('');}} className="min-h-11 px-3 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">ضيف</button></div>
     </div>}
     <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
-     {brief.length>0&&(briefDay!==snapshot.today||bgAlerts.length>0||transfers.length>0||briefKept)&&<div className="rounded-2xl bg-primary/10 px-2.5 py-1.5">
+     {brief.length>0&&(briefDay!==todayStr||bgAlerts.length>0||transfers.length>0||briefKept)&&<div className="rounded-2xl bg-primary/10 px-2.5 py-1.5">
       <div className="flex items-center gap-1">
        <button onClick={()=>{const next=!briefOpen;setBriefOpen(next);if(next){setBriefKept(true);markBriefRead();setBgAlerts([]);}}} aria-expanded={briefOpen} className="flex-1 min-w-0 min-h-11 flex items-center gap-1 text-[13px] font-bold text-start"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/><span className="truncate">ملخص النهاردة ({brief.length})</span><ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${briefOpen?'rotate-180':''}`}/></button>
        <button onClick={()=>{setBriefKept(false);setBriefOpen(false);markBriefRead();setBgAlerts([]);}} aria-label="اخفي الملخص النهاردة" className="w-11 h-11 shrink-0 rounded-full flex items-center justify-center"><X className="w-4 h-4"/></button>

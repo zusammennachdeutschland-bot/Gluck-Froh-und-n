@@ -1081,7 +1081,7 @@ interface AppContextType {
   };
 }
 
-const AppContext = createContext<AppContextType | undefined>(undefined);
+export const AppContext = createContext<AppContextType | undefined>(undefined);
 
 // Module-level serialized storage sync queues to eliminate concurrent read-modify-write race conditions
 let lessonSyncQueue: Promise<void> = Promise.resolve();

@@ -51,8 +51,3 @@ export function selectDuePaymentCycles(
   cache = { students, groups, lessons, payments, date, result };
   return result;
 }
-
-/** Gate: never compute dues while the consumer is closed. */
-export function gatedDueCycles<T>(isOpen: boolean, compute: () => T[]): T[] {
-  return isOpen ? compute() : [];
-}
