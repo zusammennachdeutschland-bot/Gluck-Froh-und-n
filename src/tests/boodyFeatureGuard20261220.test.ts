@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ALL_ACTION_TYPES, MODALS, TAB_SUBS } from '../utils/aiAssistant';
+import { PARITY_OPS } from '../utils/boodyParity';
 import {
   BOODY_FEATURE_FILE_COVERAGE,
   BOODY_MODAL_COVERAGE,
@@ -114,13 +115,24 @@ assert.equal(
 );
 for (const entry of allEntries) validateCoverage(entry, `${entry.kind} "${entry.id}"`);
 
+// --- Daily inspiration was removed entirely: no Boody action, parity
+// op, settings sub-section or registry entry may bring it back. ---
+assert.ok(!(ALL_ACTION_TYPES as readonly string[]).includes('add_inspiration'),
+  'add_inspiration action removed');
+assert.ok(!PARITY_OPS.some((op) => op.includes('inspiration')),
+  'inspiration parity ops removed');
+assert.ok(!(TAB_SUBS.settings ?? []).includes('inspiration'),
+  'settings:inspiration sub-section removed');
+assert.ok(!BOODY_SUB_COVERAGE.some((e) => e.id === 'settings:inspiration'),
+  'settings:inspiration registry entry removed');
+
 // --- Feature files: baseline is frozen; anything new needs coverage. ---
 const baseline = [...BOODY_UI_FILE_BASELINE_20261220, ...BOODY_SERVICE_FILE_BASELINE_20261220];
 assert.equal(new Set(baseline).size, baseline.length, 'baseline has no duplicates');
 assert.equal(
   createHash('sha256').update(baseline.join('\n')).digest('hex'),
-  '8fbe3389bab25d93811497a889d1905ea016037a9166ccaaaac57c890b73bfec',
-  'Frozen 2026-12-20 baseline changed — register new features in BOODY_FEATURE_FILE_COVERAGE with a Boody action instead of appending them to the baseline',
+  '197e51eb1ecc670243e70c6e0236c89fb920abc758ce554f98c8070ca5ad0de8',
+  'Frozen 2026-12-20 baseline changed (hash updated 2026-12-25 only to drop the deleted InspirationCardWidget) — register new features in BOODY_FEATURE_FILE_COVERAGE with a Boody action instead of appending them to the baseline',
 );
 
 function walk(dir: string, exts: string[]): string[] {

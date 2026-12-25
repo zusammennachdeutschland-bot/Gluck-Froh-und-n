@@ -877,7 +877,6 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='lesson_timer'){if(!app.activeLessonSession)throw new Error('مفيش مؤقت حصة شغال دلوقتي');
     if(a.op==='pause')app.pauseActiveLessonTimer();else if(a.op==='resume')app.resumeActiveLessonTimer();
     else if(a.op==='end')app.endActiveLessonTimer();else app.cancelActiveLessonTimer();}
-   if(a.type==='add_inspiration'){const inspMade=await app.addInspirationMessage(a.text);if(!inspMade?.id)throw new Error('رسالة الإلهام ما اتسجلتش');}
    if(a.type==='set_auto_sync')app.setAutoSyncEnabled(a.enabled);
    if(a.type==='add_task'){const dueAt=a.dueDate?new Date(`${a.dueDate}T09:00:00`).getTime():undefined;
     const r=addBoodyTask(bgTasksRef.current,{text:a.text,kind:a.kind,...(dueAt?{dueAt}:{})});saveBgTasks(r.tasks);

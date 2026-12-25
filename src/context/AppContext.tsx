@@ -10,7 +10,6 @@ import { LernstudioSet, LernstudioGameResult } from '../types/lernstudio';
 import { 
   TeacherProfile, Group, Student, Lesson, PaymentRecord, NotificationItem, 
   LessonReport, StudentDocument, PaymentStatus, LessonStatus, AttendanceStatus, HomeworkStatus, SyncStatus, BackupData, BackupIntegrityReport, StudentPaymentDetail, AppLanguage, AccentColor, RecentlyDeletedData, PurgedRecordTombstone, ActiveLessonSession,
-  InspirationSettings, InspirationMessage, InspirationFrequency, InspirationDisplayMethod, InspirationSource,
   NotificationSettings, ScheduledNotificationItem, TeacherSettingsRecord, SyncCycleReport, PendingOutboxSummary, SyncHistoryEntry,
   CertificateRecord, HodGermanStudent, Complaint, StudentActionPlan, VisitRecord, SchoolNote,
   FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment, FinanceNotification,
@@ -114,7 +113,6 @@ import { SyncStateMetadata, PairedPeer, DevicePresenceState, SyncConnectionState
 import { 
   INITIAL_TEACHER_PROFILE, INITIAL_GROUPS, INITIAL_STUDENTS, 
   INITIAL_LESSONS, INITIAL_PAYMENT_RECORDS, INITIAL_NOTIFICATIONS,
-  INITIAL_INSPIRATION_SETTINGS, INITIAL_INSPIRATION_MESSAGES,
   DEFAULT_NOTIFICATION_SETTINGS,
   INITIAL_TODOS, INITIAL_CERTIFICATES, INITIAL_SCHOOL_NOTES,
   INITIAL_HOD_STUDENTS, INITIAL_HOD_VISITS, INITIAL_HOD_ACTION_PLANS, INITIAL_HOD_COMPLAINTS,
@@ -907,19 +905,6 @@ interface AppContextType {
   setDismissedDashboardLessonIds: React.Dispatch<React.SetStateAction<string[]>>;
   dismissLessonFromDashboard: (lessonId: string) => void;
 
-  // Inspiration & Gratitude Reminders
-  inspirationSettings: InspirationSettings;
-  inspirationMessages: InspirationMessage[];
-  activeInspirationCard: InspirationMessage | null;
-  updateInspirationSettings: (updates: Partial<InspirationSettings>) => void;
-  addInspirationMessage: (text: string) => InspirationMessage;
-  updateInspirationMessage: (id: string, text: string) => void;
-  deleteInspirationMessage: (id: string) => void;
-  toggleFavoriteInspirationMessage: (id: string) => void;
-  restoreDefaultInspirationMessages: () => void;
-  dismissInspirationCard: () => void;
-  checkAndTriggerInspirationReminder: (triggerType?: 'manual' | 'app_load' | 'before_lesson') => void;
-
   // Quick Action Modals
   isAddLessonModalOpen: boolean;
   setIsAddLessonModalOpen: (open: boolean) => void;
@@ -958,8 +943,6 @@ interface AppContextType {
   customAiBackgrounds: AICertificateBackground[];
   setCustomAiBackgrounds: React.Dispatch<React.SetStateAction<AICertificateBackground[]>>;
   setNotificationSettings: React.Dispatch<React.SetStateAction<NotificationSettings>>;
-  setInspirationSettings: React.Dispatch<React.SetStateAction<InspirationSettings>>;
-  setInspirationMessages: React.Dispatch<React.SetStateAction<InspirationMessage[]>>;
   hodStudents: HodGermanStudent[];
   setHodStudents: React.Dispatch<React.SetStateAction<HodGermanStudent[]>>;
   hodComplaints: Complaint[];
@@ -4057,20 +4040,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     };
   }, [notificationSettings, lessons, groups, students, payments, profile, language]);
 
-  // Inspiration & Gratitude Reminders State
-  const [inspirationSettings, setInspirationSettings] = useState<InspirationSettings>(() => {
-    const saved = initialData['dl_inspiration_settings'];
-    return saved !== null && saved !== undefined ? saved : INITIAL_INSPIRATION_SETTINGS;
-  });
-
-  const [inspirationMessages, setInspirationMessages] = useState<InspirationMessage[]>(() => {
-    const saved = initialData['dl_inspiration_messages'];
-    return saved !== null && saved !== undefined ? saved : INITIAL_INSPIRATION_MESSAGES;
-  });
-
-  const [activeInspirationCard, setActiveInspirationCard] = useState<InspirationMessage | null>(null);
-  const [isInspirationDismissedToday, setIsInspirationDismissedToday] = useState(false);
-
   // Backup & Sync States
   const [lastBackupTime, setLastBackupTime] = useState<string>(() => {
     const saved = initialData['dl_last_backup_time'];
@@ -4515,148 +4484,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   useEffect(() => {
     if (!isInitializedRef.current) return;
-    persistUnlessCorrupt('dl_inspiration_settings', inspirationSettings);
-  }, [inspirationSettings, bootSettled]);
-
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
-    persistUnlessCorrupt('dl_inspiration_messages', inspirationMessages);
-  }, [inspirationMessages, bootSettled]);
-
-  useEffect(() => {
-    if (!isInitializedRef.current) return;
     persistUnlessCorrupt('dl_certificates', certificates);
   }, [certificates, bootSettled]);
-
-  // Inspiration Handlers
-  const updateInspirationSettings = useCallback((updates: Partial<InspirationSettings>) => {
-    setInspirationSettings(prev => {
-      const updated = { ...prev, ...updates };
-      storage.setItem('dl_inspiration_settings', updated);
-      return updated;
-    });
-  }, []);
-
-  const addInspirationMessage = useCallback((text: string): InspirationMessage => {
-    const newMessage: InspirationMessage = {
-      id: `custom_insp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      text: text.trim(),
-      isFavorite: false,
-      isCustom: true,
-      createdAt: new Date().toISOString()
-    };
-    setInspirationMessages(prev => [newMessage, ...prev]);
-    return newMessage;
-  }, []);
-
-  const updateInspirationMessage = useCallback((id: string, text: string) => {
-    setInspirationMessages(prev => prev.map(m => m.id === id ? { ...m, text: text.trim() } : m));
-  }, []);
-
-  const deleteInspirationMessage = useCallback((id: string) => {
-    setInspirationMessages(prev => prev.filter(m => m.id !== id));
-    if (activeInspirationCard?.id === id) {
-      setActiveInspirationCard(null);
-    }
-  }, [activeInspirationCard]);
-
-  const toggleFavoriteInspirationMessage = useCallback((id: string) => {
-    setInspirationMessages(prev => prev.map(m => m.id === id ? { ...m, isFavorite: !m.isFavorite } : m));
-  }, []);
-
-  const restoreDefaultInspirationMessages = useCallback(() => {
-    setInspirationMessages(prev => {
-      const customMessages = prev.filter(m => m.isCustom);
-      const restoredDefaults = INITIAL_INSPIRATION_MESSAGES.map(def => {
-        const existing = prev.find(p => p.id === def.id || p.text === def.text);
-        return existing || def;
-      });
-      return [...restoredDefaults, ...customMessages];
-    });
-    setInspirationSettings(prev => ({
-      ...prev,
-      frequency: prev.frequency || 'daily',
-      displayMethod: prev.displayMethod || 'both',
-      source: prev.source || 'all'
-    }));
-    /* confetti removed */
-  }, []);
-
-  const dismissInspirationCard = useCallback(() => {
-    setActiveInspirationCard(null);
-    setIsInspirationDismissedToday(true);
-  }, []);
-
-  const checkAndTriggerInspirationReminder = useCallback((triggerType: 'manual' | 'app_load' | 'before_lesson' = 'app_load') => {
-    if (inspirationSettings.frequency === 'disabled' && triggerType !== 'manual') {
-      return;
-    }
-
-    const todayStr = formatLocalDate();
-
-    if (triggerType !== 'manual') {
-      // Check if already shown today
-      if (inspirationSettings.lastShownDate === todayStr) {
-        // If already shown today and displayMethod includes in_app card, load the active card if not dismissed
-        if (!isInspirationDismissedToday && inspirationSettings.lastShownMessageId && (inspirationSettings.displayMethod === 'in_app' || inspirationSettings.displayMethod === 'both')) {
-          const shownMsg = inspirationMessages.find(m => m.id === inspirationSettings.lastShownMessageId);
-          if (shownMsg && !activeInspirationCard) {
-            setActiveInspirationCard(shownMsg);
-          }
-        }
-        return;
-      }
-
-      // Check specific frequency rules
-      if (inspirationSettings.frequency === 'before_first_lesson' && triggerType !== 'before_lesson') {
-        const todaysLessons = lessons.filter(l => l.date === todayStr && l.status !== 'cancelled');
-        if (todaysLessons.length === 0) {
-          return; // No lessons today yet
-        }
-      }
-    }
-
-    // Candidate pool selection
-    let candidates = inspirationMessages;
-    if (inspirationSettings.source === 'favorites_only') {
-      const favs = inspirationMessages.filter(m => m.isFavorite);
-      if (favs.length > 0) {
-        candidates = favs;
-      }
-    }
-
-    if (candidates.length === 0) return;
-
-    // Pick a message
-    const randomIndex = Math.floor(Math.random() * candidates.length);
-    const selectedMsg = candidates[randomIndex];
-
-    // Update settings with lastShownDate & lastShownMessageId
-    setInspirationSettings(prev => ({
-      ...prev,
-      lastShownDate: todayStr,
-      lastShownMessageId: selectedMsg.id
-    }));
-
-    // Trigger display
-    const method = inspirationSettings.displayMethod;
-    if (method === 'in_app' || method === 'both') {
-      setActiveInspirationCard(selectedMsg);
-    }
-
-    if (method === 'notification' || method === 'both') {
-      const appNotifTitle = _t('💡 إلهام وامتنان اليوم', '💡 Today\'s Inspiration', '💡 Heutige Inspiration');
-      addAppNotification(appNotifTitle, selectedMsg.text, 'system', { tag: `inspiration_${todayStr}` });
-    }
-  }, [inspirationSettings, inspirationMessages, isInspirationDismissedToday, activeInspirationCard, lessons, _t]);
-
-  // Auto Trigger Effect for Inspiration Reminders (Guarded for single app-load trigger)
-  const hasTriggeredInspirationLoadRef = useRef(false);
-  useEffect(() => {
-    if (hasTriggeredInspirationLoadRef.current) return;
-    hasTriggeredInspirationLoadRef.current = true;
-    checkAndTriggerInspirationReminder('app_load');
-  }, [checkAndTriggerInspirationReminder]);
 
   // 30-Minute Upcoming Lesson Alert Check Worker
   const [notifiedLessonAlerts, setNotifiedLessonAlerts] = useState<Record<string, boolean>>(() => {
@@ -13496,8 +13325,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       mobileBottomNavOrder: bottomNavOrder,
       sidebarNavOrder,
       notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
       hodStudents,
       hodComplaints,
       hodActionPlans,
@@ -13578,8 +13405,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     hodComplaints,
     hodStudents,
     hodVisits,
-    inspirationMessages,
-    inspirationSettings,
     lernstudioSets,
     lessons,
     notificationSettings,
@@ -13753,8 +13578,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       weeklyWorkingHours: {} as any
     } as TeacherProfile);
     setNotificationSettings(DEFAULT_NOTIFICATION_SETTINGS);
-    setInspirationSettings(INITIAL_INSPIRATION_SETTINGS);
-    setInspirationMessages(INITIAL_INSPIRATION_MESSAGES);
     setLanguageState(INITIAL_TEACHER_PROFILE.language || 'ar');
 
     // Fire celebration confetti
@@ -13786,7 +13609,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const preImport = {
       profile, groups, students, lessons, payments, notifications, certificates, todos,
       theme, accentColor, reportLanguage, bottomNavOrder, sidebarNavOrder,
-      notificationSettings, inspirationSettings, inspirationMessages,
+      notificationSettings,
       hodStudents, hodComplaints, hodActionPlans, hodVisits, schoolNotes,
       financeAccounts, financeCategories, financeTransactions, financeRecurring,
       financeInstallments, financeNotifications, customAiBackgrounds,
@@ -13830,7 +13653,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       setReportLanguageState(preImport.reportLanguage);
       setBottomNavOrderState(preImport.bottomNavOrder); setSidebarNavOrderState(preImport.sidebarNavOrder);
       setNotificationSettings(preImport.notificationSettings);
-      setInspirationSettings(preImport.inspirationSettings); setInspirationMessages(preImport.inspirationMessages);
       setHodStudents(preImport.hodStudents); setHodComplaints(preImport.hodComplaints);
       setHodActionPlans(preImport.hodActionPlans); setHodVisits(preImport.hodVisits);
       setSchoolNotes(preImport.schoolNotes);
@@ -14253,14 +14075,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (hasBackupSection(parsed, 'notificationSettings') && data.notificationSettings && applySettings) {
         setNotificationSettings(data.notificationSettings);
         await writeAndTrack('dl_notification_settings', data.notificationSettings);
-      }
-      if (hasBackupSection(parsed, 'inspirationSettings') && data.inspirationSettings && applySettings) {
-        setInspirationSettings(data.inspirationSettings);
-        await writeAndTrack('dl_inspiration_settings', data.inspirationSettings);
-      }
-      if (hasBackupSection(parsed, 'inspirationMessages') && data.inspirationMessages && applySettings) {
-        setInspirationMessages(data.inspirationMessages);
-        await writeAndTrack('dl_inspiration_messages', data.inspirationMessages);
       }
       if (hasBackupSection(parsed, 'hodStudents') && data.hodStudents) {
         const mergedHodSt = hodStudents.length > 0
@@ -14717,8 +14531,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setHodComplaints,
     setHodStudents,
     setHodVisits,
-    setInspirationMessages,
-    setInspirationSettings,
     setLastBackupTime,
     setLernstudioSets,
     setLessons,
@@ -14746,7 +14558,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     zoomMeetingRecordsRef,
     // R20-sync10 pre-import capture
     theme, accentColor, reportLanguage, bottomNavOrder, sidebarNavOrder,
-    inspirationSettings, inspirationMessages, financeNotifications
+    financeNotifications
   ]);
 
   useEffect(() => {
@@ -14863,8 +14675,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
       },
       notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
       hodStudents,
       hodComplaints,
       hodActionPlans,
@@ -14987,8 +14797,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     hodComplaints,
     hodStudents,
     hodVisits,
-    inspirationMessages,
-    inspirationSettings,
     lernstudioSets,
     lessons,
     notificationSettings,
@@ -15360,8 +15168,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         autoAlertMinutes: 30
       },
       notificationSettings,
-      inspirationSettings,
-      inspirationMessages,
       pickerNames: pickerNamesList,
       prunedLessonIds,
       deletedHomeworkIds,
@@ -15408,8 +15214,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [
     profile,
     notificationSettings,
-    inspirationSettings,
-    inspirationMessages,
     theme,
     accentColor,
     reportLanguage,
@@ -15879,7 +15683,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         financeInstallments: ['dl_finance_installments'],
         financeNotifications: ['dl_finance_notifications'],
         lernstudioSets: ['dl_lernstudio_sets'], customVerbGroups: ['dl_lernstudio_sets'],
-        settings: ['dl_profile', 'dl_notification_settings', 'dl_inspiration_settings', 'dl_inspiration_messages'],
+        settings: ['dl_profile', 'dl_notification_settings'],
       };
       for (const storageKey of CORRUPT_GUARD_KEYS[key] || []) {
         if (corruptBootKeysRef.current.has(storageKey)) await releaseCorruptGuard(storageKey);
@@ -16265,17 +16069,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               const nextNotifSettings = { ...DEFAULT_NOTIFICATION_SETTINGS, ...incoming.notificationSettings };
               await storage.setItem('dl_notification_settings', nextNotifSettings);
               setNotificationSettings(nextNotifSettings);
-            }
-            if (incoming?.inspirationSettings) {
-              await storage.setItem('dl_inspiration_settings', incoming.inspirationSettings);
-              setInspirationSettings(incoming.inspirationSettings);
-            }
-            // R13-23: an empty list is a deliberate delete-all from the
-            // other device (mergeTeacherSettings already winner-merged
-            // it) — skipping it resurrected every deleted message.
-            if (Array.isArray(incoming?.inspirationMessages)) {
-              await storage.setItem('dl_inspiration_messages', incoming.inspirationMessages);
-              setInspirationMessages(incoming.inspirationMessages);
             }
             if (incoming?.theme && ['light', 'dark', 'amoled', 'tinted'].includes(incoming.theme)) {
               setThemeState(incoming.theme);
@@ -16820,17 +16613,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // F7: Backup Center Undo restores dismissed lessons.
         setDismissedDashboardLessonIds,
         dismissLessonFromDashboard,
-        inspirationSettings,
-        inspirationMessages,
-        activeInspirationCard,
-        updateInspirationSettings,
-        addInspirationMessage,
-        updateInspirationMessage,
-        deleteInspirationMessage,
-        toggleFavoriteInspirationMessage,
-        restoreDefaultInspirationMessages,
-        dismissInspirationCard,
-        checkAndTriggerInspirationReminder,
         lernstudioSets: activeLernstudioSets,
         ensureDefaultLernstudioSetsLoaded,
         setLernstudioSets,
@@ -16870,8 +16652,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         customAiBackgrounds,
         setCustomAiBackgrounds,
         setNotificationSettings,
-        setInspirationSettings,
-        setInspirationMessages,
         hodStudents,
         setHodStudents,
         hodComplaints,
@@ -16967,35 +16747,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         reconcileGroupSessionsState
   }), [
     _t, accentColor, activeAlarmLesson, activeCertificates, activeFinanceAccounts, activeFinanceCategories, activeFinanceInstallments, activeFinanceNotifications,
-    activeFinanceRecurring, activeFinanceTransactions, activeGrainRecordingMatches, activeGroupWeeklySessions, activeGroups, activeInspirationCard, activeLessonSession, activeLessons,
+    activeFinanceRecurring, activeFinanceTransactions, activeGrainRecordingMatches, activeGroupWeeklySessions, activeGroups, activeLessonSession, activeLessons,
     activeNotifications, activePayments, activeSchoolNotes, activeStudents, activeTab, activeTodos, activeZoomMeetingHistory, activeZoomMeetingRecords,
     addAppNotification, addCertificate, addCertificatesBulk, addFinanceAccount, addFinanceCategory, addFinanceInstallment, addFinanceNotification, addFinanceRecurring,
-    addFinanceTransaction, addGroup, addInspirationMessage, addLesson, addPaymentRecord, addQuickLesson, addSchoolNote, addStudent,
+    addFinanceTransaction, addGroup, addLesson, addPaymentRecord, addQuickLesson, addSchoolNote, addStudent,
     addTodo, applyZoomWorkspaceSnapshot, archiveGroup, archiveStudent, autoSyncEnabled, bottomNavOrder, bottomNavTabCount, bumpExternalDataVersion, cancelActiveLessonTimer,
-    cancelAllPendingScheduledNotifications, cancelLesson, cancelSingleScheduledNotification, cascadeDeleteGroup, checkAndTriggerInspirationReminder, cleanupInvalidBiweeklyAutoLessons, clearAllData, clearAllNotifications,
+    cancelAllPendingScheduledNotifications, cancelLesson, cancelSingleScheduledNotification, cascadeDeleteGroup, cleanupInvalidBiweeklyAutoLessons, clearAllData, clearAllNotifications,
     clearRecentlyDeleted, clearSyncHistory, closeLessonControl, connectionState, convertQuickLessonToStudent, customAiBackgrounds, deleteAllGroupLessons, deleteCertificate, deleteFinanceAccount,
-    deleteFinanceCategory, deleteFinanceInstallment, deleteFinanceNotification, deleteFinanceRecurring, deleteFinanceTransaction, deleteFutureGroupLessons, deleteGroup, deleteInspirationMessage,
+    deleteFinanceCategory, deleteFinanceInstallment, deleteFinanceNotification, deleteFinanceRecurring, deleteFinanceTransaction, deleteFutureGroupLessons, deleteGroup,
     deleteLernstudioSet, deleteLesson, deleteSchoolNote, deleteStudent, deleteStudentDocument, deleteStudentsBulk, deleteStudentsByGroup, deleteTodo,
-    devicePresences, dismissInspirationCard, dismissLessonAlarm, dismissLessonFromDashboard, dismissedDashboardLessonIds, duplicateGroup, endActiveLessonTimer, executeSmartLessonCleanup,
+    devicePresences, dismissLessonAlarm, dismissLessonFromDashboard, dismissedDashboardLessonIds, duplicateGroup, endActiveLessonTimer, executeSmartLessonCleanup,
     exemptCyclePayment, exemptSingleLesson, exportBackupFile, externalDataVersion, forceSyncPeer, generateGroupScheduleLessons, getFullLessonsSnapshot, globalSearchTarget, getHistoricalLessons,
     getHistoricalPayments, getNotesForClass, getNotesForLesson, getNotesForStudent, getPendingOutbox, getSyncHistory, hodActionPlans, hodComplaints,
-    hodStudents, hodVisits, importBackupFile, inspirationMessages, inspirationSettings, isAddGroupModalOpen, isAddLessonModalOpen, isAddQuickLessonModalOpen,
+    hodStudents, hodVisits, importBackupFile, isAddGroupModalOpen, isAddLessonModalOpen, isAddQuickLessonModalOpen,
     isAddStudentModalOpen, isBackupModalOpen, isControlModalOpen, isGlobalSearchOpen, isRecentlyDeletedModalOpen, isReorderBottomNavOpen, isStartLessonNowModalOpen, isSyncReady,
     language, lastBackupTime, lernstudioSets, lernstudioGameResults, activeLernstudioSets, markAllFinanceNotificationsAsRead, markAllNotificationsRead, markCyclePaymentNotYet, markCyclePaymentPaid, markFinanceNotificationAsRead,
     markNotificationRead, moveStudent, moveStudentsBulk, notificationSettings, openLessonControl, pauseActiveLessonTimer, pendingScheduledNotifications, performBackup,
     permanentlyDeleteItem, previewInvalidBiweeklyAutoLessons, profile, purgeOrphanedRecords, rebuildNotificationSchedules, recentlyDeleted, reconcileGroupSessionsState, recordAdvancePayment,
     recordPayment, rediscoverPeers, refreshCalendarAndDashboard, refreshPendingScheduledNotifications, regeneratePin, registerFinanceActivity, reportLanguage, reportT,
-    resetBottomNavOrder, restoreDefaultInspirationMessages, restoreItem, resumeActiveLessonTimer, roomState, saveLernstudioSet, saveLessonReport, selectedLesson,
+    resetBottomNavOrder, restoreItem, resumeActiveLessonTimer, roomState, saveLernstudioSet, saveLessonReport, selectedLesson,
     setAccentColor, setActiveLessonSession, setActiveTab, setAutoBackupPrefs, setAutoSyncEnabled, setBottomNavOrder, setCertificates, setCustomAiBackgrounds, setDismissedDashboardLessonIds, setFinanceAccounts, setFinanceCategories, setFinanceInstallments, setFinanceNotifications,
     setFinanceRecurring, setFinanceTransactions, setGrainRecordingMatches, setGroupWeeklySessions, setGroups, setHodActionPlans, setHodComplaints, setHodStudents,
-    setHodVisits, setInspirationMessages, setInspirationSettings, setIsAddGroupModalOpen, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsBackupModalOpen,
+    setHodVisits, setIsAddGroupModalOpen, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsBackupModalOpen,
     setIsGlobalSearchOpen, setIsRecentlyDeletedModalOpen, setIsReorderBottomNavOpen, setIsStartLessonNowModalOpen, setLanguage, setLernstudioSets, setLessonSessionNumberAnchor, setLessons,
     setNotificationSettings, setNotifications, setPayments, setProfile, setReportLanguage, setRecentlyDeletedState, setSchoolNotes, setSelectedLesson, setShowAbsentNamesInGroupReport, setSidebarNavOrder, setStudents,
     setTheme, setTodos, setZoomMeetingHistory, setZoomMeetingRecords, sidebarNavOrder, snoozeLessonAlarm, snoozedLessonAlarmMap, startActiveLessonTimer, startHosting,
-    syncAllPeers, syncDataSource, syncState, t, theme, toggleFavoriteInspirationMessage, toggleQuickPaymentStatus, toggleStudentPaymentStatus,
+    syncAllPeers, syncDataSource, syncState, t, theme, toggleQuickPaymentStatus, toggleStudentPaymentStatus,
     toggleTheme, toggleTodo, triggerLessonAlarm, triggerSync, triggerToast, unpairPeer, addPairedPeer, updateCertificate, updateFinanceAccount,
     updateFinanceCategory, updateFinanceInstallment, updateFinanceNotification, updateFinanceRecurring, updateFinanceTransaction, updateFullLessonsStorage, updateFullPaymentsStorage, updateFullStudentsStorage,
-    updateGroup, updateInspirationMessage, updateInspirationSettings, updateLesson, updateLessonPaymentStatus, updateNotificationSettings, updateProfile, updateSchoolNote,
+    updateGroup, updateLesson, updateLessonPaymentStatus, updateNotificationSettings, updateProfile, updateSchoolNote,
     updateStudent, updateStudentCertificateName, updateStudentCertificateNamesBulk, updateStudentPaymentPlan, updateTodo, uploadStudentDocument, verifyBackupIntegrity,
     autoBackupPrefs, showAbsentNamesInGroupReport,
   ]);

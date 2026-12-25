@@ -36,7 +36,7 @@ check('clipboard copied state only after copyText success', () => {
 });
 check('german third arg in small neighbour files', () => {
   const twoArg = /_t\(\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)\s*,\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)\s*\)/g;
-  for (const f of ['components/ScheduleView.tsx', 'components/LessonControlModal.tsx', 'components/TodaysProgressTimeline.tsx', 'components/LessonReminderModal.tsx', 'components/AddGroupModal.tsx', 'components/AddStudentModal.tsx', 'components/InspirationCardWidget.tsx'])
+  for (const f of ['components/ScheduleView.tsx', 'components/LessonControlModal.tsx', 'components/TodaysProgressTimeline.tsx', 'components/LessonReminderModal.tsx', 'components/AddGroupModal.tsx', 'components/AddStudentModal.tsx'])
     assert.equal((src(f).match(twoArg) || []).length, 0, f);
 });
 console.log(`${passed} passed`);

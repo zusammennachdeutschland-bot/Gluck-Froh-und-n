@@ -207,7 +207,7 @@ import {
   const about = 'about version build wizard developer update حول التطبيق إصدار نسخة مطور معالج';
   const repair = 'repair maintenance health cleanup duplicate إصلاح صيانة فحص سلامة تنظيف مكرر';
   const danger = 'danger erase wipe reset delete clear منطقة الخطر مسح حذف إعادة تعيين';
-  const motivation = 'motivation inspiration gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
+  const motivation = 'motivation gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
   const theme = 'theme appearance color accent dark light amoled tinted language arabic english german ثيم لون مظهر داكن فاتح لغة عربي';
   const backup = 'backup restore export import data health cleanup reset delete نسخ احتياطي استعادة بيانات حذف تنظيف';
   const cases: Array<[string, string]> = [

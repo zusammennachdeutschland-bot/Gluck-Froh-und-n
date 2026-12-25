@@ -9,17 +9,13 @@ import {
   TodoItem, 
   RecentlyDeletedData,
   TeacherProfile,
-  NotificationSettings,
-  InspirationSettings,
-  InspirationMessage
+  NotificationSettings
 } from '../types';
 import { DEFAULT_FINANCE_CATEGORIES } from '../data/defaultFinanceCategories';
 import { 
   INITIAL_TODOS,
   INITIAL_TEACHER_PROFILE,
-  DEFAULT_NOTIFICATION_SETTINGS,
-  INITIAL_INSPIRATION_SETTINGS,
-  INITIAL_INSPIRATION_MESSAGES
+  DEFAULT_NOTIFICATION_SETTINGS
 } from '../data/initialData';
 import { isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
@@ -296,15 +292,26 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     )
   };
 
-  // 11. Inspiration Settings & Messages
-  const rawInspSettings = ensureObject<InspirationSettings>('dl_inspiration_settings', INITIAL_INSPIRATION_SETTINGS);
-  sanitized['dl_inspiration_settings'] = {
-    ...INITIAL_INSPIRATION_SETTINGS,
-    ...rawInspSettings
-  };
-
-  const rawInspMsgs = ensureArray<InspirationMessage>('dl_inspiration_messages', INITIAL_INSPIRATION_MESSAGES);
-  sanitized['dl_inspiration_messages'] = rawInspMsgs.filter(m => m && typeof m === 'object');
+  // 11. Daily inspiration was removed: drop its legacy keys from the
+  // loaded data and from storage so an old install can neither
+  // resurrect the feature nor keep paying its quota cost.
+  for (const legacyKey of ['dl_inspiration_settings', 'dl_inspiration_messages']) {
+    const wasLoaded = legacyKey in sanitized;
+    if (wasLoaded) delete sanitized[legacyKey];
+    let wasMirrored = false;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        wasMirrored = window.localStorage.getItem(legacyKey) !== null;
+        if (wasMirrored) window.localStorage.removeItem(legacyKey);
+      }
+    } catch {}
+    if (wasLoaded || wasMirrored) {
+      try {
+        const removal = storage.removeItem(legacyKey) as unknown as Promise<void> | undefined;
+        if (removal && typeof removal.catch === 'function') removal.catch(() => {});
+      } catch {}
+    }
+  }
 
   // 12. Dismissed Dashboard Lessons
   sanitized['dl_dismissed_dashboard_lessons'] = ensureArray<string>('dl_dismissed_dashboard_lessons', [])

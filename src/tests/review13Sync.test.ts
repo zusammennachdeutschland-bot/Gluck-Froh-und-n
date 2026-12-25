@@ -248,17 +248,15 @@ async function run() {
   console.log('✓ 22 corrupt/missing device id repaired in place, snapshot cleaned');
 
   // ---------- 23: empty settings lists applied ----------
-  assert.ok(!appCtx.includes('incoming.inspirationMessages.length > 0'),
-    '23: empty inspirationMessages applied (delete-all propagates)');
   assert.ok(!appCtx.includes('incoming.mobileBottomNavOrder.length > 0') &&
     !appCtx.includes('incoming.sidebarNavOrder.length > 0') &&
     !appCtx.includes('incoming.grainGroupLearningRecords.length > 0'),
     '23: empty nav orders / grain records applied');
   const settingsMerged = merge.mergeTeacherSettings(
-    { id: 'singleton_teacher_settings', updatedAt: 1000, inspirationMessages: [{ id: 'm1' }] } as any,
-    { id: 'singleton_teacher_settings', updatedAt: 2000, inspirationMessages: [] } as any
+    { id: 'singleton_teacher_settings', updatedAt: 1000, grainGroupLearningRecords: [{ id: 'm1' }] } as any,
+    { id: 'singleton_teacher_settings', updatedAt: 2000, grainGroupLearningRecords: [] } as any
   );
-  assert.deepEqual(settingsMerged.inspirationMessages, [],
+  assert.deepEqual(settingsMerged.grainGroupLearningRecords, [],
     '23: winner delete-all merges to empty list for the apply side');
   console.log('✓ 23 empty settings lists no longer resurrect deletions');
 

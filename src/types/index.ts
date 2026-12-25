@@ -189,8 +189,6 @@ export interface TeacherSettingsRecord extends SyncableRecord {
   recentlyDeleted?: RecentlyDeletedData;
   dismissedDashboardLessons?: string[];
   notificationSettings?: NotificationSettings;
-  inspirationSettings?: InspirationSettings;
-  inspirationMessages?: InspirationMessage[];
   pickerNames?: string[];
   prunedLessonIds?: string[];
   /** S2 (sixth-pass 2026-12-07): homework delete tombstones — union-merged
@@ -1447,8 +1445,6 @@ export interface BackupData {
   certificates?: CertificateRecord[];
   customAiBackgrounds?: AICertificateBackground[];
   notificationSettings?: NotificationSettings;
-  inspirationSettings?: InspirationSettings;
-  inspirationMessages?: InspirationMessage[];
   syncQueue: any[];
   todos?: TodoItem[];
   theme?: 'light' | 'dark' | 'amoled' | 'tinted';
@@ -1488,18 +1484,6 @@ export interface BackupData {
   // lessons archive). History only — restore union-merges it into
   // the archive, never into live lessons, and never shrinks it.
   archivedLessons?: Lesson[];
-}
-
-export type InspirationFrequency = 'disabled' | 'daily' | 'before_first_lesson' | 'random_daily';
-export type InspirationDisplayMethod = 'notification' | 'in_app' | 'both';
-export type InspirationSource = 'all' | 'favorites_only';
-
-export interface InspirationMessage {
-  id: string;
-  text: string;
-  isFavorite: boolean;
-  isCustom?: boolean;
-  createdAt?: string;
 }
 
 export interface FinanceNotification extends SyncableRecord {
@@ -1623,14 +1607,6 @@ export interface FinanceInstallment extends SyncableRecord {
   notificationsEnabled: boolean;
   notes?: string;
   createdAt?: string;
-}
-
-export interface InspirationSettings {
-  frequency: InspirationFrequency;
-  displayMethod: InspirationDisplayMethod;
-  source: InspirationSource;
-  lastShownDate?: string; // YYYY-MM-DD
-  lastShownMessageId?: string;
 }
 
 export interface BackupIntegrityReport {

@@ -23,7 +23,6 @@ const snap = buildAssistantSnapshot({
   financeRecurring: [{ id: 'r1', name: 'Rent', amount: 1000 }],
   financeInstallments: [{ id: 'i1', name: 'Phone', installmentAmount: 500, status: 'active' }],
   financeNotifications: [{ id: 'fn1', title: 'Due', read: false }],
-  inspirationMessages: [{ id: 'im1', text: 'Keep going' }],
   hodComplaints: [{ id: 'hc1', studentNameAr: 'طالب', reason: 'سبب' }],
   hodActionPlans: [{ id: 'hp1', studentNameAr: 'طالب', status: 'ACTIVE' }],
   hodVisits: [{ id: 'hv1', teacherName: 'مدرس', className: '5A', visitedDate: '2026-12-01' }],

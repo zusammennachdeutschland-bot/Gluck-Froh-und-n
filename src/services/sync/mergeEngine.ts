@@ -1937,8 +1937,8 @@ export function mergeEntities<T extends SyncableRecord>(
 }
 
 /**
- * S7-47: winner-takes-all for settings arrays (school arrays, inspiration
- * messages, Grain learning records). Union merge resurrected every
+ * S7-47: winner-takes-all for settings arrays (school arrays, Grain
+ * learning records). Union merge resurrected every
  * deletion: an item deleted on the newer side came back from the older
  * side's copy on the next sync. The newer settings record's array now
  * stands; the one rescue is a fallback-only item stamped AFTER the
@@ -2195,15 +2195,6 @@ export function mergeTeacherSettings(
           ...fallbackRecord?.notificationSettings,
           ...baseRecord?.notificationSettings
         } as any
-      : undefined,
-    inspirationSettings: (baseRecord?.inspirationSettings || fallbackRecord?.inspirationSettings)
-      ? {
-          ...fallbackRecord?.inspirationSettings,
-          ...baseRecord?.inspirationSettings
-        } as any
-      : undefined,
-    inspirationMessages: Array.isArray(baseRecord?.inspirationMessages) || Array.isArray(fallbackRecord?.inspirationMessages)
-      ? mergeSettingsArrayWinner(baseRecord?.inspirationMessages, fallbackRecord?.inspirationMessages, baseSettingsTimeMs)
       : undefined,
     pickerNames: mergedPickerNames,
     prunedLessonIds: mergedPrunedLessonIds,

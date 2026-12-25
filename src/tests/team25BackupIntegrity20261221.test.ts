@@ -158,8 +158,8 @@ async function main() {
   const allCats = ALL_BACKUP_CATEGORIES.map((c) => c.id);
   const fullish: Record<string, unknown> = {};
   // Build a payload with every settings key except localState.
-  for (const key of ['profile', 'schoolSettings', 'notificationSettings', 'inspirationSettings',
-    'inspirationMessages', 'todos', 'lernstudioSets', 'theme', 'accentColor', 'reportLanguage',
+  for (const key of ['profile', 'schoolSettings', 'notificationSettings',
+    'todos', 'lernstudioSets', 'theme', 'accentColor', 'reportLanguage',
     'mobileBottomNavOrder', 'sidebarNavOrder', 'customAiBackgrounds', 'pickerNames',
     'dispatchedSentState']) fullish[key] = key === 'todos' ? [] : {};
   assert.equal(isBackupPayloadCompleteForCategories(fullish, ['settings']), false,
@@ -236,7 +236,7 @@ async function main() {
   const rp = buildRestorePointSnapshot({
     students: [], groups: [], lessons: [], payments: [], notifications: [],
     certificates: [], profile: null, notificationSettings: {} as any,
-    inspirationSettings: {} as any, inspirationMessages: [], todos: [],
+    todos: [],
     hodStudents: [], hodComplaints: [], hodActionPlans: [], hodVisits: [],
     schoolNotes: [], lernstudioSets: [], financeAccounts: [], financeCategories: [],
     financeTransactions: [], financeRecurring: [], financeInstallments: [],

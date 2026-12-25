@@ -323,23 +323,20 @@ async function main() {
     const local: any = {
       id: 'singleton_teacher_settings', updatedAt: T,
       profile: { schoolSettings: { teachers: [{ id: 't1' }] } },
-      inspirationMessages: [{ id: 'm1', text: 'a', isFavorite: false }],
       grainGroupLearningRecords: [{ id: 'g1' }]
     };
     const incoming: any = {
       id: 'singleton_teacher_settings', updatedAt: T - 10000,
       profile: { schoolSettings: { teachers: [{ id: 't1' }, { id: 't2' }] } },
-      inspirationMessages: [
-        { id: 'm1', text: 'a', isFavorite: false },
-        { id: 'm2', text: 'deleted', isFavorite: false, createdAt: new Date(T - 20000).toISOString() },
-        { id: 'm3', text: 'new', isFavorite: false, createdAt: new Date(T + 5000).toISOString() }
-      ],
-      grainGroupLearningRecords: [{ id: 'g1' }, { id: 'g2' }]
+      grainGroupLearningRecords: [
+        { id: 'g1' },
+        { id: 'g2', createdAt: new Date(T - 20000).toISOString() },
+        { id: 'g3', createdAt: new Date(T + 5000).toISOString() }
+      ]
     };
     const merged: any = mergeTeacherSettings(local, incoming);
     assert.deepEqual(merged.profile.schoolSettings.teachers.map((t: any) => t.id), ['t1']);
-    assert.deepEqual(merged.inspirationMessages.map((m: any) => m.id), ['m1', 'm3']);
-    assert.deepEqual(merged.grainGroupLearningRecords.map((g: any) => g.id), ['g1']);
+    assert.deepEqual(merged.grainGroupLearningRecords.map((g: any) => g.id), ['g1', 'g3']);
   });
 
   // S7-48a: closing a replaced connection does not evict the live one.

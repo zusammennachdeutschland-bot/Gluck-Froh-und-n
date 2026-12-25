@@ -2745,7 +2745,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         type="button"
                         disabled={isAnswerSubmitted}
                         onClick={() => handleStage3Answer(choice)}
-                        className={`py-4 px-5 rounded-2xl text-lg font-black font-mono border transition-all cursor-pointer flex items-center justify-between gap-3 shadow-xs ${btnClass} min-h-[44px]`}
+                        className={`py-4 px-5 rounded-2xl text-lg font-black font-mono border transition-all cursor-pointer flex items-center justify-between gap-3 shadow-xs ${btnClass} min-h-[44px] h-auto`}
                         dir="ltr"
                       >
                         <span className="flex items-center gap-2 min-w-0">
@@ -2754,7 +2754,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                               {choice.article}
                             </span>
                           )}
-                          <span className="truncate">{choice.german}</span>
+                          <span className="min-w-0 whitespace-normal break-words [overflow-wrap:anywhere] leading-snug text-start">{choice.german}</span>
                         </span>
                         <Volume2
                           className="w-4 h-4 shrink-0 opacity-60 hover:opacity-100"
@@ -2855,7 +2855,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         type="button"
                         disabled={isAnswerSubmitted}
                         onClick={() => handleStage4Answer(choice)}
-                        className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black font-mono border transition-all cursor-pointer flex items-center justify-center text-center gap-1.5 shadow-2xs ${btnClass} min-h-[44px]`}
+                        className={`py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-black font-mono border transition-all cursor-pointer flex items-center justify-center text-center gap-1.5 shadow-2xs ${btnClass} min-h-[44px] h-auto min-w-0`}
                         dir="ltr"
                       >
                         {choice.article && (
@@ -2863,7 +2863,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                             {choice.article}
                           </span>
                         )}
-                        <span className="truncate">{choice.german}</span>
+                        <span className="min-w-0 whitespace-normal break-words [overflow-wrap:anywhere] leading-snug">{choice.german}</span>
                       </button>
                     );
                   })}

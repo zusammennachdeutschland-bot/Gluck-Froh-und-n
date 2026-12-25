@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  sanitizeNotificationSettings, sanitizeInspirationSettings,
+  sanitizeNotificationSettings,
   sanitizeWorkingHours, sanitizeSchoolSettings, sanitizeComplaintRecord,
   validateAndSanitizeBackupPayload,
 } from '../utils/backupEngine';
@@ -62,8 +62,8 @@ import { escapeCsvCell } from '../utils/exportUtils';
 }
 
 // 3) Settings enum case variants R14 missed: notification
-// sound/priority/alarmTone and inspiration frequency/displayMethod/
-// source in upper/mixed case reset to defaults on restore.
+// sound/priority/alarmTone in upper/mixed case reset to defaults
+// on restore.
 {
   const ns: any = sanitizeNotificationSettings({
     lessonReminder: { enabled: true, sound: 'BELL', priority: 'HIGH' },
@@ -72,12 +72,6 @@ import { escapeCsvCell } from '../utils/exportUtils';
   assert.equal(ns.lessonReminder.sound, 'bell', "sound:'BELL' kept");
   assert.equal(ns.lessonReminder.priority, 'high');
   assert.equal(ns.alarmTone, 'digital');
-  const ins: any = sanitizeInspirationSettings({
-    frequency: 'DAILY', displayMethod: 'BOTH', source: 'Favorites_Only',
-  });
-  assert.equal(ins.frequency, 'daily');
-  assert.equal(ins.displayMethod, 'both');
-  assert.equal(ins.source, 'favorites_only');
 }
 
 // 4) Legacy day spellings: workingDays as strings/Arabic digits

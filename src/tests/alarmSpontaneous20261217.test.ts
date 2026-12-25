@@ -151,7 +151,7 @@ check('update / OTA / unknown channels do not fall back to the lesson beep', () 
 });
 
 check('generic system notifications on the reminders channel stay short', () => {
-  // Daily inspiration / past-pending: no category, no lessonId.
+  // Past-pending generic notification: no category, no lessonId.
   assert.equal(shouldPlayInAppNotificationSound({
     id: 1000123, channelId: remindersChannel, extra: {},
     schedule: { at: new Date(NOW).toISOString() }

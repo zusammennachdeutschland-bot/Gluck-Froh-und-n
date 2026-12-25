@@ -249,7 +249,7 @@ async function main() {
   const snap = buildRestorePointSnapshot({
     students: [], groups: [], lessons: [], payments: [], notifications: [],
     certificates: [], profile: null, notificationSettings: {} as any,
-    inspirationSettings: {} as any, inspirationMessages: [], todos: [],
+    todos: [],
     hodStudents: [], hodComplaints: [], hodActionPlans: [], hodVisits: [],
     schoolNotes: [], lernstudioSets: [], financeAccounts: [], financeCategories: [],
     financeTransactions: [], financeRecurring: [], financeInstallments: [],

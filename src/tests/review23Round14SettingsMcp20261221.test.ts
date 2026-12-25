@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   sanitizeSchoolSettings, validateAndSanitizeBackupPayload,
-  sanitizeNotificationSettings, sanitizeInspirationMessages,
+  sanitizeNotificationSettings,
   sanitizeComplaintRecord, sanitizeVisitRecord,
 } from '../utils/backupEngine';
 import {
@@ -96,9 +96,6 @@ import {
   assert.equal(v.data.profile.isGoogleConnected, true);
   assert.equal(v.data.profile.enableLessonAlerts, false);
 
-  const msgs: any = sanitizeInspirationMessages([{ id: 'm1', text: 'hi', isFavorite: 'true', isCustom: 'true' }]);
-  assert.equal(msgs[0].isFavorite, true);
-  assert.equal(msgs[0].isCustom, true);
   assert.equal(sanitizeComplaintRecord({ id: 'c', weeklyReportSent: 'true' }, 0).weeklyReportSent, true,
     'complaint weekly report not re-sent');
   assert.equal(sanitizeVisitRecord({ id: 'v', weeklyReportSent: 'true', isDownloaded: 'false' }, 0).weeklyReportSent, true);

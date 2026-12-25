@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   HIDDEN_REDUNDANT_SCREEN_IDS,
+  RESTORED_STUDENTS_SCREEN_IDS,
   SHOW_REDUNDANT_SCREENS,
   isRedundantScreenHidden,
 } from '../utils/boodyFeatureRegistry';
@@ -19,6 +20,17 @@ for (const id of HIDDEN_REDUNDANT_SCREEN_IDS) {
 }
 assert.ok(!(HIDDEN_REDUNDANT_SCREEN_IDS as readonly string[]).includes('reorder_nav'));
 assert.ok(!(HIDDEN_REDUNDANT_SCREEN_IDS as readonly string[]).includes('setup_wizard'));
+
+// Restored 2026-12-25 (Abdo: «فين باقي الحاجات و الازرار إللي كانت فوق»):
+// the five Schüler top-row buttons are visible again, modals still mounted.
+for (const id of RESTORED_STUDENTS_SCREEN_IDS) {
+  assert.equal(isRedundantScreenHidden(id), false, `${id} restored`);
+  assert.ok(!(HIDDEN_REDUNDANT_SCREEN_IDS as readonly string[]).includes(id), `${id} not hidden`);
+}
+const studentsView = read('src/components/StudentsView.tsx');
+for (const modal of ['<AiImportModal', '<QuickGenderAssignModal', '<StudentPhoneSyncModal', '<ContactsUnificationModal', '<GroupAnalyticsModal']) {
+  assert.ok(studentsView.includes(modal), `${modal} still mounted in StudentsView`);
+}
 
 // Kept by Abdo's word — no gate in either file.
 assert.ok(!read('src/components/ReorderBottomNavModal.tsx').includes('isRedundantScreenHidden'), 'dock reorder kept');

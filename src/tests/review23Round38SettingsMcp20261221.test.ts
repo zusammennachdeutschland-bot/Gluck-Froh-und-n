@@ -249,7 +249,7 @@ import {
   const cloud = 'cloud google firebase homework online domain sync sha1 سحابة واجبات أونلاين جوجل دومين';
   const theme = 'theme appearance color accent dark light amoled tinted language arabic english german ثيم لون مظهر داكن فاتح لغة عربي';
   const notif = 'notifications alerts alarm sound reminder bell إشعارات تنبيهات منبه صوت تذكير';
-  const motivation = 'motivation inspiration gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
+  const motivation = 'motivation gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
   const profile = 'profile teacher name email schedule hours currency ملف شخصي اسم معلم ساعات عمل عملة';
   const school = 'school hod periods arrival departure schedule مدرسة قسم حصص حضور انصراف جدول';
   const contacts = 'contacts google android unify klasse phone mom جهات اتصال أرقام هواتف توحيد';

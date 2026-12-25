@@ -12,7 +12,6 @@ import { AvailableTodayWidget } from './components/AvailableTodayWidget';
 
 import { SmartDailySummaryWidget } from './components/SmartDailySummaryWidget';
 import { QuickTodoWidget } from './components/QuickTodoWidget';
-import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
 import { PrayerHomeCard } from './components/PrayerHomeCard';
 import { initWorshipSync, setWorshipMasterEnabled } from './services/worship/worshipSync';
@@ -1052,7 +1051,6 @@ function MainApp() {
                 {activeTab === 'home' && (isDesktopLayout ? <DesktopDashboard /> : (
                   <>
                     <UiMountBoundary label="prayer-card"><PrayerHomeCard /></UiMountBoundary>
-                    <InspirationCardWidget />
                     <SchoolTodayCard />
                     <HomeworkFollowUpWidget />
                     <AppUpdateBanner />
@@ -1267,11 +1265,18 @@ export default function App() {
         console.warn('Migration non-fatal notice:', migErr);
       });
 
+      // Daily inspiration removed: drop its stored settings/messages
+      // so they are not kept, synced or backed up.
+      void Promise.allSettled([
+        storage.removeItem('dl_inspiration_settings'),
+        storage.removeItem('dl_inspiration_messages'),
+      ]);
+
       const keys = [
         'dl_theme', 'dl_accent_color', 'dl_quick_todos', 'dl_language', 'dl_report_language', 'dl_profile',
         'dl_mobile_bottom_nav_order', 'dl_mobile_bottom_nav_count', 'dl_sidebar_nav_order', 'dl_settings_updated_at',
         'dl_groups', 'dl_students', 'dl_lessons', 'dl_payments', 'dl_certificates', 'dl_custom_ai_backgrounds',
-        'dl_notifications', 'dl_notification_settings', 'dl_inspiration_settings', 'dl_inspiration_messages',
+        'dl_notifications', 'dl_notification_settings',
         'dl_last_backup_time', 'dl_dismissed_dashboard_lessons', 'dl_recently_deleted',
         'dl_active_lesson_session', 'dl_active_lesson_session_updated_at', 'dl_notified_lesson_alerts',
         // NOTE: 'dl_local_backup_data' intentionally NOT loaded at boot: it is a

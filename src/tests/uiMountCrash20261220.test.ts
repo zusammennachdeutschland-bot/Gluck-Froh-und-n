@@ -54,7 +54,7 @@ for (const key of Object.keys(base)) {
 // Non-array collections (corrupt sync/import shape).
 const weird = buildAssistantSnapshot({
   ...base, lessons: { a: 1 }, students: 'nope', notifications: null,
-  financeAccounts: [null], certificates: [null], inspirationMessages: [null],
+  financeAccounts: [null], certificates: [null],
   devicePresences: [null], pendingScheduledNotifications: [null],
   lernstudioSets: [{ id: 's', items: [null] }],
   groups: [{ id: 'g', schedules: 'x', scheduleDays: 'Friday' }],

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   normalizeArchivedState, dedupeById, sanitizeComplaintRecord,
   sanitizeActionPlanRecord, sanitizeSchoolSettings,
-  sanitizeInspirationSettings, encryptBackupData, decryptBackupData,
+  encryptBackupData, decryptBackupData,
 } from '../utils/backupEngine';
 import {
   __redactLiveLinksFromTextForTesting as redactLinks,
@@ -135,8 +135,7 @@ const host = (...p: string[]) => p.join('.');
 
 // 6) Settings/supervision enum synonyms: booklet 'n/a' restored
 // not_completed, 'done'/'partial' reset, weekly-plan
-// 'acknowledged' reset, parent-complaint 'closed' reopened as
-// new, inspiration 'favourites_only' (British) reset to all.
+// 'acknowledged' reset, parent-complaint 'closed' reopened as new.
 {
   const school: any = sanitizeSchoolSettings({
     bookletObservations: [{ status: 'n/a' }, { status: 'done' }, { status: 'partial' }],
@@ -149,8 +148,6 @@ const host = (...p: string[]) => p.join('.');
   assert.equal(school.weeklyPlanStatuses[0].status, 'confirmed');
   assert.equal(school.parentComplaints[0].status, 'resolved');
   assert.equal(school.parentComplaints[1].status, 'new');
-  assert.equal(sanitizeInspirationSettings({ source: 'favourites only' })?.source,
-    'favorites_only');
 }
 
 // 7) SVG dimension probe bypasses: a >4 KB prolog comment pushed

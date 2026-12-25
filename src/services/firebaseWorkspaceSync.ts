@@ -508,8 +508,6 @@ export const SINGLETON_KEYS = [
   'theme',
   'accentColor',
   'notificationSettings',
-  'inspirationSettings',
-  'inspirationMessages',
   'customAiBackgrounds',
   'pickerNames',
   'prunedLessonIds',
@@ -517,6 +515,17 @@ export const SINGLETON_KEYS = [
   'dismissedDashboardLessons',
   'activeLessonSessionState'
 ] as const;
+
+// Daily inspiration was removed: old cloud/delta payloads may still
+// carry its fields. Strip them wherever a payload is merged or
+// reassembled so they are ignored instead of resurrecting the feature.
+function stripRemovedInspirationFields<T extends Record<string, any>>(obj: T): T {
+  if (obj && typeof obj === 'object') {
+    delete obj.inspirationSettings;
+    delete obj.inspirationMessages;
+  }
+  return obj;
+}
 
 // Built-in sets are NEVER synced/duplicated. All built-in ids are
 // curric_*/set_def_*, so membership is a prefix check — the curriculum
@@ -1362,8 +1371,6 @@ export function partitionBackupPayload(fullData: any, ownerUid?: string): Record
       theme: fullData.theme || 'dark',
       accentColor: fullData.accentColor || '#6366f1',
       notificationSettings: fullData.notificationSettings || {},
-      inspirationSettings: fullData.inspirationSettings || {},
-      inspirationMessages: fullData.inspirationMessages || [],
       customAiBackgrounds: fullData.customAiBackgrounds || fullData.profile?.customAiBackgrounds || [],
       recentlyDeleted: fullData.recentlyDeleted || { students: [], groups: [], lessons: [] },
       dismissedDashboardLessons: fullData.dismissedDashboardLessons || [],
@@ -1497,14 +1504,14 @@ export function mergeDeltaPayloads(existingDelta: any, incomingDelta: any): any 
         ...(typeof incomingDelta.opId === 'string' && incomingDelta.opId ? [incomingDelta.opId] : [])
       ])
     ).slice(-200);
-    return sanitizeEntityForGrainPrivacy({
+    return stripRemovedInspirationFields(sanitizeEntityForGrainPrivacy({
       ...incomingDelta,
       isCloudDelta: true,
       appliedOpIds: opIds
-    });
+    }));
   }
   if (!incomingDelta || typeof incomingDelta !== 'object' || Object.keys(incomingDelta).length === 0) {
-    return sanitizeEntityForGrainPrivacy(existingDelta);
+    return stripRemovedInspirationFields(sanitizeEntityForGrainPrivacy(existingDelta));
   }
 
   const existingOpIds: string[] = Array.isArray(existingDelta.appliedOpIds)
@@ -1557,7 +1564,7 @@ export function mergeDeltaPayloads(existingDelta: any, incomingDelta: any): any 
   baseClone.appliedOpIds = combinedOpIds;
   baseClone.operations = Array.from(opsById.values()).slice(-100);
 
-  return sanitizeEntityForGrainPrivacy(baseClone);
+  return stripRemovedInspirationFields(sanitizeEntityForGrainPrivacy(baseClone));
 }
 
 /**
@@ -2095,6 +2102,7 @@ export function reassembleDeltaLogDocuments(deltaDocs: any[]): {
  */
 export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
   if (!baseObj || typeof baseObj !== 'object') return baseObj;
+  stripRemovedInspirationFields(baseObj);
   if (!deltaObj || typeof deltaObj !== 'object') {
     enforcePurgedTombstonesOnWorkspace(baseObj);
     return baseObj;
@@ -2416,6 +2424,7 @@ export function reassembleWorkspaceSnapshot(
   // 6. Re-attach built-in Lernstudio sets so the full 297+ curriculum is preserved locally
   reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(reassembled.lernstudioSets || []);
 
+  stripRemovedInspirationFields(reassembled);
   const flatDeferredIds = Object.values(deferredEntityIds).flat();
   return {
     reassembled,

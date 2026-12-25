@@ -11,8 +11,6 @@ const STORAGE_KEYS = [
   'dl_lessons',
   'dl_payments',
   'dl_notifications',
-  'dl_inspiration_settings',
-  'dl_inspiration_messages',
   'dl_last_backup_time',
   'dl_dismissed_dashboard_lessons',
   'dl_recently_deleted',
@@ -97,6 +95,18 @@ export async function getQuarantinedRawValue(key: string): Promise<string | null
 
 export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
   try {
+    // Daily inspiration was removed: delete its legacy keys (and any
+    // migration quarantine copies) outright instead of migrating them,
+    // so old installs neither resurrect it nor keep paying its quota.
+    for (const legacyKey of [
+      'dl_inspiration_settings',
+      'dl_inspiration_messages',
+      `${MIGRATION_QUARANTINE_KEY_PREFIX}dl_inspiration_settings`,
+      `${MIGRATION_QUARANTINE_KEY_PREFIX}dl_inspiration_messages`
+    ]) {
+      try { window.localStorage.removeItem(legacyKey); } catch {}
+      try { await storage.removeItem(legacyKey); } catch {}
+    }
     // Check if localStorage is supported/available
     let isLocalStorageSupported = false;
     try {

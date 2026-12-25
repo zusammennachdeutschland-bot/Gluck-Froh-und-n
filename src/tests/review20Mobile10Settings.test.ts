@@ -4,8 +4,8 @@
  * Mobile-width defects fixed:
  * - sub-44px targets everywhere in settings subpages (36px family
  *   tabs / preview + dev-contact buttons, 34px payment copy, 36px
- *   message tabs, ~24px copy/filter/placeholder chips, 26px
- *   inspiration icon buttons, 28px profile/notification back
+ *   message tabs, ~24px copy/filter/placeholder chips, 28px
+ *   profile/notification back
  *   buttons, 20px/16px switches, 16px category checkboxes,
  *   ~20px tone-test / queue-delete buttons).
  * - switches had no switch semantics; shade/family/language/theme
@@ -13,7 +13,6 @@
  * - shade names truncated at 10px; family tabs used emoji icons.
  * - profile header (back+title+save) and working-hours rows, and
  *   the notification master row, could squeeze/overflow at 360px.
- * - inspiration message list was a nested 50vh scroller on phones.
  * - settings inputs were 12px/~34px tall on phones.
  */
 import assert from 'node:assert/strict';
@@ -48,12 +47,9 @@ assert.ok(settings.includes('role="switch"') && settings.includes('aria-checked=
   'preview switch semantics missing');
 assert.ok(!settings.includes('w-10 h-5 rounded-full relative'), '20px preview switch remains');
 
-// Messages/inspiration chips and icon buttons are 44px.
+// Messages chips are 44px.
 assert.ok(settings.includes('min-h-[44px] bg-surface hover:bg-primary hover:text-primary-fg px-2.5'),
   'placeholder chips must be 44px');
-assert.equal(count(settings, /min-h-\[44px\] min-w-\[44px\] flex items-center justify-center rounded-lg/g), 3,
-  'inspiration icon buttons must be 44px');
-assert.ok(settings.includes('sm:max-h-[50vh] sm:overflow-y-auto'), 'nested mobile scroller remains');
 // Phone inputs: 44px + 14px (desktop keeps 12px).
 assert.equal(count(settings, /min-h-\[44px\] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono/g), 6,
   'payment inputs must be 44px/14px on phones');

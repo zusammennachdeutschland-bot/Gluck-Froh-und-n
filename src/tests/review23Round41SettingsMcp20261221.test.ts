@@ -237,7 +237,7 @@ import {
   const about = 'about version build wizard developer update حول التطبيق إصدار نسخة مطور معالج';
   const repair = 'repair maintenance health cleanup duplicate إصلاح صيانة فحص سلامة تنظيف مكرر';
   const danger = 'danger erase wipe reset delete clear منطقة الخطر مسح حذف إعادة تعيين';
-  const motivation = 'motivation inspiration gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
+  const motivation = 'motivation gratitude quotes daily تحفيز امتنان عبارات تشجيع يومي';
   const cases: Array<[string, string]> = [
     [notif, 'benachrichtigungstoene'], [notif, 'نغمات التنبيه'],
     [notif, 'weckton'], [pay, 'bankverbindung'],

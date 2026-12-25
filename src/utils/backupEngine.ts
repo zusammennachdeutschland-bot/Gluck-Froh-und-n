@@ -1,6 +1,6 @@
 import { 
   Student, Group, Lesson, PaymentRecord, NotificationItem, 
-  TeacherProfile, NotificationSettings, InspirationSettings, InspirationMessage, TodoItem,
+  TeacherProfile, NotificationSettings, TodoItem,
   CertificateRecord, SchoolSettings, StageManager, StageSecretary, VisitRecord, BookletObservation,
   WeeklyPlanStatusRecord, StageReportRecord, StageFollowUpRecord, Complaint, StudentActionPlan,
   Teacher, ParentComplaint, HodGermanStudent, AICertificateBackground, SchoolNote,
@@ -237,8 +237,6 @@ export interface SmartBackupPayload {
     payments?: PaymentRecord[];
     notifications?: NotificationItem[];
     notificationSettings?: NotificationSettings;
-    inspirationSettings?: InspirationSettings;
-    inspirationMessages?: InspirationMessage[];
     todos?: TodoItem[];
     certificates?: CertificateRecord[];
     schoolNotes?: SchoolNote[];
@@ -454,8 +452,6 @@ export function calculateBackupStats(
     notifications: NotificationItem[];
     profile: TeacherProfile;
     notificationSettings?: NotificationSettings;
-    inspirationSettings?: InspirationSettings;
-    inspirationMessages?: InspirationMessage[];
     todos?: TodoItem[];
     certificates?: CertificateRecord[];
     hodStudents?: HodGermanStudent[];
@@ -597,7 +593,7 @@ export const BACKUP_CATEGORY_PAYLOAD_KEYS: Partial<Record<BackupCategory, string
   certificates: ['certificates'],
   school_notes: ['schoolNotes'],
   lernstudio: ['lernstudioSets'],
-  settings: ['profile', 'schoolSettings', 'notificationSettings', 'inspirationSettings', 'inspirationMessages', 'todos', 'lernstudioSets', 'theme', 'accentColor', 'reportLanguage', 'mobileBottomNavOrder', 'sidebarNavOrder', 'customAiBackgrounds', 'pickerNames', 'dispatchedSentState'],
+  settings: ['profile', 'schoolSettings', 'notificationSettings', 'todos', 'lernstudioSets', 'theme', 'accentColor', 'reportLanguage', 'mobileBottomNavOrder', 'sidebarNavOrder', 'customAiBackgrounds', 'pickerNames', 'dispatchedSentState'],
   availability: ['workingHours'],
   templates: ['parentMessageTemplates'],
   meeting_links: ['meetingLinks', 'zoomMeetingRecords', 'zoomMeetingHistory', 'grainRecordingMatches', 'groupWeeklySessions', 'grainGroupLearningRecords'],
@@ -658,8 +654,6 @@ export const BACKUP_SECTION_CATEGORY: { key: string; category: BackupCategory; l
   { key: 'lernstudioSets', category: 'lernstudio', label: 'Lernstudio sets' },
   { key: 'profile', category: 'settings', label: 'Teacher profile' },
   { key: 'schoolSettings', category: 'settings', label: 'School settings' },
-  { key: 'inspirationSettings', category: 'settings', label: 'Inspiration settings' },
-  { key: 'inspirationMessages', category: 'settings', label: 'Inspiration messages' },
   { key: 'todos', category: 'settings', label: 'To-dos' },
   { key: 'theme', category: 'settings', label: 'Theme' },
   { key: 'accentColor', category: 'settings', label: 'Accent color' },
@@ -724,8 +718,6 @@ export interface ValidationResult {
     payments: PaymentRecord[];
     notifications: NotificationItem[];
     notificationSettings?: NotificationSettings;
-    inspirationSettings?: InspirationSettings;
-    inspirationMessages?: InspirationMessage[];
     todos?: TodoItem[];
     certificates?: CertificateRecord[];
     [key: string]: any;
@@ -866,7 +858,6 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     { key: 'payments', label: 'payments' },
     { key: 'notifications', label: 'notifications' },
     { key: 'todos', label: 'todos' },
-    { key: 'inspirationMessages', label: 'inspirationMessages' },
     { key: 'certificates', label: 'certificates' },
     { key: 'hodStudents', label: 'hodStudents' },
     { key: 'hodComplaints', label: 'hodComplaints' },
@@ -1654,8 +1645,6 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       ? data.dismissedDashboardLessons.filter((id: any) => typeof id === 'string' && id.trim())
       : undefined,
     notificationSettings: data.notificationSettings && typeof data.notificationSettings === 'object' ? data.notificationSettings : undefined,
-    inspirationSettings: data.inspirationSettings && typeof data.inspirationSettings === 'object' ? data.inspirationSettings : undefined,
-    inspirationMessages: Array.isArray(data.inspirationMessages) ? data.inspirationMessages : undefined,
     reportLanguage: data.reportLanguage === 'ar' || data.reportLanguage === 'en' || data.reportLanguage === 'de' ? data.reportLanguage : undefined,
     mobileBottomNavOrder: Array.isArray(data.mobileBottomNavOrder)
       ? data.mobileBottomNavOrder.filter((id: any) => typeof id === 'string' && id.trim())
@@ -1695,6 +1684,11 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
         : undefined
   };
 
+  // Daily inspiration was removed: the ...data spread above may carry
+  // its fields from an old backup — drop them so a restore ignores
+  // them instead of resurrecting the feature.
+  delete (sanitizedPayloadData as Record<string, unknown>).inspirationSettings;
+  delete (sanitizedPayloadData as Record<string, unknown>).inspirationMessages;
   const cleanPayloadData = sanitizeEntityForGrainPrivacy(sanitizedPayloadData);
 
   return {
@@ -1742,6 +1736,9 @@ export function applyPartialBackupSections<T extends Record<string, any>>(
   sanitizedData: Record<string, any>
 ): T {
   const nextState: Record<string, any> = { ...currentState };
+  // Removed daily-inspiration fields never carry over (see above).
+  delete nextState.inspirationSettings;
+  delete nextState.inspirationMessages;
   for (const key of Object.keys(sanitizedData)) {
     if (hasBackupSection(rawPayload, key)) {
       nextState[key] = sanitizedData[key];
@@ -2342,6 +2339,9 @@ export function mergeBackupPayloadIntoWorkspace(
 
     const data = validation.data;
     const nextWorkspace: WorkspaceMutableState = { ...localWorkspace };
+    // Removed daily-inspiration fields never carry over (see above).
+    delete nextWorkspace.inspirationSettings;
+    delete nextWorkspace.inspirationMessages;
 
     // 1. Merge recentlyDeleted first so both local and backup tombstones are active
     const mergedRec = mergeRecentlyDeleted(
