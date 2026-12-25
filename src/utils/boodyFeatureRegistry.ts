@@ -139,7 +139,7 @@ export const BOODY_SUB_COVERAGE: readonly BoodyFeatureCoverage[] = [
   sub('payments:student-payments', 'دفع الطلاب', ['navigate', 'record_payment', 'advance_payment', 'update_payment_plan']),
   sub('payments:recurring', 'المتكرر', ['navigate', 'add_finance_recurring', 'delete_finance_recurring']),
   sub('payments:installments', 'الأقساط', ['navigate', 'add_finance_installment', 'delete_finance_installment']),
-  sub('students:summary', 'ملخص الطلاب', ['navigate', 'open_student', 'add_student', 'update_student']),
+  sub('students:summary', 'ملخص الطلاب وتوزيع المدارس', ['navigate', 'open_student', 'add_student', 'update_student']),
   sub('students:students', 'الطلاب', ['navigate', 'add_student', 'update_student', 'archive_student', 'delete_student']),
   sub('students:groups', 'المجموعات وتحويل أسمائها للإنجليزي', ['navigate', 'add_group', 'update_group', 'archive_group', 'delete_group', 'duplicate_group', 'app_command']),
   sub('students:archive', 'الأرشيف', ['navigate', 'unarchive_student', 'unarchive_group', 'restore_item']),

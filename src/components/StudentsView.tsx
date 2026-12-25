@@ -10,7 +10,7 @@ import {
   FolderCheck, X, Trash2, Edit3, Archive, RotateCcw, MoreVertical, User, 
   FileText, Award, DollarSign, Bot, ChevronDown, Filter, Sparkles, AtSign, 
   Mars, Venus, CircleHelp, Copy, Check, ArrowRightLeft, UserX, CheckSquare, Square, AlertTriangle,
-  BarChart3, GraduationCap, Smartphone, UserCheck, Dices, Flame
+  BarChart3, GraduationCap, Smartphone, UserCheck, Dices, Flame, School
 } from 'lucide-react';
 import { StudentProfileModal } from './StudentProfileModal';
 import { GroupProfileModal } from './GroupProfileModal';
@@ -54,6 +54,8 @@ export const StudentsView: React.FC = () => {
   usePendingSub('students',(sub)=>setActiveSegment(sub as any),TAB_SUBS.students);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
+  // '__none__' = school not recorded yet (distribution card tile).
+  const [selectedSchool, setSelectedSchool] = useState<string>('all');
   const [selectedMode, setSelectedMode] = useState<'all' | 'online' | 'offline'>('all');
   const [selectedGroupDay, setSelectedGroupDay] = useState<string>('all');
 
@@ -267,6 +269,7 @@ export const StudentsView: React.FC = () => {
     let onlineCount = 0;
     let offlineCount = 0;
     const gradeMap: Record<string, { total: number; boys: number; girls: number; online: number; offline: number }> = {};
+    const schoolMap: Record<string, { total: number; boys: number; girls: number; online: number; offline: number }> = {};
 
     activeStudents.forEach(s => {
       const isGirl = s.gender === 'female' || (!s.gender && isLikelyFemaleStudent(s.name));
@@ -308,6 +311,16 @@ export const StudentsView: React.FC = () => {
       } else {
         gradeMap[g].offline++;
       }
+
+      // School distribution (2026-12-25): same shape as grades;
+      // '' = school not recorded yet, never invented.
+      const sch = (s.school && s.school.trim()) || '';
+      if (!schoolMap[sch]) {
+        schoolMap[sch] = { total: 0, boys: 0, girls: 0, online: 0, offline: 0 };
+      }
+      schoolMap[sch].total++;
+      if (isGirl) schoolMap[sch].girls++; else schoolMap[sch].boys++;
+      if (isOnline) schoolMap[sch].online++; else schoolMap[sch].offline++;
     });
 
     let inGroups = 0; // Students in multi-student groups (>= 2 students)
@@ -325,6 +338,11 @@ export const StudentsView: React.FC = () => {
     const privateGroupsCount = activeGroups.filter(g => (groupStudentCountMap.get(g.id) || 0) <= 1).length;
 
     const sortedGrades = Object.entries(gradeMap).sort((a, b) => b[1].total - a[1].total);
+    // Recorded schools by size; the not-recorded bucket always last.
+    const sortedSchools = Object.entries(schoolMap)
+      .filter(([name]) => name !== '')
+      .sort((a, b) => b[1].total - a[1].total);
+    if (schoolMap['']) sortedSchools.push(['', schoolMap['']]);
 
     const boysPct = totalActive > 0 ? Math.round((boysCount / totalActive) * 100) : 0;
     const girlsPct = totalActive > 0 ? 100 - boysPct : 0;
@@ -359,6 +377,7 @@ export const StudentsView: React.FC = () => {
       totalGroups: activeGroups.length,
       archivedTotal: archivedStudents.length,
       sortedGrades,
+      sortedSchools,
     };
   }, [activeStudents, activeGroups, archivedStudents, groupMap, groupStudentCountMap, studentLessonOnlineMap, _t]);
 
@@ -465,8 +484,12 @@ export const StudentsView: React.FC = () => {
                             normalizeSearchText(s.studentPhone).includes(term) ||
                             normalizeSearchText(s.parentPhone).includes(term) ||
                             normalizeSearchText(s.grade).includes(term) ||
+                            normalizeSearchText(s.school).includes(term) ||
+                            normalizeSearchText(s.curriculumType).includes(term) ||
                             (studentGroup && normalizeSearchText(studentGroup.name).includes(term));
       const matchesGrade = selectedGrade === 'all' || s.grade === selectedGrade;
+      const matchesSchool = selectedSchool === 'all'
+        || (selectedSchool === '__none__' ? !(s.school && s.school.trim()) : (s.school || '').trim() === selectedSchool);
 
       let isOnline = false;
       if (studentGroup) {
@@ -476,9 +499,9 @@ export const StudentsView: React.FC = () => {
       }
       const matchesMode = selectedMode === 'all' || (selectedMode === 'online' ? isOnline : !isOnline);
 
-      return matchesSearch && matchesGrade && matchesMode;
+      return matchesSearch && matchesGrade && matchesSchool && matchesMode;
     });
-  }, [activeStudents, groupMap, studentLessonOnlineMap, searchTerm, selectedGrade, selectedMode]);
+  }, [activeStudents, groupMap, studentLessonOnlineMap, searchTerm, selectedGrade, selectedSchool, selectedMode]);
 
   const sortedStudents = useMemo(() => {
     if (studentSortBy === 'name') {
@@ -813,6 +836,23 @@ export const StudentsView: React.FC = () => {
 
           {activeSegment === 'students' && (
             <select
+              value={selectedSchool}
+              onChange={(e) => setSelectedSchool(e.target.value)}
+              className="flex-1 min-w-[118px] sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+              title={_t('تصفية حسب المدرسة', 'Filter by school', 'Nach Schule filtern')}
+            >
+              <option value="all">{_t('كل المدارس', 'All Schools', 'Alle Schulen')}</option>
+              {studentSummary.sortedSchools.filter(([name]) => name !== '').map(([name, stat]) => (
+                <option key={name} value={name}>{name} ({stat.total})</option>
+              ))}
+              {studentSummary.sortedSchools.some(([name]) => name === '') && (
+                <option value="__none__">{_t('بدون مدرسة مسجلة', 'No School Recorded', 'Ohne Schule')}</option>
+              )}
+            </select>
+          )}
+
+          {activeSegment === 'students' && (
+            <select
               value={studentSortBy}
               onChange={(e) => setStudentSortBy(e.target.value as any)}
               className="flex-1 min-w-[128px] sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
@@ -844,11 +884,12 @@ export const StudentsView: React.FC = () => {
             </button>
           )}
 
-          {(searchTerm || selectedGrade !== 'all' || selectedMode !== 'all' || selectedGroupDay !== 'all') && (
+          {(searchTerm || selectedGrade !== 'all' || selectedSchool !== 'all' || selectedMode !== 'all' || selectedGroupDay !== 'all') && (
             <button
               onClick={() => {
                 setSearchTerm('');
                 setSelectedGrade('all');
+                setSelectedSchool('all');
                 setSelectedMode('all');
                 setSelectedGroupDay('all');
                 setStudentSortBy('name');
@@ -1060,6 +1101,19 @@ export const StudentsView: React.FC = () => {
                         <span className="text-[9.5px] font-bold text-primary bg-primary-soft border border-primary-border/50 px-1.5 py-0.2 rounded shrink-0">
                           {student.grade}
                         </span>
+
+                        {/* School Badge (2026-12-25): visible on the card
+                            itself, only when recorded — never invented. */}
+                        {(student.school || '').trim() && (
+                          <span
+                            dir="auto"
+                            className="inline-flex items-center gap-1 text-[9.5px] font-bold text-text-main bg-surface-hover border border-surface-border px-1.5 py-0.2 rounded shrink-0"
+                            title={_t('المدرسة', 'School', 'Schule')}
+                          >
+                            <School className="w-3 h-3 text-primary shrink-0" />
+                            {(student.school || '').trim()}
+                          </span>
+                        )}
 
                         {/* Student Alternating Week Badge */}
                         {student.scheduleRecurrence === 'biweekly_a' && (
@@ -1700,6 +1754,72 @@ export const StudentsView: React.FC = () => {
                       </div>
 
                       {/* Mini Percentage Bar */}
+                      <div className="w-full h-1.5 rounded-full bg-surface-border overflow-hidden flex">
+                        <div
+                          style={{ width: `${pct}%` }}
+                          className="bg-primary rounded-full transition-all duration-300"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* School Breakdown (توزيع الطلاب حسب المدارس — زي كارت الصفوف) */}
+          <div className="p-2 rounded-xl bg-surface border border-surface-border shadow-2xs space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-black text-text-main flex items-center gap-1.5 min-w-0">
+                <School className="w-4 h-4 text-primary shrink-0" />
+                <span>{_t('توزيع الطلاب حسب المدارس', 'Distribution by School', 'Verteilung nach Schulen')}</span>
+              </h3>
+              <span className="text-[10px] font-bold text-text-muted bg-surface-hover px-2 py-0.5 rounded-md border border-surface-border whitespace-nowrap shrink-0">
+                {studentSummary.sortedSchools.filter(([name]) => name !== '').length} {_t('مدارس', 'schools', 'Schulen')}
+              </span>
+            </div>
+
+            {studentSummary.sortedSchools.length === 0 ? (
+              <p className="text-center py-4 text-xs text-text-muted">
+                {_t('لا يوجد طلاب مسجلون حالياً', 'No students registered yet', 'Keine Schüler registriert')}
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2">
+                {studentSummary.sortedSchools.map(([schoolName, sStat]) => {
+                  const pct = studentSummary.totalActive > 0 ? Math.round((sStat.total / studentSummary.totalActive) * 100) : 0;
+                  const label = schoolName || _t('بدون مدرسة مسجلة', 'No School Recorded', 'Ohne Schule');
+                  return (
+                    <div
+                      key={schoolName || '__none__'}
+                      onClick={() => {
+                        setSelectedSchool(schoolName || '__none__');
+                        setActiveSegment('students');
+                      }}
+                      className=" p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover border border-surface-border/70 transition-all cursor-pointer flex flex-col gap-1.5 group active:scale-[0.99]"
+                      title={_t(`انقر لعرض طلاب ${label}`, `Click to view students in ${label}`, `Klicken, um Schüler anzuzeigen`)}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-xs">
+                        <span className="font-black text-text-main group-hover:text-primary transition-colors truncate">
+                          {label}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-md bg-primary/10 text-primary font-black text-[10px] font-mono">
+                            {sStat.total} {_t('طالب', 'students', 'Schüler')}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-text-muted font-bold font-mono">
+                        <span className="flex items-center gap-1">
+                          <span className="text-text-main">👦 {sStat.boys}</span>
+                          <span>•</span>
+                          <span className="text-text-muted">👧 {sStat.girls}</span>
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <span className="text-primary">🌐 {sStat.online}</span>
+                          <span>•</span>
+                          <span className="text-text-muted">📍 {sStat.offline}</span>
+                        </span>
+                      </div>
                       <div className="w-full h-1.5 rounded-full bg-surface-border overflow-hidden flex">
                         <div
                           style={{ width: `${pct}%` }}

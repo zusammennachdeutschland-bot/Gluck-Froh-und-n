@@ -2830,7 +2830,7 @@ const PAGE_ALIASES: [RegExp,string,string?][] = [
 /** Tab-scoped sub aliases, longest phrase first within each tab. */
 const SUB_ALIASES: Record<string, [RegExp,string][]> = {
   payments: [[/دفع الطلاب|مدفوعات الطلاب/,'student-payments'],[/حسابات/,'accounts'],[/استثمارات/,'investments'],[/معاملات/,'transactions'],[/متكرر/,'recurring'],[/اقساط/,'installments'],[/لوحه|ملخص الماليه/,'dashboard']],
-  students: [[/ملخص الطلاب/,'summary'],[/المجموعات/,'groups'],[/ارشيف/,'archive'],[/الطلاب/,'students']],
+  students: [[/توزيع المدارس|كارت المدارس|ملخص الطلاب/,'summary'],[/المجموعات/,'groups'],[/ارشيف/,'archive'],[/الطلاب/,'students']],
   hod: [[/طلاب الاشراف|طلاب/,'students'],[/خطط العمل/,'action_plans'],[/زيارات الترم/,'term_visit_planner'],[/مسؤولي المراحل|مسئولي المراحل/,'stage_managers'],[/جداول الاشراف|جداول/,'timetables'],[/شكاوى/,'complaints'],[/طاقم|موظفين/,'staff'],[/خطط/,'plans'],[/نظره عامه/,'overview']],
   settings: [[/نسخ احتياطي|backup/,'backup'],[/جهات الاتصال/,'contacts'],[/ملفات محمله|الملفات/,'downloaded_files'],[/ملف شخصي|الملف/,'profile'],[/مزامنه/,'sync'],[/زوم|zoom/,'zoom'],[/grain/,'grain'],[/اشعارات/,'notifications'],[/لغه/,'language'],[/تحديث|حول/,'about'],[/سحابه|كلاود/,'cloud'],[/رسائل/,'messages'],[/مدرسه/,'school'],[/اصلاح/,'repair'],[/خطر/,'danger'],[/دفع/,'payment']],
   worship: [[/مواقيت الصلاه|الصلاه/,'prayer'],[/اعدادات العباده|اعدادات/,'settings'],[/حصن المسلم|حصن/,'hisn'],[/سباق/,'race'],[/اذكار|متابعه/,'tracker'],[/قران/,'quran'],[/تسبيح/,'tasbih']],
@@ -3511,6 +3511,25 @@ export function localInstantAnswer(question: string, s: any, history: { role: st
         return `مفيش حصة متسجلة لـ ${student.name} النهاردة في الكالندر${nextL ? `، وأقرب حصة ليها ${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}` : ''}. غالبًا كارت التأكيد ما اتأكدش، فالحصة ما اتسجلتش أصلًا. قولي «أبدأ حصة ${student.name} الساعة كذا» وأكد الكارت.`;
       }
       return 'مش شايف الحصة دي متسجلة في الكالندر. قولي اسم الطالب والوقت وأنا أراجع وأجهز كارت التأكيد.';
+    }
+    // School distribution card (2026-12-25): «كام طالب في كل
+    // مدرسة؟» / «توزيع المدارس» — same numbers as the Übersicht
+    // card, counted in code from recorded schools only.
+    if (/(توزيع المدارس|كارت المدارس|كام طالب في كل مدرسه|كام واحد في كل مدرسه|عدد الطلاب في كل مدرسه|المدارس عندي كام|كام مدرسه عندي)/.test(t)
+      && !/(خلي|غير|عدل|سجل|حط|ضيف|امسح|شيل)/.test(t)) {
+      const counts = new Map<string, number>();
+      let unrecorded = 0;
+      for (const x of (s.students || [])) {
+        if (x.archived) continue;
+        const name = String(x.school || '').trim();
+        if (name) counts.set(name, (counts.get(name) || 0) + 1);
+        else unrecorded++;
+      }
+      if (!counts.size)
+        return `لسه مفيش مدارس مسجلة لطلابك${unrecorded ? ` (${unrecorded} طالب من غير مدرسة)` : ''} — قولي «مدرسة فلان هي كذا» وأسجلها، وكارت توزيع المدارس في Übersicht هيبينها على طول.`;
+      const parts = [...counts.entries()].sort((a, b) => b[1] - a[1])
+        .map(([name, n]) => `${name}: ${n} طالب`);
+      return `توزيع المدارس: ${parts.join('، ')}${unrecorded ? `، و${unrecorded} طالب لسه من غير مدرسة مسجلة` : ''}. الكارت نفسه في Schüler ← Übersicht، ودوس على أي مدرسة يعرض طلابها.`;
     }
     // Which school? «مدرسة ريتال إيه؟» / «ريتال مدرستها إيه؟» /
     // «مين في مدرسة الألسن؟» — from the recorded school only.
