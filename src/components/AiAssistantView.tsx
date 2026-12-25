@@ -260,12 +260,17 @@ export const AiAssistantView:React.FC=()=>{
  // Visible stale state: while the closed summary is refreshing in
  // idle, Boody's button shows an updating dot + aria note — the old
  // badge value is never presented as current without a mark.
- const [closedStale,setClosedStale]=useState(false);
+ // Mount build failed (closedSummary null): stale from first paint,
+ // never a clean-looking empty badge; the open/close effect below
+ // schedules the idle retry (today mismatch) and the refresher's
+ // backoff keeps retrying until a build lands.
+ const [closedStale,setClosedStale]=useState(()=>closedSummary==null);
  buildClosedRef.current=()=>{try{return buildBoodyClosedSummary({...app,homeworkAssignments:getLocalAssignments()},localDate(new Date()));}catch(e){console.error('[boody closed summary]',e);return null;}};
  const closedRefresherRef=useRef<ClosedSummaryRefresher|null>(null);
- if(!closedRefresherRef.current)closedRefresherRef.current=createClosedSummaryRefresher({
+ if(!closedRefresherRef.current){closedRefresherRef.current=createClosedSummaryRefresher({
   build:()=>buildClosedRef.current(),
   onValue:(s:any)=>{closedSummaryRef.current=s;setClosedSummary(s);setClosedStale(false);}});
+  if(closedSummary==null)closedRefresherRef.current.setStale(true);}
  const cancelClosedIdle=()=>closedRefresherRef.current?.cancel();
  const scheduleClosedIdle=(onDone?:()=>void,key?:string)=>{setClosedStale(true);closedRefresherRef.current?.markStale(onDone,key);};
  const snapshotMountedRef=useRef(false);
@@ -273,7 +278,7 @@ export const AiAssistantView:React.FC=()=>{
  // summary in idle while closed (and the snapshot while open).
  useEffect(()=>{
   if(!snapshotMountedRef.current){snapshotMountedRef.current=true;return;}
-  if(openRef.current){cancelClosedIdle();closedRefresherRef.current?.setStale(true);setClosedStale(true);snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  if(openRef.current){cancelClosedIdle();closedRefresherRef.current?.setStale(true);setClosedStale(false);snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
   snapshotStaleRef.current=true;
   scheduleClosedIdle();
  },[app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.notifications]);
@@ -287,7 +292,7 @@ export const AiAssistantView:React.FC=()=>{
   snapshotStaleRef.current=true;
  },[app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime]);
  useEffect(()=>{
-  if(open){cancelClosedIdle();snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
+  if(open){cancelClosedIdle();setClosedStale(false);snapshotStaleRef.current=false;setSnapshot(buildSnapRef.current());return;}
   if(closedRefresherRef.current?.isStale()||closedSummaryRef.current?.today!==localDate(new Date()))scheduleClosedIdle();
  },[open]);
  useEffect(()=>()=>cancelClosedIdle(),[]);
@@ -737,7 +742,7 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='change_group_time'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
     undo={kind:'restore_group_slots',id:g.id,prev:{scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules}};
     mustOk(app.updateGroup(g.id,buildGroupTimeChangeSlots(g,a.weekday,a.time,a.moveFromWeekday??null)));app.refreshCalendarAndDashboard?.();}
-   if(a.type==='add_student'){const before=new Set((app.students||[]).map((x:any)=>x.id));const st=app.addStudent({name:a.name,certificateName:a.name,groupId:a.groupId||'',grade:a.grade,schoolGrade:a.grade,notes:a.notes,parentPhone:a.parentPhone?('+20'+String(a.parentPhone).replace(/\D/g,'').replace(/^20/,'').replace(/^0/,'')):undefined});if(!st?.id||before.has(st.id))throw new Error('student not created');if(a.groupId&&st.groupId!==a.groupId)notes.push('الطالب اتسجل بس مش باين في الجروب المطلوب — راجع ملفه');undo={kind:'delete_student',id:st.id};}
+   if(a.type==='add_student'){const before=new Set((app.students||[]).map((x:any)=>x.id));const st=app.addStudent({name:a.name,certificateName:a.name,groupId:a.groupId||'',grade:a.grade,schoolGrade:a.grade,notes:a.notes,...(a.school?{school:a.school}:{}),...(a.curriculumType?{curriculumType:a.curriculumType}:{}),parentPhone:a.parentPhone?('+20'+String(a.parentPhone).replace(/\D/g,'').replace(/^20/,'').replace(/^0/,'')):undefined});if(!st?.id||before.has(st.id))throw new Error('student not created');if(a.groupId&&st.groupId!==a.groupId)notes.push('الطالب اتسجل بس مش باين في الجروب المطلوب — راجع ملفه');undo={kind:'delete_student',id:st.id};}
    if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(!g?.id)throw new Error('group not created');undo={kind:'delete_group',id:g.id};try{app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);}catch{}}
    if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
     const fee=g.pricePerSession||(g.monthlyPackagePrice&&g.sessionCount?Math.round(g.monthlyPackagePrice/g.sessionCount):0);
@@ -750,7 +755,7 @@ export const AiAssistantView:React.FC=()=>{
     else{undo={kind:'delete_lesson',id};app.refreshCalendarAndDashboard?.();notes.push(`بانت في الكالندر${a.date===localDate(new Date())?' وفي حصص النهاردة في الهومسكرين':''}: ${g.name} ${a.date} الساعة ${a.time}`);}}
    if(a.type==='record_payment'){if(!(app.payments||[]).some((x:any)=>x.id===a.paymentId&&!x.deleted))throw new Error('سجل الدفع ده مش موجود دلوقتي');mustOk(await app.recordPayment(a.paymentId,a.amount,a.method||'cash'));
     notes.push(`اتسجل دفع ${a.amount} جنيه`);}
-   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{})}));
+   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{}) ,...(a.school!==undefined?{school:a.school}:{}) ,...(a.curriculumType!==undefined?{curriculumType:a.curriculumType}:{})}));
    if(a.type==='move_student')mustOk(app.moveStudent(a.studentId,a.groupId));
    if(a.type==='archive_student'){if(!(app.students||[]).some((x:any)=>x.id===a.studentId&&!x.deleted))throw new Error('الطالب ده مش موجود دلوقتي');mustOk(await app.archiveStudent(a.studentId));undo={kind:'unarchive_student',id:a.studentId};}
    if(a.type==='delete_student'){const st0=(app.students||[]).find((x:any)=>x.id===a.studentId&&!x.deleted);if(!st0)throw new Error('الطالب ده مش موجود دلوقتي — ما اتحذفش حاجة');mustOk(await app.deleteStudent(a.studentId));undo={kind:'restore_student',id:a.studentId};notes.push(`اتحذف ${st0.nameAr||st0.name} وراح السلة`);}

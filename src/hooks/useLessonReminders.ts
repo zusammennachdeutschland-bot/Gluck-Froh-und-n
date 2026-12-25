@@ -13,6 +13,21 @@ export const useLessonReminders = () => {
     language, _t, groups, groupWeeklySessions, getFullLessonsSnapshot, students
   } = useApp();
 
+  // Cue4 (2026-12-25): latest inputs in a ref so the timers below
+  // are created ONCE. The effect used to depend on lessons/profile/
+  // settings identity, so every sync merge or edit tore down and
+  // recreated the 3.5s initial timer + 30s interval — under steady
+  // data churn the check kept resetting and could starve, and each
+  // reset re-armed an "immediate-ish" check. Now data changes never
+  // reset the timers and never trigger an immediate check; the next
+  // regular tick (<=30s) reads the freshest inputs from the ref.
+  const inputsRef = useRef<any>(null);
+  inputsRef.current = {
+    lessons, profile, notificationSettings,
+    triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap,
+    language, _t, groups, groupWeeklySessions, getFullLessonsSnapshot, students,
+  };
+
   const lastTriggeredLessonIdRef = useRef<string | null>(null);
   // Review20 #30: serialize checks — overlapping 30s ticks / effect
   // restarts used to both pass the sessionStorage check before either
@@ -21,17 +36,21 @@ export const useLessonReminders = () => {
 
   useEffect(() => {
     try {
-      if (!profile || (profile.enableLessonAlerts === false && profile.enableBrowserPush === false && !notificationSettings.masterEnabled)) return;
-      // S8-29: respect the notification switches — this immediate
-      // reminder used to fire even with master/lessonReminder off.
-      const lessonReminderEnabled =
-        notificationSettings.masterEnabled !== false &&
-        notificationSettings.lessonReminder?.enabled !== false;
-
       const checkReminders = async () => {
         if (checkInFlightRef.current) return;
         checkInFlightRef.current = true;
         try {
+        const {
+          lessons, profile, notificationSettings,
+          language, groups, groupWeeklySessions, getFullLessonsSnapshot, students,
+        } = inputsRef.current || {};
+        if (!profile || !notificationSettings
+          || (profile.enableLessonAlerts === false && profile.enableBrowserPush === false && !notificationSettings.masterEnabled)) return;
+        // S8-29: respect the notification switches — this immediate
+        // reminder used to fire even with master/lessonReminder off.
+        const lessonReminderEnabled =
+          notificationSettings.masterEnabled !== false &&
+          notificationSettings.lessonReminder?.enabled !== false;
         if (typeof document !== 'undefined' && document.hidden) return;
         try {
           // R18-34: lesson wall times are Africa/Cairo, not the
@@ -197,6 +216,8 @@ export const useLessonReminders = () => {
     } catch (err) {
       console.warn('useLessonReminders effect error:', err);
     }
-  }, [lessons, profile, notificationSettings, triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap, language, groups, groupWeeklySessions, getFullLessonsSnapshot, students]);
+  // Timers once (Cue4): inputs come from inputsRef, never deps.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 };
 

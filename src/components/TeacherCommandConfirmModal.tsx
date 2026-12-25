@@ -127,6 +127,20 @@ function groupName(ctx: ModalCtx, id: unknown): string {
   return found?.name || (typeof id === 'string' ? id : '—');
 }
 
+/** Student.school as stored on this device ('' when unset / pre-field student). */
+function studentSchool(ctx: ModalCtx, id: unknown): string {
+  const found = typeof id === 'string' ? ctx?.students?.find((s) => s.id === id) : undefined;
+  const school = (found as { school?: unknown } | undefined)?.school;
+  return typeof school === 'string' ? school.trim() : '';
+}
+
+/** Student.curriculumType as stored on this device ('' when unset / pre-field student). */
+function studentCurriculumType(ctx: ModalCtx, id: unknown): string {
+  const found = typeof id === 'string' ? ctx?.students?.find((s) => s.id === id) : undefined;
+  const curriculumType = (found as { curriculumType?: unknown } | undefined)?.curriculumType;
+  return typeof curriculumType === 'string' ? curriculumType.trim() : '';
+}
+
 function studentGrade(ctx: ModalCtx, id: unknown): string | undefined {
   const found = typeof id === 'string' ? ctx?.students?.find((s) => s.id === id) : undefined;
   return typeof found?.grade === 'string' && found.grade ? found.grade : undefined;
@@ -430,6 +444,8 @@ export function buildTeacherCommandDetailLines(
             ]
           : []),
         ...(p.phone ? [{ label: 'هاتف الطالب', value: str(p.phone) }] : []),
+        ...(p.school ? [{ label: 'المدرسة', value: str(p.school) }] : []),
+        ...(p.curriculumType ? [{ label: 'نوع المنهج', value: str(p.curriculumType) }] : []),
         ...(p.notes ? [{ label: 'ملاحظات', value: truncateNote(str(p.notes)) }] : []),
       ];
     case 'prepare_parent_reports': {
@@ -763,9 +779,82 @@ export function buildTeacherCommandDetailLines(
       if (typeof p.bundleSize === 'number') {
         oldNew('عدد حصص الباقة', student?.bundleSize != null ? String(student.bundleSize) : 'غير محدد', String(p.bundleSize));
       }
+      if (typeof p.school === 'string') {
+        oldNew(
+          'المدرسة',
+          studentSchool(ctx, p.studentId) || 'غير محددة',
+          p.school.trim() || '— (تم المسح)',
+        );
+      }
+      if (typeof p.curriculumType === 'string') {
+        oldNew(
+          'نوع المنهج',
+          studentCurriculumType(ctx, p.studentId) || 'غير محدد',
+          p.curriculumType.trim() || '— (تم المسح)',
+        );
+      }
       if (typeof p.notes === 'string') {
         oldNew('ملاحظات', truncateNote(student?.notes ?? ''), truncateNote(p.notes));
       }
+      return lines;
+    }
+    case 'set_student_schools': {
+      // One line per student, numbered (labels double as React keys, so
+      // they must stay unique even for same-named students): name as the
+      // label, old school -> new school as the value. An unknown or
+      // archived student is called out on its own line — the executor
+      // refuses the WHOLE batch for either, and the card must say so
+      // before the teacher taps approve.
+      const entries = Array.isArray(p.entries) ? (p.entries as Array<Record<string, unknown>>) : [];
+      const lines: CommandDetailLine[] = [
+        { label: 'عدد الطلبة', value: `${entries.length} طالب في دفعة واحدة` },
+      ];
+      entries.forEach((entry, i) => {
+        const student =
+          typeof entry?.studentId === 'string'
+            ? ctx?.students?.find((st) => st.id === entry.studentId && !st.deleted)
+            : undefined;
+        const newSchool = typeof entry?.school === 'string' ? entry.school.trim() : '';
+        const warning = !student
+          ? ' — طالب غير موجود: سيُرفض الأمر كله'
+          : student.status === 'archived'
+            ? ' — طالب مؤرشف: سيُرفض الأمر كله'
+            : '';
+        lines.push({
+          label: `${i + 1}. ${student?.name || str(entry?.studentId)}`,
+          value: `من ${studentSchool(ctx, entry?.studentId) || 'غير محددة'} إلى ${newSchool || '—'}${warning}`,
+        });
+      });
+      return lines;
+    }
+    case 'set_student_curriculums': {
+      // One line per student, numbered (labels double as React keys, so
+      // they must stay unique even for same-named students): name as the
+      // label, old curriculum type -> new curriculum type as the value.
+      // An unknown or archived student is called out on its own line —
+      // the executor refuses the WHOLE batch for either, and the card
+      // must say so before the teacher taps approve.
+      const entries = Array.isArray(p.entries) ? (p.entries as Array<Record<string, unknown>>) : [];
+      const lines: CommandDetailLine[] = [
+        { label: 'عدد الطلبة', value: `${entries.length} طالب في دفعة واحدة` },
+      ];
+      entries.forEach((entry, i) => {
+        const student =
+          typeof entry?.studentId === 'string'
+            ? ctx?.students?.find((st) => st.id === entry.studentId && !st.deleted)
+            : undefined;
+        const newCurriculumType =
+          typeof entry?.curriculumType === 'string' ? entry.curriculumType.trim() : '';
+        const warning = !student
+          ? ' — طالب غير موجود: سيُرفض الأمر كله'
+          : student.status === 'archived'
+            ? ' — طالب مؤرشف: سيُرفض الأمر كله'
+            : '';
+        lines.push({
+          label: `${i + 1}. ${student?.name || str(entry?.studentId)}`,
+          value: `من ${studentCurriculumType(ctx, entry?.studentId) || 'غير محدد'} إلى ${newCurriculumType || '—'}${warning}`,
+        });
+      });
       return lines;
     }
     case 'cancel_pending_command': {

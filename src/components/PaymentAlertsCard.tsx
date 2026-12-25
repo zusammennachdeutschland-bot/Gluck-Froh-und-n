@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { isGroupMissingPricing } from '../utils/paymentUtils';
-import { selectDuePaymentCycles } from '../utils/duePaymentCyclesSelector';
+import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
 import { summarizeDueCyclesForBanner } from '../utils/moneyUi20261215';
 import { AlertTriangle, ChevronRight, Wallet } from 'lucide-react';
 
@@ -11,9 +11,8 @@ export const PaymentAlertsCard: React.FC = () => {
   // Helper for inline translations
   
 
-  const dueCycles = useMemo(() => {
-    return selectDuePaymentCycles(students, groups, lessons, payments);
-  }, [students, groups, lessons, payments]);
+  // Cue1: deferred dues (idle on identity change, previous stays).
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   // Groups with NO price at all: the pricing math returns 0 for them (never
   // an invented number since push2), so their cycles never appear in the due

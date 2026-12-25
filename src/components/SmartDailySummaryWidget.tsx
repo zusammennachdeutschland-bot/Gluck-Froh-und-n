@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { selectDuePaymentCycles } from '../utils/duePaymentCyclesSelector';
+import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
 import { computeStudentPaymentGains } from '../services/financeService';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
@@ -27,6 +27,8 @@ export const SmartDailySummaryWidget: React.FC = () => {
   const [isAlertsExpanded, setIsAlertsExpanded] = useState(false);
 
   const todayStr = useLocalDateKey(0);
+  // Cue1: deferred dues (idle on identity change, previous stays).
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   const summary = useMemo(() => {
     // Single source of truth shared identically with Header
@@ -50,8 +52,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
     // exemption/refund, includes partials + payment-history entries).
     const collectedToday = computeStudentPaymentGains(payments, todayStr).dailyTotal;
 
-    // Overdue students count
-    const dueCycles = selectDuePaymentCycles(students, groups, lessons, payments);
+    // Overdue students count (deferred dues from the hook above)
     const lateStudentsCount = new Set(dueCycles.map(c => c.studentId)).size;
 
     // Verified reports & Online Homework insights
@@ -141,7 +142,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
       currency,
       hwInsights
     };
-  }, [lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, todayStr, language, t, syncedAssignments, syncedSubmissions, currentOwnerUid, dismissedDashboardLessonIds]);
+  }, [lessons, getFullLessonsSnapshot, students, groups, groupWeeklySessions, payments, profile, todayStr, language, t, syncedAssignments, syncedSubmissions, currentOwnerUid, dismissedDashboardLessonIds, dueCycles]);
 
   const { hwInsights } = summary;
   const hasAlerts = hwInsights.alerts.length > 0;

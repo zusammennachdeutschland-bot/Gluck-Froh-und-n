@@ -2831,6 +2831,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   <span className="truncate font-bold text-text-main">{activeStudent?.name || lesson.studentName || lesson.title}</span>
                 )}
                 {activeTab !== 'bulk' && activeStudent?.grade ? <span className="opacity-70">• {activeStudent.grade}</span> : null}
+                {activeTab !== 'bulk' && (activeStudent?.school || '').trim() ? <span className="opacity-70">• {(activeStudent?.school || '').trim()}</span> : null}
+                {activeTab !== 'bulk' && (activeStudent?.curriculumType || '').trim() ? <span className="opacity-70">• {(activeStudent?.curriculumType || '').trim()}</span> : null}
                 {isOfflineLesson ? <span className="opacity-90 font-black text-amber-600 dark:text-amber-400">• {_t('أوفلاين', 'OFFLINE', 'OFFLINE')}</span> : null}
                 {lesson.date ? <span className="opacity-70 font-mono">• {lesson.date}</span> : null}
               </div>

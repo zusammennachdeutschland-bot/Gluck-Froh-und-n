@@ -6,7 +6,7 @@ import {
   History, Clock, Award, BookOpen, Layers, 
   Gamepad2, Video, ShieldCheck, MoonStar, Sparkles
 } from 'lucide-react';
-import { selectDuePaymentCycles } from '../utils/duePaymentCyclesSelector';
+import { useDuePaymentCycles } from '../hooks/useDuePaymentCycles';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
@@ -227,13 +227,11 @@ export const BottomNav: React.FC = () => {
   // the Settings tab so he sees it without opening About & Version.
   const pendingUpdate = usePendingUpdateAlert();
 
-  // Memoized (lag fix 2026-12-17): this is the full finance due-cycle
-  // computation; running it on every AppContext render made the dock
-  // (and tab taps) stutter. It only depends on these four arrays.
-  const dueCycles = useMemo(
-    () => selectDuePaymentCycles(students, groups, lessons, payments),
-    [students, groups, lessons, payments]
-  );
+  // Cue1 (2026-12-25): deferred dues — cache hit paints instantly,
+  // a data-identity change derives on idle instead of inside the
+  // dock's render commit (the tap itself). Previous dues stay up
+  // until the idle result lands; never a fabricated zero.
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
   const dueIdsKey = dueCycles.map((c) => c.id).join('|');
 
   useEffect(() => {

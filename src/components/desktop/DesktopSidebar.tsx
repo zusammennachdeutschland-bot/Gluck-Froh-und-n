@@ -11,7 +11,7 @@ import { AvatarImage } from '../AvatarImage';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { pairWithPeer } from '../../services/sync/syncClient';
-import { selectDuePaymentCycles } from '../../utils/duePaymentCyclesSelector';
+import { useDuePaymentCycles } from '../../hooks/useDuePaymentCycles';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
 import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
@@ -159,13 +159,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   const activeStudentsCount = students.filter(s => s.status !== 'archived').length;
   const activeGroupsCount = groups.filter(g => g.status !== 'archived').length;
 
-  // Memoized like BottomNav: full due-cycle computation on every
-  // context render (toasts/sync/timers) stuttered the always-mounted
-  // sidebar.
-  const dueCycles = useMemo(
-    () => selectDuePaymentCycles(students, groups, lessons, payments),
-    [students, groups, lessons, payments]
-  );
+  // Cue1 (2026-12-25): deferred dues like BottomNav — cache hit
+  // paints instantly, identity change derives on idle, previous
+  // dues stay up meanwhile (never a fabricated zero).
+  const dueCycles = useDuePaymentCycles(students, groups, lessons, payments);
 
   const dueIdsKey = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0).map(c => c.id).join('|');
   useEffect(() => {

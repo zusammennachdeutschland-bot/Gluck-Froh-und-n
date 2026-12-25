@@ -34,9 +34,11 @@ import { captureWipePreservedBackups, restoreWipePreservedBackups, getSanitizeCo
 import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { GlobalToast } from '../shared/components/GlobalToast';
-import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson } from '../utils/scheduleUtils';
+import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson, isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { IMAGE_DECODE_MAX_EDGE_PX, IMAGE_DECODE_MAX_PIXELS, STUDENT_DOCUMENT_IMAGE_MAX_RAW_BYTES, isImageDimensionsTooLargeError, isStudentDocumentImageRawSizeValid } from '../utils/fileImportGuards';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
+import { waitForIdle } from '../utils/idleSchedule';
+import { reuseEnrichedStudent, type EnrichedStudentCacheEntry } from '../utils/enrichedStudentReuse';
 import { getPrunedLessonIds, addPrunedLessonIds, setPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
 import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, checkOverlapIncludingSameGroup, isHistoricalOrLockedLesson, isSurvivingSameGroupLesson, isReplaceableStaleAutoLesson, groupScheduleChangedAt, isHandledLessonForSlotTimes, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, getLessonSessionNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson, isSelectableGroup } from '../utils/lessonUtils';
 import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp, filterTrashBatch } from '../utils/studentGroupGuards';
@@ -64,6 +66,7 @@ import {
 } from '../services/sync/mergeEngine';
 import { SyncDataSource, runSyncMergeExclusive } from '../services/sync/syncOrchestrator';
 import { createRevisionCounterCoalescer } from '../services/sync/revisionCounterCoalescer';
+import { createBootPersistSkipper } from '../shared/bootPersistSkip';
 import { calculatePendingOutbox } from '../services/sync/deltaBuilder';
 import { startLocalServer, regeneratePairingPin } from '../services/sync/localServer';
 import { sanitizeSyncStateForStorage } from '../services/sync/syncMigration';
@@ -718,7 +721,7 @@ interface AppContextType {
 
   // Backup System
   lastBackupTime: string;
-  performBackup: () => Promise<string>;
+  performBackup: (options?: { deferStringifyToIdle?: boolean }) => Promise<string>;
   importBackupFile: (customJson?: string, options?: ImportBackupOptions) => Promise<boolean>;
   exportBackupFile: () => void;
   verifyBackupIntegrity: () => BackupIntegrityReport;
@@ -1336,10 +1339,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       throw err;
     }
   }, [clearPersistFailure, reportPersistFailure]);
+  // Slice D #5: skip the boot save wave for heavy keys (see
+  // bootPersistSkip). Only post-settle calls count: explicit boot
+  // heals persist before settle and must land; the first save after
+  // settle is the unchanged boot wave. Corrupt keys never skip —
+  // their boot snapshot/quarantine seeding below must run.
+  const bootPersistSkipperRef = React.useRef<ReturnType<typeof createBootPersistSkipper> | null>(null);
+  if (bootPersistSkipperRef.current === null) {
+    bootPersistSkipperRef.current = createBootPersistSkipper();
+  }
+  const shouldSkipBootSave = React.useCallback((key: string): boolean =>
+    isInitializedRef.current && bootPersistSkipperRef.current!.shouldSkipBootSave(key), []);
   const persistUnlessCorrupt = React.useCallback((key: string, value: any) => {
     // Any new change retries earlier failed writes first.
     retryPendingPersists(key);
     if (!corruptBootKeysRef.current.has(key)) {
+      if (shouldSkipBootSave(key)) return Promise.resolve();
       // Fire-and-forget callers: banner + retry carry the failure,
       // no unhandled rejection.
       return persistDurably(key, value).catch(() => {});
@@ -1359,7 +1374,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Value changed since boot = explicit edit / inbound data: copy
     // the raw bytes aside, lift the guard, and actually persist.
     return releaseCorruptGuard(key).then(ok => (ok ? persistDurably(key, value).catch(() => {}) : Promise.resolve()));
-  }, [persistDurably, quarantineCorruptKey, releaseCorruptGuard, retryPendingPersists]);
+  }, [persistDurably, quarantineCorruptKey, releaseCorruptGuard, retryPendingPersists, shouldSkipBootSave]);
   // Finance snapshot auth trigger (N15 fix, 2026-12-07): Firebase Auth
   // restores the session AFTER boot settles, so reading
   // getCurrentHomeworkOwnerUid() once inside the snapshot effect below
@@ -1492,17 +1507,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setExternalDataVersion(v => v + 1);
   }, []);
 
+  // Slice D #4 (2026-12-25): wrapMutation/wrapDeletion used to
+  // publish per record — setSyncState (whole provider re-render +
+  // badge rescan) and an uncaught dl_sync_state write for EVERY
+  // stamped record, bypassing the revision coalescer that
+  // bumpSyncRevision already used. They now advance the counter
+  // synchronously (syncRevisionRef stays authoritative, stamps are
+  // unchanged) and publish through the same coalescer: 1s trailing,
+  // 3s max-wait, flushed on pagehide/visibility-hidden below. The
+  // publish write is caught and surfaced via the persist-failure
+  // banner with a fresh-value retry, never an unhandled rejection.
+  const revisionPublishCoalescerRef = React.useRef<ReturnType<typeof createRevisionCounterCoalescer> | null>(null);
+  if (revisionPublishCoalescerRef.current === null) {
+    revisionPublishCoalescerRef.current = createRevisionCounterCoalescer(() => {
+      const currentState = syncStateRef.current;
+      if (!currentState) return;
+      const nextRev = Math.max(
+        syncRevisionRef.current,
+        currentState.localRevisionCounter || 0
+      );
+      syncRevisionRef.current = nextRev;
+      setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
+      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev })
+        .then(() => clearPersistFailure('dl_sync_state'))
+        .catch(err => {
+          reportPersistFailure('dl_sync_state', err, async () => {
+            const fresh = syncStateRef.current;
+            if (!fresh) return;
+            await storage.setItem('dl_sync_state', {
+              ...fresh,
+              localRevisionCounter: Math.max(syncRevisionRef.current, fresh.localRevisionCounter || 0),
+            });
+          });
+        });
+    }, 1000, undefined, 3000);
+  }
+  // Close the coalesce window when the app backgrounds / page hides,
+  // so a kill right after a burst does not leave the stored counter
+  // behind the revisions already stamped on records.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const flushRevisionPublish = () => revisionPublishCoalescerRef.current?.flush();
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) flushRevisionPublish();
+    };
+    window.addEventListener('pagehide', flushRevisionPublish);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushRevisionPublish);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      revisionPublishCoalescerRef.current?.cancel();
+    };
+  }, []);
+
   const wrapMutation = useCallback(<T extends any>(item: T): T => {
     const currentState = syncStateRef.current;
     const deviceId = currentState?.localDeviceId || 'local';
     const nextRev = syncRevisionRef.current + 1;
     syncRevisionRef.current = nextRev;
-    
-    setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
-    if (currentState) {
-      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
-    }
-    
+    revisionPublishCoalescerRef.current?.bump();
     const tracked = trackLocalMutation(item as any, deviceId, nextRev) as T;
     autoSyncEngine.notifyLocalMutation();
     return tracked;
@@ -1513,12 +1576,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const deviceId = currentState?.localDeviceId || 'local';
     const nextRev = syncRevisionRef.current + 1;
     syncRevisionRef.current = nextRev;
-    
-    setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
-    if (currentState) {
-      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
-    }
-    
+    revisionPublishCoalescerRef.current?.bump();
     const tracked = trackLocalDeletion(item as any, deviceId, nextRev) as T;
     autoSyncEngine.notifyLocalMutation();
     return tracked;
@@ -1548,51 +1606,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return lessonDeletionAuditChainRef.current;
   }, [clearPersistFailure, reportPersistFailure]);
 
-  // Hang fix 2026-12-24: bumpSyncRevision used to publish per call —
-  // setSyncState (whole provider value + badge rescan incl. homework
-  // parse) and a dl_sync_state write for EVERY bump, so a bulk op with
-  // an await between records re-rendered/rescanned once per record.
-  // The counter itself still advances synchronously in
-  // syncRevisionRef (authoritative in-session); only its publication
-  // (React state + storage, exactly what bump published before) is
-  // coalesced: 1s trailing, 3s max-wait. The publish reads the
-  // FRESHEST sync state at flush time and never regresses the counter
-  // below what that state already carries, so a pairing / watermark /
-  // unpair write landing inside the window is not clobbered.
-  // autoSyncEngine.notifyLocalMutation stays immediate (it debounces
-  // internally and must not wait for the publish).
-  const revisionPublishCoalescerRef = React.useRef<ReturnType<typeof createRevisionCounterCoalescer> | null>(null);
-  if (revisionPublishCoalescerRef.current === null) {
-    revisionPublishCoalescerRef.current = createRevisionCounterCoalescer(() => {
-      const currentState = syncStateRef.current;
-      if (!currentState) return;
-      const nextRev = Math.max(
-        syncRevisionRef.current,
-        currentState.localRevisionCounter || 0
-      );
-      syncRevisionRef.current = nextRev;
-      setSyncState(prev => prev ? { ...prev, localRevisionCounter: nextRev } : prev);
-      storage.setItem('dl_sync_state', { ...currentState, localRevisionCounter: nextRev });
-    }, 1000, undefined, 3000);
-  }
-  // Close the coalesce window when the app backgrounds / page hides,
-  // so a kill right after a burst does not leave the stored counter
-  // behind the revisions already stamped on records.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const flushRevisionPublish = () => revisionPublishCoalescerRef.current?.flush();
-    const handleVisibility = () => {
-      if (typeof document !== 'undefined' && document.hidden) flushRevisionPublish();
-    };
-    window.addEventListener('pagehide', flushRevisionPublish);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.removeEventListener('pagehide', flushRevisionPublish);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      revisionPublishCoalescerRef.current?.cancel();
-    };
-  }, []);
-
+  // bumpSyncRevision publishes through the same coalescer as
+  // wrapMutation/wrapDeletion (Slice D #4, defined above them).
   const bumpSyncRevision = useCallback(() => {
     const currentState = syncStateRef.current;
     if (currentState) {
@@ -2459,8 +2474,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const activeLessons = filterActiveLessons(deduped);
         lastFullLessonsActiveRef.current = activeLessons;
         setLessons(activeLessons);
+        // Slice D #5: a boot heal that changed nothing (updater
+        // returned the loaded list and dedup dropped nothing) must
+        // not re-save the whole collection at every startup.
+        const bootUnchanged = !!opts?.fromBoot && rawUpdated === full
+          && deduped.length === (full || []).length
+          && deduped.every((l, i) => l === (full || [])[i]);
         try {
-          await persistDurably('dl_lessons', deduped);
+          if (!bootUnchanged) await persistDurably('dl_lessons', deduped);
         } catch (persistErr) {
           // The effect skipped its re-persist on this identity; a
           // failed durable write must not keep claiming it landed.
@@ -2518,8 +2539,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const activePayments = filterActivePayments(deduped);
           lastFullPaymentsActiveRef.current = activePayments;
           setPayments(activePayments);
+          // Slice D #5: unchanged boot reconciliation — no re-save.
+          const bootUnchanged = !!opts?.fromBoot && rawUpdated === full
+            && deduped.length === (full || []).length
+            && deduped.every((pay, i) => pay === (full || [])[i]);
           try {
-            await persistDurably('dl_payments', deduped);
+            if (!bootUnchanged) await persistDurably('dl_payments', deduped);
           } catch (persistErr) {
             if (lastFullPaymentsActiveRef.current === activePayments) {
               lastFullPaymentsActiveRef.current = null;
@@ -2620,10 +2645,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const wasCorrupt = corruptBootKeysRef.current.has('dl_students'); // R20P2-1
           if (wasCorrupt && opts?.fromBoot) { resolve(fullStudentsRef.current || []); return; }
           if (wasCorrupt) await releaseCorruptGuard('dl_students');
-          const updated = updater(fullStudentsRef.current || []);
+          const beforeStudents = fullStudentsRef.current || [];
+          const updated = updater(beforeStudents);
           fullStudentsRef.current = updated;
           setStudents(updated);
-          await persistDurably('dl_students', updated);
+          // Slice D #5: unchanged boot pass — no re-save.
+          if (!(opts?.fromBoot && updated === beforeStudents)) {
+            await persistDurably('dl_students', updated);
+          }
           resolve(updated);
         } catch (e) {
           reject(e);
@@ -3097,6 +3126,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     groupWeeklySessionsRef.current = groupWeeklySessions;
     if (!isInitializedRef.current) return;
+    if (shouldSkipBootSave('glueck_group_weekly_sessions_v1')) return; // Slice D #5 boot wave
     storage
       .setItem('glueck_group_weekly_sessions_v1', groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_group_weekly_sessions_v1', err, 'AppContext:autoSave'));
@@ -3110,6 +3140,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     zoomMeetingRecordsRef.current = zoomMeetingRecords;
     if (!isInitializedRef.current) return;
+    if (shouldSkipBootSave('glueck_zoom_meeting_records_v1')) return; // Slice D #5 boot wave
     storage
       .setItem('glueck_zoom_meeting_records_v1', zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_records_v1', err, 'AppContext:autoSave'));
@@ -3123,6 +3154,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     zoomMeetingHistoryRef.current = zoomMeetingHistory;
     if (!isInitializedRef.current) return;
+    if (shouldSkipBootSave('glueck_zoom_meeting_history_v1')) return; // Slice D #5 boot wave
     storage
       .setItem('glueck_zoom_meeting_history_v1', zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_history_v1', err, 'AppContext:autoSave'));
@@ -3134,6 +3166,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   });
   useEffect(() => {
     if (!isInitializedRef.current) return;
+    if (shouldSkipBootSave('glueck_grain_recording_matches_v1')) return; // Slice D #5 boot wave
     storage
       .setItem('glueck_grain_recording_matches_v1', grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_grain_recording_matches_v1', err, 'AppContext:autoSave'));
@@ -4389,6 +4422,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // R20P2-1: boot value stays blocked; a changed value releases
       // the guard (quarantine first) instead of being swallowed.
       if (corruptBootKeysRef.current.has('dl_lessons')) { void persistUnlessCorrupt('dl_lessons', fullLessonsRef.current || lessons); return; }
+      // Slice D #5: first post-settle run is the boot wave — the
+      // loaded list is already in storage; boot heals persisted
+      // themselves via updateFullLessonsStorage. Consume the skip
+      // before the identity check so a real change never eats it.
+      if (shouldSkipBootSave('dl_lessons')) return;
       // Hang fix 2026-12-24: updateFullLessonsStorage/saveMergedData
       // already merged this exact array into fullLessonsRef and
       // persisted it durably — re-merging/re-persisting here was a
@@ -4433,6 +4471,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (!payments) return;
       retryPendingPersists('dl_payments');
       if (corruptBootKeysRef.current.has('dl_payments')) { void persistUnlessCorrupt('dl_payments', fullPaymentsRef.current || payments); return; } // R20P2-1
+      if (shouldSkipBootSave('dl_payments')) return; // Slice D #5 boot wave, see lessons
       // Hang fix 2026-12-24: identity skip, see lessons effect above.
       if (payments === lastFullPaymentsActiveRef.current) return;
       lastFullPaymentsActiveRef.current = null;
@@ -9810,8 +9849,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const finalAmountPaid = report.amountPaid ?? targetLesson.amountPaid;
     const today = formatLocalDate();
 
-    const groupSts = targetLesson.groupId 
-      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId)
+    // Slice C (2026-12-25): a biweekly student in a weekly group is
+    // not in off-week lessons — the unfiltered roster stamped them
+    // offline-paid and billed them for lessons they never attend
+    // (dues filter in paymentUtils mirrors this). Explicit recorded
+    // attendance (incoming or stored report) keeps them, so an
+    // absent-marking still reverses; the named private student is
+    // always in their own lesson.
+    const isInLessonWeek = (s: Student) =>
+      !targetLesson.groupId
+      || (targetLesson.studentId && s.id === targetLesson.studentId)
+      || report.studentAttendance?.[s.id] !== undefined
+      || targetLesson.report?.studentAttendance?.[s.id] !== undefined
+      || !targetLesson.date
+      || isStudentMatchingLessonWeek(s.scheduleRecurrence, targetLesson.date);
+    const groupSts = targetLesson.groupId
+      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId
+        && isInLessonWeek(s))
       : [];
 
     // Offline auto-paid / report-card paid registers in Finance
@@ -9825,7 +9879,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     {
       const saveTargetStudents = groupSts.length > 0
         ? groupSts
-        : (targetStudentObj ? [targetStudentObj] : []);
+        : (targetStudentObj && isInLessonWeek(targetStudentObj) ? [targetStudentObj] : []);
       const offlineLesson = isEffectivelyOfflineLesson(targetLesson, targetGroup);
       const reportPaidMoney = report.paymentStatus === 'paid' && Number(report.amountPaid) > 0;
       if (targetLesson.status !== 'cancelled' && (offlineLesson || reportPaidMoney) && saveTargetStudents.length > 0) {
@@ -10020,7 +10074,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         ? groupSts
         : (targetLesson.studentId
             ? students.filter(s => s.id === targetLesson.studentId)
-            : (targetLesson.studentName ? students.filter(s => s.name === targetLesson.studentName) : []));
+            : (targetLesson.studentName ? students.filter(s => s.name === targetLesson.studentName) : []))
+          .filter(isInLessonWeek);
 
       if (targetStudents.length > 0) {
         targetStudents.forEach(st => {
@@ -13402,7 +13457,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // BACKUP & SYNC VERIFICATION SYSTEM
   // OLD-17: memoized so the provider value holds its identity across
   // renders that do not touch this function's inputs.
-  const performBackup = useCallback(async (): Promise<string> => {
+  const performBackup = useCallback(async (options?: { deferStringifyToIdle?: boolean }): Promise<string> => {
     const hwAssignments = getLocalAssignments();
     const hwSubmissions = getLocalSubmissions();
 
@@ -13477,6 +13532,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       syncQueue: []
     };
 
+    // Cue3 (2026-12-25): the auto-backup's full-state stringify is a
+    // long main-thread block; defer it to an idle slice (timeout-
+    // capped, so it still lands) instead of freezing a tap. Manual
+    // callers omit the flag and stringify immediately as before.
+    if (options?.deferStringifyToIdle) await waitForIdle(10000);
     const jsonStr = JSON.stringify(backupObj);
     // D16-1: never overwrite a good backup with an empty one (the
     // app mounted on failed/empty data). Strict-read the existing
@@ -15188,6 +15248,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     bumpSyncRevision();
   }, [activeLessonSession, bumpSettingsTimestamp, bumpSyncRevision, cancelLesson]);
 
+  // Cue6: per-student enriched-object reuse (see enrichedStudentReuse).
+  const enrichedStudentCacheRef = useRef(new Map<string, EnrichedStudentCacheEntry<Student>>());
+  const prevEnrichedStudentsRef = useRef<Student[] | null>(null);
   const enrichedStudents = useMemo(() => {
     // Map studentId -> Set of paid lesson IDs for fast lookup
     const studentPaidLessons = new Map<string, Set<string>>();
@@ -15203,7 +15266,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     });
 
-    return students.map(st => {
+    const enriched = students.map(st => {
       const grp = groups.find(g => g.id === st.groupId);
       const { cycleLength } = getStudentCyclePricing(st, grp);
       const paidIds = studentPaidLessons.get(st.id) || new Set<string>();
@@ -15224,12 +15287,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       const packageProgress = unbilledCompletedCount === 0 ? 0 : (unbilledCompletedCount % cycleLength || cycleLength);
 
-      return {
-        ...st,
-        packageProgress,
-        totalLessonsCount: cycleLength
-      };
+      return reuseEnrichedStudent(enrichedStudentCacheRef.current, st, packageProgress, cycleLength);
     });
+    // Cue6: if every student object was reused, keep the previous
+    // ARRAY identity too, so activeStudents/provider value do not
+    // churn on a lessons/payments change that moved no student.
+    const prev = prevEnrichedStudentsRef.current;
+    if (prev && prev.length === enriched.length
+      && enriched.every((st, i) => st === prev[i])) {
+      return prev;
+    }
+    prevEnrichedStudentsRef.current = enriched;
+    return enriched;
   }, [students, groups, lessons, payments]);
 
   // Master Widget Sync Engine (debounced to avoid startup contention)
@@ -15886,25 +15955,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           break;
         }
         case 'payments': {
-          const seen = new Set<string>();
-          const deduped = (Array.isArray(data) ? data : []).filter((p: any) => {
-            if (!p || !p.id || seen.has(p.id)) return false;
-            seen.add(p.id);
-            return true;
+          // Slice A (2026-12-25): run on paymentSyncQueue like lessons
+          // and updateFullPaymentsStorage. Unqueued, this inbound merge
+          // raced a queued local payment write: whichever persisted
+          // last won whole-list, and the unguarded rollback below
+          // could restore a stale full list over a newer local write
+          // that landed while persistDurably was in flight.
+          await new Promise<void>((resolve, reject) => {
+            const nextOp = paymentSyncQueue.then(async () => {
+              const seen = new Set<string>();
+              const deduped = (Array.isArray(data) ? data : []).filter((p: any) => {
+                if (!p || !p.id || seen.has(p.id)) return false;
+                seen.add(p.id);
+                return true;
+              });
+              // Capture the previous list INSIDE the queue: it is the
+              // freshest full list, not whatever the ref held when
+              // saveMergedData was called.
+              const previousFullPayments = fullPaymentsRef.current;
+              fullPaymentsRef.current = deduped;
+              try {
+                await persistDurably('dl_payments', deduped);
+              } catch (saveErr) {
+                // Mirror the lessons path: ref must not claim data the
+                // disk does not hold; caller retries, watermarks hold.
+                // Guarded: only roll back if the ref is still OUR
+                // list — a newer writer (direct setPayments path /
+                // import rollback) that replaced it meanwhile must
+                // not be clobbered by our stale previous list.
+                if (fullPaymentsRef.current === deduped) {
+                  fullPaymentsRef.current = previousFullPayments;
+                }
+                throw saveErr;
+              }
+              const activePayments = filterActivePayments(deduped);
+              lastFullPaymentsActiveRef.current = activePayments;
+              setPayments(activePayments);
+              resolve();
+            });
+            paymentSyncQueue = nextOp.catch((err) => {
+              // REJECT, never resolve (lessons R16-8 twin): resolving
+              // would advance sync watermarks past payments that were
+              // never saved. The queue chain stays alive via this catch.
+              console.error('Cloud payments merge error:', err);
+              reject(err);
+            });
           });
-          const previousFullPayments = fullPaymentsRef.current;
-          fullPaymentsRef.current = deduped;
-          try {
-            await persistDurably('dl_payments', deduped);
-          } catch (saveErr) {
-            // Mirror the lessons path: ref must not claim data the
-            // disk does not hold; caller retries, watermarks hold.
-            fullPaymentsRef.current = previousFullPayments;
-            throw saveErr;
-          }
-          const activePayments = filterActivePayments(deduped);
-          lastFullPaymentsActiveRef.current = activePayments;
-          setPayments(activePayments);
           break;
         }
         case 'notifications': {

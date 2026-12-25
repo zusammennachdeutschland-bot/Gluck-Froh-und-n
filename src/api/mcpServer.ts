@@ -36,6 +36,10 @@ import crypto from 'node:crypto';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import {
+  SET_STUDENT_CURRICULUMS_MAX_BATCH,
+  SET_STUDENT_SCHOOLS_MAX_BATCH,
+  STUDENT_CURRICULUM_TYPE_MAX_CHARS,
+  STUDENT_SCHOOL_MAX_CHARS,
   TEACHER_COMMANDS_COLLECTION,
   TEACHER_COMMAND_TTL_MS,
   TEACHER_COMMAND_MAX_STRING_CHARS,
@@ -349,7 +353,28 @@ async function listAllSnapshots(): Promise<ParentPortalSnapshotDoc[]> {
 }
 
 /**
- * list_students allowlist: ONLY id / name / grade / level / group.
+ * The student's school as published in the snapshot (student.school).
+ * Snapshots published before the field existed lack it — those read as
+ * null, never invented; the value appears after one republication.
+ */
+function studentSchoolOfSnapshot(snap: ParentPortalSnapshotDoc): string | null {
+  const school = (snap.student as { school?: unknown } | undefined)?.school;
+  return typeof school === 'string' && school.trim() ? school.trim() : null;
+}
+
+/**
+ * The student's curriculum type as published in the snapshot
+ * (student.curriculumType), same rule as school: snapshots published
+ * before the field existed lack it — those read as null, never
+ * invented; the value appears after one republication.
+ */
+function studentCurriculumTypeOfSnapshot(snap: ParentPortalSnapshotDoc): string | null {
+  const curriculumType = (snap.student as { curriculumType?: unknown } | undefined)?.curriculumType;
+  return typeof curriculumType === 'string' && curriculumType.trim() ? curriculumType.trim() : null;
+}
+
+/**
+ * list_students allowlist: ONLY id / name / grade / level / group / school / curriculumType.
  * Never phone numbers, payment details, or tokens.
  */
 function studentSummary(snap: ParentPortalSnapshotDoc): {
@@ -358,13 +383,17 @@ function studentSummary(snap: ParentPortalSnapshotDoc): {
   grade: string | null;
   level: string | null;
   group: string;
+  school: string | null;
+  curriculumType: string | null;
 } {
   return {
     id: snap.studentId,
     name: snap.student?.name ?? '',
     grade: snap.student?.grade ?? null,
     level: snap.level?.current ?? null,
-    group: snap.student?.groupName ?? ''
+    group: snap.student?.groupName ?? '',
+    school: studentSchoolOfSnapshot(snap),
+    curriculumType: studentCurriculumTypeOfSnapshot(snap)
   };
 }
 
@@ -419,7 +448,7 @@ function isToolError(value: ParentPortalSnapshotDoc | ToolTextResult): value is 
 }
 
 // ============================================================================
-// Write path: one queue handler shared by all 27 command tools
+// Write path: one queue handler shared by all 29 command tools
 // ============================================================================
 
 /**
@@ -873,6 +902,20 @@ const WRITE_TOOL_DEFS: Array<{
       parentName: z.string().max(200).min(1).optional().describe("Parent's name, if known."),
       gender: z.enum(['male', 'female']).optional().describe("Student's gender, if known."),
       scheduleRecurrence: z.enum(['weekly', 'biweekly_a', 'biweekly_b']).optional().describe('Lesson recurrence: weekly (default), biweekly_a (Week A), or biweekly_b (Week B).'),
+      school: z
+        .string()
+        .trim()
+        .min(1)
+        .max(STUDENT_SCHOOL_MAX_CHARS)
+        .optional()
+        .describe("Student's school name (free text), if known."),
+      curriculumType: z
+        .string()
+        .trim()
+        .min(1)
+        .max(STUDENT_CURRICULUM_TYPE_MAX_CHARS)
+        .optional()
+        .describe("Student's curriculum type / book series (free text, e.g. Dabei), if known. Never invent one."),
       notes: z.string().max(2000).optional().describe('Optional notes about the student.')
     })
   },
@@ -1093,7 +1136,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'update_student',
     title: 'Update Student',
-    description: `Queue editing a student's data (name, parent phone, package price, payment plan, bundle size, notes). packagePrice is the student's package price (customBundlePrice). Each changed field is shown old → new in the on-device confirmation. ${QUEUE_NOTE}`,
+    description: `Queue editing a student's data (name, parent phone, package price, payment plan, bundle size, school, curriculumType, notes). packagePrice is the student's package price (customBundlePrice). school is the student's school name (free text); an empty school clears it. curriculumType is the student's curriculum type / book series (free text, e.g. Dabei); an empty curriculumType clears it. Never invent a curriculumType. Each changed field is shown old → new in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
         studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
@@ -1115,6 +1158,18 @@ const WRITE_TOOL_DEFS: Array<{
           .min(1)
           .optional()
           .describe('New lessons per package (>= 1).'),
+        school: z
+          .string()
+          .trim()
+          .max(STUDENT_SCHOOL_MAX_CHARS)
+          .optional()
+          .describe("New school name (free text). An empty string clears the stored school."),
+        curriculumType: z
+          .string()
+          .trim()
+          .max(STUDENT_CURRICULUM_TYPE_MAX_CHARS)
+          .optional()
+          .describe('New curriculum type / book series (free text, e.g. Dabei). An empty string clears the stored curriculum type.'),
         notes: z.string().max(2000).optional().describe('New notes.')
       })
       .refine(
@@ -1124,6 +1179,8 @@ const WRITE_TOOL_DEFS: Array<{
           v.packagePrice !== undefined ||
           v.paymentPlan !== undefined ||
           v.bundleSize !== undefined ||
+          v.school !== undefined ||
+          v.curriculumType !== undefined ||
           v.notes !== undefined,
         { message: 'Give at least one field to change.' }
       )
@@ -1226,6 +1283,62 @@ const WRITE_TOOL_DEFS: Array<{
           v.meetLink !== undefined,
         { message: 'Give at least one field to change.' }
       )
+  },
+  {
+    type: 'set_student_schools',
+    title: 'Set Student Schools',
+    description: `Queue setting the school of existing students in ONE confirmation batch of at most ${SET_STUDENT_SCHOOLS_MAX_BATCH} students — the card lists every student with old school → new school before anything is saved. Backfill in batches: a list longer than ${SET_STUDENT_SCHOOLS_MAX_BATCH} is refused, so split a larger backfill into batches of ${SET_STUDENT_SCHOOLS_MAX_BATCH} or fewer and queue each batch separately (one confirmation card per batch). All-or-nothing: an unknown or archived studentId refuses the whole batch and nothing changes. Each studentId may appear once per batch. Clearing a school is update_student with school: "". ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      entries: z
+        .array(
+          z.object({
+            studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
+            school: z
+              .string()
+              .trim()
+              .min(1)
+              .max(STUDENT_SCHOOL_MAX_CHARS)
+              .describe("The student's school name (free text).")
+          })
+        )
+        .min(1, 'Give at least one student.')
+        .max(
+          SET_STUDENT_SCHOOLS_MAX_BATCH,
+          `At most ${SET_STUDENT_SCHOOLS_MAX_BATCH} students per batch — split larger backfills into batches of ${SET_STUDENT_SCHOOLS_MAX_BATCH} or fewer and queue each batch separately.`
+        )
+        .refine((v) => new Set(v.map((e) => e.studentId)).size === v.length, {
+          message: 'Each studentId may appear once per batch.'
+        })
+        .describe(`Students and their schools, 1-${SET_STUDENT_SCHOOLS_MAX_BATCH} per batch.`)
+    })
+  },
+  {
+    type: 'set_student_curriculums',
+    title: 'Set Student Curriculums',
+    description: `Queue setting the curriculum type of existing students in ONE confirmation batch of at most ${SET_STUDENT_CURRICULUMS_MAX_BATCH} students — the card lists every student with old curriculum type → new curriculum type before anything is saved. Backfill in batches: a list longer than ${SET_STUDENT_CURRICULUMS_MAX_BATCH} is refused, so split a larger backfill into batches of ${SET_STUDENT_CURRICULUMS_MAX_BATCH} or fewer and queue each batch separately (one confirmation card per batch). All-or-nothing: an unknown or archived studentId refuses the whole batch and nothing changes. Each studentId may appear once per batch. Never invent a curriculum type — only record what the teacher said. Clearing a curriculum type is update_student with curriculumType: "". ${QUEUE_NOTE}`,
+    inputSchema: z.object({
+      entries: z
+        .array(
+          z.object({
+            studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
+            curriculumType: z
+              .string()
+              .trim()
+              .min(1)
+              .max(STUDENT_CURRICULUM_TYPE_MAX_CHARS)
+              .describe("The student's curriculum type / book series (free text, e.g. Dabei).")
+          })
+        )
+        .min(1, 'Give at least one student.')
+        .max(
+          SET_STUDENT_CURRICULUMS_MAX_BATCH,
+          `At most ${SET_STUDENT_CURRICULUMS_MAX_BATCH} students per batch — split larger backfills into batches of ${SET_STUDENT_CURRICULUMS_MAX_BATCH} or fewer and queue each batch separately.`
+        )
+        .refine((v) => new Set(v.map((e) => e.studentId)).size === v.length, {
+          message: 'Each studentId may appear once per batch.'
+        })
+        .describe(`Students and their curriculum types, 1-${SET_STUDENT_CURRICULUMS_MAX_BATCH} per batch.`)
+    })
   }
 ];
 
@@ -1628,7 +1741,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'List Students',
       description:
-        'List every student with id, name, grade, level and group. Use this first to get valid student ids for the other tools. Returns only id/name/grade/level/group — never phone numbers, payment details, or tokens.',
+        'List every student with id, name, grade, level, group, school and curriculumType (school/curriculumType are null when none is recorded yet). Use this first to get valid student ids for the other tools. Returns only id/name/grade/level/group/school/curriculumType — never phone numbers, payment details, or tokens.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -1655,7 +1768,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Student',
       description:
-        'Get one student\'s snapshot: attendance, homework, payment status, grades, level and next lessons (portal token and recording links are never returned here — use list_recordings for recordings). Use list_students to find the studentId.',
+        'Get one student\'s snapshot: school (student.school, null when none is recorded yet), curriculumType (student.curriculumType, null when none is recorded yet), attendance, homework, payment status, grades, level and next lessons (portal token and recording links are never returned here — use list_recordings for recordings). Use list_students to find the studentId.',
       inputSchema: z.object({
         studentId: z.string().max(200).min(1).describe('Student id (from list_students).')
       }),
@@ -1669,7 +1782,18 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       // MCP client the parent-portal credential. Strip credential keys
       // + live links + phones exactly like export_backup; recording
       // links stay available through the dedicated list_recordings tool.
-      return textResult(stripPhoneKeys(stripCredentialKeys(snap)));
+      const stripped = stripPhoneKeys(stripCredentialKeys(snap)) as Record<string, unknown>;
+      // student.school / student.curriculumType are always present in
+      // the answer (null when none is recorded / the snapshot predates
+      // the field), so a caller never has to guess whether missing
+      // means "not recorded".
+      const student = (stripped.student ?? {}) as Record<string, unknown>;
+      stripped.student = {
+        ...student,
+        school: studentSchoolOfSnapshot(snap),
+        curriculumType: studentCurriculumTypeOfSnapshot(snap)
+      };
+      return textResult(stripped);
     }
   );
 

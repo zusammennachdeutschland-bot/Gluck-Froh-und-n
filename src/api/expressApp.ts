@@ -3308,6 +3308,16 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         : {}),
       groupName: String(snapshot.student?.groupName || ''),
       ...(snapGrade ? { grade: snapGrade } : {}),
+      // Student school (2026-12-25): this student's own snapshot only;
+      // deliberately NOT in the family-picker list above.
+      ...(String((snapshot as any).student?.school || '').trim()
+        ? { school: String((snapshot as any).student.school).trim().slice(0, 120) }
+        : {}),
+      // Student curriculum type (2026-12-25): this student's own snapshot
+      // only; deliberately NOT in the family-picker list above.
+      ...(String((snapshot as any).student?.curriculumType || '').trim()
+        ? { curriculumType: String((snapshot as any).student.curriculumType).trim().slice(0, 120) }
+        : {}),
       ...(sanitizePortalAvatarUrl(snapAvatar) ? { avatarUrl: sanitizePortalAvatarUrl(snapAvatar) } : {})
     };
     const att = snapshot.attendance || ({} as any);

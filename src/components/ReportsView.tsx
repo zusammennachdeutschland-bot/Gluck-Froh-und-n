@@ -786,6 +786,8 @@ export const ReportsView: React.FC = () => {
                                 <span className="font-mono">{formatDateDisplay(l.date)} {_t('الساعة', 'at', 'um')} {l.time}</span>
                                 <span>•</span>
                                 <span>{l.grade}</span>
+                                {(() => { const rowSchool = l.studentId ? (students.find(s => s.id === l.studentId)?.school || '').trim() : ''; return rowSchool ? (<><span>•</span><span>{rowSchool}</span></>) : null; })()}
+                                {(() => { const rowCurriculumType = l.studentId ? (students.find(s => s.id === l.studentId)?.curriculumType || '').trim() : ''; return rowCurriculumType ? (<><span>•</span><span>{rowCurriculumType}</span></>) : null; })()}
                                 <span>•</span>
                                 <span>{l.type === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('حضوري', 'In-Person', 'Vor Ort')}</span>
                               </div>

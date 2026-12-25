@@ -4,6 +4,7 @@ import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useApp } from '../context/AppContext';
 import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence, PaymentDueTiming } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
+import { SERIES_LIST } from '../shared/seriesMeta';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { isLessonEffectivelyPaidForStudent, compareLessonsChronologically, filterSelectableGroups, isSelectableGroup } from '../utils/lessonUtils';
@@ -318,6 +319,19 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const [editStudentContactType, setEditStudentContactType] = useState<'phone' | 'username'>(isInitialStudentUser ? 'username' : 'phone');
   const [editStudentPhone, setEditStudentPhone] = useState(currentStudent.studentPhone || '');
   const [editNotes, setEditNotes] = useState(currentStudent.notes || '');
+  const [editSchool, setEditSchool] = useState(currentStudent.school || '');
+  // Suggestions from schools already recorded for other students.
+  const schoolSuggestions = Array.from(new Set(
+    (students || []).filter(s => !s.deleted && s.id !== currentStudent.id).map(s => (s.school || '').trim()).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
+  const [editCurriculumType, setEditCurriculumType] = useState(currentStudent.curriculumType || '');
+  // Suggestions: known book series (SERIES_LIST nameAr/nameDe) plus
+  // curriculum types already recorded for other students. Free text —
+  // anything typed is kept as-is.
+  const curriculumTypeSuggestions = Array.from(new Set([
+    ...SERIES_LIST.flatMap(s => [s.nameAr, s.nameDe]),
+    ...(students || []).filter(s => !s.deleted && s.id !== currentStudent.id).map(s => (s.curriculumType || '').trim())
+  ].map(v => (v || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
   const [editScheduleRecurrence, setEditScheduleRecurrence] = useState<ScheduleRecurrence>(currentStudent.scheduleRecurrence || 'weekly');
   // Payment timing for this student's cycle/package fee. Old students have no
   // value stored — resolvePaymentDueTiming() falls back to 'on_completion'.
@@ -351,6 +365,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setEditStudentContactType(studentIsUser ? 'username' : 'phone');
     setEditStudentPhone(currentStudent.studentPhone || '');
     setEditNotes(currentStudent.notes || '');
+    setEditSchool(currentStudent.school || '');
+    setEditCurriculumType(currentStudent.curriculumType || '');
     setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly');
     setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
     setEditStatus(currentStudent.status || 'active');
@@ -373,6 +389,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const isParentPhoneDiff = editParentPhone.trim() !== (currentStudent.parentPhone || '').trim();
   const isStudentPhoneDiff = editStudentPhone.trim() !== (currentStudent.studentPhone || '').trim();
   const isNotesDiff = editNotes.trim() !== (currentStudent.notes || '').trim();
+  const isSchoolDiff = editSchool.trim() !== (currentStudent.school || '').trim();
+  const isCurriculumTypeDiff = editCurriculumType.trim() !== (currentStudent.curriculumType || '').trim();
   const isStatusDiff = editStatus !== (currentStudent.status || 'active');
 
   const modifiedFieldsCount = [
@@ -387,6 +405,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     isParentPhoneDiff,
     isStudentPhoneDiff,
     isNotesDiff,
+    isSchoolDiff,
+    isCurriculumTypeDiff,
     isStatusDiff
   ].filter(Boolean).length;
 
@@ -402,6 +422,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     setEditStudentContactType(initialStudentContactType);
     setEditStudentPhone(currentStudent.studentPhone || '');
     setEditNotes(currentStudent.notes || '');
+    setEditSchool(currentStudent.school || '');
+    setEditCurriculumType(currentStudent.curriculumType || '');
     setEditScheduleRecurrence(currentStudent.scheduleRecurrence || 'weekly');
     setEditPaymentDueTiming(resolvePaymentDueTiming(currentStudent));
     setEditStatus(currentStudent.status || 'active');
@@ -640,6 +662,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       studentUsername: isStudentUser ? cleanStudentUser : '',
       studentContactType: isStudentUser ? 'username' : (hasStudentVal ? 'phone' : 'phone'),
       notes: editNotes.trim(),
+      school: editSchool.trim(),
+      curriculumType: editCurriculumType.trim(),
       ...(editStatus !== (currentStudent.status || 'active') ? { status: editStatus } : {}),
       updatedAt: Date.now()
     }, groupChanged ? { duplicateScopeGroupId: editGroupId || '' } : undefined);
@@ -981,6 +1005,28 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       </div>
                       <span className="font-black text-slate-800 dark:text-white">{currentStudent.grade}</span>
                     </div>
+
+                    {/* Schule — only when recorded */}
+                    {(currentStudent.school || '').trim() && (
+                      <div className="flex items-center justify-between p-2.5 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl">
+                        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                          <BookOpen className="w-4 h-4 text-teal-500" />
+                          <span className="font-bold text-slate-500 dark:text-slate-400">{_t('المدرسة:', 'School:', 'Schule:')}</span>
+                        </div>
+                        <span className="font-black text-slate-800 dark:text-white">{(currentStudent.school || '').trim()}</span>
+                      </div>
+                    )}
+
+                    {/* Lehrplan — only when recorded */}
+                    {(currentStudent.curriculumType || '').trim() && (
+                      <div className="flex items-center justify-between p-2.5 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl">
+                        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                          <BookOpen className="w-4 h-4 text-violet-500" />
+                          <span className="font-bold text-slate-500 dark:text-slate-400">{_t('نوع المنهج:', 'Curriculum type:', 'Lehrplantyp:')}</span>
+                        </div>
+                        <span className="font-black text-slate-800 dark:text-white">{(currentStudent.curriculumType || '').trim()}</span>
+                      </div>
+                    )}
 
                     {/* Elternteil */}
                     <div className="flex items-center justify-between p-2.5 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl">
@@ -2052,6 +2098,72 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       </optgroup>
                     </select>
                   </div>
+                </div>
+
+                {/* School (free text, optional) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="fld-studentprofile-school" className="text-xs font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>{_t('المدرسة (اختياري)', 'School (optional)', 'Schule (optional)')}</span>
+                      {isSchoolDiff ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                          <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
+                          <button type="button" onClick={() => setEditSchool(currentStudent.school || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
+                      )}
+                    </label>
+                  </div>
+                  <input
+                    id="fld-studentprofile-school"
+                    type="text"
+                    list="dl-student-school-suggestions"
+                    placeholder={_t('اسم المدرسة', 'School name', 'Name der Schule')}
+                    value={editSchool}
+                    onChange={(e) => setEditSchool(e.target.value)}
+                    className={`min-h-[44px] w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      isSchoolDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
+                    }`}
+                  />
+                  <datalist id="dl-student-school-suggestions">
+                    {schoolSuggestions.map(s => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
+
+                {/* Curriculum type (free text, optional) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="fld-studentprofile-curriculumtype" className="text-xs font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>{_t('نوع المنهج (اختياري)', 'Curriculum type (optional)', 'Lehrplantyp (optional)')}</span>
+                      {isCurriculumTypeDiff ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                          <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
+                          <button type="button" onClick={() => setEditCurriculumType(currentStudent.curriculumType || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
+                      )}
+                    </label>
+                  </div>
+                  <input
+                    id="fld-studentprofile-curriculumtype"
+                    type="text"
+                    list="dl-student-curriculumtype-suggestions"
+                    placeholder={_t('اسم المنهج / الكتاب', 'Curriculum / book name', 'Name des Lehrplans / Buchs')}
+                    value={editCurriculumType}
+                    onChange={(e) => setEditCurriculumType(e.target.value)}
+                    className={`min-h-[44px] w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      isCurriculumTypeDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
+                    }`}
+                  />
+                  <datalist id="dl-student-curriculumtype-suggestions">
+                    {curriculumTypeSuggestions.map(s => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
                 </div>
 
                 {/* Alternating Week Attendance Selector */}

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { formatLocalDate } from '../utils/timeUtils';
 import { storage } from '../services/storageService';
+import { scheduleIdle } from '../utils/idleSchedule';
 
 /**
  * Automated Daily & Scheduled In-Storage Data Backup Engine
@@ -149,7 +150,7 @@ export const useAutomatedDailyBackup = () => {
           console.log('[Auto Daily Backup] Executing scheduled in-storage data backup...');
           
           // 1. Perform latest state snapshot and await JSON string
-          const snapshotJson = await performBackupRef.current();
+          const snapshotJson = await performBackupRef.current({ deferStringifyToIdle: true });
           // R20-sync13: even if the effect cleaned up meanwhile, the
           // snapshot is taken — save it; discarding loses the day.
 
@@ -213,18 +214,24 @@ export const useAutomatedDailyBackup = () => {
       }
     };
 
-    // Run check after initial app hydration (3 seconds after startup)
-    const initialTimer = setTimeout(() => {
-      runAutomatedBackupCheck();
-    }, 3000);
+    // Cue3: run after hydration (3s) AND on an idle slice — the
+    // fixed 3s timer used to land the backup stringify mid-tap on
+    // slow phones. Idle timeout caps the wait at 10s.
+    let cancelIdle: (() => void) | null = null;
+    const runOnIdle = () => {
+      cancelIdle?.();
+      cancelIdle = scheduleIdle(() => { void runAutomatedBackupCheck(); }, 10000);
+    };
+    const initialTimer = setTimeout(runOnIdle, 3000);
 
     // Periodic check every 4 hours in case app stays open across midnight
-    const interval = setInterval(runAutomatedBackupCheck, 4 * 60 * 60 * 1000);
+    const interval = setInterval(runOnIdle, 4 * 60 * 60 * 1000);
 
     return () => {
       cancelled = true;
       clearTimeout(initialTimer);
       clearInterval(interval);
+      cancelIdle?.();
     };
   }, [hasProfile]);
 };

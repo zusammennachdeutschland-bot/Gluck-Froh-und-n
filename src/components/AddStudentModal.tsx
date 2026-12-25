@@ -4,6 +4,7 @@ import { storage } from '../services/storageService';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { GradeLevel, ScheduleRecurrence, PaymentDueTiming } from '../types';
 import { DEFAULT_PAYMENT_DUE_TIMING } from '../shared/paymentDueTiming';
+import { SERIES_LIST } from '../shared/seriesMeta';
 import { filterSelectableGroups, isSelectableGroup, resolveDefaultGrade } from '../utils/lessonUtils';
 import { X, UserPlus, Info, Phone, AtSign, Sparkles, Repeat, RotateCcw } from 'lucide-react';
 import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
@@ -51,6 +52,19 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   const [studentContactType, setStudentContactType] = useState<'phone' | 'username'>('phone');
   const [studentPhone, setStudentPhone] = useState('');
   const [notes, setNotes] = useState('');
+  const [school, setSchool] = useState('');
+  // Suggestions from schools already recorded for other students.
+  const schoolSuggestions = Array.from(new Set(
+    (students || []).filter(s => !s.deleted).map(s => (s.school || '').trim()).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
+  const [curriculumType, setCurriculumType] = useState('');
+  // Suggestions: known book series (SERIES_LIST nameAr/nameDe) plus
+  // curriculum types already recorded for other students. Free text —
+  // anything typed is kept as-is.
+  const curriculumTypeSuggestions = Array.from(new Set([
+    ...SERIES_LIST.flatMap(s => [s.nameAr, s.nameDe]),
+    ...(students || []).filter(s => !s.deleted).map(s => (s.curriculumType || '').trim())
+  ].map(v => (v || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
   const [formError, setFormError] = useState<string | null>(null);
   const [scheduleRecurrence, setScheduleRecurrence] = useState<ScheduleRecurrence>(() => {
     if (initialSelectableGroup?.scheduleRecurrence && initialSelectableGroup.scheduleRecurrence !== 'weekly') {
@@ -70,6 +84,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   const isParentPhoneFilled = !!parentPhone.trim();
   const isStudentPhoneFilled = !!studentPhone.trim();
   const isNotesFilled = !!notes.trim();
+  const isSchoolFilled = !!school.trim();
+  const isCurriculumTypeFilled = !!curriculumType.trim();
 
   const filledFieldsCount = [
     isNameFilled,
@@ -77,7 +93,9 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     isParentNameFilled,
     isParentPhoneFilled,
     isStudentPhoneFilled,
-    isNotesFilled
+    isNotesFilled,
+    isSchoolFilled,
+    isCurriculumTypeFilled
   ].filter(Boolean).length;
 
   const handleClearForm = async () => {
@@ -93,6 +111,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     setStudentPhone('');
     setStudentContactType('phone');
     setNotes('');
+    setSchool('');
+    setCurriculumType('');
     setPaymentDueTiming(DEFAULT_PAYMENT_DUE_TIMING);
     await storage.removeItem('dl_draft_add_student');
   };
@@ -127,6 +147,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
           }
         }
         if (draft.notes) setNotes(draft.notes);
+        if (draft.school) setSchool(draft.school);
+        if (draft.curriculumType) setCurriculumType(draft.curriculumType);
       }
     }
     loadDraft();
@@ -134,12 +156,12 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
 
   // Save draft on state changes
   useEffect(() => {
-    if (name || certificateName || parentName || parentPhone || studentPhone || notes) {
+    if (name || certificateName || parentName || parentPhone || studentPhone || notes || school || curriculumType) {
       storage.setItem('dl_draft_add_student', {
-        name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes
+        name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes, school, curriculumType
       });
     }
-  }, [name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes]);
+  }, [name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes, school, curriculumType]);
 
   const handleParentPhoneChange = (val: string) => {
     setParentPhone(val);
@@ -232,6 +254,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       studentUsername: isStudentUser ? cleanStudentUser : undefined,
       studentContactType: isStudentUser ? 'username' : (hasStudentVal ? 'phone' : undefined),
       notes: notes.trim(),
+      school: school.trim(),
+      curriculumType: curriculumType.trim(),
       avatarUrl: ''
     });
 
@@ -634,6 +658,72 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                 ))}
               </optgroup>
             </select>
+          </div>
+
+          {/* School (free text, optional) */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label htmlFor="fld-addstudentmodal-school" className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                <span>{_t('المدرسة (اختياري)', 'School (optional)', 'Schule (optional)')}</span>
+                {isSchoolFilled ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                    <span>✓ {_t('مُدخَل', 'Filled', 'Ausgefüllt')}</span>
+                    <button type="button" onClick={() => setSchool('')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('مسح', 'Clear', 'Löschen')}>✕</button>
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-text-muted/60">{_t('فارغ', 'Empty', 'Leer')}</span>
+                )}
+              </label>
+            </div>
+            <input
+              id="fld-addstudentmodal-school"
+              type="text"
+              list="dl-school-suggestions"
+              placeholder={_t('اسم المدرسة', 'School name', 'Name der Schule')}
+              value={school}
+              onChange={(e) => setSchool(e.target.value)}
+              className={`min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary transition-all ${
+                isSchoolFilled ? 'ring-2 ring-emerald-500/30 border-emerald-500/50 bg-emerald-500/5' : 'border-surface-border dark:border-surface-border-soft'
+              }`}
+            />
+            <datalist id="dl-school-suggestions">
+              {schoolSuggestions.map(s => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+          </div>
+
+          {/* Curriculum type (free text, optional) */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label htmlFor="fld-addstudentmodal-curriculumtype" className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                <span>{_t('نوع المنهج (اختياري)', 'Curriculum type (optional)', 'Lehrplantyp (optional)')}</span>
+                {isCurriculumTypeFilled ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                    <span>✓ {_t('مُدخَل', 'Filled', 'Ausgefüllt')}</span>
+                    <button type="button" onClick={() => setCurriculumType('')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('مسح', 'Clear', 'Löschen')}>✕</button>
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-text-muted/60">{_t('فارغ', 'Empty', 'Leer')}</span>
+                )}
+              </label>
+            </div>
+            <input
+              id="fld-addstudentmodal-curriculumtype"
+              type="text"
+              list="dl-curriculumtype-suggestions"
+              placeholder={_t('اسم المنهج / الكتاب', 'Curriculum / book name', 'Name des Lehrplans / Buchs')}
+              value={curriculumType}
+              onChange={(e) => setCurriculumType(e.target.value)}
+              className={`min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary transition-all ${
+                isCurriculumTypeFilled ? 'ring-2 ring-emerald-500/30 border-emerald-500/50 bg-emerald-500/5' : 'border-surface-border dark:border-surface-border-soft'
+              }`}
+            />
+            <datalist id="dl-curriculumtype-suggestions">
+              {curriculumTypeSuggestions.map(s => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
           </div>
 
           {/* Parent Name */}

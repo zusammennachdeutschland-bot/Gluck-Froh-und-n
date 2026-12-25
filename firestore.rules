@@ -150,6 +150,12 @@ service cloud.firestore {
         && data.student.name is string && data.student.name.size() >= 1 && data.student.name.size() <= 200
         && (!('nameAr' in data.student) || (data.student.nameAr is string && data.student.nameAr.size() <= 200))
         && (!('nameEn' in data.student) || (data.student.nameEn is string && data.student.nameEn.size() <= 200))
+        // Student school (2026-12-25): own student's school only, cap
+        // matches STUDENT_SCHOOL_MAX_CHARS + publisher clamp (120).
+        && (!('school' in data.student) || (data.student.school is string && data.student.school.size() <= 120))
+        // Student curriculum type (2026-12-25): own student's type only,
+        // cap matches STUDENT_CURRICULUM_TYPE_MAX_CHARS + publisher clamp (120).
+        && (!('curriculumType' in data.student) || (data.student.curriculumType is string && data.student.curriculumType.size() <= 120))
         && data.student.groupName is string && data.student.groupName.size() <= 200
         && data.openHomework is list && data.openHomework.size() <= 50
         && data.attendance is map
@@ -202,7 +208,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid'])
         && data.keys().hasOnly(['id', 'type', 'payload', 'status', 'createdAt', 'expiresAt', 'createdBy', 'ownerUid', 'result', 'idempotencyKey'])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
-        && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'extend_homework_deadline', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set', 'update_payment_record', 'delete_payment_record', 'update_student', 'cancel_pending_command', 'create_set', 'update_set', 'add_set_words', 'update_set_word', 'delete_set_word', 'complete_lesson', 'publish_portal_snapshot', 'add_lesson', 'delete_lesson', 'edit_group']
+        && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'extend_homework_deadline', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set', 'update_payment_record', 'delete_payment_record', 'update_student', 'cancel_pending_command', 'create_set', 'update_set', 'add_set_words', 'update_set_word', 'delete_set_word', 'complete_lesson', 'publish_portal_snapshot', 'add_lesson', 'delete_lesson', 'edit_group', 'set_student_schools', 'set_student_curriculums']
         && data.payload is map
         && data.status is string && data.status in ['pending', 'claimed', 'applied', 'rejected', 'failed']
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
