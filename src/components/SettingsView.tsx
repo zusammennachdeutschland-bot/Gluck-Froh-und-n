@@ -1084,9 +1084,9 @@ export const SettingsView: React.FC = () => {
                       </h4>
                       <p className="text-xs text-text-muted mt-0.5">
                         {_t(
-                          'تنسيق جهات اتصال الهواتف والحسابات المرتبطة بـ Google وفق الصيغة القياسية: {اسم الطالب الإنجليزي}\'s Mom - Klasse {رقم الصف}',
-                          'Format phone & Google Contacts using standard formula: {Student English Name}\'s Mom - Klasse {Class}',
-                          'Formatierung nach Standard: {Schülername}\'s Mom - Klasse {Stufe}'
+                          'تنسيق جهات اتصال الهواتف والحسابات المرتبطة بـ Google وفق الصيغة القياسية: {اسم الطالب الإنجليزي}\'s Mom - Klasse {رقم الصف} - Sat 10:00',
+                          'Format phone & Google Contacts using standard formula: {Student English Name}\'s Mom - Klasse {Class} - Sat 10:00',
+                          'Formatierung nach Standard: {Schülername}\'s Mom - Klasse {Stufe} - Sa 10:00'
                         )}
                       </p>
                     </div>
@@ -1098,7 +1098,7 @@ export const SettingsView: React.FC = () => {
                       <span>{_t('الميزات والمعايير المدعومة:', 'Features & Supported Standards:', 'Unterstützte Funktionen:')}</span>
                     </div>
                     <ul className="list-disc list-inside space-y-1 ps-2">
-                      <li>{_t('دمج تلقائي للإخوة المشتركين بنفس رقم الهاتف: Ahmed & Mariam\'s Mom - Klasse 2 & 4', 'Consolidates siblings on same number: Ahmed & Mariam\'s Mom - Klasse 2 & 4', 'Geschwister-Zusammenfassung')}</li>
+                      <li>{_t('دمج تلقائي للإخوة المشتركين بنفس رقم الهاتف: Ahmed & Mariam\'s Mom - Klasse 2 & 4 - Sat 10:00 & Wed 20:00', 'Consolidates siblings on same number: Ahmed & Mariam\'s Mom - Klasse 2 & 4 - Sat 10:00 & Wed 20:00', 'Geschwister-Zusammenfassung')}</li>
                       <li>{_t('استخدام كلمة Klasse حصراً بدلاً من Grade مع مراعاة قواعد الملكية بالإنجليزية', 'Strictly uses Klasse instead of Grade, respecting English possessives', 'Klasse statt Grade')}</li>
                       <li>{_t('كشف الأرقام المكررة والأسماء الموحدة مسبقاً وتوافق كامل مع Google Contacts', 'Detects duplicates, already standardized contacts, and Google accounts', 'Duplikaterkennung')}</li>
                     </ul>

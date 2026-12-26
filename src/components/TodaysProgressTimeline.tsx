@@ -94,8 +94,23 @@ export const TodaysProgressTimeline: React.FC = () => {
   const [now, setNow] = useState(new Date());
   const [isPastPendingExpanded, setIsPastPendingExpanded] = useState(false);
   const [showAllPastPending, setShowAllPastPending] = useState(false);
-  const [showAllToday, setShowAllToday] = useState(false);
+  const [showFinished, setShowFinished] = useState(false);
   const [selectedGroupForModal, setSelectedGroupForModal] = useState<Group | null>(null);
+  // Boody: «اعرض الحصص اللي خلصت» opens home + this dropdown.
+  useEffect(() => {
+    const openFinished = () => setShowFinished(true);
+    const onPending = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (d?.tab === 'home' && d?.sub === 'finished-lessons') openFinished();
+    };
+    window.addEventListener('gluck-pending-sub', onPending);
+    try {
+      const raw = sessionStorage.getItem('gluck_pending_sub');
+      const d = raw ? JSON.parse(raw) : null;
+      if (d?.tab === 'home' && d?.sub === 'finished-lessons' && Date.now() - (d.at || 0) < 60000) openFinished();
+    } catch {}
+    return () => window.removeEventListener('gluck-pending-sub', onPending);
+  }, []);
   const [reminderModalLesson, setReminderModalLesson] = useState<Lesson | null>(null);
   const [expandedLessonIds, setExpandedLessonIds] = useState<string[]>([]);
   const [collapsedLessonIds, setCollapsedLessonIds] = useState<string[]>([]);
@@ -536,17 +551,14 @@ export const TodaysProgressTimeline: React.FC = () => {
     state: getLessonState(lesson),
   }));
 
-  // Abdo 2026-12-18: hide finished lessons, keep only the last
-  // finished one; tapping HEUTIGE LEKTIONEN expands all (todo-style).
-  const finishedIdx = processedLessons
-    .map((p, i) => (p.lesson.status === 'completed' || p.lesson.status === 'cancelled') ? i : -1)
-    .filter(i => i >= 0);
-  const lastFinishedIdx = finishedIdx.length ? finishedIdx[finishedIdx.length - 1] : -1;
-  const hiddenFinishedCount = Math.max(0, finishedIdx.length - 1);
-  const visibleLessons = showAllToday
-    ? processedLessons
-    : processedLessons.filter((p, i) =>
-        !(p.lesson.status === 'completed' || p.lesson.status === 'cancelled') || i === lastFinishedIdx);
+  // Abdo 2026-12-26: ALL finished lessons disappear from home;
+  // they live only in the finished-lessons dropdown.
+  const isFinished = (p: typeof processedLessons[number]) =>
+    p.lesson.status === 'completed' || p.lesson.status === 'cancelled';
+  const finishedLessons = processedLessons.filter(isFinished);
+  const hiddenFinishedCount = finishedLessons.length;
+  const visibleLessons = processedLessons.filter(p => !isFinished(p));
+  const displayedLessons = showFinished ? [...finishedLessons, ...visibleLessons] : visibleLessons;
 
   const completedCount = processedLessons.filter(p => p.lesson.status === 'completed').length;
   const cancelledCount = processedLessons.filter(p => p.lesson.status === 'cancelled').length;
@@ -841,14 +853,14 @@ export const TodaysProgressTimeline: React.FC = () => {
         <div className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs space-y-1.5">
           {/* Timeline Header */}
           <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-            <button type="button" onClick={() => setShowAllToday(prev => !prev)} aria-expanded={showAllToday}
+            <button type="button" onClick={() => setShowFinished(prev => !prev)} aria-expanded={showFinished} aria-controls="finished-lessons-dropdown"
               className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer text-left"
               title={hiddenFinishedCount > 0 ? _t(`عرض كل الحصص (${hiddenFinishedCount} مخفية)`, `Show all lessons (${hiddenFinishedCount} hidden)`, `Alle Lektionen anzeigen (${hiddenFinishedCount} ausgeblendet)`) : undefined}>
               <Clock className="w-3.5 h-3.5 text-primary dark:text-primary shrink-0" />
               <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">
                 {t('todays_lessons_title')}
               </h3>
-              {hiddenFinishedCount > 0 && (showAllToday
+              {hiddenFinishedCount > 0 && (showFinished
                 ? <ChevronUp className="w-3.5 h-3.5 text-primary shrink-0" />
                 : <ChevronDown className="w-3.5 h-3.5 text-primary shrink-0" />)}
               <span 
@@ -952,9 +964,17 @@ export const TodaysProgressTimeline: React.FC = () => {
             </div>
           </div>
 
+          {finishedLessons.length > 0 && (
+            <button type="button" onClick={() => setShowFinished(prev => !prev)}
+              aria-expanded={showFinished} aria-controls="finished-lessons-dropdown"
+              className="w-full min-h-11 px-2.5 rounded-xl border border-surface-border bg-surface flex items-center justify-between gap-2 cursor-pointer text-xs font-black text-text-main">
+              <span>{_t(`الحصص المنتهية (${finishedLessons.length})`, `Finished lessons (${finishedLessons.length})`, `Abgeschlossene Lektionen (${finishedLessons.length})`)}</span>
+              {showFinished ? <ChevronUp className="w-4 h-4 text-primary shrink-0" /> : <ChevronDown className="w-4 h-4 text-primary shrink-0" />}
+            </button>
+          )}
           {/* Lessons List (Material 3 Compact Agenda Cards) */}
-          <div className="space-y-1">
-            {visibleLessons.map(({ lesson, state }) => {
+          <div className="space-y-1" id={showFinished ? 'finished-lessons-dropdown' : undefined} role={showFinished ? 'region' : undefined} aria-label={showFinished ? _t('الحصص المنتهية', 'Finished lessons', 'Abgeschlossene Lektionen') : undefined}>
+            {displayedLessons.map(({ lesson, state }) => {
               const targetGroup = lesson.groupId 
                 ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId!.trim().toLowerCase()))
                 : (lesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase()) : null);

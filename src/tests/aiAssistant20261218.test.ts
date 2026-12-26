@@ -154,7 +154,7 @@ assert.ok(robotSrc.includes('BOODY_PEEK_IMG')&&robotSrc.includes('both hands lea
 assert.ok(navSrc.includes("'--gluck-dock-edge-x'")&&navSrc.includes("'--gluck-dock-progress'"),'dock publishes edge-x + progress for peek ride/lean');
 assert.ok(cssSrc.includes('.boody-peek-lean')&&cssSrc.includes('--gluck-dock-progress'),'peek lean follows dock shrink');
 assert.ok((viewSrc.match(/max\(calc\(4% \+ 26px\), calc\(50% - 218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
-assert.ok((viewSrc.match(/w-\[52px\] h-\[76px\]/g)||[]).length===2&&!viewSrc.includes('w-[60px] h-[88px]'),'peek Boody shrunk a bit more (52x76, was 60x88) on both layers, hands stay aligned');
+assert.ok((viewSrc.match(/w-8 h-12/g)||[]).length===2&&!viewSrc.includes('w-[60px] h-[88px]'),'peek Boody shrunk further at Abdo request (32x48, was 44x64, originally 52x76) on both layers, hands stay aligned');
 assert.ok(!viewSrc.includes('justify-center [&>span]:w-full')&&viewSrc.includes('boody-badge-pulse absolute'),'float button must not stretch direct span children: badge is one, it covered Boody as a green arch (2026-12-20)');
 console.log('aiAssistant peek-behind-dock ok');
 // --- 48-team Boody upgrade 2026-12-19 ---

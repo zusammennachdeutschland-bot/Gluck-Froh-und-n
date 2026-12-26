@@ -23,7 +23,7 @@ interface ContactsUnificationModalProps {
 type TabType = 'all' | 'needs_update' | 'standardized' | 'duplicates' | 'ambiguous' | 'missing_in_phone';
 
 export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> = ({ onClose }) => {
-  const { students, language, _t } = useApp();
+  const { students, groups, language, _t } = useApp();
 
   const [loading, setLoading] = useState(true);
   const [permissionGranted, setPermissionGranted] = useState(true);
@@ -74,7 +74,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
       if (seq !== scanSeqRef.current) return;
       setPermissionGranted(perms.granted);
 
-      const res = await contactsSyncService.runAudit(students);
+      const res = await contactsSyncService.runAudit(students, groups);
       if (seq !== scanSeqRef.current) return;
       setAuditResult(res);
 
@@ -265,7 +265,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
       );
       setExecutionReport(report);
       // Re-scan after execution to refresh status
-      const refreshed = await contactsSyncService.runAudit(students);
+      const refreshed = await contactsSyncService.runAudit(students, groups);
       setAuditResult(refreshed);
       // Clear selection
       setSelectedIds(new Set());

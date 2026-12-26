@@ -937,7 +937,7 @@ export const AiAssistantView:React.FC=()=>{
   const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
   save([...msgsRef.current,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
  const clearChat=()=>{if(busyRef.current)return;msgsRef.current=[];setMsgs([]);setPendingBoth(null);savePendingCmd(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};
- const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه مهامك؟','تابع التسجيلات الناقصة'];
+ const chips=['اعرض الحصص اللي خلصت','إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه مهامك؟','تابع التسجيلات الناقصة'];
  return <>
   {!open&&<>
   {/* Peek pose (mobile): Boody stands BEHIND the dock (z-35 < dock
@@ -957,7 +957,7 @@ export const AiAssistantView:React.FC=()=>{
       count in its centre (device screenshot 2026-12-20). Character
       already carries w-full h-full itself. */}
   <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setBgAlerts([]);setOpen(true);},260);}} aria-label={(badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي')+(closedStale?'، الأرقام بتتحدث':'')} title="بودي"
-    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] md:bottom-24 md:w-16 md:h-16 bg-transparent border-0 shadow-none flex items-center justify-center"
+    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-8 h-12 md:bottom-24 md:w-9 md:h-9 bg-transparent border-0 shadow-none flex items-center justify-center"
     style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood} nonce={moodNonce}/>
     <Character busy={busy} float mood={mood} nonce={moodNonce}/>
@@ -968,7 +968,7 @@ export const AiAssistantView:React.FC=()=>{
       it, not cut off by it. Hands-only asset: the torso between the
       hands is transparent — clipping the full peek image here left a
       rectangular torso slab over the dock icons (Abdo 2026-12-19). */}
-  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] pointer-events-none select-none md:hidden"
+  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-8 h-12 pointer-events-none select-none md:hidden"
     style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <span className="boody-peek-lean relative block w-full h-full">
      <span className="boody-wander-hands relative block w-full h-full">
@@ -985,7 +985,7 @@ export const AiAssistantView:React.FC=()=>{
    <div className="absolute inset-0 bg-black/45" onClick={closeChat}/>
    <div className="relative w-full sm:max-w-lg h-[86dvh] sm:h-[78dvh] bg-background rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
-     <span className="inline-flex [&>span]:w-9 [&>span]:h-9"><Character busy={busy} mood={busy?'thinking':mood} nonce={moodNonce}/></span>
+     <span className="inline-flex [&>span]:w-6 [&>span]:h-6"><Character busy={busy} mood={busy?'thinking':mood} nonce={moodNonce}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
      <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button>{msgs.length>0&&<button onClick={()=>setClearAsk(!clearAsk)} aria-label="امسح المحادثة" title="امسح المحادثة" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Trash2 className="w-5 h-5"/></button>}<button onClick={closeChat} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>

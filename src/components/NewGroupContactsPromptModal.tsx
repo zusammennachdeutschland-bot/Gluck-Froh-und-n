@@ -25,7 +25,7 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
   // FIX165-J (team23 P2-2): the roster audit needs ALL students so
   // siblings/other families sharing a phone are seen (AMBIGUOUS /
   // sibling-consolidated names), not just this group's roster.
-  const { _t, students: allStudents } = useApp();
+  const { _t, students: allStudents, groups } = useApp();
 
   const [loading, setLoading] = useState(true);
   const [missingInPhone, setMissingInPhone] = useState<Array<{
@@ -78,7 +78,7 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
   const performAudit = async () => {
     setLoading(true);
     try {
-      const res = await contactsSyncService.auditRosterContacts(students, allStudents);
+      const res = await contactsSyncService.auditRosterContacts(students, allStudents, [...(groups || []), group]);
       setMissingInPhone(res.missingInPhone);
       setNeedsUpdate(res.needsUpdate);
       setAlreadyStandardized(res.alreadyStandardized);

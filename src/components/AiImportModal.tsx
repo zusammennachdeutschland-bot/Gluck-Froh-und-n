@@ -279,7 +279,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
     setIsSuccess(true);
 
     // Audit contacts in background to populate smart contacts prompt
-    contactsSyncService.auditRosterContacts(createdAllStudents, allStudents).then(res => {
+    contactsSyncService.auditRosterContacts(createdAllStudents, allStudents, [...(groups || []), ...createdGroups]).then(res => {
       setContactsSummary({
         missingCount: res.missingInPhone.length,
         needsUpdateCount: res.needsUpdate.length,
@@ -953,7 +953,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
           onClose={() => {
             setSelectedGroupForContacts(null);
             // Re-audit contacts in background after modal closes
-            contactsSyncService.auditRosterContacts(importedStudents, allStudents).then(res => {
+            contactsSyncService.auditRosterContacts(importedStudents, allStudents, [...(groups || []), ...importedGroups]).then(res => {
               setContactsSummary({
                 missingCount: res.missingInPhone.length,
                 needsUpdateCount: res.needsUpdate.length,

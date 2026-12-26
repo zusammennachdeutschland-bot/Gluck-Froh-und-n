@@ -94,6 +94,7 @@ export const normalizeTab = (tab:any) => { const raw=String(tab||'').trim(); con
 /** Shared tab->sub map: prompt, validator, local aliases and the views'
  * usePendingSub valid lists all read THIS, so they can never drift. */
 export const TAB_SUBS: Record<string, string[]> = {
+  home: ['finished-lessons'],
   payments: ['dashboard', 'accounts', 'investments', 'transactions', 'student-payments', 'recurring', 'installments'],
   students: ['summary', 'students', 'groups', 'archive'],
   hod: ['overview', 'timetables', 'stage_managers', 'plans', 'term_visit_planner', 'action_plans', 'staff', 'students', 'complaints'],
@@ -101,6 +102,7 @@ export const TAB_SUBS: Record<string, string[]> = {
   worship: ['tracker', 'race', 'prayer', 'hisn', 'quran', 'tasbih', 'settings'],
 };
 export const SUB_LABELS_AR: Record<string, string> = {
+  'finished-lessons': 'الحصص المنتهية',
   dashboard: 'لوحة المالية', accounts: 'الحسابات', investments: 'الاستثمارات', transactions: 'المعاملات',
   'student-payments': 'دفع الطلاب', recurring: 'المتكرر', installments: 'الأقساط',
   summary: 'ملخص الطلاب', students: 'الطلاب', groups: 'المجموعات', archive: 'الأرشيف',
@@ -2812,6 +2814,7 @@ export type LocalCommandResult =
   | { kind: 'clarify'; pending: PendingCommand; reply: string }
   | null;
 const PAGE_ALIASES: [RegExp,string,string?][] = [
+  [/الحصص اللي خلصت|الحصص المنتهيه|المنتهيه|finished lessons/,'home','finished-lessons'],
   // Longest/most-specific first: جدول المدرسة before الجدول.
   [/اعدادات المدرسه/,'settings','school'],
   [/طلاب الاشراف/,'hod','students'],
@@ -2920,6 +2923,8 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
   // cancels/refuses, never fills a pending slot or navigates.
   if(isNegatedRequest(q)) return {kind:'actions',actions:[],reply:'تمام، مش هنفذ حاجة.'};
   if(isQuestionOnlyRequest(q)) return null; // model answers; actions stripped there
+  if(/(الحصص اللي خلصت|الحصص المنتهيه|finished lessons)/.test(t)&&/(اعرض|افتح|وريني|هات|جيب)/.test(t))
+    return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'navigate',tab:'home',sub:'finished-lessons',label:'فتح صفحة'} as any]};
   // «لا عايزين نبدأ حصة سريعة ليها…» rejects the page-open offer,
   // then commands the alternative — strip the rejecting «لا» only.
   if(/^لا[،,]?\s+(?=(عايزين|عايز|عاوز|عاوزين)\s)/.test(norm(q))){q=q.replace(/^لا[،,]?\s+/,'');t=norm(q);}

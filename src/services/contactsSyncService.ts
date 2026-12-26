@@ -5,7 +5,7 @@
  */
 
 import { registerPlugin, Capacitor } from '@capacitor/core';
-import { Student } from '../types';
+import { Student, Group } from '../types';
 import {
   normalizeEgyptianPhone,
   getPhoneMatchKey,
@@ -268,7 +268,7 @@ export const contactsSyncService = {
    * - AMBIGUOUS / MISSING_ENGLISH_NAME
    * - NOT_IN_CONTACTS
    */
-  async runAudit(students: Student[]): Promise<ContactsAuditResult> {
+  async runAudit(students: Student[], groups: Group[] = []): Promise<ContactsAuditResult> {
     // Review21: dedupe by id — the same student twice became fake
     // "siblings" in the standardized name.
     const seenStudentIds = new Set<string>();
@@ -335,7 +335,7 @@ export const contactsSyncService = {
         const primaryPhone = match.phone;
         const matchedKey = match.key;
         const isMultiFamilyContact = matches.length > 1;
-        const proposal = buildStandardizedContactProposal(matchedStudents, primaryPhone);
+        const proposal = buildStandardizedContactProposal(matchedStudents, primaryPhone, groups);
         const isDuplicate = (phoneContactCountMap.get(matchedKey) || []).length > 1;
         // FIX165-J (team23 P2-1): standardized means the current name
         // matches the current proposal. A stored "was updated" id
@@ -411,7 +411,7 @@ export const contactsSyncService = {
     studentPhoneMap.forEach((studentsWithPhone, key) => {
       if (!matchedPhoneKeys.has(key)) {
         const primaryPhone = studentsWithPhone[0].parentPhone;
-        const proposal = buildStandardizedContactProposal(studentsWithPhone, primaryPhone);
+        const proposal = buildStandardizedContactProposal(studentsWithPhone, primaryPhone, groups);
         missingStudents.push({
           student: studentsWithPhone[0],
           proposedName: proposal.standardizedName || `Mom of ${studentsWithPhone[0].name}`,
@@ -851,7 +851,8 @@ export const contactsSyncService = {
    */
   async auditRosterContacts(
     rosterStudents: Student[],
-    allStudents?: Student[]
+    allStudents?: Student[],
+    groups: Group[] = []
   ): Promise<{
     missingInPhone: Array<{ student: Student; proposedName: string; phone: string; note?: string }>;
     needsUpdate: Array<{ contact: RawDeviceContact; item: ContactAuditItem; student: Student }>;
@@ -868,7 +869,7 @@ export const contactsSyncService = {
     const mergedById = new Map<string, Student>();
     for (const s of allStudents || []) mergedById.set(s.id, s);
     for (const s of rosterStudents) mergedById.set(s.id, s);
-    const fullAudit = await this.runAudit([...mergedById.values()]);
+    const fullAudit = await this.runAudit([...mergedById.values()], groups);
     const validStudents = rosterStudents.filter(s => s.parentPhone && !s.deleted && s.status !== 'archived' && s.parentContactType !== 'username' && !isWhatsAppUsername(s.parentPhone) && isPlausiblePhoneNumber(s.parentPhone));
     const studentPhoneKeys = new Set(validStudents.map(s => getPhoneMatchKey(s.parentPhone)));
     const rosterByKey = new Map<string, Student>();

@@ -1,14 +1,14 @@
 /**
  * Smart Contacts Standardization & Phone Normalization Engine for Glück
  * Implements strict rules for standardizing student parent contacts:
- * - Format: "{Student English Name}'s Mom - Klasse {Class Number}"
- * - Sibling consolidation: "Ahmed & Mariam's Mom - Klasse 2 & 4"
+ * - Format: "{Student English Name}'s Mom - Klasse {Class Number} - Sat 10:00"
+ * - Sibling consolidation: "Ahmed & Mariam's Mom - Klasse 2 & 4 - Sat 10:00 & Wed 20:00"
  * - English possessives: 's or ' for names ending in s, x, z (e.g., "Lukas' Mom - Klasse 5")
  * - Strictly uses "Klasse", never "Grade"
  * - Egyptian phone normalization (+20, 0020, 01x local mobile numbers)
  */
 
-import { Student, GradeLevel } from '../types';
+import { Student, GradeLevel, Group } from '../types';
 import { normalizeDigits, isWhatsAppUsername } from './phoneUtils';
 
 export interface StandardizedContactProposal {
@@ -345,17 +345,53 @@ export function joinKlasseDesignations(grades: (GradeLevel | string | undefined)
   return `Klasse ${leading} & ${last}`;
 }
 
+
+const DAY_ABBREVIATIONS: Record<string, string> = {
+  sunday:'Sun', sun:'Sun', so:'Sun', sonntag:'Sun', 'الأحد':'Sun', 'الاحد':'Sun', '0':'Sun',
+  monday:'Mon', mon:'Mon', mo:'Mon', montag:'Mon', 'الاثنين':'Mon', 'الإثنين':'Mon', '1':'Mon',
+  tuesday:'Tue', tue:'Tue', di:'Tue', dienstag:'Tue', 'الثلاثاء':'Tue', '2':'Tue',
+  wednesday:'Wed', wed:'Wed', mi:'Wed', mittwoch:'Wed', 'الأربعاء':'Wed', 'الاربعاء':'Wed', '3':'Wed',
+  thursday:'Thu', thu:'Thu', do:'Thu', donnerstag:'Thu', 'الخميس':'Thu', '4':'Thu',
+  friday:'Fri', fri:'Fri', fr:'Fri', freitag:'Fri', 'الجمعة':'Fri', '5':'Fri',
+  saturday:'Sat', sat:'Sat', sa:'Sat', samstag:'Sat', 'السبت':'Sat', '6':'Sat',
+};
+const DAY_ORDER = ['Sat','Sun','Mon','Tue','Wed','Thu','Fri'];
+export function formatScheduleAbbreviation(slots: Array<{day?: unknown; time?: unknown}>): string {
+  const unique = new Map<string,{day:string;time:string}>();
+  for (const slot of slots || []) {
+    const day = DAY_ABBREVIATIONS[String(slot?.day ?? '').trim().toLowerCase()];
+    const rawTime = normalizeDigits(String(slot?.time ?? '')).trim();
+    const m = rawTime.match(/^(\d{1,2})(?::(\d{2}))?$/);
+    if (!day || !m) continue;
+    const hour=Number(m[1]), minute=Number(m[2]||0);
+    if (hour>23 || minute>59) continue;
+    const time=`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
+    unique.set(`${day} ${time}`,{day,time});
+  }
+  return [...unique.values()]
+    .sort((a,b)=>DAY_ORDER.indexOf(a.day)-DAY_ORDER.indexOf(b.day)||a.time.localeCompare(b.time))
+    .map(x=>`${x.day} ${x.time}`).join(' & ');
+}
+function slotsForStudent(student: Student, groupsById: Map<string,Group>) {
+  const group = groupsById.get(student.groupId);
+  if (group?.schedules?.length) return group.schedules;
+  if (group?.scheduleDays?.length) return group.scheduleDays.map(day=>({day,time:group.scheduleDayTimes?.[day]||group.scheduleTime}));
+  if (student.scheduleDays?.length) return student.scheduleDays.map(day=>({day,time:student.scheduleTime}));
+  return [];
+}
+
 /**
  * Builds the standardized contact proposal for a single student or a group of siblings.
  * Strict rules:
- * - Single: "{Student English Name}'s Mom - Klasse {Class Number}"
- * - Sibling: "{Name1} & {Name2}'s Mom - Klasse {Class1} & {Class2}"
+ * - Single: "{Student English Name}'s Mom - Klasse {Class Number} - Sat 10:00"
+ * - Sibling: "{Name1} & {Name2}'s Mom - Klasse {Class1} & {Class2} - Sat 10:00 & Wed 20:00"
  * - Handles English possessives ('s vs ')
  * - Name length guard: if display name > 45 chars, generates a concise display name and stores full sibling details in Note.
  */
 export function buildStandardizedContactProposal(
   students: Student[],
-  phone: string
+  phone: string,
+  groups: Group[] = []
 ): StandardizedContactProposal {
   const phoneKey = getPhoneMatchKey(phone);
   const formattedPhone = normalizeEgyptianPhone(phone);
@@ -424,7 +460,12 @@ export function buildStandardizedContactProposal(
   const classPhrase = hasAnyGrade ? joinKlasseDesignations(grades) : '';
 
   // Full Standardized Name
-  const fullStandardizedName = classPhrase ? `${namePhrase} - ${classPhrase}` : namePhrase;
+  const groupsById = new Map((groups || []).filter(Boolean).map(g => [g.id, g]));
+  const schedulePhrase = formatScheduleAbbreviation(
+    validStudentsWithEnglishNames.flatMap(x => slotsForStudent(x.student, groupsById))
+  );
+  const baseName = classPhrase ? `${namePhrase} - ${classPhrase}` : namePhrase;
+  const fullStandardizedName = schedulePhrase ? `${baseName} - ${schedulePhrase}` : baseName;
 
   // Check length (> 80 chars for Android contacts display)
   const isNameTooLong = fullStandardizedName.length > 80;
@@ -458,7 +499,8 @@ export function buildStandardizedContactProposal(
     const extraCount = englishNames.length - 2;
     const shortNamePart = extraCount > 0 ? `${firstTwo} +${extraCount}'s Mom` : `${firstTwo}'s Mom`;
     const shortClassPart = hasAnyGrade ? joinKlasseDesignations(grades.slice(0, 2)) + (grades.length > 2 ? '...' : '') : '';
-    shortDisplayName = shortClassPart ? `${shortNamePart} - ${shortClassPart}` : shortNamePart;
+    const shortBase = shortClassPart ? `${shortNamePart} - ${shortClassPart}` : shortNamePart;
+    shortDisplayName = schedulePhrase ? `${shortBase} - ${schedulePhrase}` : shortBase;
   }
 
   return {

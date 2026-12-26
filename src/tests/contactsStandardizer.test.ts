@@ -12,9 +12,10 @@ import {
   buildStandardizedContactProposal,
   isContactAlreadyStandardized,
   getStudentEnglishName,
-  cleanEnglishName
+  cleanEnglishName,
+  formatScheduleAbbreviation
 } from '../utils/contactsStandardizer';
-import { Student } from '../types';
+import { Student, Group } from '../types';
 
 export function runContactsStandardizerTests(): { passed: number; failed: number; errors: string[] } {
   const errors: string[] = [];
@@ -129,6 +130,24 @@ export function runContactsStandardizerTests(): { passed: number; failed: number
   assert(cleanEnglishName('yomna mourad hamed') === 'Yomna Mourad Hamed', '3-part name fully preserved');
   assert(cleanEnglishName('abdel rahman mourad hamed') === 'Abdelrahman Mourad Hamed', 'Compound prefix handled with 3 parts preserved');
   assert(cleanEnglishName('Lukas') === 'Lukas', 'Single name preserved');
+
+  // 10. Parent contact names end with abbreviated lesson day + time.
+  const saturdayGroup = { id:'g-sat', scheduleDays:['Saturday'], scheduleTime:'10:00' } as Group;
+  const scheduledStudent = { ...student1, groupId:'g-sat' } as Student;
+  assert(
+    buildStandardizedContactProposal([scheduledStudent], '01012345678', [saturdayGroup]).standardizedName ===
+      "Ahmed's Mom - Klasse 4 - Sat 10:00",
+    'Single parent name ends Sat 10:00'
+  );
+  const wednesdayGroup = { id:'g-wed', schedules:[{day:'Wednesday', time:'20:00'}] } as Group;
+  const siblingScheduled = { ...student2, groupId:'g-wed' } as Student;
+  assert(
+    buildStandardizedContactProposal([scheduledStudent, siblingScheduled], '01012345678', [saturdayGroup, wednesdayGroup]).standardizedName ===
+      "Ahmed & Mariam's Mom - Klasse 2 & 4 - Sat 10:00 & Wed 20:00",
+    'Sibling parent name ends with both schedules, deduplicated and ordered'
+  );
+  assert(formatScheduleAbbreviation([{day:'السبت',time:'٩:٣٠'},{day:'Sa',time:'09:30'}]) === 'Sat 09:30', 'Arabic/German day and Arabic digits normalize without duplicates');
+  assert(formatScheduleAbbreviation([{day:'Saturday',time:'25:00'}]) === '', 'Invalid time is never invented into a contact name');
 
   return { passed, failed, errors };
 }
