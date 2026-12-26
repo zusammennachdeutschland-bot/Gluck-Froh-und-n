@@ -10,7 +10,7 @@ import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStanda
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,isWeakBoodyAffirmation,isExplicitBoodyConfirm,boodyExecutionClaim,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,isWeakBoodyAffirmation,isExplicitBoodyConfirm,boodyExecutionClaim,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import { executeParityAction,isDangerousBoodyAction } from '../utils/boodyParity';
 import {toEnglishGroupName} from '../utils/nameUtils';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
@@ -348,10 +348,7 @@ export const AiAssistantView:React.FC=()=>{
   const head=[...(transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`]:[]),...bgAlerts,
    ...(bgTasks.length?[`عندي ${bgTasks.length} مهمة بتابعها في الخلفية — اسألني «إيه مهامك؟».`]:[])];
   return [...new Set([...head,...b])].slice(0,6);},[open,snapshot,closedSummary,transfers.length,bgAlerts,bgTasks.length]);
- // Fresh background alerts re-light the badge even after today's
- // briefing was dismissed — something changed since he last looked.
  const markBriefRead=()=>{setBriefDay(todayStr);try{localStorage.setItem('gluck_assistant_brief_day',todayStr);}catch{}};
- const badgeCount=briefDay===todayStr?bgAlerts.length+transfers.length:boodyBadgeCount(brief.length,briefDay,todayStr);
  useEffect(()=>{const el=scrollRef.current;if(!el)return;const go=()=>{el.scrollTop=el.scrollHeight;};requestAnimationFrame(go);const id=setTimeout(go,80);return ()=>clearTimeout(id);},[msgs,busy,open,pending,briefOpen]);
  // --- Boody mood system (28 animations) ---
  const [eventMood,setEventMood]=useState<BoodyMood|null>(null);
@@ -951,17 +948,14 @@ export const AiAssistantView:React.FC=()=>{
       the dock's rounded corner (Abdo 2026-12-19); +20px more puts
       that hand inside the corner radius. The max() branch covers
       wide phones/tablets where the dock caps at max-w-lg.
-      No [&>span]:w-full/h-full on this button: the briefing badge is
-      also a direct span child, so that rule stretched the tiny badge
-      over Boody's whole body as a solid theme-colour arch with the
-      count in its centre (device screenshot 2026-12-20). Character
-      already carries w-full h-full itself. */}
-  <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setBgAlerts([]);setOpen(true);},260);}} aria-label={(badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي')+(closedStale?'، الأرقام بتتحدث':'')} title="بودي"
+      No number badge on Boody at all (Abdo 2026-12-26: the count
+      covered his shape) — alerts/briefing show inside when opened.
+      Character already carries w-full h-full itself. */}
+  <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setBgAlerts([]);setOpen(true);},260);}} aria-label={'بودي'+(closedStale?'، الأرقام بتتحدث':'')} title="بودي"
     className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-8 h-12 md:bottom-24 md:w-9 md:h-9 bg-transparent border-0 shadow-none flex items-center justify-center"
     style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood} nonce={moodNonce}/>
     <Character busy={busy} float mood={mood} nonce={moodNonce}/>
-    {badgeCount>0&&<span className="boody-badge-pulse absolute top-3 -start-1 md:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{badgeCount>9?'9+':badgeCount}</span>}
     {closedStale&&<span aria-hidden="true" title="الأرقام بتتحدث" className="absolute bottom-1 -end-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-surface animate-pulse"/>}
   </button>
   {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping

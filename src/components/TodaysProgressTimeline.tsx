@@ -964,14 +964,6 @@ export const TodaysProgressTimeline: React.FC = () => {
             </div>
           </div>
 
-          {finishedLessons.length > 0 && (
-            <button type="button" onClick={() => setShowFinished(prev => !prev)}
-              aria-expanded={showFinished} aria-controls="finished-lessons-dropdown"
-              className="w-full min-h-11 px-2.5 rounded-xl border border-surface-border bg-surface flex items-center justify-between gap-2 cursor-pointer text-xs font-black text-text-main">
-              <span>{_t(`الحصص المنتهية (${finishedLessons.length})`, `Finished lessons (${finishedLessons.length})`, `Abgeschlossene Lektionen (${finishedLessons.length})`)}</span>
-              {showFinished ? <ChevronUp className="w-4 h-4 text-primary shrink-0" /> : <ChevronDown className="w-4 h-4 text-primary shrink-0" />}
-            </button>
-          )}
           {/* Lessons List (Material 3 Compact Agenda Cards) */}
           <div className="space-y-1" id={showFinished ? 'finished-lessons-dropdown' : undefined} role={showFinished ? 'region' : undefined} aria-label={showFinished ? _t('الحصص المنتهية', 'Finished lessons', 'Abgeschlossene Lektionen') : undefined}>
             {displayedLessons.map(({ lesson, state }) => {

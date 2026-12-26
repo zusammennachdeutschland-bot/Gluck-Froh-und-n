@@ -524,8 +524,6 @@ html {
     background: radial-gradient(circle at 32% 30%, #fff, var(--primary) 62%);
     box-shadow: 0 2px 5px rgba(0,0,0,.25);
     animation: boodyThinkDot 1.05s ease-in-out infinite; }
-  @keyframes boodyBadgePulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.18)} }
-  .boody-badge-pulse { animation: boodyBadgePulse 1.6s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) {
     .boody-breathe, .boody-eyelid, .boody-antenna-glow { animation: none; }
     .boody-peek-lean, [dir='rtl'] .boody-peek-lean { transform: none; }
@@ -533,7 +531,7 @@ html {
     .boody-mood, .boody-hands-mood-clap, .boody-blush, .boody-overlay-heart-float, .boody-overlay-float,
     .boody-overlay-tear, .boody-overlay-coin, .boody-overlay-heart, .boody-overlay-bob,
     .boody-overlay-glow, .boody-overlay-spin-slow, .boody-confetti-piece,
-    .boody-think-dot, .boody-sparkle, .boody-check-draw, .boody-badge-pulse {
+    .boody-think-dot, .boody-sparkle, .boody-check-draw {
       animation: none; transition: none; transform: none;
     }
     .boody-mood-night .boody-eyelid, .boody-mood-sleep .boody-eyelid { opacity: .85; }

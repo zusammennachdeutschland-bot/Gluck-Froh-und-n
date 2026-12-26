@@ -8,6 +8,8 @@ assert.ok(!timeline.includes('lastFinishedIdx'));
 assert.ok(timeline.includes('aria-controls="finished-lessons-dropdown"'));
 assert.ok(timeline.includes('aria-expanded={showFinished}'));
 assert.ok(timeline.includes('الحصص المنتهية'));
+assert.ok(!timeline.includes('Abgeschlossene Lektionen (${finishedLessons.length})'), 'no separate finished-lessons card; Heute header is the toggle');
+assert.equal((timeline.match(/aria-controls="finished-lessons-dropdown"/g) || []).length, 1);
 const r: any = parseLocalCommand('اعرض الحصص اللي خلصت', { students: [], groups: [] });
 assert.equal(r?.kind, 'actions');
 assert.deepEqual(

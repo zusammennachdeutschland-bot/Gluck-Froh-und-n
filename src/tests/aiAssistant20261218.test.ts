@@ -155,7 +155,7 @@ assert.ok(navSrc.includes("'--gluck-dock-edge-x'")&&navSrc.includes("'--gluck-do
 assert.ok(cssSrc.includes('.boody-peek-lean')&&cssSrc.includes('--gluck-dock-progress'),'peek lean follows dock shrink');
 assert.ok((viewSrc.match(/max\(calc\(4% \+ 26px\), calc\(50% - 218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
 assert.ok((viewSrc.match(/w-8 h-12/g)||[]).length===2&&!viewSrc.includes('w-[60px] h-[88px]'),'peek Boody shrunk further at Abdo request (32x48, was 44x64, originally 52x76) on both layers, hands stay aligned');
-assert.ok(!viewSrc.includes('justify-center [&>span]:w-full')&&viewSrc.includes('boody-badge-pulse absolute'),'float button must not stretch direct span children: badge is one, it covered Boody as a green arch (2026-12-20)');
+assert.ok(!viewSrc.includes('justify-center [&>span]:w-full')&&!viewSrc.includes('boody-badge-pulse')&&!viewSrc.includes('badgeCount')&&!cssSrc.includes('boody-badge-pulse'),'no number badge on Boody at all (Abdo 2026-12-26: it covered his shape); alerts show inside when opened');
 console.log('aiAssistant peek-behind-dock ok');
 // --- 48-team Boody upgrade 2026-12-19 ---
 import {scrubPhones} from '../utils/aiAssistant';
@@ -952,7 +952,7 @@ const view3=readFileSync(new URL('../components/AiAssistantView.tsx',import.meta
 const css3=readFileSync(new URL('../index.css',import.meta.url),'utf8');
 assert.ok(view3.includes('canon(a)!==canon(todo[i])'),'stale card canonical payload compare');
 assert.ok(view3.includes('livePending')&&view3.includes('10*60*1000'),'pending in-session expiry in ask');
-assert.ok(view3.includes('bgAlerts.length+transfers.length')&&view3.includes('briefKept'),'badge read/dismiss + new transfer');
+assert.ok(!view3.includes('badgeCount')&&view3.includes('briefKept')&&view3.includes('briefDay!==todayStr||bgAlerts.length>0||transfers.length>0'),'no number badge; briefing/alerts show inside Boody on open');
 assert.ok(view3.includes("scrubMsgText(memDraft.trim())"),'memory editor scrubbed');
 assert.ok(view3.includes('useId')&&view3.includes('url(#${uid}-'),'unique SVG gradient ids');
 assert.ok(css3.includes('.boody-hands-mood-clap')&&css3.includes('GSAP-only'),'clap hands sync with body (GSAP)');

@@ -108,16 +108,16 @@ assert.doesNotThrow(() => boodyBackgroundCheck(null, null as any,
   { now: new Date('2026-12-21T08:00:00Z') }), 'corrupt snapshot/tasks do not crash bg pass');
 
 // 11. View wiring (source pins): opening Boody/brief must not erase
-// unread alerts before he reads them; badge is quiet-gated and
-// counts unread only; seen keys survive a failed localStorage write.
+// unread alerts before he reads them; no number badge on Boody;
+// seen keys survive a failed localStorage write.
 const view = readFileSync(new URL('../components/AiAssistantView.tsx', import.meta.url), 'utf8');
 assert.ok(!view.includes('markBriefRead();setBgAlerts([]);setOpen(true)'),
   'opening Boody keeps alert text in the brief');
 assert.ok(!view.includes('if(next){setBriefKept(true);markBriefRead();setBgAlerts([]);}'),
   'opening the brief keeps alert text');
 assert.ok(view.includes('setBgAlertsRead(true)'), 'read state separate from erase');
-assert.ok(view.includes('const badgeCount=isBoodyQuietTime()?0:'),
-  'badge suppressed in quiet hours');
+assert.ok(!view.includes('badgeCount') && !view.includes('boody-badge-pulse'),
+  'no number badge on Boody at all (Abdo 2026-12-26)');
 assert.ok(view.includes('bgSeenRef'), 'in-memory seen keys survive storage-full write failure');
 assert.ok(view.includes('Date.now()-bgLastRunRef.current<60000'),
   'visibility+focus+online triple-fire collapses to one check');
