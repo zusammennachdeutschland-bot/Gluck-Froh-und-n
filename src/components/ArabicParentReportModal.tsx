@@ -12,7 +12,7 @@ import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalTimeComp
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
 import { calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport, normalizeTime } from '../utils/lessonUtils';
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
-import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
+import { isLessonInStudentCycleWeek } from '../utils/scheduleUtils';
 import { 
   X, Copy, Check, Clock, Send, Sparkles, User, MessageSquare, Users, AtSign, Video, ExternalLink, Plus, RefreshCw, ClipboardCheck, BookOpen, Flame, ArrowRight, AlertCircle, Award, Loader2
 } from 'lucide-react';
@@ -345,15 +345,9 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // Scheduled students for this lesson based on alternating week schedule (or students who have explicit recorded attendance)
   const groupStudents = useMemo(() => {
     if (!lesson.groupId && !lesson.studentId) return [];
-    return allGroupStudents.filter(s => {
-      // Review21: the named private student is always in their lesson,
-      // whatever their alternating-week recurrence says.
-      if (lesson.studentId && s.id === lesson.studentId) return true;
-      // If student has explicit attendance record in this lesson, keep them!
-      if (lesson.report?.studentAttendance?.[s.id] !== undefined) return true;
-      if (!lesson.date) return true;
-      return isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date);
-    });
+    // One predicate (named private student + explicit attendance
+    // always keep the student; off-week biweekly students are out).
+    return allGroupStudents.filter(s => isLessonInStudentCycleWeek(s, lesson));
   }, [allGroupStudents, lesson.groupId, lesson.studentId, lesson.date, lesson.report?.studentAttendance]);
 
   const isGroupLesson = (Boolean(lesson.groupId) || groupStudents.length > 0) && groupStudents.length > 1;

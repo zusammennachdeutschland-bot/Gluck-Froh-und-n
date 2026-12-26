@@ -1,4 +1,4 @@
-import { isPendingStatus, compareLessonsChronologically } from "../utils/lessonUtils";
+import { isPendingStatus, compareLessonsChronologically, getLessonCycleDisplay } from "../utils/lessonUtils";
 import { normalizeSearchText } from "../utils/nameUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
@@ -476,7 +476,7 @@ export const SessionHistoryView: React.FC = () => {
                           {t('status_cancelled')}
                         </span>
                       ) : (
-                        <span>{t('lesson_session_num')} ({lesson.sessionNumber || 1} / {lesson.totalSessionsInPackage || 8})</span>
+                        <span>{t('lesson_session_num')} ({getLessonCycleDisplay(lesson, { group: groups.find(g => g.id === lesson.groupId) }).sessionNumber} / {getLessonCycleDisplay(lesson, { group: groups.find(g => g.id === lesson.groupId) }).totalSessions})</span>
                       )}
                       
                       {lesson.studentName && isGroup && (

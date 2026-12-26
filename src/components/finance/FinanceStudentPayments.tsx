@@ -4,7 +4,8 @@ import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates } from '../../utils/paymentUtils';
 import { selectDuePaymentCycles } from '../../utils/duePaymentCyclesSelector';
 import { computeStudentPaymentGains, resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../../services/financeService';
-import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
+import { isLessonEffectivelyPaidForStudent, getLessonCycleDisplay } from '../../utils/lessonUtils';
+import { isLessonInStudentCycleWeek } from '../../utils/scheduleUtils';
 import { getAdvanceBadgeInfo, isDueCycleOverdue, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, openWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
@@ -349,6 +350,12 @@ export const FinanceStudentPayments: React.FC = () => {
         // is not theirs — it must not count toward (or be billed in) a cycle.
         if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id)) return false;
 
+        // Biweekly student in a weekly group: off-week lessons are
+        // not theirs (same predicate as calculateDuePaymentCycles —
+        // the in-progress display used to count them and diverge
+        // from Finance's own due list).
+        if (!isLessonInStudentCycleWeek(st, l)) return false;
+
         // Attendance check
         const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
         if (att === 'absent') return false;
@@ -450,7 +457,7 @@ export const FinanceStudentPayments: React.FC = () => {
           );
         }
         billableLessons.forEach(l => {
-          lessonDates.push(`${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`);
+          lessonDates.push(`${formatDateDisplay(l.date)} (Session ${getLessonCycleDisplay(l, { group: grp, student: st }).sessionNumber}/${cycleLength})`);
         });
 
         // If teacher set session number higher, fill missing offline sessions
@@ -495,7 +502,7 @@ export const FinanceStudentPayments: React.FC = () => {
           lessonIds,
           // Review19 #11: real completed lessons only (no virtual slots).
           completedLessonDates: billableLessons.map(l =>
-            `${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`),
+            `${formatDateDisplay(l.date)} (Session ${getLessonCycleDisplay(l, { group: grp, student: st }).sessionNumber}/${cycleLength})`),
           status: 'not_yet',
           parentPhone: st.parentPhone || st.studentPhone || '',
         });

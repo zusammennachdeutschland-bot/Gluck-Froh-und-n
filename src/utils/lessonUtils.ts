@@ -749,6 +749,51 @@ export const getLessonSessionNumber = (
 };
 
 /**
+ * ONE display source for a lesson's cycle position (2026-12-25:
+ * raw `lesson.sessionNumber || 1` / `totalSessionsInPackage || 8`
+ * readers in Home/calendar/history/finance/Boody/WhatsApp showed a
+ * different number than report/portal whenever the stored number
+ * was missing, out of range after a cycle-size change, or the
+ * package total was absent — `|| 8` invented an 8-session package
+ * for 4-session groups). Every surface that SHOWS "session x of y"
+ * uses this: stored number first (clamped into the cycle), the
+ * chronological resolver only as fallback, total from the group,
+ * then the lesson, then the canonical 4 — never 8.
+ */
+export interface LessonCycleDisplay {
+  sessionNumber: number;
+  totalSessions: number;
+  isPerLesson: boolean;
+}
+
+export const getLessonCycleDisplay = (
+  lesson: Partial<Lesson> | null | undefined,
+  options?: LessonCycleOptions & { allLessons?: Lesson[] }
+): LessonCycleDisplay => {
+  const group = options?.group;
+  // Same precedence as resolveLessonCycleNumber, so the displayed
+  // total always matches the modulus the number was clamped by.
+  const isPerLesson = Boolean(
+    isGroupPerLesson(group)
+    || (!group && options?.student && (options.student.paymentPlan === 'per_lesson' || options.student.bundleSize === 1))
+    || (!group && !options?.student && lesson?.totalSessionsInPackage === 1)
+  );
+  if (isPerLesson) return { sessionNumber: 1, totalSessions: 1, isPerLesson: true };
+  const totalSessions = (group?.sessionCount && group.sessionCount > 1)
+    ? group.sessionCount
+    : (options?.student?.bundleSize && options.student.bundleSize > 1)
+      ? options.student.bundleSize
+      : (lesson?.totalSessionsInPackage && lesson.totalSessionsInPackage > 1
+        ? lesson.totalSessionsInPackage
+        : 4);
+  return {
+    sessionNumber: getLessonSessionNumber(lesson, options?.allLessons, options),
+    totalSessions,
+    isPerLesson: false,
+  };
+};
+
+/**
  * Assigns a session number to a lesson that has none yet (new auto-generated
  * or manually created lesson, legacy row). Rule: one more than the stored
  * number of the chronologically previous active lesson in the same scope

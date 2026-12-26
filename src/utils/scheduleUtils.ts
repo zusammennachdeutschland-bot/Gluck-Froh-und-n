@@ -135,6 +135,40 @@ export function isStudentMatchingLessonWeek(
 }
 
 /**
+ * ONE predicate for "is this lesson in this student's cycle week"
+ * (2026-12-25, Cue: finance/report learned biweekly filtering in
+ * Slice C but every progress display kept counting all group
+ * lessons, so the same student showed 4/4 on the card while
+ * finance said 2/4). A biweekly student in a weekly group attends
+ * alternate weeks only: off-week group lessons are not theirs.
+ * Explicit recorded attendance keeps the lesson (the teacher
+ * recorded they came — `extraAttendance` is an incoming report's
+ * attendance map not yet stored on the lesson); the named student
+ * of a private lesson is always in it; a groupless lesson and a
+ * dateless lesson are never filtered out. Finance dues, the
+ * report roster/recipients, package-progress displays and the
+ * parent-portal cycle anchor all use THIS — do not re-inline it.
+ */
+export function isLessonInStudentCycleWeek(
+  student: { id?: string; scheduleRecurrence?: ScheduleRecurrence } | null | undefined,
+  lesson: {
+    groupId?: string;
+    studentId?: string;
+    date?: string;
+    report?: { studentAttendance?: Record<string, unknown> } | null;
+  } | null | undefined,
+  extraAttendance?: Record<string, unknown> | null
+): boolean {
+  if (!student || !lesson) return true;
+  if (!lesson.groupId) return true;
+  if (lesson.studentId && student.id && lesson.studentId === student.id) return true;
+  if (student.id && lesson.report?.studentAttendance?.[student.id] !== undefined) return true;
+  if (student.id && extraAttendance && extraAttendance[student.id] !== undefined) return true;
+  if (!lesson.date) return true;
+  return isStudentMatchingLessonWeek(student.scheduleRecurrence, lesson.date);
+}
+
+/**
  * Review20 pass7 core #2: recurrence-label propagation.
  *
  * A student's scheduleRecurrence is normally INHERITED from their group
@@ -883,6 +917,33 @@ export function isSweepableStaleAutoLesson(
 }
 
 /**
+ * Numbering basis hygiene (2026-12-25): generators assigned session
+ * numbers while old-time auto lessons were still in the list, before
+ * the stale sweep removed them — moving a group 17:00 -> 18:00
+ * numbered the new lessons against the doomed 17:00 rows and
+ * produced 1,3,1 (cycle 4) / 5 (cycle 8). Every numbering call
+ * passes its basis through this filter first: sweepable stale autos
+ * (positive schedule-move evidence, see isSweepableStaleAutoLesson)
+ * never count as predecessors. Manual/makeup/locked lessons are
+ * never sweepable, so they always stay in the basis. `groups` order
+ * matters when the same id appears twice (updateGroup passes the
+ * UPDATED group first so staleness is judged against the new slots).
+ */
+export function excludeSweepableStaleAutoLessons<T extends { groupId?: string }>(
+  lessons: T[],
+  groups: Array<{ id?: string } | null | undefined>,
+  todayStr: string
+): T[] {
+  const byId = new Map<string, any>();
+  for (const g of groups || []) {
+    if (g?.id && !byId.has(g.id)) byId.set(g.id, g);
+  }
+  return (lessons || []).filter(
+    (l) => !isSweepableStaleAutoLesson(l, l?.groupId ? byId.get(l.groupId) : undefined, todayStr)
+  );
+}
+
+/**
  * Projects recurring lessons indefinitely for active groups within any requested date range.
  * Merges with explicit stored lessons, giving full priority to explicit records (including past/completed,
  * custom edits, reschedule, attendance, notes, and deletions).
@@ -1176,9 +1237,16 @@ export function getProjectedLessonsForRange(
 
   // Assign accurate sequential session numbers to newly projected lessons using the authoritative full basis
   if (projectedIdSet.size > 0) {
-    const basisRaw = Array.isArray(numberingBasisLessons) && numberingBasisLessons.length > 0
-      ? numberingBasisLessons
-      : explicit;
+    // Stale old-time autos (awaiting the sweep) must not skew the
+    // projected numbering basis either (2026-12-25, same root as
+    // the generators' 1,3,1 numbering after a time move).
+    const basisRaw = excludeSweepableStaleAutoLessons(
+      Array.isArray(numberingBasisLessons) && numberingBasisLessons.length > 0
+        ? numberingBasisLessons
+        : explicit,
+      activeGroups,
+      formatLocalDate()
+    );
     const basisById = new Map<string, Lesson>();
     for (const l of basisRaw) {
       if (l && l.id && !l.deleted && l.status !== 'cancelled') {

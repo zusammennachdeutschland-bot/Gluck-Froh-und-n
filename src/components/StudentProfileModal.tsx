@@ -7,7 +7,8 @@ import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import { SERIES_LIST } from '../shared/seriesMeta';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
-import { isLessonEffectivelyPaidForStudent, compareLessonsChronologically, filterSelectableGroups, isSelectableGroup } from '../utils/lessonUtils';
+import { isLessonInStudentCycleWeek } from '../utils/scheduleUtils';
+import { isLessonEffectivelyPaidForStudent, compareLessonsChronologically, filterSelectableGroups, isSelectableGroup, getLessonCycleDisplay } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { CARTOON_AVATARS, DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
@@ -472,7 +473,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       `🎥 *Lektionsaufnahme für: ${student.name}*\n📅 Datum: ${lesson.date} (${lesson.time || ''})\n`
     );
     if (lesson.sessionNumber) {
-      msg += _t(`🔢 الحصة رقم: ${lesson.sessionNumber}\n`, `🔢 Session No: ${lesson.sessionNumber}\n`, `🔢 Lektionsnummer: ${lesson.sessionNumber}\n`);
+      const displayNum = getLessonCycleDisplay(lesson, { group: assignedGroup, student }).sessionNumber;
+      msg += _t(`🔢 الحصة رقم: ${displayNum}\n`, `🔢 Session No: ${displayNum}\n`, `🔢 Lektionsnummer: ${displayNum}\n`);
     }
     const topic = (lesson.report?.homeworkTitle || lesson.title || '').trim();
     if (topic) {
@@ -516,6 +518,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     const matchesGroup = assignedGroup ? (l.groupId === assignedGroup.id && (!l.studentId || l.studentId === student.id)) : false; // CrossB: classmate private lesson is not billable here
     const matchesStudent = l.studentId ? l.studentId === student.id : l.studentName === student.name;
     if (!matchesGroup && !matchesStudent) return false;
+    // Biweekly student in a weekly group: off-week lessons are not
+    // theirs (one predicate with finance dues / package progress).
+    if (!isLessonInStudentCycleWeek(student, l)) return false;
     const att = !l.report ? 'present' : (l.report?.studentAttendance?.[student.id] ??
       (l.report?.studentAttendance && Object.keys(l.report.studentAttendance).length > 0
         ? undefined
@@ -525,7 +530,15 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     return !paidLessonIds.has(l.id);
   });
 
-  const maxCompletedSessionNum = Math.max(0, ...unbilledCompletedLessons.map(l => l.sessionNumber || 0));
+  // The stored sessionNumber is the GROUP's number. For a biweekly
+  // student in a weekly group it runs ahead of her own package
+  // (her lessons carry group numbers 2, 4, ...), so her progress
+  // is count-based only; everyone else keeps the stored-number path.
+  const isBiweeklyInWeeklyGroup = (student.scheduleRecurrence === 'biweekly_a' || student.scheduleRecurrence === 'biweekly_b')
+    && (!assignedGroup?.scheduleRecurrence || assignedGroup.scheduleRecurrence === 'weekly');
+  const maxCompletedSessionNum = isBiweeklyInWeeklyGroup
+    ? 0
+    : Math.max(0, ...unbilledCompletedLessons.map(l => l.sessionNumber || 0));
   const virtualOffset = (assignedGroup?.startingSessionNumber && assignedGroup.startingSessionNumber > 1 && paidLessonIds.size === 0)
     ? (assignedGroup.startingSessionNumber - 1)
     : 0;
@@ -1712,7 +1725,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="px-2 py-0.5 bg-primary/10 text-primary font-black text-[10px] rounded-md shrink-0 font-mono">
-                                {lesson.sessionNumber ? `${_t('حصة', 'Session', 'Lektion')} ${lesson.sessionNumber}` : `${lesson.date}`}
+                                {lesson.sessionNumber ? `${_t('حصة', 'Session', 'Lektion')} ${getLessonCycleDisplay(lesson, { group: assignedGroup, student }).sessionNumber}` : `${lesson.date}`}
                               </span>
                               <span className="text-xs font-black text-slate-800 dark:text-white truncate">
                                 {lesson.title || lesson.groupName}

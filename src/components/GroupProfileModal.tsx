@@ -14,7 +14,7 @@ import { LessonReminderModal } from './LessonReminderModal';
 import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
-import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
+import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, getLessonCycleDisplay, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
@@ -118,7 +118,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       `🎥 *Lektionsaufnahme für ${group.name}*\n📅 Datum: ${lesson.date} (${lesson.time || ''})\n`
     );
     if (lesson.sessionNumber) {
-      msg += _t(`🔢 الحصة رقم: ${lesson.sessionNumber}\n`, `🔢 Session No: ${lesson.sessionNumber}\n`, `🔢 Lektionsnummer: ${lesson.sessionNumber}\n`);
+      const displayNum = getLessonCycleDisplay(lesson, { group }).sessionNumber;
+      msg += _t(`🔢 الحصة رقم: ${displayNum}\n`, `🔢 Session No: ${displayNum}\n`, `🔢 Lektionsnummer: ${displayNum}\n`);
     }
     const topic = (lesson.report?.homeworkTitle || lesson.title || '').trim();
     if (topic) {
@@ -1028,7 +1029,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="px-2 py-0.5 bg-primary/10 text-primary font-black text-[10px] rounded-md shrink-0 font-mono">
-                              {lesson.sessionNumber ? `حصة ${lesson.sessionNumber}` : `${lesson.date}`}
+                              {lesson.sessionNumber ? `حصة ${getLessonCycleDisplay(lesson, { group }).sessionNumber}` : `${lesson.date}`}
                             </span>
                             <span className="text-xs font-black text-text-main truncate">
                               {lesson.title || lesson.groupName}

@@ -11,6 +11,7 @@ import { getWorshipSettings } from '../services/worship/worshipSettings';
 import { fetchWeather, readCachedWeather, weatherIsStale, WEATHER_LABELS } from '../services/worship/weather';
 import { PARITY_OPS, PARITY_CATALOG_AR, validateParityAction, parityLabel, isDangerousBoodyAction } from './boodyParity';
 import { toEnglishGroupName, hasArabicText } from './nameUtils';
+import { getLessonCycleDisplay } from './lessonUtils';
 import { isDeletedRecord, isArchivedRecord } from './studentGroupGuards'; // round-34 variant spellings
 // Boody — smart autonomous assistant core.
 // Design: deterministic local computation for every number/date (the model
@@ -1519,7 +1520,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     // is NOT offline for auto-pay.
     offline: String(l.type||'').trim().toLowerCase() === 'offline' || !!(l.groupId && !l.studentId && String(groupById.get(l.groupId)?.type||'').trim().toLowerCase() === 'offline'), // round-26 dirty case
     amountPaid: l.amountPaid, reportPaymentStatus: l.report?.paymentStatus, reportAmountPaid: l.report?.amountPaid,
-    session: l.sessionNumber, ofSessions: l.totalSessionsInPackage,
+    session: getLessonCycleDisplay(l, { group: groupById.get(l.groupId) }).sessionNumber, ofSessions: getLessonCycleDisplay(l, { group: groupById.get(l.groupId) }).totalSessions,
     payment: l.paymentStatus, amountDue: l.amountDue,
     report: !!l.report,
     existingAttendance: (() => { const m = l.report?.studentAttendance || l.attendance; if (!m) return undefined;

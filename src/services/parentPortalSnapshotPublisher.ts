@@ -71,6 +71,7 @@ import {
   getDayNumber,
   getProjectedLessonsForRange,
   getUpcomingGroupSchedule,
+  isLessonInStudentCycleWeek,
   isStudentMatchingLessonWeek
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
@@ -756,7 +757,9 @@ export function buildParentPortalSnapshotForStudent(
   // too. The newest completed past lesson (report or not) wins over
   // an older reported one; attendance/feedback stay report-only.
   const newestCompleted = [...studentLessons]
-    .filter((l) => isEligiblePastLesson(l))
+    // Biweekly student in a weekly group: an off-week lesson she
+    // never attended must not anchor her portal cycle position.
+    .filter((l) => isEligiblePastLesson(l) && isLessonInStudentCycleWeek(student, l))
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0))[0];
   const anchorLesson =
     newestCompleted || counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
@@ -921,6 +924,9 @@ export function buildParentPortalSnapshotForStudent(
       // exempted lesson/entry still owes nothing.
       const isBillingEligible = (l: Lesson): boolean => {
         if (!isEligiblePastLesson(l) || !isAttended(l)) return false;
+        // Same biweekly rule as Finance dues: off-week group lessons
+        // are not this student's to bill.
+        if (!isLessonInStudentCycleWeek(student, l)) return false;
         if (l.paymentStatus === 'exempted') return false;
         const entry: any = (l.studentPayments as any)?.[student.id]
           || (l.report?.studentPayments as any)?.[student.id];

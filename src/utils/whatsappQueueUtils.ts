@@ -2,7 +2,7 @@ import { Lesson, Student, TeacherProfile, Group } from '../types';
 import { getTeacherArabicName, getTeacherEnglishName } from './teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalDate } from './timeUtils';
 import { isLikelyFemaleStudent } from './genderUtils';
-import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime } from './lessonUtils';
+import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime, getLessonCycleDisplay } from './lessonUtils';
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
@@ -398,8 +398,8 @@ function buildQueueMessageBodyForStudent(
     customTemplate = '',
     language = 'ar',
     group,
-    currentSessionNumber = lesson.sessionNumber || 1,
-    totalCycleSessions = 4,
+    currentSessionNumber = getLessonCycleDisplay(lesson, { group, student }).sessionNumber,
+    totalCycleSessions = getLessonCycleDisplay(lesson, { group, student }).totalSessions,
     targetRecipient = 'parent',
     onlineHomeworkTitle = '',
     onlineHomeworkShareUrl = null,

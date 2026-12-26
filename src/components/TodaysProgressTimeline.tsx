@@ -1,4 +1,4 @@
-import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, getLessonSessionNumber, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
+import { isPendingStatus, isGroupPerLesson, calculateSequentialSessionNumber, getLessonSessionNumber, getLessonCycleDisplay, pickAuthoritativeLesson, normalizeTime, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from "../utils/lessonUtils";
 import { getStudentCyclePricing } from "../utils/paymentUtils";
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
@@ -1032,7 +1032,7 @@ export const TodaysProgressTimeline: React.FC = () => {
 
                         {lesson.totalSessionsInPackage && lesson.totalSessionsInPackage > 1 && !isGroupPerLesson(targetGroup) && (
                           <span className="text-[10px] sm:text-[11px] font-mono font-bold text-primary bg-primary/15 dark:bg-primary/25 px-2 py-0.5 rounded-md border border-primary/20 shrink-0">
-                            {_t('حصة', 'Session', 'Std.')} {lesson.sessionNumber}/{lesson.totalSessionsInPackage}
+                            {_t('حصة', 'Session', 'Std.')} {getLessonCycleDisplay(lesson, { group: targetGroup }).sessionNumber}/{getLessonCycleDisplay(lesson, { group: targetGroup }).totalSessions}
                           </span>
                         )}
                       </div>

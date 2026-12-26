@@ -44,22 +44,22 @@ const plugin = readFileSync(new URL('../shared/appUpdateInstallerPlugin.ts', imp
 }
 
 // --- 5: wiring pins ---------------------------------------------------
-assert.ok(app.includes("if (shouldSkipBootSave(key)) return Promise.resolve();"),
+assert.ok(app.includes("if (shouldSkipBootSave(key, value)) return Promise.resolve();"),
   'persistUnlessCorrupt skips heavy boot wave');
-assert.ok(app.includes("if (shouldSkipBootSave('dl_lessons')) return;"),
+assert.ok(app.includes("if (shouldSkipBootSave('dl_lessons', lessons)) return;"),
   'lessons effect consumes boot skip');
-assert.ok(app.includes("if (shouldSkipBootSave('dl_payments')) return;"),
+assert.ok(app.includes("if (shouldSkipBootSave('dl_payments', payments)) return;"),
   'payments effect consumes boot skip');
 for (const key of ['glueck_group_weekly_sessions_v1', 'glueck_zoom_meeting_records_v1',
   'glueck_zoom_meeting_history_v1', 'glueck_grain_recording_matches_v1']) {
-  assert.ok(app.includes(`if (shouldSkipBootSave('${key}')) return;`),
+  assert.ok(app.includes(`if (shouldSkipBootSave('${key}',`),
     `${key} direct effect skips boot wave`);
 }
 // Corrupt keys must not skip: the skip sits inside the non-corrupt branch.
 {
   const fn = app.slice(app.indexOf('const persistUnlessCorrupt'));
   const corruptBranch = fn.indexOf('if (!corruptBootKeysRef.current.has(key))');
-  const skipAt = fn.indexOf('shouldSkipBootSave(key)');
+  const skipAt = fn.indexOf('shouldSkipBootSave(key, value)');
   assert.ok(corruptBranch >= 0 && skipAt > corruptBranch,
     'boot skip only inside non-corrupt branch');
 }
@@ -71,7 +71,7 @@ assert.ok(app.includes('if (!bootUnchanged) await persistDurably(\'dl_payments\'
 assert.ok(app.includes('if (!(opts?.fromBoot && updated === beforeStudents))'),
   'unchanged boot students pass does not re-save');
 // The skip only counts post-settle (explicit boot heals still land).
-assert.ok(app.includes('isInitializedRef.current && bootPersistSkipperRef.current!.shouldSkipBootSave(key)'),
+assert.ok(app.includes('isInitializedRef.current && bootPersistSkipperRef.current!.shouldSkipBootSave(key, value)'),
   'boot skip gated on settled');
 
 // --- 4: wrapMutation/wrapDeletion through coalescer + catch ----------

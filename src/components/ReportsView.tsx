@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts';
 import { Lesson, PaymentRecord } from '../types';
-import { calculateOverallAttendance, filterBillableReportLessons, filterBillableReportPayments } from '../utils/lessonUtils';
+import { calculateOverallAttendance, filterBillableReportLessons, filterBillableReportPayments, getLessonCycleDisplay } from '../utils/lessonUtils';
 import { getReportUnpaidContributions, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { reconcilePaymentHistoryEntries } from '../services/financeService';
@@ -364,7 +364,7 @@ export const ReportsView: React.FC = () => {
     // lesson is not an unpaid alert yet.
     return validLessons.filter(
       l => l.status === 'completed' && l.paymentStatus !== 'paid' && l.paymentStatus !== 'exempted'
-        && l.sessionNumber === l.totalSessionsInPackage
+        && (() => { const d = getLessonCycleDisplay(l, { group: groups.find(g => g.id === l.groupId) }); return !d.isPerLesson && d.sessionNumber === d.totalSessions; })()
     ).length;
   }, [validLessons]);
 
@@ -739,7 +739,8 @@ export const ReportsView: React.FC = () => {
                   {open && (
                     <div className="divide-y divide-surface-border p-0.5 animate-in fade-in duration-150">
                       {weekLessons.map(l => {
-                        const isLastSession = l.status !== 'cancelled' && l.sessionNumber === l.totalSessionsInPackage;
+                        const cycleDisplay = getLessonCycleDisplay(l, { group: groups.find(g => g.id === l.groupId) });
+                        const isLastSession = l.status !== 'cancelled' && !cycleDisplay.isPerLesson && cycleDisplay.sessionNumber === cycleDisplay.totalSessions;
                         const isUnpaidLastSession = isLastSession && l.paymentStatus !== 'paid';
 
                         return (
@@ -756,7 +757,7 @@ export const ReportsView: React.FC = () => {
                                 </span>
 
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-soft text-primary border border-primary-border font-mono">
-                                  {_t('حصة', 'Session', 'Sitzung')} {l.sessionNumber}/{l.totalSessionsInPackage}
+                                  {_t('حصة', 'Session', 'Sitzung')} {cycleDisplay.sessionNumber}/{cycleDisplay.totalSessions}
                                 </span>
 
                                 {l.status === 'completed' ? (

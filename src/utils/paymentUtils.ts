@@ -1,9 +1,9 @@
 import { Student, Group, Lesson, PaymentRecord, PaymentStatus, ScheduleRecurrence } from '../types';
-import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber } from './lessonUtils';
+import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonCycleDisplay } from './lessonUtils';
 import type { LessonCycleResolution } from './lessonUtils';
 import { resolveStudentWhatsAppContact } from './phoneUtils';
 import { normalizeDateToISO, formatLocalDate } from './timeUtils';
-import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence, isStudentMatchingLessonWeek } from './scheduleUtils';
+import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence, isLessonInStudentCycleWeek } from './scheduleUtils';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 
 export interface CyclePricingResult {
@@ -1525,9 +1525,7 @@ export const calculateDuePaymentCycles = (
       // theirs and must not fill/bill their cycle. Explicit recorded
       // attendance keeps the lesson (teacher recorded they came);
       // the named student of a private lesson is always in it.
-      if (l.groupId && !(l.studentId && l.studentId === st.id)
-        && l.report?.studentAttendance?.[st.id] === undefined
-        && l.date && !isStudentMatchingLessonWeek(st.scheduleRecurrence, l.date)) return false;
+      if (!isLessonInStudentCycleWeek(st, l)) return false;
 
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
@@ -1624,7 +1622,7 @@ export const calculateDuePaymentCycles = (
         });
 
         const oldCycleLen = oldLessons.length;
-        const lessonDates = oldLessons.map((ol, idx) => `${formatDateDisplay(ol.date)} (Session ${ol.sessionNumber || (idx + 1)}/${ol.totalSessionsInPackage || oldGrp?.sessionCount || oldCycleLen})`);
+        const lessonDates = oldLessons.map((ol, idx) => `${formatDateDisplay(ol.date)} (Session ${ol.sessionNumber ? getLessonCycleDisplay(ol, { group: oldGrp }).sessionNumber : (idx + 1)}/${ol.totalSessionsInPackage || oldGrp?.sessionCount || oldCycleLen})`);
         const lessonIds = oldLessons.map(ol => ol.id);
 
         list.push({
@@ -1857,7 +1855,7 @@ export const calculateDuePaymentCycles = (
     slotLessons.forEach(({ l, settled }) => {
       processedLessons.push({
         id: l.id,
-        dateLabel: `${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`,
+        dateLabel: `${formatDateDisplay(l.date)} (Session ${getLessonCycleDisplay(l, { group: grp, student: st }).sessionNumber}/${cycleLength})`,
         isVirtual: settled,
         isSettled: settled,
         sessionNum: l.sessionNumber && l.sessionNumber >= 1 && cycleLength > 0
@@ -2802,6 +2800,40 @@ function lGroupMatches(a?: string, b?: string): boolean {
  * 3. Fallback (Individual student without group):
  *    - Use student-level plan or defaults.
  */
+/**
+ * ONE package-progress counter for every display (2026-12-25, Cue:
+ * finance dues and the report roster filter a biweekly student's
+ * off-week lessons via isLessonInStudentCycleWeek, but the
+ * enriched-student progress that feeds cards/notifications counted
+ * every group lesson — 4/4 shown while finance said 2/4, and the
+ * payment-due notification fired early). Counts completed,
+ * attended, not-yet-paid lessons of the student's current group
+ * (or named private lessons), in the student's cycle week only,
+ * and folds the count into the cycle exactly as the enriched
+ * display always did (count % cycleLength, full cycle = cycleLength).
+ */
+export const computePackageProgress = (
+  student: Student,
+  group: Group | undefined | null,
+  lessons: Lesson[],
+  paidLessonIds: ReadonlySet<string>,
+  cycleLength: number
+): number => {
+  const safeCycle = cycleLength > 0 ? cycleLength : 1;
+  const unbilledCompletedCount = (lessons || []).filter(l => {
+    if (!l || l.status !== 'completed') return false;
+    const matchesGroup = group ? l.groupId === group.id : false;
+    const matchesStudent = l.studentId ? l.studentId === student.id : (!!l.studentName && l.studentName === student.name);
+    if (!matchesGroup && !matchesStudent) return false;
+    if (!isLessonInStudentCycleWeek(student, l)) return false;
+    const att = l.report?.studentAttendance?.[student.id] || l.report?.attendanceStatus || 'present';
+    if (att === 'absent') return false;
+    if (paidLessonIds.has(l.id)) return false;
+    return true;
+  }).length;
+  return unbilledCompletedCount === 0 ? 0 : (unbilledCompletedCount % safeCycle || safeCycle);
+};
+
 export const getStudentCyclePricing = (
   student: Student,
   group?: Group

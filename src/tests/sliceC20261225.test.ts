@@ -116,7 +116,7 @@ const biweekly = { ...stu, scheduleRecurrence: 'biweekly_a' };
 {
   const saveStart = app.indexOf('const saveLessonReport = useCallback');
   const saveSrc = app.slice(saveStart, app.indexOf('const cancelLesson', saveStart));
-  assert.ok(saveSrc.includes('isStudentMatchingLessonWeek(s.scheduleRecurrence, targetLesson.date)'),
+  assert.ok(saveSrc.includes('isLessonInStudentCycleWeek(s, targetLesson, report.studentAttendance)'),
     'saveLessonReport filters biweekly off-week students');
   checks++;
 }

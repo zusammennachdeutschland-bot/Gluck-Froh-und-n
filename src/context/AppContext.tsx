@@ -30,10 +30,10 @@ import { storage, recordStoragePersistenceFailure } from '../services/storageSer
 import { shouldRefuseEmptyBackupOverwrite, mergeArchivedLessons } from '../services/backupEmptyGuard';
 import { registerResumeTask, notifyAppResume } from '../services/resumeCoordinator';
 import { captureWipePreservedBackups, restoreWipePreservedBackups, getSanitizeCorruptKeys } from '../services/dataSanitizer';
-import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize } from '../utils/paymentUtils';
+import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize, computePackageProgress } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { GlobalToast } from '../shared/components/GlobalToast';
-import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson, isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
+import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson, isLessonInStudentCycleWeek, excludeSweepableStaleAutoLessons } from '../utils/scheduleUtils';
 import { IMAGE_DECODE_MAX_EDGE_PX, IMAGE_DECODE_MAX_PIXELS, STUDENT_DOCUMENT_IMAGE_MAX_RAW_BYTES, isImageDimensionsTooLargeError, isStudentDocumentImageRawSizeValid } from '../utils/fileImportGuards';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { waitForIdle } from '../utils/idleSchedule';
@@ -1331,13 +1331,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   if (bootPersistSkipperRef.current === null) {
     bootPersistSkipperRef.current = createBootPersistSkipper();
   }
-  const shouldSkipBootSave = React.useCallback((key: string): boolean =>
-    isInitializedRef.current && bootPersistSkipperRef.current!.shouldSkipBootSave(key), []);
+  const shouldSkipBootSave = React.useCallback((key: string, value?: unknown): boolean =>
+    isInitializedRef.current && bootPersistSkipperRef.current!.shouldSkipBootSave(key, value), []);
+  // Cue 2026-12-25: persistence effects note their mount-time value
+  // before settle so the boot-wave skip can tell "unchanged boot
+  // value" from "edit that landed inside the 150ms settle window".
+  const noteBootValue = React.useCallback((key: string, value: unknown): void => {
+    bootPersistSkipperRef.current!.noteBootValue(key, value);
+  }, []);
   const persistUnlessCorrupt = React.useCallback((key: string, value: any) => {
     // Any new change retries earlier failed writes first.
     retryPendingPersists(key);
     if (!corruptBootKeysRef.current.has(key)) {
-      if (shouldSkipBootSave(key)) return Promise.resolve();
+      if (shouldSkipBootSave(key, value)) return Promise.resolve();
       // Fire-and-forget callers: banner + retry carry the failure,
       // no unhandled rejection.
       return persistDurably(key, value).catch(() => {});
@@ -3053,7 +3059,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     persistUnlessCorrupt('dl_finance_categories', financeCategories);
   }, [financeCategories, bootSettled]);
   useEffect(() => {
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_finance_transactions', financeTransactions); return; }
     persistUnlessCorrupt('dl_finance_transactions', financeTransactions);
   }, [financeTransactions, bootSettled]);
   useEffect(() => {
@@ -3108,8 +3114,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const groupWeeklySessionsRef = useRef<GroupWeeklySession[]>(groupWeeklySessions);
   useEffect(() => {
     groupWeeklySessionsRef.current = groupWeeklySessions;
-    if (!isInitializedRef.current) return;
-    if (shouldSkipBootSave('glueck_group_weekly_sessions_v1')) return; // Slice D #5 boot wave
+    if (!isInitializedRef.current) { noteBootValue('glueck_group_weekly_sessions_v1', groupWeeklySessions); return; }
+    if (shouldSkipBootSave('glueck_group_weekly_sessions_v1', groupWeeklySessions)) return; // Slice D #5 boot wave (value-compared, Cue 2026-12-25)
     storage
       .setItem('glueck_group_weekly_sessions_v1', groupWeeklySessions.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_group_weekly_sessions_v1', err, 'AppContext:autoSave'));
@@ -3122,8 +3128,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const zoomMeetingRecordsRef = useRef<ZoomMeetingRecord[]>(zoomMeetingRecords);
   useEffect(() => {
     zoomMeetingRecordsRef.current = zoomMeetingRecords;
-    if (!isInitializedRef.current) return;
-    if (shouldSkipBootSave('glueck_zoom_meeting_records_v1')) return; // Slice D #5 boot wave
+    if (!isInitializedRef.current) { noteBootValue('glueck_zoom_meeting_records_v1', zoomMeetingRecords); return; }
+    if (shouldSkipBootSave('glueck_zoom_meeting_records_v1', zoomMeetingRecords)) return; // Slice D #5 boot wave (value-compared, Cue 2026-12-25)
     storage
       .setItem('glueck_zoom_meeting_records_v1', zoomMeetingRecords.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_records_v1', err, 'AppContext:autoSave'));
@@ -3136,8 +3142,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const zoomMeetingHistoryRef = useRef<ZoomMeetingHistory[]>(zoomMeetingHistory);
   useEffect(() => {
     zoomMeetingHistoryRef.current = zoomMeetingHistory;
-    if (!isInitializedRef.current) return;
-    if (shouldSkipBootSave('glueck_zoom_meeting_history_v1')) return; // Slice D #5 boot wave
+    if (!isInitializedRef.current) { noteBootValue('glueck_zoom_meeting_history_v1', zoomMeetingHistory); return; }
+    if (shouldSkipBootSave('glueck_zoom_meeting_history_v1', zoomMeetingHistory)) return; // Slice D #5 boot wave (value-compared, Cue 2026-12-25)
     storage
       .setItem('glueck_zoom_meeting_history_v1', zoomMeetingHistory.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_zoom_meeting_history_v1', err, 'AppContext:autoSave'));
@@ -3148,8 +3154,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return Array.isArray(raw) ? raw.map((x) => sanitizeZoomRecordForStorage(x as GrainRecordingMatch)) : [];
   });
   useEffect(() => {
-    if (!isInitializedRef.current) return;
-    if (shouldSkipBootSave('glueck_grain_recording_matches_v1')) return; // Slice D #5 boot wave
+    if (!isInitializedRef.current) { noteBootValue('glueck_grain_recording_matches_v1', grainRecordingMatches); return; }
+    if (shouldSkipBootSave('glueck_grain_recording_matches_v1', grainRecordingMatches)) return; // Slice D #5 boot wave (value-compared, Cue 2026-12-25)
     storage
       .setItem('glueck_grain_recording_matches_v1', grainRecordingMatches.map((x) => sanitizeZoomRecordForStorage(x)))
       .catch((err) => recordStoragePersistenceFailure('glueck_grain_recording_matches_v1', err, 'AppContext:autoSave'));
@@ -4116,7 +4122,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   useEffect(() => {
     recentlyDeletedRef.current = recentlyDeleted;
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_recently_deleted', recentlyDeleted); return; }
     persistUnlessCorrupt('dl_recently_deleted', recentlyDeleted);
   }, [recentlyDeleted, bootSettled]);
 
@@ -4374,12 +4380,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [profile, bootSettled]);
 
   useEffect(() => {
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_groups', groups); return; }
     persistUnlessCorrupt('dl_groups', groups);
   }, [groups, bootSettled]);
 
   useEffect(() => {
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_students', students); return; }
     persistUnlessCorrupt('dl_students', students);
   }, [students, bootSettled]);
 
@@ -4387,6 +4393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncLessons() {
       if (!lessons) return;
+      if (!isInitializedRef.current) noteBootValue('dl_lessons', lessons);
       retryPendingPersists('dl_lessons');
       // R20P2-1: boot value stays blocked; a changed value releases
       // the guard (quarantine first) instead of being swallowed.
@@ -4395,7 +4402,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // loaded list is already in storage; boot heals persisted
       // themselves via updateFullLessonsStorage. Consume the skip
       // before the identity check so a real change never eats it.
-      if (shouldSkipBootSave('dl_lessons')) return;
+      if (shouldSkipBootSave('dl_lessons', lessons)) return;
       // Hang fix 2026-12-24: updateFullLessonsStorage/saveMergedData
       // already merged this exact array into fullLessonsRef and
       // persisted it durably — re-merging/re-persisting here was a
@@ -4435,12 +4442,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [lessons, bootSettled]);
 
   useEffect(() => {
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_payments', payments); return; }
     function syncPayments() {
       if (!payments) return;
       retryPendingPersists('dl_payments');
       if (corruptBootKeysRef.current.has('dl_payments')) { void persistUnlessCorrupt('dl_payments', fullPaymentsRef.current || payments); return; } // R20P2-1
-      if (shouldSkipBootSave('dl_payments')) return; // Slice D #5 boot wave, see lessons
+      if (shouldSkipBootSave('dl_payments', payments)) return; // Slice D #5 boot wave, see lessons
       // Hang fix 2026-12-24: identity skip, see lessons effect above.
       if (payments === lastFullPaymentsActiveRef.current) return;
       lastFullPaymentsActiveRef.current = null;
@@ -4478,12 +4485,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [payments, bootSettled]);
 
   useEffect(() => {
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_notifications', notifications); return; }
     persistUnlessCorrupt('dl_notifications', notifications);
   }, [notifications, bootSettled]);
 
   useEffect(() => {
-    if (!isInitializedRef.current) return;
+    if (!isInitializedRef.current) { noteBootValue('dl_certificates', certificates); return; }
     persistUnlessCorrupt('dl_certificates', certificates);
   }, [certificates, bootSettled]);
 
@@ -4733,7 +4740,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             };
             const sessionNumber = isPerLesson
               ? 1
-              : assignSessionNumberForNewLesson(newLessonProbe, [...sourceLessons, ...newAutoLessons], {
+              : assignSessionNumberForNewLesson(newLessonProbe, [...excludeSweepableStaleAutoLessons(sourceLessons, groups, formatLocalDate(today)), ...newAutoLessons], {
                 group,
                 students
               });
@@ -5175,7 +5182,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 type: grp.type, grade: grp.grade,
                 sessionNumber: isPerLesson ? 1 : assignSessionNumberForNewLesson(
                   { id: m.lessonId, groupId: grp.id, groupName: grp.name, date: m.date, time: m.time, status: 'scheduled' } as Lesson,
-                  next, { group: grp, students }),
+                  excludeSweepableStaleAutoLessons(next, groups, todayStr), { group: grp, students }),
                 totalSessionsInPackage: isPerLesson ? 1 : (grp.sessionCount || 4),
                 status: 'scheduled',
                 paymentStatus: grp.type === 'offline' ? undefined : 'pending',
@@ -5992,7 +5999,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               ? 1
               : assignSessionNumberForNewLesson(
                 { id: autoLessonId, groupId: updatedGroup.id, groupName: updatedGroup.name, date: dateStr, time: sessionTime, status: 'scheduled' as const },
-                [...fullSourceLessons, ...newGeneratedLessons],
+                [...excludeSweepableStaleAutoLessons(fullSourceLessons, [updatedGroup, ...groups], formatLocalDate()), ...newGeneratedLessons],
                 { group: updatedGroup, students }
               );
 
@@ -8887,7 +8894,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ...probeLesson,
           // UNIFIED numbering (2026-12-11): a new lesson continues from the
           // previous lesson's STORED number, never renumbering existing ones.
-          sessionNumber: assignSessionNumberForNewLesson(probeLesson, [...activeLessons, ...createdLessons], {
+          sessionNumber: assignSessionNumberForNewLesson(probeLesson, [...excludeSweepableStaleAutoLessons(activeLessons, groups, formatLocalDate()), ...createdLessons], {
             group: targetGroup,
             student: targetStudent,
             students
@@ -9686,12 +9693,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // absent-marking still reverses; the named private student is
     // always in their own lesson.
     const isInLessonWeek = (s: Student) =>
-      !targetLesson.groupId
-      || (targetLesson.studentId && s.id === targetLesson.studentId)
-      || report.studentAttendance?.[s.id] !== undefined
-      || targetLesson.report?.studentAttendance?.[s.id] !== undefined
-      || !targetLesson.date
-      || isStudentMatchingLessonWeek(s.scheduleRecurrence, targetLesson.date);
+      isLessonInStudentCycleWeek(s, targetLesson, report.studentAttendance);
     const groupSts = targetLesson.groupId
       ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId
         && isInLessonWeek(s))
@@ -11035,7 +11037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               grade: targetGroup.grade,
               sessionNumber: isPerLesson ? 1 : assignSessionNumberForNewLesson(
                 { id: `l_auto_${targetGroup.id}_${dateStr}_${sessionTime.replace(':', '')}`, groupId: targetGroup.id, groupName: targetGroup.name, date: dateStr, time: sessionTime, status: 'scheduled' } as Lesson,
-                [...sourceLessons, ...newLessons],
+                [...excludeSweepableStaleAutoLessons(sourceLessons, [targetGroup, ...groups], formatLocalDate()), ...newLessons],
                 { group: targetGroup, students }
               ),
               totalSessionsInPackage: isPerLesson ? 1 : (targetGroup.sessionCount || 4),
@@ -15079,21 +15081,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const { cycleLength } = getStudentCyclePricing(st, grp);
       const paidIds = studentPaidLessons.get(st.id) || new Set<string>();
 
-      const unbilledCompletedCount = lessons.filter(l => {
-        if (l.status !== 'completed') return false;
-        const matchesGroup = grp ? l.groupId === grp.id : false;
-        const matchesStudent = l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name);
-        if (!matchesGroup && !matchesStudent) return false;
-
-        const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
-        if (att === 'absent') return false;
-
-        if (paidIds.has(l.id)) return false;
-
-        return true;
-      }).length;
-
-      const packageProgress = unbilledCompletedCount === 0 ? 0 : (unbilledCompletedCount % cycleLength || cycleLength);
+      // ONE counter (computePackageProgress): a biweekly student's
+      // off-week group lessons never inflate the displayed progress
+      // (finance dues already filtered them; the display did not).
+      const packageProgress = computePackageProgress(st, grp, lessons, paidIds, cycleLength);
 
       return reuseEnrichedStudent(enrichedStudentCacheRef.current, st, packageProgress, cycleLength);
     });

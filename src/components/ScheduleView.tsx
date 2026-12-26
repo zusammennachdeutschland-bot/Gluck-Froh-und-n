@@ -1,4 +1,4 @@
-import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson, normalizeTime } from "../utils/lessonUtils";
+import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson, normalizeTime, getLessonCycleDisplay } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
@@ -66,7 +66,7 @@ export function buildTutoringLessonIcsEvent(params: {
     `SEQUENCE:${Number.isFinite(Number((l as any).updatedAt || 0)) ? Math.max(0, Math.floor(Number((l as any).updatedAt || 0) / 1000)) : 0}`,
     `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
     `SUMMARY:${escapeIcsText(`🇩🇪 German - ${params.groupName} (${params.grade})`)}`,
-    `DESCRIPTION:${escapeIcsText(`Lesson ${l.sessionNumber || 1}/${l.totalSessionsInPackage || 8} - Type: ${(l.type || '').toUpperCase()}`)}`,
+    `DESCRIPTION:${escapeIcsText(`Lesson ${getLessonCycleDisplay(l).sessionNumber}/${getLessonCycleDisplay(l).totalSessions} - Type: ${(l.type || '').toUpperCase()}`)}`,
     `DTSTART;TZID=${SCHEDULE_ICS_TIMEZONE}:${startDT}`,
     `DTEND;TZID=${SCHEDULE_ICS_TIMEZONE}:${endDT}`
   ];
@@ -1455,7 +1455,7 @@ export const ScheduleView: React.FC = () => {
                             <>
                               <span className="text-text-muted/40 text-[10px]">•</span>
                               <span className="text-[11px] font-bold text-primary">
-                                Session {lesson.sessionNumber}/{lesson.totalSessionsInPackage}
+                                Session {getLessonCycleDisplay(lesson, { group: groups.find(g => g.id === lesson.groupId) }).sessionNumber}/{getLessonCycleDisplay(lesson, { group: groups.find(g => g.id === lesson.groupId) }).totalSessions}
                               </span>
                             </>
                           ) : null}

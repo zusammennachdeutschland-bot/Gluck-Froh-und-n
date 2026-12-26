@@ -526,7 +526,7 @@ async function runMcpServerTests() {
     }
 
     // Test 6: list_students — exact allowlist shape, no phones/tokens.
-    console.log('Testing [MCP-06] list_students returns only id/name/grade/level/group/school...');
+    console.log('Testing [MCP-06] list_students returns only id/name/grade/level/group/school/curriculumType...');
     {
       const data = toolJson(await callTool('list_students', {}));
       assert.equal(data.count, 3);
@@ -536,13 +536,14 @@ async function runMcpServerTests() {
         grade: 'Grade 4',
         level: 'A2',
         group: 'Kinda and Judy',
-        school: null
+        school: null,
+        curriculumType: null
       });
       const raw = JSON.stringify(data);
       for (const forbidden of ['01001234567', 'parentPhone', 'token', 'amountDue', 'payment']) {
         assert.equal(raw.includes(forbidden), false, `list_students must not contain ${forbidden}`);
       }
-      console.log('✅ [MCP-06] list_students returns only id/name/grade/level/group/school');
+      console.log('✅ [MCP-06] list_students returns only id/name/grade/level/group/school/curriculumType');
     }
 
     // Test 7: get_student — known id returns the snapshot; unknown id errors.

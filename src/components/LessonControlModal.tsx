@@ -28,7 +28,7 @@ import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
-import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, getLessonSessionNumber, getLessonCycleDisplay, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../services/financeService';
@@ -2156,7 +2156,7 @@ export const LessonControlModal: React.FC = () => {
                               <span className="opacity-80">
                                 {' • '}
                                 {_t('الحصة', 'Lesson', 'Stunde')}{' '}
-                                {detectedPreviousHomeworkSource.sourceLesson.sessionNumber || '—'}
+                                {detectedPreviousHomeworkSource.sourceLesson.sessionNumber ? getLessonCycleDisplay(detectedPreviousHomeworkSource.sourceLesson).sessionNumber : '—'}
                                 {' • '}
                                 {formatPreviousHomeworkSourceDate(detectedPreviousHomeworkSource.sourceLesson.date)}
                               </span>
